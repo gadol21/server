@@ -1,5 +1,5 @@
-# --- build the React app ---
-FROM node:22-alpine AS build
+# --- build the React app (runs on the build machine's own architecture; dist/ is portable) ---
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci

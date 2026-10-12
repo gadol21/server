@@ -1,0 +1,35 @@
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const UPSTREAM =
+  'https://orderapi.r2mordersystem.com/api/orderSystem/1.0/website/generalDeclaration';
+const CACHE_MS = 60_000;
+const PORT = process.env.PORT || 3000;
+
+const app = express();
+let cache = { at: 0, body: null };
+
+// The upstream API doesn't allow cross-origin browser requests, so we fetch it server-side.
+app.get('/api/menu', async (_req, res) => {
+  try {
+    if (!cache.body || Date.now() - cache.at > CACHE_MS) {
+      const r = await fetch(UPSTREAM, { headers: { Accept: 'application/json' } });
+      if (!r.ok) throw new Error(`Upstream responded ${r.status}`);
+      const json = await r.json();
+      if (!json?.data?.menu) throw new Error('Unexpected upstream payload');
+      cache = { at: Date.now(), body: json.data.menu };
+    }
+    res.json(cache.body);
+  } catch (err) {
+    console.error(err);
+    if (cache.body) return res.json(cache.body); // serve stale on failure
+    res.status(502).json({ error: String(err.message || err) });
+  }
+});
+
+const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
+app.use(express.static(dist));
+app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+
+app.listen(PORT, () => console.log(`http://localhost:${PORT}`));

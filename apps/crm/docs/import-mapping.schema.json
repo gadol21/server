@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "crm-import-mapping",
+  "title": "סכמת מיפוי לייבוא לקוחות: איך שורה בטבלה הופכת לכרטיס ליד",
+  "description": "שלושה שלבים: (1) TableAnalysis: תוצאת הפענוח והמיפוי האוטומטי לכל טבלה. (2) ColumnMapping: מה שהמשתמש יכול לשנות בתצוגה המקדימה. (3) LeadCard: הכרטיס שנוצר מכל שורה, ואחריו נכתב לטבלת leads.",
+  "$defs": {
+    "FieldKey": {
+      "description": "המשמעות שמוקצית לעמודה. phone ו-email יכולים להופיע בכמה עמודות. השאר פעם אחת בלבד לטבלה. 'notes' אוסף כל מלל חופשי, ו-'ignore' מדלג על העמודה.",
+      "enum": ["full_name", "first_name", "last_name", "role", "organization", "phone", "email", "city", "notes", "ignore"]
+    },
+    "ColumnMapping": {
+      "type": "object",
+      "required": ["field", "reason", "score"],
+      "properties": {
+        "field": { "$ref": "#/$defs/FieldKey" },
+        "score": { "type": "integer", "minimum": 0, "maximum": 100, "description": "100 = כותרת זהה לנרדפת; 55-99 = כותרת מכילה; 80-85 = זוהה לפי תוכן העמודה; 40 = ניחוש." },
+        "reason": { "enum": ["כותרת", "תוכן העמודה", "ניחוש לפי תוכן", "לא זוהה ← הערות", "עמודה ריקה"] }
+      }
+    },
+    "TableAnalysis": {
+      "type": "object",
+      "required": ["name", "has_header", "headers", "fields", "row_count", "valid_count"],
+      "properties": {
+        "name": { "type": "string", "description": "שם הגיליון / כותרת הפסקה שלפני הטבלה ב-Docs" },
+        "has_header": { "type": "boolean", "description": "נמצאה שורת כותרות באחת מ-10 השורות הראשונות (לפחות 2 עמודות מזוהות)" },
+        "headers": { "type": "array", "items": { "type": "string" } },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/FieldKey" }, "description": "באורך headers. זה מה שהמשתמש יכול לתקן ולשלוח חזרה ב-/api/import/preview" },
+        "detail": { "type": "array", "items": { "$ref": "#/$defs/ColumnMapping" } },
+        "row_count": { "type": "integer" },
+        "valid_count": { "type": "integer", "description": "שורות שיהפכו לכרטיס" },
+        "skipped": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "integer" }, "reason": { "type": "string" } } } },
+        "needs_review": { "type": "integer", "description": "כמה כרטיסים ייכנסו לקטגוריה 'כללי - נדרש סיווג ידני'" },
+        "preview": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/LeadCard" } }
+      }
+    },
+    "LeadCard": {
+      "type": "object",
+      "description": "כרטיס ליד מנורמל. היעד: טבלת leads. כל שדה הוא תוצאת ניקוי, לא העתק של התא.",
+      "required": ["full_name", "product", "needs_review"],
+      "properties": {
+        "row": { "type": "integer", "description": "מספר שורה בקובץ המקור" },
+        "full_name": { "type": "string", "minLength": 1, "description": "שם פרטי + משפחה, או שם איש קשר. אם חסר: שם הארגון (עם אזהרה). אם גם הוא חסר, השורה מדולגת." },
+        "organization": { "type": "string" },
+        "phone": { "type": "string", "pattern": "^(\\+[0-9]{8,15})?$", "description": "E.164. מספרים ישראליים: +972 ואחריו 9 ספרות (נייד 5x, VoIP 7x) או 8 ספרות (קווי). מספר ראשון בלבד. האחרים בהערות. ריק אם אין תקין." },
+        "email": { "type": "string", "format": "email", "description": "באותיות קטנות, אימייל תקין ראשון. ריק אם אין." },
+        "city": { "type": "string" },
+        "region": { "enum": ["שרון והסביבה", "אחר", ""], "description": "'שרון והסביבה' לפי רשימת יישובים ב-ingest.py (SHARON_CITIES). העיר נלקחת מעמודת עיר, ואם אין, מזוהה מתוך שם הארגון וההערות." },
+        "notes": { "type": "string", "description": "תפקיד, עמודות מלל חופשי ('כותרת: ערך'), טלפונים/אימיילים נוספים או לא תקינים." },
+        "product": { "enum": ["early_childhood", "sing_along", "adult_workshop", "general"], "description": "מפתח מוצר ב-config.json. 'general' = כללי - נדרש סיווג ידני" },
+        "needs_review": { "type": "boolean", "description": "true כשלא זוהתה קטגוריה חד-משמעית (אין התאמה או שוויון)" },
+        "matched": { "type": "array", "items": { "type": "string" }, "description": "מילות המפתח שהובילו לסיווג" },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "LeadRecord": {
+      "type": "object",
+      "description": "השורה שנכתבת בפועל ב-leads כשהכרטיס חדש. בליד קיים (אותו טלפון, או אימייל) אין יצירה, אלא מיזוג לפי MergeRules.",
+      "properties": {
+        "status": { "const": "imported", "description": "'ליד חדש (יובא מקובץ)'" },
+        "tags": { "type": "string", "description": "מופרד בפסיקים: 'יובא מקובץ dd/mm/yyyy' ו/או 'דרוש סיווג ידני'" },
+        "source": { "type": "string", "description": "שם הקובץ או 'Google Sheets' / 'Google Docs'" },
+        "contact_date": { "type": "null", "description": "עדיין לא נוצר קשר" }
+      },
+      "allOf": [{ "$ref": "#/$defs/LeadCard" }]
+    },
+    "MergeRules": {
+      "description": "ליד קיים = אותו מפתח טלפון (ספרות בפורמט בינלאומי), ואם אין: אותו אימייל. כרטיס בלי טלפון ואימייל נבדק לפי שם+ארגון.",
+      "x-fill-empty-only": ["email", "phone", "organization", "city", "region"],
+      "x-never-touched": ["status", "product", "followup_due_at", "followup_sent_at", "message_log", "contact_date", "event_date"],
+      "x-append-to-notes": "[ייבוא dd/mm/yyyy] + הערות חדשות, אימייל/טלפון/איש קשר/ארגון נוספים שנמצאו (בלי לשכפל שורה שכבר קיימת)",
+      "x-add-tag": "עודכן מקובץ חיצוני dd/mm/yyyy"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "import_id": { "type": "string", "description": "מזהה פגישת ייבוא (נשמרת בזיכרון השרת שעה)" },
+    "source": { "type": "string" },
+    "tables": { "type": "array", "items": { "$ref": "#/$defs/TableAnalysis" } }
+  }
+}

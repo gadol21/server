@@ -29,6 +29,12 @@ app.get('/api/menu', async (_req, res) => {
 });
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
+// Vite puts content-hashed files in /assets, so they never change and can be cached for good.
+// index.html keeps the default (revalidate every time) so new deploys show up at once.
+app.use(
+  '/assets',
+  express.static(path.join(dist, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }),
+);
 app.use(express.static(dist));
 app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 

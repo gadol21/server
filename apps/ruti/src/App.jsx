@@ -74,39 +74,65 @@ function Dish({ item }) {
   );
 }
 
+// A menu is either a flat list of dishes or a list of categories, each with its own dishes.
+function groupsOf(menu) {
+  const active = (list = []) => list.filter((d) => d.dish?.is_active !== false);
+  if (menu.categories) {
+    return menu.categories
+      .filter((c) => c.category?.is_active !== false)
+      .map((c) => ({ key: c.category_id, title: c.category?.translations?.[HE]?.name, dishes: active(c.dishes) }))
+      .filter((g) => g.dishes.length > 0);
+  }
+  return [{ key: 'all', title: null, dishes: active(menu.dishes) }];
+}
+
+function MenuSection({ title, menu }) {
+  const groups = groupsOf(menu);
+  return (
+    <section>
+      {title && <h2 className="section-title">{title}</h2>}
+      {menu.menu_date !== todayIsrael() && (
+        <p className="notice">התפריט המוצג הוא לתאריך {formatDate(menu.menu_date)}, ולא להיום.</p>
+      )}
+      {groups.length === 0 && <p className="notice">אין מנות בתפריט.</p>}
+      {groups.map((g) => (
+        <div key={g.key}>
+          {g.title && <h3 className="category-title">{g.title}</h3>}
+          <div className="grid">
+            {g.dishes.map((d) => (
+              <Dish key={d.menu_dish_id} item={d} />
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export default function App() {
-  const [menu, setMenu] = useState(null);
+  const [sections, setSections] = useState(null);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     fetch('/api/menu', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(setMenu)
+      .then((m) => setSections(m.sections))
       .catch((e) => setError(e.message));
   }, []);
-
-  const dishes = (menu?.dishes ?? []).filter((d) => d.dish?.is_active !== false);
-  const isToday = menu?.menu_date === todayIsrael();
 
   return (
     <main>
       <header>
         <h1>התפריט היומי</h1>
-        <p className="date">{formatDate(menu ? menu.menu_date : todayIsrael())}</p>
+        <p className="date">{formatDate(todayIsrael())}</p>
       </header>
 
       {error && <p className="notice error">לא ניתן לטעון את התפריט ({error})</p>}
-      {!menu && !error && <p className="notice">טוען תפריט…</p>}
-      {menu && !isToday && (
-        <p className="notice">התפריט המוצג הוא לתאריך {formatDate(menu.menu_date)}, ולא להיום.</p>
-      )}
-      {menu && dishes.length === 0 && <p className="notice">אין מנות בתפריט.</p>}
+      {!sections && !error && <p className="notice">טוען תפריט…</p>}
 
-      <section className="grid">
-        {dishes.map((d) => (
-          <Dish key={d.menu_dish_id} item={d} />
-        ))}
-      </section>
+      {sections?.map((s) => (
+        <MenuSection key={s.key} title={s.title} menu={s.menu} />
+      ))}
     </main>
   );
 }

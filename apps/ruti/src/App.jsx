@@ -14,7 +14,7 @@ const formatDate = (iso) =>
   });
 
 function Dish({ item }) {
-  const { dish, side_dishes: sides = [] } = item;
+  const { dish, side_dishes: sides = [], stock_quantity: stock } = item;
   const t = dish.translations?.[HE] ?? {};
   const [imgOk, setImgOk] = useState(Boolean(dish.image_url));
   const allergies = dish.allergies ?? [];
@@ -22,7 +22,7 @@ function Dish({ item }) {
   const options = dish.customizations ?? [];
 
   return (
-    <article className="card">
+    <article className={`card${stock === 0 ? ' sold-out' : ''}`}>
       <div className="card-body">
         <div className="title">
           {imgOk && (
@@ -35,6 +35,7 @@ function Dish({ item }) {
             />
           )}
           <h2>{t.name}</h2>
+          {stock === 0 && <span className="chip sold-out-chip">אזל מהמלאי</span>}
         </div>
         {t.description && <p className="desc">{t.description}</p>}
 

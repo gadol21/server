@@ -65,3 +65,6 @@ h2 { margin: 0 0 4px; font-size: 1.15rem; }
 
 .section-title { margin: 32px 0 12px; font-size: 1.6rem; color: var(--accent); }
 .category-title { margin: 20px 0 8px; font-size: 1.2rem; }
+
+.card.sold-out { opacity: 0.6; }
+.sold-out-chip { margin-inline-start: auto; }

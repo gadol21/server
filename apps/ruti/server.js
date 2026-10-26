@@ -12,6 +12,8 @@ let cache = { at: 0, body: null };
 
 // The upstream API doesn't allow cross-origin browser requests, so we fetch it server-side.
 app.get('/api/menu', async (_req, res) => {
+  // Never let the browser or a proxy/CDN (e.g. the Cloudflare tunnel) keep an old menu.
+  res.set('Cache-Control', 'no-store');
   try {
     if (!cache.body || Date.now() - cache.at > CACHE_MS) {
       const r = await fetch(UPSTREAM, { headers: { Accept: 'application/json' } });

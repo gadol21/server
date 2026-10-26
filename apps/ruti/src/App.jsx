@@ -79,7 +79,7 @@ export default function App() {
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    fetch('/api/menu')
+    fetch('/api/menu', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then(setMenu)
       .catch((e) => setError(e.message));

@@ -19,8 +19,12 @@ app.get('/api/menu', async (_req, res) => {
       const r = await fetch(UPSTREAM, { headers: { Accept: 'application/json' } });
       if (!r.ok) throw new Error(`Upstream responded ${r.status}`);
       const json = await r.json();
-      if (!json?.data?.menu) throw new Error('Unexpected upstream payload');
-      cache = { at: Date.now(), body: json.data.menu };
+      // The API moved the menu from data.menu to data.menus.bistro (data.menus.grill is a separate menu).
+      const menu = json?.data?.menus?.bistro ?? json?.data?.menu;
+      if (!menu) {
+        throw new Error(`Unexpected upstream payload (data keys: ${Object.keys(json?.data ?? {})})`);
+      }
+      cache = { at: Date.now(), body: menu };
     }
     res.json(cache.body);
   } catch (err) {

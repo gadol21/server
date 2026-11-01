@@ -13,10 +13,18 @@ host_port=8081
 # Pull before stopping anything, so the site is down only for the swap.
 docker pull "$image"
 
-# Bound to the loopback address, so it is reachable from the VM only, not from the internet.
 docker rm -f "$name" >/dev/null 2>&1 || true
+# Push notification settings (VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, PUSH_ADMIN_TOKEN)
+# are read from this file on the VM, outside git. Without it the site runs with push disabled.
+env_file=/etc/ruti-menu.env
+env_args=()
+[ -f "$env_file" ] && env_args=(--env-file "$env_file")
+
+# Bound to the loopback address, so it is reachable from the VM only, not from the internet.
 docker run -d --name "$name" \
   --init \
+  "${env_args[@]}" \
+  -v ruti-menu-data:/data \
   --restart unless-stopped \
   --log-opt max-size=10m --log-opt max-file=3 \
   -p "127.0.0.1:$host_port:3000" \

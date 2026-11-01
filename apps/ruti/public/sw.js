@@ -36,3 +36,32 @@ self.addEventListener('fetch', (e) => {
     })(),
   );
 });
+
+// ---- Push notifications ----
+self.addEventListener('push', (e) => {
+  let data = {};
+  try { data = e.data ? e.data.json() : {}; } catch { /* ignore malformed payloads */ }
+  e.waitUntil(
+    // iOS requires every push to show a notification, so always show one.
+    self.registration.showNotification(data.title || 'התפריט היומי', {
+      body: data.body || '',
+      icon: '/icon-192.png',
+      badge: '/favicon.png',
+      lang: 'he',
+      dir: 'rtl',
+      tag: 'daily-menu', // a newer menu replaces the old notification instead of stacking
+      data: { url: data.url || '/' },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = e.notification.data?.url || '/';
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((all) => {
+      const open = all.find((c) => new URL(c.url).origin === location.origin);
+      return open ? open.focus() : self.clients.openWindow(url);
+    }),
+  );
+});

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Notify from './Notify.jsx';
 
 const HE = '1'; // Hebrew translation key in the API
 
@@ -126,6 +127,7 @@ export default function App() {
       <header>
         <h1>התפריט היומי</h1>
         <p className="date">{formatDate(todayIsrael())}</p>
+        <Notify />
       </header>
 
       {error && <p className="notice error">לא ניתן לטעון את התפריט ({error})</p>}

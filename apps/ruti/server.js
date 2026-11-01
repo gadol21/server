@@ -53,6 +53,11 @@ app.use(
   '/assets',
   express.static(path.join(dist, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }),
 );
+// The service worker must always be revalidated so updates reach installed apps.
+app.get('/sw.js', (_req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.type('application/javascript').sendFile(path.join(dist, 'sw.js'));
+});
 app.use(express.static(dist));
 app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 

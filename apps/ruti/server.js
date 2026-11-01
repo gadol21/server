@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const UPSTREAM =
+  process.env.MENU_UPSTREAM ||
   'https://orderapi.r2mordersystem.com/api/orderSystem/1.0/website/generalDeclaration';
 const CACHE_MS = 60_000;
 const PORT = process.env.PORT || 3000;
@@ -26,8 +27,8 @@ const app = express();
 let cache = { at: 0, body: null };
 
 // The upstream API doesn't allow cross-origin browser requests, so we fetch it server-side.
-async function getMenu() {
-  if (!cache.body || Date.now() - cache.at > CACHE_MS) {
+async function getMenu({ fresh = false } = {}) {
+  if (fresh || !cache.body || Date.now() - cache.at > CACHE_MS) {
     const r = await fetch(UPSTREAM, { headers: { Accept: 'application/json' } });
     if (!r.ok) throw new Error(`Upstream responded ${r.status}`);
     const json = await r.json();
@@ -65,6 +66,7 @@ const SUBS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 // Hard cap, so a flood of fake subscriptions can't grow the file or the 7:00 send without limit.
 const MAX_SUBSCRIPTIONS = Number(process.env.MAX_SUBSCRIPTIONS) || 2000;
 const SEND_HOUR = 7; // Israel time
+const POLL_MS = Number(process.env.POLL_MS) || 30 * 60 * 1000; // how often to look for menu changes
 const PUSH_HOSTS = ['googleapis.com', 'mozilla.com', 'apple.com', 'windows.com'];
 
 const loadState = () => {
@@ -101,12 +103,28 @@ const dishNames = (menu) => {
   return lists.filter((d) => d.dish?.is_active !== false).map((d) => d.dish?.translations?.['1']?.name).filter(Boolean);
 };
 
+// Names of today's dishes (sections whose menu is dated today), unique and sorted, so two
+// snapshots compare equal when nothing visible changed.
+const todaysNames = (sections, today) =>
+  [...new Set(sections.filter((s) => s.menu?.menu_date === today).flatMap((s) => dishNames(s.menu)))].sort();
+
+const TAG = 'daily-menu'; // one notification slot: a newer one replaces the older one
+
 async function menuNotification() {
   const { sections } = await getMenu();
   const names = [...new Set(sections.flatMap((s) => dishNames(s.menu)))];
   const shown = names.slice(0, 4).join(' · ');
   const more = names.length > 4 ? ` ועוד ${names.length - 4}` : '';
-  return { title: 'התפריט להיום מוכן', body: names.length ? `${shown}${more}` : 'הצצה לתפריט היומי', url: '/' };
+  return { title: 'התפריט להיום מוכן', body: names.length ? `${shown}${more}` : 'הצצה לתפריט היומי', url: '/', tag: TAG };
+}
+
+const list = (xs) => xs.slice(0, 3).join(', ') + (xs.length > 3 ? ` ועוד ${xs.length - 3}` : '');
+function changeNotification(added, removed) {
+  const parts = [];
+  if (added.length) parts.push(`נוספו: ${list(added)}`);
+  if (removed.length) parts.push(`הוסרו: ${list(removed)}`);
+  // renotify: same tag as the morning one, so it replaces it, but still alerts the user again.
+  return { title: 'התפריט להיום השתנה', body: parts.join(' · '), url: '/', tag: TAG, renotify: true };
 }
 
 async function sendToAll(payload) {
@@ -144,11 +162,54 @@ async function maybeSendDaily() {
   state.lastSent = date; // claim the day first so a slow send can't run twice
   saveState();
   try {
+    // Remember what the morning notification announced (possibly nothing, if today's menu isn't up yet).
+    state.menu = { date, names: todaysNames((await getMenu()).sections, date) };
+    saveState();
     console.log('daily push', await sendToAll(await menuNotification()));
   } catch (err) {
     console.error('daily push failed', err);
   }
 }
+
+// Every POLL_MS: fetch the menu fresh and tell subscribers if today's dishes differ from what we
+// last announced. Sold-out status and descriptions are ignored; only added/removed dishes count.
+async function pollMenu() {
+  const { date: today, hour } = israelNow();
+  let names;
+  try {
+    names = todaysNames((await getMenu({ fresh: true })).sections, today);
+  } catch (err) {
+    return console.error('menu poll failed', err.message);
+  }
+  if (!names.length) return; // no menu for today (yet)
+  const rec = state.menu?.date === today ? state.menu : null;
+  if (!rec) {
+    // No baseline for today (first run, or an upgrade/restart): learn it silently rather than
+    // announcing the whole menu as new.
+    state.menu = { date: today, names };
+    return saveState();
+  }
+  const prev = rec.names;
+  const added = names.filter((n) => !prev.includes(n));
+  const removed = prev.filter((n) => !names.includes(n));
+  if (!added.length && !removed.length) return;
+  state.menu = { date: today, names };
+  saveState();
+  // Before the morning push, stay quiet: that push will carry the current menu anyway.
+  if (!(state.lastSent === today && hour >= SEND_HOUR)) return;
+  try {
+    // The morning push went out with no menu for today (published late): say it's ready, not changed.
+    const late = prev.length === 0;
+    const payload = late ? await menuNotification() : changeNotification(added, removed);
+    console.log(late ? 'late menu push' : 'change push', JSON.stringify(payload.body), await sendToAll(payload));
+  } catch (err) {
+    console.error('change push failed', err);
+  }
+}
+
+// One at a time, so a poll can't interleave with the morning send.
+let queue = Promise.resolve();
+const serial = (fn) => (queue = queue.then(fn, fn).catch((err) => console.error('push task failed', err)));
 
 app.use('/api/push', express.json({ limit: '4kb' }));
 app.use('/api/push', (_req, res, next) => (pushEnabled ? next() : res.status(503).json({ error: 'push disabled' })));
@@ -185,7 +246,11 @@ app.post('/api/push/test', async (req, res) => {
     res.status(500).json({ error: String(err.message || err) });
   }
 });
-if (pushEnabled) setInterval(maybeSendDaily, 30_000).unref();
+if (pushEnabled) {
+  setInterval(() => serial(maybeSendDaily), 30_000).unref();
+  setInterval(() => serial(pollMenu), POLL_MS).unref();
+  setTimeout(() => serial(pollMenu), 10_000).unref(); // seed the baseline right after (re)start
+}
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
 // Vite puts content-hashed files in /assets, so they never change and can be cached for good.

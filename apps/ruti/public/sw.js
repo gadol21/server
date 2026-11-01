@@ -49,7 +49,8 @@ self.addEventListener('push', (e) => {
       badge: '/favicon.png',
       lang: 'he',
       dir: 'rtl',
-      tag: 'daily-menu', // a newer menu replaces the old notification instead of stacking
+      tag: data.tag || 'daily-menu', // a newer menu replaces the old notification instead of stacking
+      renotify: Boolean(data.renotify), // alert again when replacing one with the same tag
       data: { url: data.url || '/' },
     }),
   );

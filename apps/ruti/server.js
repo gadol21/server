@@ -1,5 +1,6 @@
 import express from 'express';
 import webpush from 'web-push';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,9 +238,22 @@ app.post('/api/push/unsubscribe', (req, res) => {
   saveState();
   res.json({ ok: true });
 });
+// Admin endpoints need `Authorization: Bearer $PUSH_ADMIN_TOKEN`; without the variable they're off.
+const isAdmin = (req) => {
+  if (!PUSH_ADMIN_TOKEN) return false;
+  const a = Buffer.from(req.get('Authorization') ?? '');
+  const b = Buffer.from(`Bearer ${PUSH_ADMIN_TOKEN}`);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+// How many devices are subscribed: curl -H "Authorization: Bearer $PUSH_ADMIN_TOKEN" /api/push/stats
+app.get('/api/push/stats', (req, res) => {
+  if (!isAdmin(req)) return res.sendStatus(403);
+  res.set('Cache-Control', 'no-store');
+  res.json({ subscribers: state.subscriptions.length, max: MAX_SUBSCRIPTIONS });
+});
 // Manual trigger for testing: curl -X POST -H "Authorization: Bearer $PUSH_ADMIN_TOKEN" /api/push/test
 app.post('/api/push/test', async (req, res) => {
-  if (!PUSH_ADMIN_TOKEN || req.get('Authorization') !== `Bearer ${PUSH_ADMIN_TOKEN}`) return res.sendStatus(403);
+  if (!isAdmin(req)) return res.sendStatus(403);
   try {
     res.json(await sendToAll(await menuNotification()));
   } catch (err) {

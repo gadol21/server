@@ -9,7 +9,17 @@ Every push to `main` runs [`.github/workflows/deploy.yml`](../.github/workflows/
 
 Pull requests run step 1 without pushing the image. You can also deploy by hand from **Actions > Deploy > Run workflow**.
 
-The site needs no settings or secrets of its own and keeps no data, so there is no `.env` and no volume.
+The site's only state is the list of push-notification subscriptions, kept in the Docker volume `ruti-menu-data` (mounted at `/data`), so it survives redeploys. Don't delete that volume: everyone would have to subscribe again.
+
+The first deploy creates `~/ruti-menu.env` on the VM (owner-only permissions) with a fresh VAPID key pair and a random `PUSH_ADMIN_TOKEN`, and later deploys leave it alone. Don't delete or regenerate it: new keys invalidate every existing subscription, so back it up. `VAPID_SUBJECT` in it defaults to a placeholder `mailto:`; edit it to a real contact, no redeploy of the keys needed. To send a test notification:
+
+```bash
+# on the VM
+TOKEN=$(grep PUSH_ADMIN_TOKEN ~/ruti-menu.env | cut -d= -f2)
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8081/api/push/test
+```
+
+The daily "today's menu" notification goes out at 07:00 Israel time. At most 2000 devices can subscribe (`MAX_SUBSCRIPTIONS` in the env file changes that).
 
 The container is published on the loopback address only; it is reachable from outside only through the existing `cloudflared` tunnel.
 

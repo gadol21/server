@@ -16,6 +16,10 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY server.js ./
 COPY --from=build /app/dist ./dist
+# Push subscriptions live here; mount a volume on it so they survive redeploys.
+RUN mkdir /data && chown node /data
+ENV DATA_DIR=/data
+VOLUME /data
 USER node
 EXPOSE 3000
 CMD ["node", "server.js"]

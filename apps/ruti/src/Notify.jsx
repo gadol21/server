@@ -28,7 +28,13 @@ export default function Notify() {
       if (!k?.ok) return;
       if (Notification.permission === 'denied') return setState('denied');
       const reg = await navigator.serviceWorker.ready;
-      setState((await reg.pushManager.getSubscription()) ? 'on' : 'off');
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub) return setState('off');
+      // Only show "active" if the server really has this device; otherwise the browser subscription is stale.
+      const r = await post('/api/push/status', { endpoint: sub.endpoint }).catch(() => null);
+      const { subscribed } = r?.ok ? await r.json() : {};
+      if (r?.ok && !subscribed) await sub.unsubscribe().catch(() => {});
+      setState(subscribed ? 'on' : 'off');
     })().catch(() => {});
   }, []);
 
@@ -42,23 +48,35 @@ export default function Notify() {
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
       const r = await post('/api/push/subscribe', sub.toJSON());
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      setState('on');
+      if (!r.ok) {
+        await sub.unsubscribe().catch(() => {}); // don't leave a browser subscription the server rejected
+        const full = r.status === 503 && (await r.json().catch(() => ({}))).error === 'limit';
+        throw new Error(full ? 'full' : `HTTP ${r.status}`);
+      }
+      setState('on'); // only after the server confirmed
     } catch (e) {
-      setError('לא הצלחנו להפעיל תזכורות');
+      setError(e.message === 'full' ? 'מכסת המנויים לתזכורות התמלאה כרגע' : 'לא הצלחנו להפעיל תזכורות');
       setState('off');
     }
   };
 
   const disable = async () => {
     setState('busy');
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.getSubscription();
-    if (sub) {
-      await post('/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {});
-      await sub.unsubscribe();
+    setError(null);
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        // Server first: if it fails we stay "on", because the server would keep sending.
+        const r = await post('/api/push/unsubscribe', { endpoint: sub.endpoint });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await sub.unsubscribe();
+      }
+      setState('off');
+    } catch {
+      setError('לא הצלחנו לבטל את התזכורת');
+      setState('on');
     }
-    setState('off');
   };
 
   if (state === 'hidden') return null;

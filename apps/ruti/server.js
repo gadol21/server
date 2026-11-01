@@ -62,7 +62,8 @@ if (pushEnabled) {
 }
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 const SUBS_FILE = path.join(DATA_DIR, 'subscriptions.json');
-const MAX_SUBSCRIPTIONS = 5000;
+// Hard cap, so a flood of fake subscriptions can't grow the file or the 7:00 send without limit.
+const MAX_SUBSCRIPTIONS = Number(process.env.MAX_SUBSCRIPTIONS) || 2000;
 const SEND_HOUR = 7; // Israel time
 const PUSH_HOSTS = ['googleapis.com', 'mozilla.com', 'apple.com', 'windows.com'];
 
@@ -156,12 +157,20 @@ app.post('/api/push/subscribe', (req, res) => {
   const sub = req.body;
   if (!validSubscription(sub)) return res.status(400).json({ error: 'invalid subscription' });
   const entry = { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } };
+  const known = state.subscriptions.some((s) => s.endpoint === entry.endpoint);
+  // Re-subscribing an existing device always works (it only refreshes its keys); new ones need room.
+  if (!known && state.subscriptions.length >= MAX_SUBSCRIPTIONS) {
+    return res.status(503).json({ error: 'limit' });
+  }
   state.subscriptions = state.subscriptions.filter((s) => s.endpoint !== entry.endpoint);
-  if (state.subscriptions.length >= MAX_SUBSCRIPTIONS) return res.status(429).json({ error: 'too many subscriptions' });
   state.subscriptions.push(entry);
   saveState();
   res.status(201).json({ ok: true });
 });
+// The server's list is the source of truth for "am I subscribed?"; the browser's own state can be stale.
+app.post('/api/push/status', (req, res) =>
+  res.json({ subscribed: state.subscriptions.some((s) => s.endpoint === req.body?.endpoint) }),
+);
 app.post('/api/push/unsubscribe', (req, res) => {
   state.subscriptions = state.subscriptions.filter((s) => s.endpoint !== req.body?.endpoint);
   saveState();

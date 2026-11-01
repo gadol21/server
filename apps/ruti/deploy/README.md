@@ -19,6 +19,12 @@ TOKEN=$(grep PUSH_ADMIN_TOKEN ~/ruti-menu.env | cut -d= -f2)
 curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8081/api/push/test
 ```
 
+To see how many devices are subscribed (same token):
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8081/api/push/stats   # {"subscribers":12,"max":2000}
+```
+
 The daily "today's menu" notification goes out at 07:00 Israel time. Every 30 minutes the server re-fetches the menu and, if today's dishes were added or removed since the morning push, sends a "the menu changed" notification that replaces the morning one (sold-out status and descriptions don't count). At most 2000 devices can subscribe (`MAX_SUBSCRIPTIONS` in the env file changes that).
 
 The container is published on the loopback address only; it is reachable from outside only through the existing `cloudflared` tunnel.

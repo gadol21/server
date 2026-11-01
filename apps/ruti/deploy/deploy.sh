@@ -14,16 +14,24 @@ host_port=8081
 docker pull "$image"
 
 docker rm -f "$name" >/dev/null 2>&1 || true
-# Push notification settings (VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, PUSH_ADMIN_TOKEN)
-# are read from this file on the VM, outside git. Without it the site runs with push disabled.
-env_file=/etc/ruti-menu.env
-env_args=()
-[ -f "$env_file" ] && env_args=(--env-file "$env_file")
+# Push notification settings live in this file on the VM, outside git. It is created on the first
+# deploy and then left alone, because new VAPID keys would invalidate every existing subscription.
+# Edit it by hand to change VAPID_SUBJECT (a mailto: or https: contact; safe to change anytime).
+env_file="$HOME/ruti-menu.env"
+if [ ! -f "$env_file" ]; then
+  echo "creating $env_file with new push keys"
+  # web-push is already in the image, so the VM needs no Node of its own.
+  keys=$(docker run --rm "$image" node -e \
+    "const k=require('web-push').generateVAPIDKeys();console.log('VAPID_PUBLIC_KEY='+k.publicKey+'\nVAPID_PRIVATE_KEY='+k.privateKey)")
+  token=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  ( umask 077
+    printf '%s\nVAPID_SUBJECT=mailto:admin@example.com\nPUSH_ADMIN_TOKEN=%s\n' "$keys" "$token" > "$env_file.tmp"
+    mv "$env_file.tmp" "$env_file" )
+fi
 
-# Bound to the loopback address, so it is reachable from the VM only, not from the internet.
 docker run -d --name "$name" \
   --init \
-  "${env_args[@]}" \
+  --env-file "$env_file" \
   -v ruti-menu-data:/data \
   --restart unless-stopped \
   --log-opt max-size=10m --log-opt max-file=3 \

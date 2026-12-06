@@ -14,6 +14,8 @@ const PORT = process.env.PORT || 3000;
 // The API lists every restaurant's menu under data.menus (it used to be a single data.menu).
 // Each one becomes a section titled with its Hebrew name; restaurants the API flags as not
 // displayed (IS_<KEY>_RESTAURANT_DISPLAY = 0) are skipped.
+const FALLBACK_TITLES = { evening: 'תפריט ערב' };
+
 function toSections(data) {
   const titles = Object.fromEntries(
     (data?.translations ?? []).map((t) => [t.key_code, t.translations?.['1']]),
@@ -21,7 +23,12 @@ function toSections(data) {
   const entries = data?.menus ? Object.entries(data.menus) : data?.menu ? [['menu', data.menu]] : [];
   return entries
     .filter(([key, menu]) => menu && data?.parameters?.[`IS_${key.toUpperCase()}_RESTAURANT_DISPLAY`] !== '0')
-    .map(([key, menu]) => ({ key, title: titles[`dashboard_section_${key}`] ?? null, menu }));
+    .map(([key, menu]) => ({
+      key,
+      title: titles[`dashboard_section_${key}`] ?? FALLBACK_TITLES[key] ?? null,
+      startersTitle: titles.starterDishesModal_title ?? null,
+      menu,
+    }));
 }
 
 const app = express();
@@ -99,6 +106,7 @@ const validSubscription = (s) => {
   }
 };
 
+// Starter dishes (menu.starter_dishes) are intentionally excluded from push notifications.
 const dishNames = (menu) => {
   const lists = menu.categories ? menu.categories.flatMap((c) => c.dishes ?? []) : (menu.dishes ?? []);
   return lists.filter((d) => d.dish?.is_active !== false).map((d) => d.dish?.translations?.['1']?.name).filter(Boolean);

@@ -100,7 +100,7 @@ function startersOf(menu) {
     );
 }
 
-function MenuSection({ title, startersTitle, menu }) {
+function MenuSection({ title, menu }) {
   const groups = groupsOf(menu);
   const starters = startersOf(menu);
   return (
@@ -122,7 +122,7 @@ function MenuSection({ title, startersTitle, menu }) {
       ))}
       {starters.length > 0 && (
         <div>
-          <h3 className="category-title">{startersTitle || 'מה יש על הבר היום?'}</h3>
+          <h3 className="category-title">מנות פתיחה</h3>
           <div className="grid">
             {starters.map((s) => (
               <Dish
@@ -161,7 +161,7 @@ export default function App() {
       {!sections && !error && <p className="notice">טוען תפריט…</p>}
 
       {sections?.map((s) => (
-        <MenuSection key={s.key} title={s.title} startersTitle={s.startersTitle} menu={s.menu} />
+        <MenuSection key={s.key} title={s.title} menu={s.menu} />
       ))}
     </main>
   );

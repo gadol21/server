@@ -26,7 +26,6 @@ function toSections(data) {
     .map(([key, menu]) => ({
       key,
       title: titles[`dashboard_section_${key}`] ?? FALLBACK_TITLES[key] ?? null,
-      startersTitle: titles.starterDishesModal_title ?? null,
       menu,
     }));
 }

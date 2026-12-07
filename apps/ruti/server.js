@@ -165,7 +165,7 @@ async function sendToAll(payload) {
   let failed = 0;
   await Promise.all(
     state.subscriptions.map((sub) =>
-      webpush.sendNotification(sub, body, { TTL: 2 * 60 * 60 }).then(
+      webpush.sendNotification(sub, body, { TTL: 2 * 60 * 60, urgency: 'high' }).then(
         () => {
           sent++;
         },

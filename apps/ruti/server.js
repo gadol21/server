@@ -11,6 +11,29 @@ const UPSTREAM =
 const CACHE_MS = 60_000;
 const PORT = process.env.PORT || 3000;
 
+const israelParts = () =>
+  Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jerusalem',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(new Date())
+      .map((x) => [x.type, x.value]),
+  );
+
+const ts = () => {
+  const p = israelParts();
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+};
+const log = (...args) => console.log(`[${ts()}]`, ...args);
+const logError = (...args) => console.error(`[${ts()}]`, ...args);
+
 // The API lists every restaurant's menu under data.menus (it used to be a single data.menu).
 // Each one becomes a section titled with its Hebrew name; restaurants the API flags as not
 // displayed (IS_<KEY>_RESTAURANT_DISPLAY = 0) are skipped.
@@ -54,7 +77,7 @@ app.get('/api/menu', async (_req, res) => {
   try {
     res.json(await getMenu());
   } catch (err) {
-    console.error(err);
+    logError(err);
     if (cache.body) return res.json(cache.body); // serve stale on failure
     res.status(502).json({ error: String(err.message || err) });
   }
@@ -138,29 +161,35 @@ function changeNotification(added, removed) {
 async function sendToAll(payload) {
   const body = JSON.stringify(payload);
   const dead = new Set();
+  let sent = 0;
+  let failed = 0;
   await Promise.all(
     state.subscriptions.map((sub) =>
-      webpush.sendNotification(sub, body, { TTL: 2 * 60 * 60 }).catch((err) => {
-        if (err.statusCode === 404 || err.statusCode === 410) dead.add(sub.endpoint);
-        else console.error('push failed', err.statusCode ?? err.message);
-      }),
+      webpush.sendNotification(sub, body, { TTL: 2 * 60 * 60 }).then(
+        () => {
+          sent++;
+        },
+        (err) => {
+          if (err.statusCode === 404 || err.statusCode === 410) dead.add(sub.endpoint);
+          else {
+            failed++;
+            logError('push failed', new URL(sub.endpoint).hostname, err.statusCode ?? err.message);
+          }
+        },
+      ),
     ),
   );
   if (dead.size) {
     state.subscriptions = state.subscriptions.filter((s) => !dead.has(s.endpoint));
     saveState();
   }
-  return { sent: state.subscriptions.length, removed: dead.size };
+  return { sent, failed, removed: dead.size };
 }
 
 // Israel's local date and hour. Checking every 30s (instead of one long timer) copes with DST
 // and restarts: if the server was down at 7:00 it still sends later that morning, once.
 const israelNow = () => {
-  const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
-    }).formatToParts(new Date()).map((x) => [x.type, x.value]),
-  );
+  const p = israelParts();
   return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
 };
 
@@ -173,9 +202,9 @@ async function maybeSendDaily() {
     // Remember what the morning notification announced (possibly nothing, if today's menu isn't up yet).
     state.menu = { date, names: todaysNames((await getMenu()).sections, date) };
     saveState();
-    console.log('daily push', await sendToAll(await menuNotification()));
+    log('daily push', await sendToAll(await menuNotification()));
   } catch (err) {
-    console.error('daily push failed', err);
+    logError('daily push failed', err);
   }
 }
 
@@ -187,7 +216,7 @@ async function pollMenu() {
   try {
     names = todaysNames((await getMenu({ fresh: true })).sections, today);
   } catch (err) {
-    return console.error('menu poll failed', err.message);
+    return logError('menu poll failed', err.message);
   }
   if (!names.length) return; // no menu for today (yet)
   const rec = state.menu?.date === today ? state.menu : null;
@@ -209,15 +238,15 @@ async function pollMenu() {
     // The morning push went out with no menu for today (published late): say it's ready, not changed.
     const late = prev.length === 0;
     const payload = late ? await menuNotification() : changeNotification(added, removed);
-    console.log(late ? 'late menu push' : 'change push', JSON.stringify(payload.body), await sendToAll(payload));
+    log(late ? 'late menu push' : 'change push', JSON.stringify(payload.body), await sendToAll(payload));
   } catch (err) {
-    console.error('change push failed', err);
+    logError('change push failed', err);
   }
 }
 
 // One at a time, so a poll can't interleave with the morning send.
 let queue = Promise.resolve();
-const serial = (fn) => (queue = queue.then(fn, fn).catch((err) => console.error('push task failed', err)));
+const serial = (fn) => (queue = queue.then(fn, fn).catch((err) => logError('push task failed', err)));
 
 app.use('/api/push', express.json({ limit: '4kb' }));
 app.use('/api/push', (_req, res, next) => (pushEnabled ? next() : res.status(503).json({ error: 'push disabled' })));
@@ -288,4 +317,4 @@ app.get('/sw.js', (_req, res) => {
 app.use(express.static(dist));
 app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 
-app.listen(PORT, () => console.log(`http://localhost:${PORT}`));
+app.listen(PORT, () => log(`http://localhost:${PORT}`));

@@ -81,26 +81,26 @@ export default function Notify() {
 
   if (state === 'hidden') return null;
   return (
-    <div className="notify">
-      {state === 'install-ios' && (
-        <p className="notice">
-          כדי לקבל תזכורת בוקר: לחצו על <svg className="share-icon" viewBox="0 0 24 24" aria-label="שיתוף" role="img"><path d="M12 3v12M8 7l4-4 4 4M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg> שיתוף ואז "הוסף למסך הבית", ופתחו את האפליקציה משם.
-        </p>
-      )}
+    <>
       {(state === 'off' || state === 'busy') && (
         <button className="bell" onClick={enable} disabled={state === 'busy'}>
-          🔔 עדכנו אותי בבוקר מה בתפריט
+          🔔 תזכורת בוקר
         </button>
       )}
       {state === 'on' && (
-        <button className="bell on" onClick={disable}>
-          🔔 תזכורת בוקר פעילה · ביטול
+        <button className="bell on" onClick={disable} aria-label="תזכורת בוקר פעילה, לחצו לביטול">
+          🔔 תזכורת פעילה · ביטול
         </button>
       )}
-      {state === 'denied' && (
-        <p className="notice">ההתראות חסומות. אפשר להפעיל אותן בהגדרות הדפדפן או המכשיר.</p>
+      {state === 'install-ios' && (
+        <p className="notice header-notice">
+          כדי לקבל תזכורת בוקר: לחצו על <svg className="share-icon" viewBox="0 0 24 24" aria-label="שיתוף" role="img"><path d="M12 3v12M8 7l4-4 4 4M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg> שיתוף ואז "הוסף למסך הבית", ופתחו את האפליקציה משם.
+        </p>
       )}
-      {error && <p className="notice error">{error}</p>}
-    </div>
+      {state === 'denied' && (
+        <p className="notice header-notice">ההתראות חסומות. אפשר להפעיל אותן בהגדרות הדפדפן או המכשיר.</p>
+      )}
+      {error && <p className="notice error header-notice">{error}</p>}
+    </>
   );
 }

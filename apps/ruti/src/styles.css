@@ -204,24 +204,6 @@ main { max-width: 820px; margin: 0 auto; padding: 14px 12px 32px; }
   font-size: 0.85rem;
 }
 .cat-chip.sold-out { opacity: 0.55; text-decoration: line-through; }
+.cat-chip-desc { color: var(--muted); font-size: 0.78rem; }
 
-.starters-card {
-  margin-top: 10px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 9px 12px;
-}
-.starters-title { margin: 0 0 6px; font-size: 0.9rem; font-weight: 700; color: var(--accent); }
-.starters-list { display: flex; flex-wrap: wrap; gap: 6px; }
-.starter-pill {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 3px 10px;
-  font-size: 0.83rem;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.starter-pill small { color: var(--muted); font-size: 0.74rem; }
+.starters-block { margin-top: 14px; }

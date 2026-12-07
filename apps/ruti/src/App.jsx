@@ -145,14 +145,22 @@ function groupsOf(menu) {
   return dishes.length ? [{ key: 'all', title: null, description: null, dishes }] : [];
 }
 
-function startersOf(menu) {
-  return (menu.starter_dishes ?? [])
+function starterGroupsOf(menu) {
+  const items = (menu.starter_dishes ?? [])
     .filter((s) => s.starter_dish && s.starter_dish.is_active !== false)
     .sort(
       (a, b) =>
         (a.starter_dish.category_id ?? 0) - (b.starter_dish.category_id ?? 0) ||
         (a.starter_dish.display_order ?? 0) - (b.starter_dish.display_order ?? 0),
     );
+  const byCategory = new Map();
+  for (const s of items) {
+    const title = s.category_name ?? s.starter_dish.category_name ?? '';
+    const key = s.starter_dish.category_id ?? title;
+    if (!byCategory.has(key)) byCategory.set(key, { key, title, items: [] });
+    byCategory.get(key).items.push(s);
+  }
+  return [...byCategory.values()];
 }
 
 const isSimpleGroup = (group) =>
@@ -173,7 +181,7 @@ const dishCount = (menu) => groupsOf(menu).reduce((sum, g) => sum + g.dishes.len
 
 function MenuSection({ title, showTitle, menu }) {
   const groups = groupsOf(menu);
-  const starters = startersOf(menu);
+  const starterGroups = starterGroupsOf(menu);
   const allDishes = groups.flatMap((g) => g.dishes);
   const commonSides = commonSidesOf(allDishes);
   const anyExpandable = allDishes.some((d) => hasExtraDetails(d, commonSides));
@@ -201,7 +209,7 @@ function MenuSection({ title, showTitle, menu }) {
       {menu.menu_date && menu.menu_date !== todayIsrael() && (
         <p className="notice">התפריט המוצג הוא לתאריך {formatDate(menu.menu_date)}, ולא להיום.</p>
       )}
-      {groups.length === 0 && starters.length === 0 && <p className="notice">אין מנות בתפריט.</p>}
+      {groups.length === 0 && starterGroups.length === 0 && <p className="notice">אין מנות בתפריט.</p>}
 
       {(commonSides || anyExpandable) && (
         <div className="meta-strip">
@@ -261,20 +269,26 @@ function MenuSection({ title, showTitle, menu }) {
         ))
       )}
 
-      {starters.length > 0 && (
-        <div className="starters-card">
-          <h3 className="starters-title">מנות פתיחה</h3>
-          <div className="starters-list">
-            {starters.map((s) => {
-              const t = s.starter_dish.translations?.[HE] ?? {};
-              const cat = s.category_name ?? s.starter_dish.category_name;
-              return (
-                <span key={s.menu_starter_dish_id} className="starter-pill">
-                  <span>{t.name}</span>
-                  {cat && <small>· {cat}</small>}
-                </span>
-              );
-            })}
+      {starterGroups.length > 0 && (
+        <div className="starters-block">
+          <h3 className="category-title">מנות פתיחה</h3>
+          <div className="sheet">
+            {starterGroups.map((g) => (
+              <div key={g.key} className="cat-row">
+                {g.title && <h4 className="cat-name">{g.title}</h4>}
+                <div className="cat-chips">
+                  {g.items.map((s) => {
+                    const t = s.starter_dish.translations?.[HE] ?? {};
+                    return (
+                      <span key={s.menu_starter_dish_id} className="cat-chip">
+                        {t.name}
+                        {t.description && <small className="cat-chip-desc"> · {t.description}</small>}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}

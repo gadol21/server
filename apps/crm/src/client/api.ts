@@ -1,0 +1,59 @@
+export function qs<T extends HTMLElement = HTMLElement>(selector: string): T {
+  const el = document.querySelector<T>(selector);
+  if (!el) throw new Error(`Missing element: ${selector}`);
+  return el;
+}
+
+export function esc(s: unknown): string {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => {
+    switch (c) {
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      case "'":
+        return "&#39;";
+      default:
+        return c;
+    }
+  });
+}
+
+export function serverDown(): never {
+  throw new Error("אין חיבור לשרת. בדוק את חיבור האינטרנט ונסה לרענן את הדף");
+}
+
+export async function api<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  }).catch(serverDown);
+
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    if (res.status === 401 || res.status === 403 || res.redirected) {
+      throw new Error("פג תוקף ההתחברות. רענן את הדף כדי להתחבר מחדש");
+    }
+    throw new Error(`תגובה לא צפויה מהשרת (${res.status})`);
+  }
+
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || "שגיאה");
+  }
+  return data;
+}
+
+let toastTimer: number | undefined;
+export function toast(msg: string): void {
+  const t = qs("#toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => t.classList.remove("show"), 3200);
+}

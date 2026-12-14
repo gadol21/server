@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#5b3df5">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CRM">
+<title>CRM הופעות וסדנאות</title>
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>🎵 <span id="bizName">CRM</span></h1>
+  <span id="mailMode" class="pill"></span>
+  <div class="spacer"></div>
+  <input id="search" type="search" placeholder="חיפוש לקוח, ארגון, טלפון…">
+  <div class="seg">
+    <button id="viewBoard" class="on" type="button">לוח</button>
+    <button id="viewTable" type="button">טבלה</button>
+  </div>
+  <button id="importBtn" class="ghost" type="button" title="ייבוא לקוחות מ-Excel / CSV / Word / Google">📥 ייבוא לקוחות</button>
+  <button id="runNow" class="ghost" type="button" title="בדוק עכשיו אם יש מיילי מעקב שהגיע זמנם">⏱ בדוק מעקבים</button>
+  <button id="settingsBtn" class="ghost" type="button" title="עריכת פרטי עסק, מוצרים, קישורים ותבניות הודעה">⚙️ הגדרות</button>
+</header>
+
+<section id="alerts"></section>
+
+<form id="quickAdd" class="quick" autocomplete="off">
+  <input name="full_name" placeholder="שם מלא *" required>
+  <input name="phone" placeholder="טלפון *" required inputmode="tel">
+  <select name="product"></select>
+  <button type="submit" class="primary">＋ הוסף ליד</button>
+  <button type="button" id="moreToggle" class="link">עוד פרטים ▾</button>
+  <div id="moreFields" class="more" hidden>
+    <input name="email" type="email" placeholder="אימייל">
+    <input name="organization" list="orgList" placeholder="ארגון / גוף (מתנ״ס, ועד עובדים, פרטי…)">
+    <label>תאריך האירוע <input name="event_date" type="date"></label>
+  </div>
+</form>
+<datalist id="orgList">
+  <option value="לקוח פרטי"><option value="מתנ״ס"><option value="ועד עובדים">
+  <option value="גן / בית ספר"><option value="עירייה / מועצה"><option value="חברה עסקית">
+</datalist>
+
+<main id="board"></main>
+<div id="tableWrap" hidden></div>
+
+<dialog id="editDlg">
+  <form id="editForm" method="dialog">
+    <h2 id="editTitle">עריכת ליד</h2>
+    <div class="grid">
+      <label>שם מלא<input name="full_name" required></label>
+      <label>טלפון<input name="phone" required></label>
+      <label>אימייל<input name="email" type="email"></label>
+      <label>ארגון / גוף<input name="organization" list="orgList"></label>
+      <label>סוג מוצר<select name="product"></select></label>
+      <label>סטטוס<select name="status"></select></label>
+      <label>תאריך יצירת קשר<input name="contact_date" type="date"></label>
+      <label>תאריך האירוע<input name="event_date" type="date"></label>
+      <label>עיר / יישוב<input name="city"></label>
+      <label>אזור<input name="region"></label>
+      <label class="wide">תגיות (מופרדות בפסיק)<input name="tags"></label>
+      <label class="wide">מועד שליחת מייל מעקב<input name="followup_due_at" type="datetime-local"></label>
+      <label class="wide">הערות<textarea name="notes" rows="3"></textarea></label>
+    </div>
+    <details id="logBox"><summary>היסטוריית הודעות</summary><div id="logList"></div></details>
+    <div class="dlg-actions">
+      <button type="button" id="delBtn" class="danger">מחק</button>
+      <div class="spacer"></div>
+      <button type="button" id="cancelBtn" class="ghost">ביטול</button>
+      <button type="submit" class="primary">שמור</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="importDlg" class="wide">
+  <h2>ייבוא לקוחות מקובץ</h2>
+  <div id="impStep1">
+    <div id="dropZone" tabindex="0">
+      <div class="dz-icon">📄</div>
+      <div><b>גרור לכאן קובץ</b> או <button type="button" id="pickBtn" class="link">בחר קובץ</button></div>
+      <small>Excel (xlsx) · CSV · Word (docx)</small>
+      <input id="fileInput" type="file" accept=".xlsx,.xls,.csv,.docx,.doc" hidden>
+    </div>
+    <div class="or">או הדבק קישור ל-Google Sheets / Docs</div>
+    <form id="urlForm" class="urlrow">
+      <input id="urlInput" type="url" dir="ltr" placeholder="https://docs.google.com/spreadsheets/d/…" required>
+      <button type="submit" class="primary">טען</button>
+    </form>
+    <small class="hint">ב-Google: שיתוף ← "כל מי שיש לו את הקישור" ← צופה</small>
+    <p id="impMsg" class="imp-msg"></p>
+  </div>
+  <div id="impStep2" hidden></div>
+  <div id="impStep3" hidden></div>
+  <div class="dlg-actions" id="impActions">
+    <div class="spacer"></div>
+    <button type="button" id="impCancel" class="ghost">סגור</button>
+    <button type="button" id="impCommit" class="primary" hidden>המר וצור כרטיסי לקוח</button>
+  </div>
+</dialog>
+
+<dialog id="settingsDlg" class="wide">
+  <div class="settings-head">
+    <h2>⚙️ הגדרות עסק, מוצרים ותבניות</h2>
+    <div class="seg">
+      <button type="button" id="tabGeneral" class="on">כללי ותבניות</button>
+      <button type="button" id="tabProducts">מוצרים וקישורים</button>
+    </div>
+  </div>
+
+  <div id="settingsGeneral">
+    <form id="generalForm">
+      <div class="grid">
+        <label>שם העסק<input name="business_name" required></label>
+        <label>שם השולח<input name="sender_name" required></label>
+        <label>מעקב אוטומטי אחרי (ימים)<input name="followup_days" type="number" min="1" max="365" required></label>
+        <div class="settings-vars">
+          <strong>משתנים זמינים בתבניות:</strong>
+          <code dir="ltr">{first_name} {full_name} {product_title} {summary} {links} {business_name} {sender_name}</code>
+        </div>
+        <label class="wide">תבנית הודעת וואטסאפ<textarea name="whatsapp_template" rows="5" required></textarea></label>
+        <label class="wide">נושא מייל מעקב<input name="followup_subject" required></label>
+        <label class="wide">תוכן מייל מעקב<textarea name="followup_body" rows="5" required></textarea></label>
+      </div>
+      <div class="dlg-actions">
+        <button type="submit" class="primary">שמור הגדרות כלליות</button>
+      </div>
+    </form>
+
+    <hr class="sep">
+    <form id="testEmailForm" class="smtp-box">
+      <div class="smtp-info">
+        <strong>בדיקת שליחת מייל (SMTP)</strong>
+        <span id="settingsMailMode" class="pill"></span>
+        <small>הגדרות שרת ה-SMTP (שרת, משתמש וסיסמה) מנוהלות בצורה מאובטחת ב-<code>CRM_ENV</code>.</small>
+      </div>
+      <div class="urlrow">
+        <input id="testEmailTo" type="email" dir="ltr" placeholder="you@example.com">
+        <button type="submit" class="ghost">שלח מייל בדיקה</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="settingsProducts" hidden>
+    <div class="prod-bar">
+      <select id="prodSelect"></select>
+      <button type="button" id="newProdBtn" class="ghost">＋ מוצר חדש</button>
+    </div>
+    <form id="productForm">
+      <div class="grid">
+        <label>מזהה מוצר (באנגלית, למשל <code>workshop_kids</code>)
+          <input name="key" dir="ltr" required pattern="[a-z0-9][a-z0-9_-]{0,63}">
+        </label>
+        <label>שם מוצר לתצוגה<input name="title" required></label>
+        <label class="wide">תקציר המוצר<textarea name="summary" rows="2"></textarea></label>
+        <label class="wide">קישורי סרטונים (YouTube / Drive – קישור אחד בכל שורה)
+          <textarea name="videos" dir="ltr" rows="3" placeholder="https://youtube.com/..."></textarea>
+        </label>
+        <label class="wide">קישור לקובץ PDF
+          <input name="pdf" type="url" dir="ltr" placeholder="https://drive.google.com/...">
+        </label>
+        <label class="wide">נושא מייל הצעה<input name="email_subject" required></label>
+        <label class="wide">תוכן מייל הצעה<textarea name="email_body" rows="6" required></textarea></label>
+      </div>
+      <div class="dlg-actions">
+        <button type="button" id="delProdBtn" class="danger">מחק מוצר</button>
+        <div class="spacer"></div>
+        <button type="submit" class="primary">שמור מוצר</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="dlg-actions settings-footer">
+    <div class="spacer"></div>
+    <button type="button" id="settingsClose" class="ghost">סגור</button>
+  </div>
+</dialog>
+
+<div id="toast" role="status"></div>
+<script type="module" src="/main.ts"></script>
+</body>
+</html>

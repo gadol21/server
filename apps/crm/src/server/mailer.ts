@@ -1,0 +1,147 @@
+import nodemailer from "nodemailer";
+import type { Lead, MessageMode, ProductConfig, RuntimeConfig } from "../shared/types.js";
+import type { SmtpConfig } from "./config.js";
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => {
+    switch (ch) {
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      case "'":
+        return "&#39;";
+      default:
+        return ch;
+    }
+  });
+}
+
+export function firstName(fullName: string): string {
+  return (fullName || "").trim().split(" ")[0] || "שלום";
+}
+
+export function buildLinks(product: ProductConfig): string {
+  const lines = product.videos.filter(Boolean).map((v) => `🎬 סרטון: ${v}`);
+  if (product.pdf) {
+    lines.push(`📄 קובץ PDF: ${product.pdf}`);
+  }
+  return lines.join("\n");
+}
+
+function resolveProduct(lead: Pick<Lead, "product">, cfg: RuntimeConfig): ProductConfig {
+  const found = cfg.products[lead.product];
+  if (found) return found;
+  const firstKey = cfg.productOrder[0];
+  if (firstKey && cfg.products[firstKey]) return cfg.products[firstKey]!;
+  const fallback = Object.values(cfg.products)[0];
+  if (!fallback) {
+    throw new Error("לא הוגדרו מוצרים במערכת");
+  }
+  return fallback;
+}
+
+export function renderTemplate(
+  template: string,
+  lead: Pick<Lead, "full_name" | "product">,
+  cfg: RuntimeConfig,
+): string {
+  const product = resolveProduct(lead, cfg);
+  const values: Record<string, string> = {
+    first_name: firstName(lead.full_name),
+    full_name: lead.full_name,
+    product_title: product.title,
+    summary: product.summary,
+    links: buildLinks(product),
+    business_name: cfg.settings.business_name,
+    sender_name: cfg.settings.sender_name,
+  };
+  return template.replace(/\{(\w+)\}/g, (match, key: string) =>
+    key in values ? (values[key] ?? match) : match,
+  );
+}
+
+/** 050-123-4567 -> 972501234567 (wa.me format). */
+export function normalizePhoneForWa(phone: string): string {
+  let digits = (phone || "").replace(/\D/g, "");
+  if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith("0")) {
+    digits = `972${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+export function whatsappMessage(
+  lead: Pick<Lead, "full_name" | "phone" | "product">,
+  cfg: RuntimeConfig,
+): { text: string; url: string } {
+  const text = renderTemplate(cfg.settings.whatsapp_template, lead, cfg);
+  const url = `https://wa.me/${normalizePhoneForWa(lead.phone)}?text=${encodeURIComponent(text)}`;
+  return { text, url };
+}
+
+export function offerEmail(
+  lead: Pick<Lead, "full_name" | "product">,
+  cfg: RuntimeConfig,
+): { subject: string; body: string } {
+  const product = resolveProduct(lead, cfg);
+  return {
+    subject: renderTemplate(product.email_subject, lead, cfg),
+    body: renderTemplate(product.email_body, lead, cfg),
+  };
+}
+
+export function followupEmail(
+  lead: Pick<Lead, "full_name" | "product">,
+  cfg: RuntimeConfig,
+): { subject: string; body: string } {
+  return {
+    subject: renderTemplate(cfg.settings.followup_subject, lead, cfg),
+    body: renderTemplate(cfg.settings.followup_body, lead, cfg),
+  };
+}
+
+export async function sendMail(
+  smtp: SmtpConfig,
+  senderName: string,
+  toEmail: string,
+  subject: string,
+  body: string,
+): Promise<Extract<MessageMode, "sent" | "simulated">> {
+  if (!smtp.host) {
+    return "simulated";
+  }
+
+  const fromEmail = smtp.from_email || smtp.user;
+  const htmlBody = escapeHtml(body)
+    .replace(/(https?:\/\/\S+)/g, '<a href="$1">$1</a>')
+    .replace(/\n/g, "<br>");
+
+  const transporter = nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.security === "ssl",
+    requireTLS: smtp.security === "starttls",
+    auth: smtp.user ? { user: smtp.user, pass: smtp.password } : undefined,
+    connectionTimeout: 30_000,
+    greetingTimeout: 30_000,
+    socketTimeout: 30_000,
+  });
+
+  await transporter.sendMail({
+    from: fromEmail ? `"${senderName.replace(/"/g, '\\"')}" <${fromEmail}>` : senderName,
+    to: toEmail,
+    replyTo: smtp.reply_to || undefined,
+    subject,
+    text: body,
+    html: `<div dir="rtl" style="font-family:Arial,sans-serif;font-size:15px">${htmlBody}</div>`,
+  });
+
+  return "sent";
+}

@@ -1,0 +1,85 @@
+import fs from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  security: "starttls" | "ssl" | "none";
+  user: string;
+  password: string;
+  from_email: string;
+  reply_to: string;
+}
+
+export interface EnvConfig {
+  mysqlUrl: string;
+  host: string;
+  port: number;
+  tz: string;
+  smtp: SmtpConfig;
+}
+
+const envSchema = z.object({
+  MYSQL_URL: z.string().min(1, "MYSQL_URL is required (see .env.example)"),
+  BIND_ADDR: z.string().optional(),
+  HOST: z.string().optional(),
+  PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  TZ: z.string().default("Asia/Jerusalem"),
+  SMTP_HOST: z.string().default(""),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURITY: z.enum(["starttls", "ssl", "none"]).default("starttls"),
+  SMTP_USER: z.string().default(""),
+  SMTP_PASSWORD: z.string().default(""),
+  SMTP_FROM_EMAIL: z.string().default(""),
+  SMTP_REPLY_TO: z.string().default(""),
+});
+
+export function loadDotEnv(envPath = path.resolve(process.cwd(), ".env")): void {
+  if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
+    process.loadEnvFile(envPath);
+  }
+}
+
+export function parseBindAddr(
+  bindAddr: string | undefined,
+  fallbackHost: string | undefined,
+  fallbackPort: number | undefined,
+): { host: string; port: number } {
+  if (bindAddr && bindAddr.trim()) {
+    const raw = bindAddr.trim();
+    const lastColon = raw.lastIndexOf(":");
+    if (lastColon > 0) {
+      const host = raw.slice(0, lastColon).replace(/^\[|\]$/g, "");
+      const port = Number.parseInt(raw.slice(lastColon + 1), 10);
+      if (host && Number.isInteger(port) && port >= 1 && port <= 65535) {
+        return { host, port };
+      }
+    }
+    throw new Error(`Invalid BIND_ADDR: ${bindAddr} (expected host:port, e.g. 0.0.0.0:3000)`);
+  }
+  return {
+    host: fallbackHost?.trim() || "127.0.0.1",
+    port: fallbackPort ?? 3000,
+  };
+}
+
+export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
+  const parsed = envSchema.parse(env);
+  const { host, port } = parseBindAddr(parsed.BIND_ADDR, parsed.HOST, parsed.PORT);
+  return {
+    mysqlUrl: parsed.MYSQL_URL,
+    host,
+    port,
+    tz: parsed.TZ || "Asia/Jerusalem",
+    smtp: {
+      host: parsed.SMTP_HOST.trim(),
+      port: parsed.SMTP_PORT,
+      security: parsed.SMTP_SECURITY,
+      user: parsed.SMTP_USER.trim(),
+      password: parsed.SMTP_PASSWORD,
+      from_email: parsed.SMTP_FROM_EMAIL.trim(),
+      reply_to: parsed.SMTP_REPLY_TO.trim(),
+    },
+  };
+}

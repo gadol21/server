@@ -13,7 +13,7 @@
   }
 }
 * { box-sizing: border-box; }
-[hidden] { display: none !important; }  /* כללי: אחרת display: grid/flex דורס את התכונה hidden */
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 "Segoe UI", Arial, sans-serif; }
 button, input, select, textarea { font: inherit; color: inherit; }
 input, select, textarea { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0; }
@@ -102,7 +102,7 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 .badge.review { background: var(--warn-bg); color: var(--warn-ink); }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .tags span { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--muted) 18%, var(--card)); color: var(--muted); }
-button:disabled { cursor: not-allowed; }
+button:disabled { cursor: not-allowed; opacity: .55; }
 
 dialog.wide { width: min(1040px, 96vw); max-height: 92vh; overflow: auto; }
 #dropZone { border: 2px dashed var(--line); border-radius: 14px; padding: 28px 16px; text-align: center; display: grid; gap: 6px; justify-items: center; cursor: pointer; transition: .15s; }
@@ -135,3 +135,16 @@ table.prev td, table.prev th { padding: 6px 8px; white-space: normal; }
 .res.bad { background: var(--err-bg); color: var(--err-ink); } .res.bad b { color: var(--err-ink); }
 .res-list { margin: 0 0 8px; padding-inline-start: 20px; }
 @media (max-width: 800px) { .res-grid { grid-template-columns: repeat(2, 1fr); } }
+
+/* ---------- הגדרות ---------- */
+.settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.settings-head h2 { margin: 0; }
+.settings-vars { display: grid; gap: 4px; align-content: center; font-size: 12px; color: var(--muted); padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--card) 60%, var(--bg)); }
+.settings-vars code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--ink); word-break: break-word; }
+.sep { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+.smtp-box { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--card) 65%, var(--bg)); }
+.smtp-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.smtp-info small { flex-basis: 100%; color: var(--muted); }
+.prod-bar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.prod-bar select { flex: 1; min-width: 220px; }
+.settings-footer { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }

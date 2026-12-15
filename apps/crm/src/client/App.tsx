@@ -7,6 +7,7 @@ import type {
 } from "../shared/types.js";
 import { api, getErrorMessage } from "./api.js";
 import { AlertsBar } from "./components/AlertsBar.js";
+import { CustomerDrawer } from "./components/CustomerDrawer.js";
 import { CustomerEditDialog } from "./components/CustomerEditDialog.js";
 import { CustomerTable } from "./components/CustomerTable.js";
 import { FilterToolbar } from "./components/FilterToolbar.js";
@@ -41,10 +42,9 @@ function CrmWorkspace() {
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [runningFollowups, setRunningFollowups] = useState(false);
 
-  const [editModal, setEditModal] = useState<{ open: boolean; customerId: number | null }>({
-    open: false,
-    customerId: null,
-  });
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [drawerCustomerId, setDrawerCustomerId] = useState<number | null>(null);
+  const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
   const [settingsModal, setSettingsModal] = useState<{ open: boolean; tab: SettingsTab }>({
     open: false,
@@ -119,10 +119,10 @@ function CrmWorkspace() {
 
   const activeFilters = hasAnyFilter(filters);
 
-  const editingCustomer = useMemo(() => {
-    if (editModal.customerId === null) return null;
-    return customers.find((c) => c.id === editModal.customerId) ?? null;
-  }, [customers, editModal.customerId]);
+  const drawerCustomer = useMemo(() => {
+    if (drawerCustomerId === null) return null;
+    return customers.find((c) => c.id === drawerCustomerId) ?? null;
+  }, [customers, drawerCustomerId]);
 
   const handleToggleSort = useCallback(
     (nextKey: SortKey) => {
@@ -162,13 +162,12 @@ function CrmWorkspace() {
         if (win) win.location.href = url;
         else window.location.href = url;
         toast("וואטסאפ נפתח עם הודעה מוכנה – לחץ שליחה");
-        await load();
       } catch (err) {
         win?.close();
         toast(getErrorMessage(err));
       }
     },
-    [load, toast],
+    [toast],
   );
 
   const handleSendEmail = useCallback(
@@ -185,11 +184,12 @@ function CrmWorkspace() {
           toast(`המייל נשלח ל${customer.full_name} · מעקב בעוד ${days} ימים`, "success");
         }
         await load();
+        if (drawerCustomerId === id) setTimelineRefreshKey((k) => k + 1);
       } catch (err) {
         toast(getErrorMessage(err));
       }
     },
-    [appState?.config.followup_days, load, toast],
+    [appState?.config.followup_days, drawerCustomerId, load, toast],
   );
 
   const handleStatusChange = useCallback(
@@ -198,12 +198,13 @@ function CrmWorkspace() {
         await api<Customer>("PUT", `/api/customers/${id}`, { status });
         toast("הסטטוס עודכן", "success");
         await load();
+        if (drawerCustomerId === id) setTimelineRefreshKey((k) => k + 1);
       } catch (err) {
         toast(getErrorMessage(err));
         await load();
       }
     },
-    [load, toast],
+    [drawerCustomerId, load, toast],
   );
 
   const handleDismissNotification = useCallback(
@@ -225,12 +226,13 @@ function CrmWorkspace() {
       await api("POST", "/api/run-followups");
       toast("הבדיקה הושלמה", "success");
       await load();
+      if (drawerCustomerId !== null) setTimelineRefreshKey((k) => k + 1);
     } catch (err) {
       toast(getErrorMessage(err));
     } finally {
       setRunningFollowups(false);
     }
-  }, [load, runningFollowups, toast]);
+  }, [drawerCustomerId, load, runningFollowups, toast]);
 
   const handleProductAdded = useCallback((saved: ProductConfig) => {
     setAppState((prev) => {
@@ -249,15 +251,15 @@ function CrmWorkspace() {
   }, []);
 
   const openCreateCustomer = useCallback(() => {
-    setEditModal({ open: true, customerId: null });
+    setCreateModalOpen(true);
   }, []);
 
-  const openEditCustomer = useCallback((customer: Customer) => {
-    setEditModal({ open: true, customerId: customer.id });
+  const openCustomerDrawer = useCallback((customer: Customer) => {
+    setDrawerCustomerId(customer.id);
   }, []);
 
-  const closeEditCustomer = useCallback(() => {
-    setEditModal({ open: false, customerId: null });
+  const closeCustomerDrawer = useCallback(() => {
+    setDrawerCustomerId(null);
   }, []);
 
   return (
@@ -304,7 +306,7 @@ function CrmWorkspace() {
           sortDir={sortDir}
           onToggleSort={handleToggleSort}
           onCreateCustomer={openCreateCustomer}
-          onEditCustomer={openEditCustomer}
+          onEditCustomer={openCustomerDrawer}
           onSendWhatsapp={(id) => void handleSendWhatsapp(id)}
           onSendEmail={(id) => void handleSendEmail(id)}
           onStatusChange={(id, status) => void handleStatusChange(id, status)}
@@ -312,14 +314,29 @@ function CrmWorkspace() {
       )}
 
       <CustomerEditDialog
-        open={editModal.open}
-        customer={editingCustomer}
+        open={createModalOpen}
+        customer={null}
         statuses={statuses}
         products={products}
-        onClose={closeEditCustomer}
+        onClose={() => setCreateModalOpen(false)}
         onSaved={load}
         onProductAdded={handleProductAdded}
         onManageStatuses={() => setSettingsModal({ open: true, tab: "statuses" })}
+      />
+
+      <CustomerDrawer
+        customer={drawerCustomer}
+        statuses={statuses}
+        products={products}
+        todayIso={todayIso}
+        timelineRefreshKey={timelineRefreshKey}
+        onClose={closeCustomerDrawer}
+        onSaved={load}
+        onProductAdded={handleProductAdded}
+        onManageStatuses={() => setSettingsModal({ open: true, tab: "statuses" })}
+        onStatusChange={handleStatusChange}
+        onSendWhatsapp={handleSendWhatsapp}
+        onSendEmail={handleSendEmail}
       />
 
       <ImportDialog

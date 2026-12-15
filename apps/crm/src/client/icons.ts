@@ -38,7 +38,14 @@ export type IconName =
   | "clipboard-list"
   | "arrow-up"
   | "arrow-down"
-  | "check-circle";
+  | "check-circle"
+  | "sticky-note"
+  | "calendar"
+  | "receipt"
+  | "history"
+  | "trash"
+  | "chevron-down"
+  | "send";
 
 export type SvgPrimitive =
   | { tag: "path"; d: string; fill?: string }
@@ -267,6 +274,67 @@ export const ICONS: Record<IconName, IconSpec> = {
     shapes: [
       { tag: "circle", cx: 12, cy: 12, r: 10 },
       { tag: "path", d: "m9 12 2 2 4-4" },
+    ],
+  },
+  "sticky-note": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z" },
+      { tag: "path", d: "M15 3v4a2 2 0 0 0 2 2h4" },
+    ],
+  },
+  calendar: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M8 2v4" },
+      { tag: "path", d: "M16 2v4" },
+      { tag: "rect", width: 18, height: 18, x: 3, y: 4, rx: 2 },
+      { tag: "path", d: "M3 10h18" },
+    ],
+  },
+  receipt: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" },
+      { tag: "path", d: "M8 7h8" },
+      { tag: "path", d: "M8 11h8" },
+      { tag: "path", d: "M8 15h5" },
+    ],
+  },
+  history: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" },
+      { tag: "path", d: "M3 3v5h5" },
+      { tag: "path", d: "M12 7v5l4 2" },
+    ],
+  },
+  trash: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M3 6h18" },
+      { tag: "path", d: "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" },
+      { tag: "path", d: "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" },
+    ],
+  },
+  "chevron-down": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "m6 9 6 6 6-6" },
+    ],
+  },
+  send: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "m22 2-7 20-4-9-9-4Z" },
+      { tag: "path", d: "M22 2 11 13" },
     ],
   },
 };

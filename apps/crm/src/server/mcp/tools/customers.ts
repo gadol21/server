@@ -7,7 +7,7 @@ const listCustomersInputSchema = z.object({
   query: trimmedString
     .optional()
     .describe(
-      "Free-text search across customer name, organization, ID number, city, address, email, phone, notes, and tags.",
+      "Free-text search across customer name, role, organization, ID number, city, address, email, phone, notes, and tags.",
     ),
   phone: trimmedString
     .optional()
@@ -204,12 +204,12 @@ export const registerCustomerTools: McpRegistrar = (server, service) => {
     {
       title: "Prepare WhatsApp Message",
       description:
-        "Render the configured WhatsApp message and generate a wa.me URL for a customer, recording it in their message history. Requires the customer to have a phone number.",
+        "Render the configured WhatsApp message and generate a wa.me URL for a customer without recording it as sent. Requires the customer to have a phone number.",
       inputSchema: customerIdInputSchema,
       annotations: {
-        readOnlyHint: false,
+        readOnlyHint: true,
         destructiveHint: false,
-        idempotentHint: false,
+        idempotentHint: true,
         openWorldHint: false,
       },
     },

@@ -1,6 +1,7 @@
 import { createMcpHandler, McpServer, type McpHttpHandler } from "@modelcontextprotocol/server";
 import type { CrmService } from "../service.js";
 import { registerResources } from "./resources.js";
+import { registerActivityTools } from "./tools/activities.js";
 import { registerConfigTools } from "./tools/config.js";
 import { registerCustomerTools } from "./tools/customers.js";
 import { registerNotificationTools } from "./tools/notifications.js";
@@ -10,7 +11,7 @@ export const MCP_SERVER_NAME = "crm-mcp-server";
 export const MCP_SERVER_VERSION = "1.0.0";
 
 const MCP_INSTRUCTIONS =
-  "CRM server for managing customers, statuses, products, messaging history, notifications, and automated follow-ups. " +
+  "CRM server for managing customers, activity timelines, statuses, products, messaging history, notifications, and automated follow-ups. " +
   "Call get_crm_config before setting status or products on a customer if you are unsure of the valid keys.";
 
 /**
@@ -20,6 +21,7 @@ const MCP_INSTRUCTIONS =
  */
 export const MCP_REGISTRARS: readonly McpRegistrar[] = [
   registerCustomerTools,
+  registerActivityTools,
   registerConfigTools,
   registerNotificationTools,
   registerResources,

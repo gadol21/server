@@ -1,3 +1,4 @@
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseBindAddr, type SmtpConfig } from "../src/server/config.js";
 import { CrmStore, mergeLeadChanges, splitLegacyBandDuoProducts } from "../src/server/db.js";
@@ -621,4 +622,72 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       await cleanup.end();
     }
   });
+
+  it("exposes /mcp backed by MySQL and interoperates cleanly with the REST API", async () => {
+    const client = new Client({ name: "mysql-mcp-test", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+      fetch: async (input, init) => app.fetch(new Request(input, init)),
+    });
+    await client.connect(transport);
+    try {
+      const parseText = <T>(res: { content?: unknown; isError?: boolean }): T => {
+        expect(res.isError).not.toBe(true);
+        const blocks = res.content as Array<{ type: string; text?: string }>;
+        return JSON.parse(blocks.find((b) => b.type === "text")!.text!) as T;
+      };
+
+      const created = parseText<{ customer: Lead }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: {
+            full_name: "רוני שמיר",
+            phone: "054-777-1122",
+            email: "roni@example.com",
+            organization: "תיאטרון גבעתיים",
+            products: ["sing_along"],
+          },
+        }),
+      );
+      expect(created.customer.id).toBeGreaterThan(0);
+
+      // Visible through REST /api/state
+      const state = (await (await app.request("/api/state")).json()) as { leads: Lead[] };
+      expect(state.leads.some((l) => l.id === created.customer.id && l.full_name === "רוני שמיר")).toBe(true);
+
+      // Modify through MCP
+      const updated = parseText<{ customer: Lead }>(
+        await client.callTool({
+          name: "update_customer",
+          arguments: {
+            id: created.customer.id,
+            status: "hot",
+            notes: "עודכן דרך MCP מול MySQL",
+          },
+        }),
+      );
+      expect(updated.customer.status).toBe("hot");
+
+      // Search through MCP
+      const listed = parseText<{ total: number; customers: Lead[] }>(
+        await client.callTool({
+          name: "list_customers",
+          arguments: { query: "גבעתיים", status: "hot" },
+        }),
+      );
+      expect(listed.total).toBe(1);
+      expect(listed.customers[0]!.id).toBe(created.customer.id);
+
+      // Clean up through MCP
+      const deleted = parseText<{ ok: boolean }>(
+        await client.callTool({
+          name: "delete_customer",
+          arguments: { id: created.customer.id },
+        }),
+      );
+      expect(deleted.ok).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
 });
+

@@ -1,0 +1,689 @@
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import type { PoolConnection } from "mysql2/promise";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { createApp } from "../src/server/app.js";
+import type { SmtpConfig } from "../src/server/config.js";
+import { ApiError, type CrmStore, type LeadCreateData, type LeadUpdateData } from "../src/server/db.js";
+import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
+import * as ingest from "../src/server/ingest.js";
+import { createCrmMcpHandler, MCP_REGISTRARS, type McpRegistrar } from "../src/server/mcp/index.js";
+import { runTool } from "../src/server/mcp/helpers.js";
+import type { FollowupScheduler } from "../src/server/scheduler.js";
+import { CrmService, type CrmStorePort } from "../src/server/service.js";
+import { addDaysIso, nowIso } from "../src/server/time.js";
+import type {
+  BusinessSettings,
+  Lead,
+  MessageChannel,
+  MessageLogEntry,
+  MessageMode,
+  NotificationItem,
+  ProductConfig,
+  RuntimeConfig,
+  StatusConfig,
+} from "../src/shared/types.js";
+
+const SIMULATED_SMTP: SmtpConfig = {
+  host: "",
+  port: 587,
+  security: "starttls",
+  user: "",
+  password: "",
+  from_email: "",
+  reply_to: "",
+};
+
+class InMemoryCrmStore implements CrmStorePort {
+  readonly tz = "Asia/Jerusalem";
+  private nextLeadId = 1;
+  private nextMsgId = 1;
+  private nextNotifId = 1;
+
+  settings: BusinessSettings = { ...DEFAULT_SETTINGS };
+  statuses: Map<string, StatusConfig> = new Map(DEFAULT_STATUSES.map((s) => [s.key, { ...s }]));
+  products: Map<string, ProductConfig> = new Map(
+    DEFAULT_PRODUCTS.map((p) => [p.key, { ...p, videos: [...p.videos] }]),
+  );
+  leads: Map<number, Lead> = new Map();
+  messages: MessageLogEntry[] = [];
+  notifications: NotificationItem[] = [];
+
+  async ping(): Promise<void> {}
+
+  async withTransaction<T>(fn: (conn: PoolConnection) => Promise<T>): Promise<T> {
+    return fn(undefined as unknown as PoolConnection);
+  }
+
+  async loadRuntimeConfig(): Promise<RuntimeConfig> {
+    const sortedStatuses = Array.from(this.statuses.values()).sort(
+      (a, b) => a.sort_order - b.sort_order || a.key.localeCompare(b.key),
+    );
+    const sortedProducts = Array.from(this.products.values()).sort(
+      (a, b) => a.sort_order - b.sort_order || a.key.localeCompare(b.key),
+    );
+    return {
+      settings: { ...this.settings },
+      statuses: Object.fromEntries(sortedStatuses.map((s) => [s.key, { ...s }])),
+      statusOrder: sortedStatuses.map((s) => s.key),
+      products: Object.fromEntries(sortedProducts.map((p) => [p.key, { ...p, videos: [...p.videos] }])),
+      productOrder: sortedProducts.map((p) => p.key),
+    };
+  }
+
+  async updateSettings(settings: BusinessSettings): Promise<BusinessSettings> {
+    this.settings = { ...settings };
+    return { ...this.settings };
+  }
+
+  async upsertStatus(status: StatusConfig): Promise<StatusConfig> {
+    this.statuses.set(status.key, { ...status });
+    return { ...status };
+  }
+
+  async deleteStatus(statusKey: string): Promise<void> {
+    if (this.statuses.size <= 1) {
+      throw new ApiError("חייב להישאר לפחות סטטוס אחד במערכת", 400);
+    }
+    for (const lead of this.leads.values()) {
+      if (lead.status === statusKey) {
+        throw new ApiError("לא ניתן למחוק סטטוס שמשויך ללקוחות קיימים", 409);
+      }
+    }
+    if (!this.statuses.delete(statusKey)) {
+      throw new ApiError("הסטטוס לא נמצא", 404);
+    }
+  }
+
+  async upsertProduct(product: ProductConfig): Promise<ProductConfig> {
+    this.products.set(product.key, { ...product, videos: [...product.videos] });
+    return { ...product, videos: [...product.videos] };
+  }
+
+  async deleteProduct(productKey: string): Promise<void> {
+    if (productKey === ingest.GENERAL_PRODUCT) {
+      throw new ApiError('לא ניתן למחוק את המוצר "כללי"', 400);
+    }
+    for (const lead of this.leads.values()) {
+      if (lead.products.includes(productKey)) {
+        throw new ApiError("לא ניתן למחוק מוצר שמשויך ללקוחות קיימים", 409);
+      }
+    }
+    if (!this.products.delete(productKey)) {
+      throw new ApiError("המוצר לא נמצא", 404);
+    }
+  }
+
+  async listLeads(): Promise<Lead[]> {
+    return Array.from(this.leads.values())
+      .sort((a, b) => b.id - a.id)
+      .map((l) => ({ ...l, products: [...l.products] }));
+  }
+
+  async listUnreadNotifications(): Promise<NotificationItem[]> {
+    return this.notifications
+      .filter((n) => !n.read)
+      .sort((a, b) => b.id - a.id)
+      .map((n) => ({ ...n }));
+  }
+
+  async getLead(leadId: number): Promise<Lead> {
+    const found = this.leads.get(leadId);
+    if (!found) throw new ApiError("הלקוח לא נמצא", 404);
+    return { ...found, products: [...found.products] };
+  }
+
+  async startTimer(leadId: number, followupDays: number): Promise<void> {
+    const lead = this.leads.get(leadId);
+    if (!lead) throw new ApiError("הלקוח לא נמצא", 404);
+    lead.followup_due_at = addDaysIso(followupDays, new Date(), this.tz);
+    lead.followup_sent_at = null;
+  }
+
+  private validateProducts(products: string[] | undefined, cfg: RuntimeConfig): string[] {
+    const list = Array.from(new Set((products ?? []).map((p) => p.trim()).filter(Boolean)));
+    for (const p of list) {
+      if (!(p in cfg.products)) throw new ApiError("סוג מוצר לא חוקי");
+    }
+    return list;
+  }
+
+  private validateStatus(status: string | undefined, cfg: RuntimeConfig): string {
+    const chosen = (status ?? "").trim() || ("new" in cfg.statuses ? "new" : (cfg.statusOrder[0] ?? ""));
+    if (chosen && !(chosen in cfg.statuses)) {
+      throw new ApiError("סטטוס לא חוקי");
+    }
+    return chosen;
+  }
+
+  async createLead(data: LeadCreateData, cfg: RuntimeConfig): Promise<Lead> {
+    const products = this.validateProducts(data.products, cfg);
+    const status = this.validateStatus(data.status, cfg);
+    const id = this.nextLeadId++;
+    const lead: Lead = {
+      id,
+      full_name: data.full_name,
+      id_number: data.id_number ?? "",
+      phone: data.phone ?? "",
+      email: data.email ?? "",
+      address: data.address ?? "",
+      city: data.city ?? "",
+      region: data.region ?? "",
+      organization: data.organization ?? "",
+      status,
+      products,
+      next_contact_date: data.next_contact_date || null,
+      notes: data.notes ?? "",
+      followup_due_at: null,
+      followup_sent_at: null,
+      created_at: nowIso(this.tz),
+      tags: data.tags ?? "",
+      source: "",
+    };
+    this.leads.set(id, lead);
+    return { ...lead, products: [...lead.products] };
+  }
+
+  async updateLead(leadId: number, data: LeadUpdateData, cfg: RuntimeConfig): Promise<Lead> {
+    const lead = this.leads.get(leadId);
+    if (!lead) throw new ApiError("הלקוח לא נמצא", 404);
+    if (data.products !== undefined) {
+      lead.products = this.validateProducts(data.products, cfg);
+    }
+    if (data.status !== undefined) {
+      lead.status = this.validateStatus(data.status, cfg);
+    }
+    if (data.full_name !== undefined) lead.full_name = data.full_name;
+    if (data.id_number !== undefined) lead.id_number = data.id_number;
+    if (data.phone !== undefined) lead.phone = data.phone;
+    if (data.email !== undefined) lead.email = data.email;
+    if (data.address !== undefined) lead.address = data.address;
+    if (data.city !== undefined) lead.city = data.city;
+    if (data.region !== undefined) lead.region = data.region;
+    if (data.organization !== undefined) lead.organization = data.organization;
+    if (data.notes !== undefined) lead.notes = data.notes;
+    if (data.tags !== undefined) lead.tags = data.tags;
+    if ("next_contact_date" in data && data.next_contact_date !== undefined) {
+      lead.next_contact_date = data.next_contact_date === "" ? null : data.next_contact_date;
+    }
+    if ("followup_due_at" in data && data.followup_due_at !== undefined) {
+      lead.followup_due_at = data.followup_due_at === "" ? null : data.followup_due_at;
+    }
+    return { ...lead, products: [...lead.products] };
+  }
+
+  async deleteLead(leadId: number): Promise<void> {
+    if (!this.leads.has(leadId)) throw new ApiError("הלקוח לא נמצא", 404);
+    this.leads.delete(leadId);
+    this.messages = this.messages.filter((m) => m.lead_id !== leadId);
+  }
+
+  async logMessage(
+    leadId: number,
+    channel: MessageChannel,
+    subject: string,
+    body: string,
+    mode: MessageMode,
+    error = "",
+  ): Promise<void> {
+    this.messages.push({
+      id: this.nextMsgId++,
+      lead_id: leadId,
+      channel,
+      subject,
+      body,
+      mode,
+      error,
+      sent_at: nowIso(this.tz),
+    });
+  }
+
+  async getMessageLog(leadId: number): Promise<MessageLogEntry[]> {
+    return this.messages
+      .filter((m) => m.lead_id === leadId)
+      .sort((a, b) => b.id - a.id)
+      .map((m) => ({ ...m }));
+  }
+
+  addNotification(leadId: number | null, kind: NotificationItem["kind"], text: string): NotificationItem {
+    const item: NotificationItem = {
+      id: this.nextNotifId++,
+      lead_id: leadId,
+      kind,
+      text,
+      created_at: nowIso(this.tz),
+      read: false,
+    };
+    this.notifications.push(item);
+    return item;
+  }
+
+  async markNotificationRead(id?: number): Promise<void> {
+    for (const n of this.notifications) {
+      if (id === undefined || n.id === id) {
+        n.read = true;
+      }
+    }
+  }
+}
+
+function parseToolJson<T>(result: { content?: unknown; isError?: boolean }): T {
+  expect(result.isError).not.toBe(true);
+  const content = result.content as Array<{ type: string; text?: string }>;
+  expect(Array.isArray(content)).toBe(true);
+  const text = content.find((c) => c.type === "text")?.text;
+  expect(text).toBeDefined();
+  return JSON.parse(text!) as T;
+}
+
+function createTestHarness(extraRegistrars?: readonly McpRegistrar[]) {
+  const store = new InMemoryCrmStore();
+  let followupRuns = 0;
+  const scheduler = {
+    async runNow(): Promise<void> {
+      followupRuns += 1;
+    },
+  };
+  const service = new CrmService({ store, smtp: SIMULATED_SMTP, scheduler });
+  const mcpHandler = createCrmMcpHandler(
+    service,
+    extraRegistrars ? [...MCP_REGISTRARS, ...extraRegistrars] : MCP_REGISTRARS,
+  );
+  const app = createApp({
+    store: store as unknown as CrmStore,
+    smtp: SIMULATED_SMTP,
+    scheduler: scheduler as unknown as FollowupScheduler,
+    service,
+    mcpHandler,
+  });
+
+  const connectClient = async (): Promise<Client> => {
+    const client = new Client({ name: "crm-test-client", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+      fetch: async (input, init) => app.fetch(new Request(input, init)),
+    });
+    await client.connect(transport);
+    return client;
+  };
+
+  return {
+    store,
+    service,
+    app,
+    mcpHandler,
+    connectClient,
+    getFollowupRuns: () => followupRuns,
+  };
+}
+
+describe("CRM MCP server", () => {
+  it("exposes all expected tools and resources over Streamable HTTP", async () => {
+    const harness = createTestHarness();
+    const client = await harness.connectClient();
+    try {
+      const { tools } = await client.listTools();
+      const toolNames = tools.map((t) => t.name).sort();
+      expect(toolNames).toEqual([
+        "create_customer",
+        "create_product",
+        "create_status",
+        "delete_customer",
+        "delete_product",
+        "delete_status",
+        "get_crm_config",
+        "get_customer",
+        "get_customer_messages",
+        "list_customers",
+        "list_notifications",
+        "mark_notifications_read",
+        "prepare_whatsapp_message",
+        "run_followups",
+        "send_customer_email",
+        "update_customer",
+        "update_settings",
+        "update_status",
+        "upsert_product",
+      ]);
+
+      const deleteCustomerTool = tools.find((t) => t.name === "delete_customer");
+      expect(deleteCustomerTool?.annotations?.destructiveHint).toBe(true);
+      const listCustomersTool = tools.find((t) => t.name === "list_customers");
+      expect(listCustomersTool?.annotations?.readOnlyHint).toBe(true);
+
+      const { resources } = await client.listResources();
+      expect(resources.map((r) => r.uri).sort()).toEqual(["crm://config", "crm://customers"]);
+
+      const cfgRes = await client.readResource({ uri: "crm://config" });
+      const firstContent = cfgRes.contents[0];
+      expect(firstContent && "text" in firstContent).toBe(true);
+      const cfg = JSON.parse((firstContent as { text: string }).text) as {
+        statuses: StatusConfig[];
+        products: ProductConfig[];
+        email_mode: string;
+      };
+      expect(cfg.email_mode).toBe("simulated");
+      expect(cfg.statuses.map((s) => s.key)).toContain("new");
+      expect(cfg.products.map((p) => p.key)).toContain("sing_along");
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("supports full customer CRUD, search/filtering, pagination, WhatsApp, email, and message history", async () => {
+    const harness = createTestHarness();
+    const client = await harness.connectClient();
+    try {
+      // Create two customers
+      const created1 = parseToolJson<{ customer: Lead }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: {
+            full_name: "  דנה כהן  ",
+            id_number: "514937374",
+            phone: "050-123-4567",
+            email: "dana@example.com",
+            organization: "מתנ״ס רעננה",
+            city: "רעננה",
+            status: "hot",
+            products: ["sing_along", "band"],
+            next_contact_date: "2026-12-20",
+            notes: "מעוניינת במופע קיץ",
+            tags: "VIP",
+          },
+        }),
+      );
+      expect(created1.customer.full_name).toBe("דנה כהן");
+      expect(created1.customer.status).toBe("hot");
+      expect(created1.customer.products).toEqual(["sing_along", "band"]);
+
+      const created2 = parseToolJson<{ customer: Lead }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: {
+            full_name: "אבי לוי",
+            phone: "052-999-8888",
+            organization: "עיריית חיפה",
+            city: "חיפה",
+            products: ["duo"],
+          },
+        }),
+      );
+      expect(created2.customer.status).toBe("new");
+
+      // List all with pagination
+      const page1 = parseToolJson<{ total: number; returned: number; offset: number; customers: Lead[] }>(
+        await client.callTool({
+          name: "list_customers",
+          arguments: { sort_by: "full_name", sort_dir: "asc", limit: 1, offset: 0 },
+        }),
+      );
+      expect(page1.total).toBe(2);
+      expect(page1.returned).toBe(1);
+      expect(page1.customers[0]!.full_name).toBe("אבי לוי");
+
+      // Search by query (phone digits without dashes) and filter by status/product
+      const filtered = parseToolJson<{ total: number; customers: Lead[] }>(
+        await client.callTool({
+          name: "list_customers",
+          arguments: { query: "0501234567", status: "hot", product: "band" },
+        }),
+      );
+      expect(filtered.total).toBe(1);
+      expect(filtered.customers[0]!.id).toBe(created1.customer.id);
+
+      // Update customer fields and clear next_contact_date
+      const updated = parseToolJson<{ customer: Lead }>(
+        await client.callTool({
+          name: "update_customer",
+          arguments: {
+            id: created1.customer.id,
+            city: "הרצליה",
+            next_contact_date: null,
+            notes: "עודכן דרך MCP",
+          },
+        }),
+      );
+      expect(updated.customer.city).toBe("הרצליה");
+      expect(updated.customer.next_contact_date).toBeNull();
+      expect(updated.customer.notes).toBe("עודכן דרך MCP");
+      expect(updated.customer.full_name).toBe("דנה כהן");
+
+      // Prepare WhatsApp & send simulated offer email
+      const wa = parseToolJson<{ url: string; text: string; customer: Lead }>(
+        await client.callTool({
+          name: "prepare_whatsapp_message",
+          arguments: { id: created1.customer.id },
+        }),
+      );
+      expect(wa.url).toMatch(/^https:\/\/wa\.me\/972501234567\?text=/);
+      expect(wa.text).toContain("דנה");
+
+      const email = parseToolJson<{ mode: string; subject: string; customer: Lead }>(
+        await client.callTool({
+          name: "send_customer_email",
+          arguments: { id: created1.customer.id },
+        }),
+      );
+      expect(email.mode).toBe("simulated");
+      expect(email.customer.followup_due_at).toBeTruthy();
+
+      // Retrieve messages via both get_customer(include_messages) and get_customer_messages
+      const withMsgs = parseToolJson<{ customer: Lead; messages: MessageLogEntry[] }>(
+        await client.callTool({
+          name: "get_customer",
+          arguments: { id: created1.customer.id, include_messages: true },
+        }),
+      );
+      expect(withMsgs.messages).toHaveLength(2);
+
+      const msgLog = parseToolJson<{ customer_id: number; messages: MessageLogEntry[] }>(
+        await client.callTool({
+          name: "get_customer_messages",
+          arguments: { id: created1.customer.id },
+        }),
+      );
+      expect(msgLog.messages.map((m) => m.channel)).toEqual(["email", "whatsapp"]);
+
+      // Read crm://customers resource reflects live state
+      const customersRes = await client.readResource({ uri: "crm://customers" });
+      const resPayload = JSON.parse((customersRes.contents[0] as { text: string }).text) as {
+        total: number;
+        customers: Lead[];
+      };
+      expect(resPayload.total).toBe(2);
+
+      // Delete customer and verify not found
+      const del = parseToolJson<{ ok: boolean; deleted_id: number }>(
+        await client.callTool({
+          name: "delete_customer",
+          arguments: { id: created2.customer.id },
+        }),
+      );
+      expect(del).toEqual({ ok: true, deleted_id: created2.customer.id });
+
+      const missing = await client.callTool({
+        name: "get_customer",
+        arguments: { id: created2.customer.id },
+      });
+      expect(missing.isError).toBe(true);
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("handles domain errors, configuration tools, notifications, and followups cleanly", async () => {
+    const harness = createTestHarness();
+    const client = await harness.connectClient();
+    try {
+      // Invalid status returns MCP tool error (isError: true)
+      const badStatus = await client.callTool({
+        name: "create_customer",
+        arguments: { full_name: "בדיקה", status: "does_not_exist" },
+      });
+      expect(badStatus.isError).toBe(true);
+
+      // Missing email when sending offer email returns MCP tool error
+      const minimal = parseToolJson<{ customer: Lead }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: { full_name: "ללא מייל" },
+        }),
+      );
+      const noEmail = await client.callTool({
+        name: "send_customer_email",
+        arguments: { id: minimal.customer.id },
+      });
+      expect(noEmail.isError).toBe(true);
+
+      // Status lifecycle
+      const st = parseToolJson<{ status: StatusConfig }>(
+        await client.callTool({
+          name: "create_status",
+          arguments: { label: "בטיפול משפטי" },
+        }),
+      );
+      const stUpdated = parseToolJson<{ status: StatusConfig }>(
+        await client.callTool({
+          name: "update_status",
+          arguments: { key: st.status.key, label: "ממתין לחוזה", sort_order: 2 },
+        }),
+      );
+      expect(stUpdated.status.label).toBe("ממתין לחוזה");
+      expect(stUpdated.status.sort_order).toBe(2);
+
+      const stDeleted = parseToolJson<{ ok: boolean }>(
+        await client.callTool({
+          name: "delete_status",
+          arguments: { key: st.status.key },
+        }),
+      );
+      expect(stDeleted.ok).toBe(true);
+
+      // Product lifecycle
+      const prod = parseToolJson<{ product: ProductConfig }>(
+        await client.callTool({
+          name: "create_product",
+          arguments: { title: "מופע פסח" },
+        }),
+      );
+      const upserted = parseToolJson<{ product: ProductConfig }>(
+        await client.callTool({
+          name: "upsert_product",
+          arguments: {
+            key: prod.product.key,
+            title: "מופע פסח מורחב",
+            summary: "מופע חגיגי",
+            videos: ["https://youtube.com/watch?v=abc"],
+            pdf: "",
+            email_subject: "מופע פסח",
+            email_body: "היי {first_name}",
+            sort_order: 5,
+          },
+        }),
+      );
+      expect(upserted.product.title).toBe("מופע פסח מורחב");
+      parseToolJson<{ ok: boolean }>(
+        await client.callTool({
+          name: "delete_product",
+          arguments: { key: prod.product.key },
+        }),
+      );
+
+      // Cannot delete general product
+      const delGeneral = await client.callTool({
+        name: "delete_product",
+        arguments: { key: "general" },
+      });
+      expect(delGeneral.isError).toBe(true);
+
+      // Update settings
+      const savedSettings = parseToolJson<{ settings: BusinessSettings }>(
+        await client.callTool({
+          name: "update_settings",
+          arguments: { ...DEFAULT_SETTINGS, followup_days: 7 },
+        }),
+      );
+      expect(savedSettings.settings.followup_days).toBe(7);
+
+      // Notifications & followups
+      const n1 = harness.store.addNotification(minimal.customer.id, "followup_manual", "תזכורת 1");
+      harness.store.addNotification(minimal.customer.id, "followup_sent", "תזכורת 2");
+
+      const notifs = parseToolJson<{ total: number; notifications: NotificationItem[] }>(
+        await client.callTool({ name: "list_notifications", arguments: {} }),
+      );
+      expect(notifs.total).toBe(2);
+
+      parseToolJson<{ ok: boolean }>(
+        await client.callTool({ name: "mark_notifications_read", arguments: { id: n1.id } }),
+      );
+      const remaining = parseToolJson<{ total: number }>(
+        await client.callTool({ name: "list_notifications", arguments: {} }),
+      );
+      expect(remaining.total).toBe(1);
+
+      parseToolJson<{ ok: boolean }>(
+        await client.callTool({ name: "mark_notifications_read", arguments: {} }),
+      );
+      const afterAll = parseToolJson<{ total: number }>(
+        await client.callTool({ name: "list_notifications", arguments: {} }),
+      );
+      expect(afterAll.total).toBe(0);
+
+      parseToolJson<{ ok: boolean }>(await client.callTool({ name: "run_followups", arguments: {} }));
+      expect(harness.getFollowupRuns()).toBe(1);
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("supports registering future CRM capabilities cleanly via McpRegistrar and serves 2025-11-25 clients", async () => {
+    const customRegistrar: McpRegistrar = (server) => {
+      server.registerTool(
+        "future_crm_ping",
+        {
+          description: "Example future CRM capability",
+          inputSchema: z.object({ note: z.string() }),
+        },
+        async ({ note }) => runTool("future_crm_ping", async () => ({ pong: note })),
+      );
+    };
+
+    const harness = createTestHarness([customRegistrar]);
+    const client = await harness.connectClient();
+    try {
+      const res = parseToolJson<{ pong: string }>(
+        await client.callTool({ name: "future_crm_ping", arguments: { note: "hello" } }),
+      );
+      expect(res.pong).toBe("hello");
+
+      // Verify raw 2025-11-25 Streamable HTTP initialize works over /mcp
+      const initRes = await harness.app.request("/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "legacy-client", version: "1.0.0" },
+          },
+        }),
+      });
+      expect(initRes.status).toBe(200);
+      const rawText = await initRes.text();
+      expect(rawText).toContain("crm-mcp-server");
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+});

@@ -27,6 +27,7 @@ Reuse the Oracle VM, MySQL HeatWave instance, Docker, SSH deploy key, and `cloud
 1. **Tunnel hostname.** In the Cloudflare dashboard > Networks > Tunnels, add a public hostname (e.g. `crm.example.com`), service `HTTP`, URL `localhost:8086`.
 2. **Protect it with Cloudflare Access.** Cloudflare Zero Trust > Access > Applications > add a self-hosted application for `crm.example.com` with an **Allow** policy for only the authorized emails (e.g. Nurit & Omer). The app has **no login of its own** and holds customer contact details (PII).
    - **Installing as a PWA on Android/iOS:** The manifest uses `crossorigin="use-credentials"` so the Access cookie is sent. If Chrome still blocks installation, add a second Access application (or bypass policy ordered above Allow) for the same hostname with action **Bypass** (Everyone) for `/manifest.webmanifest`, `/icon.svg`, `/icon-192.png`, `/icon-512.png`, and `/apple-touch-icon.png`. They hold nothing private.
+   - **Connecting MCP clients (`/mcp`):** The Streamable HTTP MCP endpoint is served at `https://crm.example.com/mcp` behind the same Cloudflare Access policy. For non-browser MCP clients, create a Cloudflare Access **Service Token** (`Service Auth` policy on the Access application) and send `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers from the client. See [`docs/mcp.md`](../docs/mcp.md).
 3. **GitHub settings** (**Settings > Secrets and variables > Actions**), same names as `budget-tracking`:
 
 | Kind | Name | Value |

@@ -5,7 +5,9 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { loadDotEnv, loadEnvConfig } from "./config.js";
 import { CrmStore } from "./db.js";
+import { createCrmMcpHandler } from "./mcp/index.js";
 import { FollowupScheduler } from "./scheduler.js";
+import { CrmService } from "./service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -22,8 +24,10 @@ async function main(): Promise<void> {
 
   const store = await CrmStore.connect(env.mysqlUrl, env.tz);
   const scheduler = new FollowupScheduler(store, env.smtp);
+  const service = new CrmService({ store, smtp: env.smtp, scheduler });
+  const mcpHandler = createCrmMcpHandler(service);
   const staticDir = resolveStaticDir();
-  const app = createApp({ store, smtp: env.smtp, scheduler, staticDir });
+  const app = createApp({ store, smtp: env.smtp, scheduler, staticDir, service, mcpHandler });
 
   scheduler.start(60_000);
 
@@ -34,7 +38,9 @@ async function main(): Promise<void> {
   });
 
   const mode = env.smtp.host ? `real (${env.smtp.host})` : "simulated";
-  console.log(`[crm] listening on http://${env.host}:${env.port} | email=${mode} | tz=${env.tz}`);
+  console.log(
+    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | email=${mode} | tz=${env.tz}`,
+  );
 
   let shuttingDown = false;
   const shutdown = (signal: string): void => {
@@ -43,8 +49,12 @@ async function main(): Promise<void> {
     console.log(`[crm] received ${signal}, shutting down...`);
     scheduler.stop();
     server.close(() => {
-      void store
+      void mcpHandler
         .close()
+        .catch((err) => {
+          console.error("[crm] error closing mcp handler:", err);
+        })
+        .then(() => store.close())
         .then(() => process.exit(0))
         .catch((err) => {
           console.error("[crm] error closing db pool:", err);

@@ -1562,5 +1562,11 @@ describe("React CRM client", () => {
     await user.click(document.getElementById("quickNewCustomerToggleBtn")!);
     expect(within(perfDlg).queryByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeNull();
     expect(within(perfDlg).getByRole("group", { name: "יצירת לקוח מהיר" })).toBeTruthy();
+
+    // 4. Performance duration is directly visible in the main form without a collapsible section
+    const durationInput = within(perfDlg).getByLabelText("משך ההופעה (דקות)") as HTMLInputElement;
+    expect(durationInput.value).toBe("60");
+    expect(durationInput.closest("details")).toBeNull();
+    expect(perfDlg.textContent).not.toContain("Google");
   });
 });

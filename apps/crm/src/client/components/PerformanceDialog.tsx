@@ -691,15 +691,19 @@ export function PerformanceDialog({
                   />
                 </label>
 
-                <label htmlFor={locationInputId}>
-                  <span>מיקום / אולם</span>
+                <label htmlFor={durationId}>
+                  <span>משך ההופעה (דקות)</span>
                   <input
-                    id={locationInputId}
-                    name="location"
-                    type="text"
-                    placeholder="מתנ״ס, אולם אירועים, כתובת או עיר…"
-                    value={form.location}
-                    onChange={(e) => setForm((prev) => ({ ...prev, location: e.target.value }))}
+                    id={durationId}
+                    name="duration_minutes"
+                    type="number"
+                    min={15}
+                    max={720}
+                    dir="ltr"
+                    value={form.durationMinutes}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, durationMinutes: e.target.value }))
+                    }
                   />
                 </label>
 
@@ -727,6 +731,18 @@ export function PerformanceDialog({
                     </span>
                   )}
                 </div>
+
+                <label htmlFor={locationInputId} className="wide">
+                  <span>מיקום / אולם</span>
+                  <input
+                    id={locationInputId}
+                    name="location"
+                    type="text"
+                    placeholder="מתנ״ס, אולם אירועים, כתובת או עיר…"
+                    value={form.location}
+                    onChange={(e) => setForm((prev) => ({ ...prev, location: e.target.value }))}
+                  />
+                </label>
 
                 <label htmlFor={productSelectId}>
                   <span>מופע / סדנה</span>
@@ -793,30 +809,6 @@ export function PerformanceDialog({
                 <span>{smartOptInLabel}</span>
               </label>
             )}
-
-            <details className="form-extra-details">
-              <summary>פרטים נוספים (משך הופעה והכנה ליומן Google)</summary>
-              <div className="grid form-extra-grid">
-                <label htmlFor={durationId}>
-                  <span>משך משוער (דקות)</span>
-                  <input
-                    id={durationId}
-                    name="duration_minutes"
-                    type="number"
-                    min={15}
-                    max={720}
-                    dir="ltr"
-                    value={form.durationMinutes}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, durationMinutes: e.target.value }))
-                    }
-                  />
-                </label>
-                <div className="field-hint perf-future-hint">
-                  נתוני המועד, המיקום והמשך נשמרים בצורה מוכנה לסנכרון עתידי מול Google Calendar ולתזכורות אוטומטיות יום לפני/אחרי ההופעה.
-                </div>
-              </div>
-            </details>
           </div>
         </div>
 

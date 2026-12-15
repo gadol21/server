@@ -3603,10 +3603,6 @@ dialog.drawer-dialog::backdrop {
   min-height: 0;
   accent-color: var(--accent);
 }
-.perf-future-hint {
-  grid-column: 1 / -1;
-  line-height: 1.45;
-}
 
 /* Drawer Read-First Performances Block & Live Timeline Card */
 .read-block-head {

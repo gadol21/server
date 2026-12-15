@@ -1569,4 +1569,40 @@ describe("React CRM client", () => {
     expect(durationInput.closest("details")).toBeNull();
     expect(perfDlg.textContent).not.toContain("Google");
   });
+
+  it("shows a single context-aware schedule button on mobile calendar and pre-fills the selected day", async () => {
+    const user = userEvent.setup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const year = now.getFullYear();
+    const month = pad(now.getMonth() + 1);
+    const targetIso = `${year}-${month}-21`;
+    const targetLabel = `21/${month}/${year}`;
+    const targetShort = `21/${month}`;
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח הופעות" });
+
+    const mobileCal = document.querySelector(".perf-calendar-mobile") as HTMLElement;
+    const dayBtn = within(mobileCal).getByRole("button", { name: targetLabel });
+    await user.click(dayBtn);
+
+    // No duplicate schedule CTAs inside the mobile calendar/empty-state panel
+    expect(within(mobileCal).queryByRole("button", { name: /קבע לתאריך/ })).toBeNull();
+    expect(within(mobileCal).queryByRole("button", { name: /קבע הופעה/ })).toBeNull();
+    expect(within(mobileCal).getByRole("button", { name: "כל החודש" })).toBeTruthy();
+
+    // The single mobile bottom button reflects the selected date and pre-fills it in PerformanceDialog
+    const mobileFab = document.getElementById("mobileNewPerformanceBtn")!;
+    expect(mobileFab.textContent).toContain(`קבע הופעה ל-${targetShort}`);
+
+    await user.click(mobileFab);
+    const perfDlg = document.getElementById("performanceDlg")!;
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+    const dateInput = within(perfDlg).getByLabelText(/תאריך ההופעה/) as HTMLInputElement;
+    expect(dateInput.value).toBe(targetIso);
+  });
 });

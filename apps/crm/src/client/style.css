@@ -3360,11 +3360,6 @@ dialog.drawer-dialog::backdrop {
   gap: 10px;
   flex-wrap: wrap;
 }
-.perf-mobile-day-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 
 /* Performance List Cards */
 .perf-list-sections {

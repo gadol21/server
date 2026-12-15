@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { EmailMode } from "../../shared/types.js";
+import { fmtDayMonth } from "../dateUtils.js";
 import type { AppSection } from "../urlState.js";
 import { Icon } from "./Icon.js";
 
@@ -8,6 +9,7 @@ export interface HeaderProps {
   emailMode: EmailMode;
   section: AppSection;
   upcomingPerformancesCount: number;
+  selectedPerformanceDate?: string | null;
   onSelectSection: (section: AppSection) => void;
   onNewCustomer: () => void;
   onNewPerformance: () => void;
@@ -21,6 +23,7 @@ export function Header({
   emailMode,
   section,
   upcomingPerformancesCount,
+  selectedPerformanceDate = null,
   onSelectSection,
   onNewCustomer,
   onNewPerformance,
@@ -254,7 +257,11 @@ export function Header({
             onClick={onNewPerformance}
           >
             <Icon name="plus" size={18} />
-            <span>הופעה חדשה</span>
+            <span>
+              {selectedPerformanceDate
+                ? `קבע הופעה ל-${fmtDayMonth(selectedPerformanceDate)}`
+                : "הופעה חדשה"}
+            </span>
           </button>
         ) : (
           <button

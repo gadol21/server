@@ -20,6 +20,8 @@ export interface PerformancesViewProps {
   todayIso: string;
   monthIso: string;
   viewMode: PerformanceViewMode;
+  selectedDayIso?: string | null;
+  onSelectDayIso?: (dayIso: string | null) => void;
   loading?: boolean;
   loadError?: string | null;
   onRetryLoad?: () => void;
@@ -48,6 +50,8 @@ export function PerformancesView({
   todayIso,
   monthIso,
   viewMode,
+  selectedDayIso: controlledSelectedDay,
+  onSelectDayIso,
   loading = false,
   loadError = null,
   onRetryLoad,
@@ -58,7 +62,19 @@ export function PerformancesView({
   onOpenCustomer,
 }: PerformancesViewProps) {
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
-  const [selectedDayIso, setSelectedDayIso] = useState<string | null>(null);
+  const [uncontrolledSelectedDay, setUncontrolledSelectedDay] = useState<string | null>(null);
+  const selectedDayIso =
+    controlledSelectedDay !== undefined ? controlledSelectedDay : uncontrolledSelectedDay;
+  const setSelectedDayIso = (
+    next: string | null | ((prev: string | null) => string | null),
+  ) => {
+    const resolved = typeof next === "function" ? next(selectedDayIso) : next;
+    if (onSelectDayIso) {
+      onSelectDayIso(resolved);
+    } else {
+      setUncontrolledSelectedDay(resolved);
+    }
+  };
   const gridRef = useRef<HTMLDivElement>(null);
 
   const cells = useMemo(() => buildMonthCalendarCells(monthIso), [monthIso]);
@@ -532,23 +548,13 @@ export function PerformancesView({
                     : `הופעות ב-${fmtMonthYearHebrew(monthIso)} (${mobileShownPerformances.length})`}
                 </strong>
                 {selectedDayIso && (
-                  <div className="perf-mobile-day-actions">
-                    <button
-                      type="button"
-                      className="link-inline"
-                      onClick={() => setSelectedDayIso(null)}
-                    >
-                      כל החודש
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost compact-btn"
-                      onClick={() => onCreatePerformance(selectedDayIso)}
-                    >
-                      <Icon name="plus" size={14} />
-                      <span>קבע לתאריך</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    className="link-inline"
+                    onClick={() => setSelectedDayIso(null)}
+                  >
+                    כל החודש
+                  </button>
                 )}
               </div>
 
@@ -558,16 +564,6 @@ export function PerformancesView({
                     {selectedDayIso ? "אין הופעות בתאריך זה" : "אין הופעות בחודש זה"}
                   </div>
                   <p className="empty-sub">אפשר לקבוע הופעה חדשה ישירות ללוח ולשייך ללקוח.</p>
-                  <div className="empty-actions">
-                    <button
-                      type="button"
-                      className="primary"
-                      onClick={() => onCreatePerformance(selectedDayIso ?? undefined)}
-                    >
-                      <Icon name="plus" size={16} />
-                      <span>קבע הופעה</span>
-                    </button>
-                  </div>
                 </div>
               ) : (
                 <div className="perf-list-cards">

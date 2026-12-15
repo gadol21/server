@@ -1040,4 +1040,20 @@ describe("React CRM client", () => {
       "דרוש סיווג ידני",
     );
   });
+
+  it("renders the custom website icon image in the header instead of an inline SVG", async () => {
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    const brandSlot = document.querySelector(".brand-icon")!;
+    expect(brandSlot).toBeTruthy();
+    expect(brandSlot.querySelector("svg")).toBeNull();
+
+    const logoImg = brandSlot.querySelector("img");
+    expect(logoImg).toBeTruthy();
+    expect(logoImg?.getAttribute("src")).toBe("/icon-192.png");
+    expect(logoImg?.getAttribute("alt")).toBe("");
+    expect(logoImg?.getAttribute("width")).toBe("32");
+    expect(logoImg?.getAttribute("height")).toBe("32");
+  });
 });

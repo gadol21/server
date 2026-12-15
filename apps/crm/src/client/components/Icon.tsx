@@ -1,4 +1,3 @@
-import { useId } from "react";
 import { ICONS, type IconName, type SvgPrimitive } from "../icons.js";
 
 export interface IconProps {
@@ -8,7 +7,7 @@ export interface IconProps {
   label?: string;
 }
 
-function renderShape(shape: SvgPrimitive, index: number, brandGradId: string | null) {
+function renderShape(shape: SvgPrimitive, index: number) {
   switch (shape.tag) {
     case "path":
       return <path key={index} d={shape.d} fill={shape.fill} />;
@@ -28,17 +27,15 @@ function renderShape(shape: SvgPrimitive, index: number, brandGradId: string | n
           y={shape.y}
           rx={shape.rx}
           ry={shape.ry}
-          fill={shape.fill ?? (brandGradId ? `url(#${brandGradId})` : undefined)}
+          fill={shape.fill}
         />
       );
   }
 }
 
 export function Icon({ name, size = 16, className, label }: IconProps) {
-  const uniqueId = useId();
   const spec = ICONS[name];
   const cls = className ? `ui-icon ${className}` : "ui-icon";
-  const brandGradId = spec.mode === "brand" ? `crm-brand-grad-${uniqueId.replace(/:/g, "")}` : null;
 
   const paintProps =
     spec.mode === "stroke"
@@ -49,9 +46,7 @@ export function Icon({ name, size = 16, className, label }: IconProps) {
           strokeLinecap: "round" as const,
           strokeLinejoin: "round" as const,
         }
-      : spec.mode === "fill"
-        ? { fill: "currentColor" }
-        : {};
+      : { fill: "currentColor" };
 
   const a11yProps = label
     ? ({ role: "img", "aria-label": label } as const)
@@ -68,15 +63,7 @@ export function Icon({ name, size = 16, className, label }: IconProps) {
       {...paintProps}
       {...a11yProps}
     >
-      {brandGradId && (
-        <defs>
-          <linearGradient id={brandGradId} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#6b4dff" />
-            <stop offset="100%" stopColor="#3558e6" />
-          </linearGradient>
-        </defs>
-      )}
-      {spec.shapes.map((shape, idx) => renderShape(shape, idx, brandGradId))}
+      {spec.shapes.map((shape, idx) => renderShape(shape, idx))}
     </svg>
   );
 }

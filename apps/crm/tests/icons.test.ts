@@ -25,6 +25,7 @@ function listClientSourceFiles(dir: string): string[] {
 describe("client SVG icons", () => {
   it("renders valid accessible SVG markup for every registered icon via string and React renderers", () => {
     expect(ICON_NAMES.length).toBeGreaterThanOrEqual(20);
+    expect(isIconName("brand")).toBe(false);
 
     for (const name of ICON_NAMES) {
       expect(isIconName(name)).toBe(true);

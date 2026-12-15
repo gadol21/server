@@ -169,6 +169,17 @@ export interface EmailPreviewResponse {
   product_titles: string[];
 }
 
+export interface WhatsappPreviewResponse {
+  customer_id: number;
+  customer_name: string;
+  phone: string;
+  phone_digits: string;
+  text: string;
+  url: string;
+  product_key: string;
+  product_options: Array<{ key: string; title: string }>;
+}
+
 export interface ImportColumnDetail {
   field: ImportField;
   reason: string;

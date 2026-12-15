@@ -264,6 +264,7 @@ export function ImportDialog({
                   ref={fileInputRef}
                   id="fileInput"
                   type="file"
+                  aria-label="בחר קובץ לייבוא"
                   accept=".xlsx,.xls,.csv,.docx,.doc"
                   hidden
                   onChange={(e) => {

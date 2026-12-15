@@ -47,7 +47,15 @@ export type IconName =
   | "chevron-left"
   | "chevron-right"
   | "panel-open"
-  | "send";
+  | "send"
+  | "menu"
+  | "copy"
+  | "info"
+  | "help-circle"
+  | "search"
+  | "sun"
+  | "moon"
+  | "monitor";
 
 export type SvgPrimitive =
   | { tag: "path"; d: string; fill?: string }
@@ -348,6 +356,73 @@ export const ICONS: Record<IconName, IconSpec> = {
     shapes: [
       { tag: "path", d: "m22 2-7 20-4-9-9-4Z" },
       { tag: "path", d: "M22 2 11 13" },
+    ],
+  },
+  menu: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "line", x1: 4, y1: 6, x2: 20, y2: 6 },
+      { tag: "line", x1: 4, y1: 12, x2: 20, y2: 12 },
+      { tag: "line", x1: 4, y1: 18, x2: 20, y2: 18 },
+    ],
+  },
+  copy: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "rect", width: 14, height: 14, x: 8, y: 8, rx: 2 },
+      { tag: "path", d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" },
+    ],
+  },
+  info: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "circle", cx: 12, cy: 12, r: 10 },
+      { tag: "path", d: "M12 16v-4" },
+      { tag: "path", d: "M12 8h.01" },
+    ],
+  },
+  "help-circle": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "circle", cx: 12, cy: 12, r: 10 },
+      { tag: "path", d: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" },
+      { tag: "path", d: "M12 17h.01" },
+    ],
+  },
+  search: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "circle", cx: 11, cy: 11, r: 7 },
+      { tag: "path", d: "m21 21-4.3-4.3" },
+    ],
+  },
+  sun: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "circle", cx: 12, cy: 12, r: 4 },
+      { tag: "path", d: "M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" },
+    ],
+  },
+  moon: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" },
+    ],
+  },
+  monitor: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "rect", width: 20, height: 14, x: 2, y: 3, rx: 2 },
+      { tag: "line", x1: 8, y1: 21, x2: 16, y2: 21 },
+      { tag: "line", x1: 12, y1: 17, x2: 12, y2: 21 },
     ],
   },
 };

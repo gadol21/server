@@ -12,25 +12,33 @@ import { Icon } from "./Icon.js";
 
 export type ToastVariant = "default" | "success" | "error";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
 interface ToastState {
   text: string;
   variant: ToastVariant;
+  action: ToastAction | null;
   visible: boolean;
   nonce: number;
 }
 
-type ShowToastFn = (msg: string, variant?: ToastVariant) => void;
+type ShowToastFn = (msg: string, variant?: ToastVariant, action?: ToastAction) => void;
 
 const ToastContext = createContext<ShowToastFn | null>(null);
 
-function durationForVariant(variant: ToastVariant): number {
-  return variant === "error" ? 7000 : 3500;
+function durationForVariant(variant: ToastVariant, hasAction: boolean): number {
+  if (variant === "error") return 7000;
+  return hasAction ? 6500 : 3500;
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toastState, setToastState] = useState<ToastState>({
     text: "",
     variant: "default",
+    action: null,
     visible: false,
     nonce: 0,
   });
@@ -38,18 +46,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const timerRef = useRef<number | undefined>(undefined);
   const priorFocusRef = useRef<HTMLElement | null>(null);
 
-  const scheduleHide = useCallback((variant: ToastVariant) => {
+  const scheduleHide = useCallback((variant: ToastVariant, hasAction: boolean) => {
     window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
-      setToastState((prev) => ({ ...prev, visible: false }));
-    }, durationForVariant(variant));
+      setToastState((prev) => ({ ...prev, visible: false, action: null }));
+    }, durationForVariant(variant, hasAction));
   }, []);
 
   const dismiss = useCallback(() => {
     window.clearTimeout(timerRef.current);
     const el = toastRef.current;
     const focusedInside = Boolean(el && document.activeElement && el.contains(document.activeElement));
-    setToastState((prev) => ({ ...prev, visible: false }));
+    setToastState((prev) => ({ ...prev, visible: false, action: null }));
     if (focusedInside && priorFocusRef.current?.isConnected) {
       priorFocusRef.current.focus();
     }
@@ -57,7 +65,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const showToast = useCallback(
-    (msg: string, variant?: ToastVariant) => {
+    (msg: string, variant?: ToastVariant, action?: ToastAction) => {
       const resolvedVariant: ToastVariant =
         variant ?? (msg.includes("✓") ? "success" : "default");
       const cleanMsg =
@@ -68,10 +76,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       setToastState((prev) => ({
         text: cleanMsg,
         variant: resolvedVariant,
+        action: action ?? null,
         visible: true,
         nonce: prev.nonce + 1,
       }));
-      scheduleHide(resolvedVariant);
+      scheduleHide(resolvedVariant, Boolean(action));
     },
     [scheduleHide],
   );
@@ -115,7 +124,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const el = toastRef.current;
     if (!toastState.visible) return;
     if (el && document.activeElement && el.contains(document.activeElement)) return;
-    scheduleHide(toastState.variant);
+    scheduleHide(toastState.variant, Boolean(toastState.action));
   };
 
   const handleFocusCapture = (e: FocusEvent<HTMLDivElement>) => {
@@ -132,8 +141,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const nextFocused = e.relatedTarget as Node | null;
     if (!toastState.visible) return;
     if (!nextFocused || !toastRef.current?.contains(nextFocused)) {
-      scheduleHide(toastState.variant);
+      scheduleHide(toastState.variant, Boolean(toastState.action));
     }
+  };
+
+  const handleActionClick = () => {
+    const action = toastState.action;
+    if (!action) return;
+    dismiss();
+    void action.onClick();
   };
 
   const className = [
@@ -171,6 +187,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <Icon name="alert-triangle" size={16} className="toast-icon toast-icon-error" />
         )}
         {toastState.text && <span className="toast-text">{toastState.text}</span>}
+        {toastState.visible && toastState.action && (
+          <button
+            type="button"
+            className="toast-action"
+            onClick={handleActionClick}
+          >
+            {toastState.action.label}
+          </button>
+        )}
         {toastState.visible && (
           <button
             type="button"

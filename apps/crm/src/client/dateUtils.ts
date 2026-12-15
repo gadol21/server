@@ -25,6 +25,13 @@ export function fmtDateFull(iso: string | null): string {
   return new Date(iso).toLocaleDateString("he-IL");
 }
 
+export function fmtDayMonth(iso: string | null): string {
+  if (!iso) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (m) return `${m[3]}/${m[2]}`;
+  return fmtDateFull(iso);
+}
+
 export function fmtDateWithWeekday(iso: string | null): string {
   if (!iso) return "";
   const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(iso);

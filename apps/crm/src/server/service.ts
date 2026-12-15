@@ -18,6 +18,7 @@ import type {
   ProductConfig,
   SettingsResponse,
   StatusConfig,
+  WhatsappPreviewResponse,
 } from "../shared/types.js";
 import type { SmtpConfig } from "./config.js";
 import {
@@ -28,7 +29,7 @@ import {
   type CustomerCreateData,
   type CustomerUpdateData,
 } from "./db.js";
-import { offerEmail, sendMail, whatsappMessage } from "./mailer.js";
+import { normalizePhoneForWa, offerEmail, sendMail, whatsappMessage } from "./mailer.js";
 import { KEY_RE } from "./schemas.js";
 import { addDaysIso, todayIso } from "./time.js";
 
@@ -291,7 +292,10 @@ export class CrmService {
     await this.store.deleteActivity(customerId, activityId);
   }
 
-  async prepareWhatsappMessage(id: number): Promise<{ url: string; text: string; customer: Customer }> {
+  async prepareWhatsappMessage(
+    id: number,
+    productKey?: string,
+  ): Promise<{ url: string; text: string; customer: Customer }> {
     const [cfg, customer] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.getCustomer(id),
@@ -299,8 +303,53 @@ export class CrmService {
     if (!customer.phone.trim()) {
       throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
     }
-    const { text, url } = whatsappMessage(customer, cfg);
+    const targetCustomer =
+      productKey && cfg.products[productKey]
+        ? { ...customer, products: [productKey] }
+        : customer;
+    const { text, url } = whatsappMessage(targetCustomer, cfg);
     return { url, text, customer };
+  }
+
+  async previewWhatsappMessage(
+    id: number,
+    productKey?: string,
+  ): Promise<WhatsappPreviewResponse> {
+    const [cfg, customer] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getCustomer(id),
+    ]);
+    if (!customer.phone.trim()) {
+      throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
+    }
+    const assignedNonGeneral = customer.products.filter(
+      (k) => k !== "general" && Boolean(cfg.products[k]),
+    );
+    const catalogNonGeneral = cfg.productOrder.filter(
+      (k) => k !== "general" && Boolean(cfg.products[k]),
+    );
+    const optionKeys = assignedNonGeneral.length > 0 ? assignedNonGeneral : catalogNonGeneral;
+    const resolvedKey =
+      productKey && cfg.products[productKey]
+        ? productKey
+        : optionKeys[0] ?? customer.products[0] ?? cfg.productOrder[0] ?? "general";
+
+    const targetCustomer = cfg.products[resolvedKey]
+      ? { ...customer, products: [resolvedKey] }
+      : customer;
+    const { text, url } = whatsappMessage(targetCustomer, cfg);
+    return {
+      customer_id: customer.id,
+      customer_name: customer.full_name,
+      phone: customer.phone,
+      phone_digits: normalizePhoneForWa(customer.phone),
+      text,
+      url,
+      product_key: resolvedKey,
+      product_options: optionKeys
+        .map((key) => ({ key, title: cfg.products[key]?.title ?? key }))
+        .filter((o) => Boolean(o.title)),
+    };
   }
 
   async previewOfferEmail(id: number): Promise<EmailPreviewResponse> {

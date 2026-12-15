@@ -1,232 +1,248 @@
-import { useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject } from "react";
 import type { StatusConfig } from "../../shared/types.js";
-import type { NextContactFilter, SortDir, SortKey, TableFilters } from "../filters.js";
+import type { SortDir, SortKey, TableFilters } from "../filters.js";
+import type { WorkspaceTab } from "../urlState.js";
 import { Icon } from "./Icon.js";
 
 export interface FilterToolbarProps {
+  workspaceTab: WorkspaceTab;
+  dueCount: number;
+  activeCount: number;
+  archivedCount: number;
   filters: TableFilters;
-  onFiltersChange: (next: TableFilters) => void;
-  onClearFilters: () => void;
-  hasActiveFilters: boolean;
   statuses: readonly StatusConfig[];
   products: Record<string, { title: string }>;
-  dueCount: number;
-  onShowDue: () => void;
   sortKey: SortKey;
   sortDir: SortDir;
-  onSortChange: (key: SortKey, dir: SortDir) => void;
-  visibleCount: number;
-  totalCount: number;
+  shownCount: number;
+  totalInTab: number;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
+  onChangeFilters: (next: TableFilters) => void;
+  onClearFilters: () => void;
+  onChangeSort: (key: SortKey, dir: SortDir) => void;
 }
 
-const MOBILE_SORT_VALUES = new Set([
-  "next_contact_date:asc",
-  "next_contact_date:desc",
-  "full_name:asc",
-  "status:asc",
-]);
-
-const QUICK_DATE_CHIPS: ReadonlyArray<{ value: NextContactFilter; label: string }> = [
-  { value: "", label: "הכל" },
-  { value: "overdue_today", label: "באיחור והיום" },
-  { value: "today", label: "היום" },
-  { value: "week", label: "7 ימים" },
-  { value: "none", label: "ללא תאריך" },
+const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; shortLabel: string }> = [
+  { id: "today", label: "להיום", shortLabel: "להיום" },
+  { id: "all", label: "כל הלקוחות", shortLabel: "פעילים" },
+  { id: "archive", label: "ארכיון", shortLabel: "ארכיון" },
 ];
 
 export function FilterToolbar({
+  workspaceTab,
+  dueCount,
+  activeCount,
+  archivedCount,
   filters,
-  onFiltersChange,
-  onClearFilters,
-  hasActiveFilters,
   statuses,
   products,
-  dueCount,
-  onShowDue,
   sortKey,
   sortDir,
-  onSortChange,
-  visibleCount,
-  totalCount,
+  shownCount,
+  totalInTab,
+  searchInputRef,
+  onSelectWorkspaceTab,
+  onChangeFilters,
+  onClearFilters,
+  onChangeSort,
 }: FilterToolbarProps) {
-  const [extraOpen, setExtraOpen] = useState(false);
-  const quickDatesRef = useRef<HTMLDivElement>(null);
+  const hasFilters = Boolean(
+    filters.name || filters.nextContact || filters.status || filters.product,
+  );
+  const sortValue = `${sortKey}:${sortDir}`;
 
-  useEffect(() => {
-    const scroller = quickDatesRef.current;
-    if (!scroller || typeof IntersectionObserver === "undefined") return;
-    if (
-      typeof CSS !== "undefined" &&
-      typeof CSS.supports === "function" &&
-      CSS.supports("animation-timeline", "scroll()")
-    ) {
-      return;
-    }
+  const activeStatuses = statuses.filter((s) => s.key !== "irrelevant");
+  const productEntries = Object.entries(products);
 
-    const first = scroller.firstElementChild;
-    const last = scroller.lastElementChild;
-    if (!first || !last) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const { target, intersectionRatio } of entries) {
-          scroller.classList.toggle(
-            target === first ? "more-start" : "more-end",
-            intersectionRatio < 1,
-          );
-        }
-      },
-      { root: scroller, threshold: 1, rootMargin: "1px" },
-    );
-
-    observer.observe(first);
-    observer.observe(last);
-    return () => {
-      observer.disconnect();
-      scroller.classList.remove("more-start", "more-end");
-    };
-  }, [dueCount]);
-
-  const secondaryCount = [filters.status, filters.product].filter(Boolean).length;
-
-  const currentSortVal = `${sortKey}:${sortDir}`;
-  const mobileSortVal = MOBILE_SORT_VALUES.has(currentSortVal)
-    ? currentSortVal
-    : "next_contact_date:asc";
-
-  const updateField = <K extends keyof TableFilters>(field: K, value: TableFilters[K]) => {
-    onFiltersChange({ ...filters, [field]: value });
+  const countForTab = (tab: WorkspaceTab) => {
+    if (tab === "today") return dueCount;
+    if (tab === "all") return activeCount;
+    return archivedCount;
   };
 
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const idx = TABS.findIndex((t) => t.id === workspaceTab);
+    if (idx < 0) return;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      onSelectWorkspaceTab(TABS[(idx + 1) % TABS.length]!.id);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      onSelectWorkspaceTab(TABS[(idx - 1 + TABS.length) % TABS.length]!.id);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      onSelectWorkspaceTab(TABS[0]!.id);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      onSelectWorkspaceTab(TABS[TABS.length - 1]!.id);
+    }
+  };
+
+  const headingTitle =
+    workspaceTab === "today"
+      ? dueCount > 0
+        ? `${dueCount} פניות לטיפול היום`
+        : "כל הכבוד! סיימת את כל הפניות להיום"
+      : workspaceTab === "all"
+        ? `כל הלקוחות הפעילים (${activeCount})`
+        : `ארכיון / לא רלוונטי (${archivedCount})`;
+
+  const headingSubtitle =
+    workspaceTab === "today"
+      ? "מרוכז לפי דחיפות — עם תקציר השיחה האחרונה ודחייה בקליק אחד."
+      : workspaceTab === "all"
+        ? "פניות פתוחות ולקוחות פעילים. לקוחות שסומנו לא רלוונטי שמורים בנפרד בארכיון."
+        : "רשומות שהושתקו כדי לשמור על שולחן עבודה נקי. תמיד אפשר להחזיר לטיפול.";
+
   return (
-    <section className="toolbar" aria-label="סינון וחיפוש">
-      <div className="filters">
-        <span className="filter-label">חיפוש:</span>
-        <div className="search-main-row">
+    <section className="workspace-bar" aria-label="תצוגת עבודה וסינון">
+      <div className="workspace-head">
+        <div className="workspace-greeting">
+          <h2 id="workspaceHeading">{headingTitle}</h2>
+          <p className="workspace-sub">{headingSubtitle}</p>
+        </div>
+
+        <div
+          className="seg-tabs"
+          role="tablist"
+          aria-label="תצוגת לקוחות"
+          onKeyDown={handleTabKeyDown}
+        >
+          {TABS.map((t) => {
+            const active = workspaceTab === t.id;
+            const count = countForTab(t.id);
+            return (
+              <button
+                key={t.id}
+                id={`tab-${t.id}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                className={active ? "seg-tab active" : "seg-tab"}
+                onClick={() => onSelectWorkspaceTab(t.id)}
+              >
+                <span className="seg-tab-label-full">{t.label}</span>
+                <span className="seg-tab-label-short">{t.shortLabel}</span>
+                <span
+                  className={
+                    t.id === "today" && count > 0
+                      ? "seg-count seg-count-due tabular-nums"
+                      : "seg-count tabular-nums"
+                  }
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="workspace-controls">
+        <div className="search-wrap">
+          <label htmlFor="filterName" className="visually-hidden">
+            חיפוש לקוח לפי שם, ארגון, טלפון או הערה
+          </label>
+          <span className="search-icon" aria-hidden="true">
+            <Icon name="search" size={16} />
+          </span>
           <input
+            ref={searchInputRef}
             id="filterName"
             type="search"
-            aria-label="חיפוש לקוחות לפי שם, טלפון, מייל או יישוב"
-            placeholder="חיפוש שם, טלפון, מייל, יישוב…"
+            placeholder="חיפוש לפי שם, ארגון, טלפון או הערה…"
+            autoComplete="off"
             value={filters.name}
-            onChange={(e) => updateField("name", e.target.value)}
+            onChange={(e) => onChangeFilters({ ...filters, name: e.target.value })}
           />
-          <button
-            id="toggleFiltersBtn"
-            type="button"
-            className={`ghost mobile-only${secondaryCount > 0 ? " has-active" : ""}`}
-            aria-expanded={extraOpen}
-            onClick={() => setExtraOpen((prev) => !prev)}
-          >
-            <Icon name="sliders" size={15} />
-            <span>{secondaryCount > 0 ? `סינון (${secondaryCount})` : "סינון"}</span>
-          </button>
         </div>
 
-        <div id="extraFilters" className={`extra-filters${extraOpen ? " open" : ""}`}>
-          <select
-            id="filterNextContact"
-            aria-label="התאריך הבא ליצירת קשר"
-            value={filters.nextContact}
-            onChange={(e) => updateField("nextContact", e.target.value as NextContactFilter)}
-          >
-            <option value="">התאריך הבא ליצירת קשר: הכל</option>
-            <option value="overdue_today">באיחור והיום</option>
-            <option value="today">היום</option>
-            <option value="week">7 ימים קרובים</option>
-            <option value="scheduled">עם תאריך מתוכנן</option>
-            <option value="none">ללא תאריך</option>
-          </select>
-          <select
-            id="filterStatus"
-            aria-label="סטטוס"
-            value={filters.status}
-            onChange={(e) => updateField("status", e.target.value)}
-          >
-            <option value="">סטטוס: הכל</option>
-            {statuses.map((s) => (
-              <option key={s.key} value={s.key}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-          <select
-            id="filterProduct"
-            aria-label="מוצר / מופע"
-            value={filters.product}
-            onChange={(e) => updateField("product", e.target.value)}
-          >
-            <option value="">מוצר / מופע: הכל</option>
-            {Object.entries(products).map(([key, prod]) => (
-              <option key={key} value={key}>
-                {prod.title}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <div
-        ref={quickDatesRef}
-        id="mobileQuickDates"
-        className="mobile-quick-dates mobile-only"
-        role="group"
-        aria-label="סינון מהיר לפי תאריך קשר"
-      >
-        {QUICK_DATE_CHIPS.map((chip) => {
-          const active = filters.nextContact === chip.value;
-          const label =
-            chip.value === "overdue_today" && dueCount > 0
-              ? `${chip.label} (${dueCount})`
-              : chip.label;
-          return (
+        {workspaceTab === "all" && (
+          <div className="status-chips-row" role="group" aria-label="סינון לפי סטטוס">
             <button
-              key={chip.value || "all"}
               type="button"
-              className={`qchip${active ? " on" : ""}`}
-              aria-pressed={active}
-              onClick={() => updateField("nextContact", chip.value)}
+              className={filters.status === "" ? "filter-chip active" : "filter-chip"}
+              aria-pressed={filters.status === ""}
+              onClick={() => onChangeFilters({ ...filters, status: "" })}
             >
-              {label}
+              כל הסטטוסים
             </button>
-          );
-        })}
-      </div>
+            {activeStatuses.map((s) => (
+              <button
+                key={s.key}
+                type="button"
+                className={filters.status === s.key ? "filter-chip active" : "filter-chip"}
+                aria-pressed={filters.status === s.key}
+                onClick={() =>
+                  onChangeFilters({
+                    ...filters,
+                    status: filters.status === s.key ? "" : s.key,
+                  })
+                }
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        )}
 
-      <div className="toolbar-meta">
-        {dueCount > 0 && (
-          <button id="dueBannerBtn" type="button" className="due-banner" onClick={onShowDue}>
-            <Icon name="calendar-clock" size={15} />
-            <span>{dueCount} לקוחות ליצירת קשר היום / באיחור</span>
-          </button>
-        )}
-        <select
-          id="mobileSort"
-          className="mobile-only mobile-sort"
-          aria-label="מיון לקוחות"
-          value={mobileSortVal}
-          onChange={(e) => {
-            const [k, d] = e.target.value.split(":");
-            if (k && (d === "asc" || d === "desc")) {
-              onSortChange(k as SortKey, d);
-            }
-          }}
-        >
-          <option value="next_contact_date:asc">מיון: תאריך קשר קרוב</option>
-          <option value="next_contact_date:desc">מיון: תאריך קשר רחוק</option>
-          <option value="full_name:asc">מיון: שם א–ת</option>
-          <option value="status:asc">מיון: סטטוס</option>
-        </select>
-        {hasActiveFilters && (
-          <button id="clearFiltersBtn" type="button" className="link clear-filters-btn" onClick={onClearFilters}>
-            נקה סינון
-          </button>
-        )}
-        <span id="tableCount" className="table-count">
-          {hasActiveFilters
-            ? `מציג ${visibleCount} מתוך ${totalCount} לקוחות`
-            : `${totalCount} לקוחות`}
-        </span>
+        <div className="workspace-meta-controls">
+          {workspaceTab === "all" && productEntries.length > 0 && (
+            <label className="compact-select-wrap" htmlFor="filterProduct">
+              <span className="visually-hidden">סינון לפי מופע</span>
+              <select
+                id="filterProduct"
+                aria-label="סינון לפי מופע"
+                value={filters.product}
+                onChange={(e) => onChangeFilters({ ...filters, product: e.target.value })}
+              >
+                <option value="">כל המופעים</option>
+                {productEntries.map(([key, prod]) => (
+                  <option key={key} value={key}>
+                    {prod.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <label className="compact-select-wrap" htmlFor="sortSelect">
+            <span className="visually-hidden">מיון רשימה</span>
+            <select
+              id="sortSelect"
+              aria-label="מיון רשימה"
+              value={sortValue}
+              onChange={(e) => {
+                const [k, d] = e.target.value.split(":") as [SortKey, SortDir];
+                onChangeSort(k, d);
+              }}
+            >
+              <option value="next_contact_date:asc">מיון: דחוף ביותר קודם</option>
+              <option value="next_contact_date:desc">מיון: תאריך קשר (רחוק קודם)</option>
+              <option value="full_name:asc">מיון: שם א–ת</option>
+              <option value="created_at:desc">מיון: נוספו לאחרונה</option>
+            </select>
+          </label>
+
+          {hasFilters && (
+            <button
+              id="clearFiltersBtn"
+              type="button"
+              className="ghost clear-filters-btn"
+              onClick={onClearFilters}
+            >
+              נקה סינון
+            </button>
+          )}
+
+          <span id="tableCount" className="count tabular-nums" aria-live="polite" role="status">
+            {shownCount === totalInTab
+              ? `${shownCount} לקוחות`
+              : `מציג ${shownCount} מתוך ${totalInTab}`}
+          </span>
+        </div>
       </div>
     </section>
   );

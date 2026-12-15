@@ -121,6 +121,7 @@ export interface CustomerFormFieldsProps {
   statuses: readonly StatusConfig[];
   products: Record<string, { title: string }>;
   isEditing: boolean;
+  quickCapture?: boolean;
   /** Hide status select when the host (e.g. drawer header) renders an immediate-save status picker. */
   hideStatusField?: boolean;
   notesLabel?: string;
@@ -142,6 +143,7 @@ export function CustomerFormFields({
   statuses,
   products,
   isEditing,
+  quickCapture = false,
   hideStatusField = false,
   notesLabel = "הערות",
   notesPlaceholder,
@@ -157,17 +159,25 @@ export function CustomerFormFields({
   roleListId,
 }: CustomerFormFieldsProps) {
   const statusSelectId = useId();
-  const productEntries = Object.entries(products);
+  const emailErrorId = useId();
+  // Exclude internal import-fallback bucket from regular show selection
+  const productEntries = Object.entries(products).filter(([key]) => key !== "general");
   const hasUnknownStatus =
     Boolean(form.status) && !statuses.some((s) => s.key === form.status);
 
   const filledExtraCount = [
+    quickCapture ? form.email : "",
+    quickCapture ? form.city : "",
     form.id_number,
     form.address,
     form.region,
     form.tags,
     isEditing ? form.followup_due_at : "",
   ].filter((v) => v.trim() !== "").length;
+
+  const emailTrimmed = form.email.trim();
+  const emailInvalid =
+    emailTrimmed.length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed);
 
   return (
     <>
@@ -192,8 +202,21 @@ export function CustomerFormFields({
                 ref={fullNameRef}
                 name="full_name"
                 required
+                placeholder="למשל: יעל לוי"
                 value={form.full_name}
                 onChange={(e) => onUpdateField("full_name", e.target.value)}
+              />
+            </label>
+
+            <label>
+              <span>טלפון</span>
+              <input
+                name="phone"
+                dir="ltr"
+                inputMode="tel"
+                placeholder="052-0000000"
+                value={form.phone}
+                onChange={(e) => onUpdateField("phone", e.target.value)}
               />
             </label>
 
@@ -202,7 +225,7 @@ export function CustomerFormFields({
               <input
                 name="role"
                 list={roleListId}
-                placeholder="למשל: מנהלת תרבות, גננת…"
+                placeholder="למשל: רכזת תרבות, גננת…"
                 value={form.role}
                 onChange={(e) => onUpdateField("role", e.target.value)}
               />
@@ -213,123 +236,53 @@ export function CustomerFormFields({
               <input
                 name="organization"
                 list={orgListId}
+                placeholder="למשל: מתנ״ס, ועד עובדים…"
                 value={form.organization}
                 onChange={(e) => onUpdateField("organization", e.target.value)}
               />
             </label>
 
-            <label>
-              <span>יישוב</span>
-              <input
-                name="city"
-                value={form.city}
-                onChange={(e) => onUpdateField("city", e.target.value)}
-              />
-            </label>
+            {!quickCapture && (
+              <>
+                <label>
+                  <span>יישוב</span>
+                  <input
+                    name="city"
+                    value={form.city}
+                    onChange={(e) => onUpdateField("city", e.target.value)}
+                  />
+                </label>
 
-            <label>
-              <span>טלפון</span>
-              <input
-                name="phone"
-                dir="ltr"
-                inputMode="tel"
-                value={form.phone}
-                onChange={(e) => onUpdateField("phone", e.target.value)}
-              />
-            </label>
-
-            <label>
-              <span>כתובת מייל</span>
-              <input
-                name="email"
-                type="email"
-                dir="ltr"
-                value={form.email}
-                onChange={(e) => onUpdateField("email", e.target.value)}
-              />
-            </label>
+                <label>
+                  <span>כתובת מייל</span>
+                  <input
+                    name="email"
+                    type="email"
+                    dir="ltr"
+                    aria-invalid={emailInvalid ? "true" : "false"}
+                    aria-describedby={emailInvalid ? emailErrorId : undefined}
+                    value={form.email}
+                    onChange={(e) => onUpdateField("email", e.target.value)}
+                  />
+                  {emailInvalid && (
+                    <span id={emailErrorId} className="field-error">
+                      הזן כתובת מייל תקינה, למשל name@example.com
+                    </span>
+                  )}
+                </label>
+              </>
+            )}
           </div>
         </fieldset>
 
         <fieldset className="form-section">
-          <legend>מופעים ומעקב</legend>
+          <legend>מופעים ותזכורת שיחה</legend>
           <div className="grid">
-            {!hideStatusField && (
-              <div className="wide field-group">
-                <div className="label-row">
-                  <label htmlFor={statusSelectId}>סטטוס</label>
-                  <button
-                    type="button"
-                    id="manageStatusesShortcut"
-                    className="link-inline"
-                    title="עריכת רשימת הסטטוסים"
-                    onClick={onManageStatuses}
-                  >
-                    <span className="icon-slot">
-                      <Icon name="settings" size={13} />
-                    </span>
-                    <span>ערוך סטטוסים</span>
-                  </button>
-                </div>
-                <select
-                  id={statusSelectId}
-                  className="status-select-field"
-                  name="status"
-                  value={form.status}
-                  onChange={(e) => onUpdateField("status", e.target.value)}
-                >
-                  {hasUnknownStatus && <option value={form.status}>{form.status}</option>}
-                  {statuses.map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <div className="wide field-group">
-              <label>
-                <span>התאריך הבא ליצירת קשר</span>
-                <input
-                  name="next_contact_date"
-                  type="date"
-                  value={form.next_contact_date}
-                  onChange={(e) => onUpdateField("next_contact_date", e.target.value)}
-                />
-              </label>
-              {form.next_contact_date && (
-                <small className="date-readout">
-                  {fmtDateWithWeekday(form.next_contact_date)}
-                </small>
-              )}
-              <div className="date-presets" role="group" aria-label="קיצורי תאריך">
-                {DATE_PRESETS.map((preset) => {
-                  const isClear = preset.offset === "clear";
-                  const active =
-                    !isClear && form.next_contact_date === applyDatePreset(preset.offset);
-                  return (
-                    <button
-                      key={preset.offset}
-                      type="button"
-                      className={`chip-btn${active ? " on" : ""}`}
-                      aria-pressed={!isClear ? active : undefined}
-                      onClick={() =>
-                        onUpdateField("next_contact_date", applyDatePreset(preset.offset))
-                      }
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             <div className="wide product-picker-box">
-              <span className="field-title">מוצרים / מופעים (בחירה מרובה)</span>
+              <span className="field-title">מופעים וסדנאות (בחירה מרובה)</span>
               <div className="product-chips">
                 {productEntries.length === 0 ? (
-                  <span className="muted">אין מוצרים עדיין – הוסף למטה</span>
+                  <span className="muted">אין מופעים עדיין – הוסיפי למטה</span>
                 ) : (
                   productEntries.map(([key, prod]) => {
                     const checked = form.products.includes(key);
@@ -351,8 +304,8 @@ export function CustomerFormFields({
               <div className="inline-add">
                 <input
                   type="text"
-                  aria-label="הוסף מוצר או מופע חדש"
-                  placeholder="הוסף מוצר / מופע חדש…"
+                  aria-label="הוסף מופע או סדנה חדשה"
+                  placeholder="הוסף מופע / סדנה חדשה…"
                   value={newProductTitle}
                   onChange={(e) => onNewProductTitleChange(e.target.value)}
                   onKeyDown={(e) => {
@@ -375,12 +328,45 @@ export function CustomerFormFields({
                 </button>
               </div>
             </div>
-          </div>
-        </fieldset>
 
-        <fieldset className="form-section">
-          <legend>הערות</legend>
-          <div className="grid">
+            <div className="wide field-group">
+              <div className="date-label-head">
+                <span>תזכורת לשיחה הבאה</span>
+                {form.next_contact_date && (
+                  <span className="date-readout tabular-nums">
+                    {fmtDateWithWeekday(form.next_contact_date)}
+                  </span>
+                )}
+              </div>
+              <div className="date-presets" role="group" aria-label="קיצורי תאריך">
+                {DATE_PRESETS.map((preset) => {
+                  const isClear = preset.offset === "clear";
+                  const active =
+                    !isClear && form.next_contact_date === applyDatePreset(preset.offset);
+                  return (
+                    <button
+                      key={preset.offset}
+                      type="button"
+                      className={`chip-btn${active ? " on" : ""}`}
+                      aria-pressed={!isClear ? active : undefined}
+                      onClick={() =>
+                        onUpdateField("next_contact_date", applyDatePreset(preset.offset))
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                name="next_contact_date"
+                aria-label="תאריך תזכורת לשיחה הבאה"
+                type="date"
+                value={form.next_contact_date}
+                onChange={(e) => onUpdateField("next_contact_date", e.target.value)}
+              />
+            </div>
+
             <label className="wide">
               <span>{notesLabel}</span>
               <textarea
@@ -392,16 +378,115 @@ export function CustomerFormFields({
               />
             </label>
 
+            {!hideStatusField && !quickCapture && (
+              <div className="wide field-group">
+                <label htmlFor={statusSelectId}>סטטוס</label>
+                <div className="status-field-inline">
+                  <select
+                    id={statusSelectId}
+                    className="status-select-field"
+                    name="status"
+                    value={form.status}
+                    onChange={(e) => onUpdateField("status", e.target.value)}
+                  >
+                    {hasUnknownStatus && <option value={form.status}>{form.status}</option>}
+                    {statuses.map((s) => (
+                      <option key={s.key} value={s.key}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    id="manageStatusesShortcut"
+                    className="link-inline"
+                    title="עריכת רשימת הסטטוסים"
+                    onClick={onManageStatuses}
+                  >
+                    <Icon name="settings" size={13} />
+                    <span>ערוך סטטוסים</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <details className="wide form-extra-details">
               <summary>
-                <span>פרטים נוספים</span>
+                <span>
+                  {quickCapture
+                    ? "פרטים נוספים (מייל, יישוב, סטטוס, כתובת…)"
+                    : "פרטים נוספים (ת״ז, כתובת, תגיות, מייל מעקב)"}
+                </span>
                 {filledExtraCount > 0 && (
-                  <span className="extra-count-pill">{filledExtraCount} מלאים</span>
+                  <span className="extra-count-pill tabular-nums">{filledExtraCount} מלאים</span>
                 )}
               </summary>
               <div className="grid form-extra-grid">
+                {quickCapture && (
+                  <>
+                    <label>
+                      <span>כתובת מייל</span>
+                      <input
+                        name="email"
+                        type="email"
+                        dir="ltr"
+                        aria-invalid={emailInvalid ? "true" : "false"}
+                        aria-describedby={emailInvalid ? emailErrorId : undefined}
+                        value={form.email}
+                        onChange={(e) => onUpdateField("email", e.target.value)}
+                      />
+                      {emailInvalid && (
+                        <span id={emailErrorId} className="field-error">
+                          הזן כתובת מייל תקינה, למשל name@example.com
+                        </span>
+                      )}
+                    </label>
+
+                    <label>
+                      <span>יישוב</span>
+                      <input
+                        name="city"
+                        value={form.city}
+                        onChange={(e) => onUpdateField("city", e.target.value)}
+                      />
+                    </label>
+
+                    {!hideStatusField && (
+                      <div className="wide field-group">
+                        <label htmlFor={statusSelectId}>סטטוס התחלתי</label>
+                        <div className="status-field-inline">
+                          <select
+                            id={statusSelectId}
+                            className="status-select-field"
+                            name="status"
+                            value={form.status}
+                            onChange={(e) => onUpdateField("status", e.target.value)}
+                          >
+                            {hasUnknownStatus && <option value={form.status}>{form.status}</option>}
+                            {statuses.map((s) => (
+                              <option key={s.key} value={s.key}>
+                                {s.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            id="manageStatusesShortcut"
+                            className="link-inline"
+                            title="עריכת רשימת הסטטוסים"
+                            onClick={onManageStatuses}
+                          >
+                            <Icon name="settings" size={13} />
+                            <span>ערוך סטטוסים</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
                 <label>
-                  <span>ת&quot;ז/ח&quot;פ</span>
+                  <span>ת&quot;ז / ח&quot;פ</span>
                   <input
                     name="id_number"
                     dir="ltr"
@@ -441,22 +526,23 @@ export function CustomerFormFields({
 
                 {isEditing && (
                   <div className="wide field-group">
-                    <label>
-                      <span>מועד שליחת מייל מעקב</span>
-                      <input
-                        name="followup_due_at"
-                        type="datetime-local"
-                        value={form.followup_due_at}
-                        onChange={(e) => onUpdateField("followup_due_at", e.target.value)}
-                      />
-                    </label>
-                    {form.followup_due_at ? (
-                      <small className="date-readout">
-                        {fmtDateWithWeekday(form.followup_due_at)}
-                      </small>
-                    ) : null}
+                    <div className="date-label-head">
+                      <span>מועד שליחת מייל מעקב אוטומטי</span>
+                      {form.followup_due_at && (
+                        <span className="date-readout tabular-nums">
+                          {fmtDateWithWeekday(form.followup_due_at)}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      name="followup_due_at"
+                      aria-label="מועד שליחת מייל מעקב אוטומטי"
+                      type="datetime-local"
+                      value={form.followup_due_at}
+                      onChange={(e) => onUpdateField("followup_due_at", e.target.value)}
+                    />
                     <small className="field-hint">
-                      נקבע אוטומטית לאחר שליחת מייל הצעה — אפשר לשנות מועד או להשאיר ריק לביטול המעקב.
+                      נקבע אוטומטית לאחר שליחת מייל הצעה — אפשר לשנות מועד או להשאיר ריק לביטול.
                     </small>
                   </div>
                 )}

@@ -1,11 +1,16 @@
 import type { NextContactFilter, SortDir, SortKey, TableFilters } from "./filters.js";
 
+export type WorkspaceTab = "today" | "all" | "archive";
+
 export interface WorkspaceUrlState {
   filters: TableFilters;
   sortKey: SortKey;
   sortDir: SortDir;
   drawerCustomerId: number | null;
+  tab?: WorkspaceTab;
 }
+
+const VALID_TABS = new Set<WorkspaceTab>(["today", "all", "archive"]);
 
 const VALID_NEXT_CONTACT = new Set<NextContactFilter>([
   "",
@@ -51,6 +56,11 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     }
   }
 
+  const rawTab = params.get("view") ?? "";
+  const tab: WorkspaceTab | undefined = VALID_TABS.has(rawTab as WorkspaceTab)
+    ? (rawTab as WorkspaceTab)
+    : undefined;
+
   return {
     filters: {
       name: params.get("q") ?? "",
@@ -63,11 +73,13 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     sortKey,
     sortDir,
     drawerCustomerId,
+    ...(tab ? { tab } : {}),
   };
 }
 
 export function buildWorkspaceUrlSearch(state: WorkspaceUrlState): string {
   const params = new URLSearchParams();
+  if (state.tab && state.tab !== "all") params.set("view", state.tab);
   if (state.filters.name) params.set("q", state.filters.name);
   if (state.filters.nextContact) params.set("when", state.filters.nextContact);
   if (state.filters.status) params.set("status", state.filters.status);

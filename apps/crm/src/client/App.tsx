@@ -2,20 +2,22 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AppStateResponse,
   Customer,
-  MessageMode,
   ProductConfig,
 } from "../shared/types.js";
 import { api, getErrorMessage } from "./api.js";
 import { AlertsBar } from "./components/AlertsBar.js";
+import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog.js";
 import { CustomerDrawer } from "./components/CustomerDrawer.js";
 import { CustomerEditDialog } from "./components/CustomerEditDialog.js";
 import { CustomerTable } from "./components/CustomerTable.js";
+import { EmailPreviewDialog } from "./components/EmailPreviewDialog.js";
 import { FilterToolbar } from "./components/FilterToolbar.js";
 import { Header } from "./components/Header.js";
+import { Icon } from "./components/Icon.js";
 import { ImportDialog } from "./components/ImportDialog.js";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
-import { addLocalDaysIso, localTodayIso } from "./dateUtils.js";
+import { addLocalDaysIso, localNowIso, localTodayIso } from "./dateUtils.js";
 import {
   filterAndSortCustomers,
   hasAnyFilter,
@@ -33,17 +35,50 @@ const EMPTY_FILTERS: TableFilters = {
   product: "",
 };
 
+function LoadingSkeleton() {
+  return (
+    <main id="tableWrap" aria-busy="true" aria-label="טוען לקוחות">
+      <div className="table-card skeleton-table" aria-hidden="true">
+        {[1, 2, 3, 4, 5].map((idx) => (
+          <div key={idx} className="skeleton-row">
+            <span className="skeleton-block sk-w-name" />
+            <span className="skeleton-block sk-w-sm" />
+            <span className="skeleton-block sk-w-md" />
+            <span className="skeleton-block sk-w-lg" />
+            <span className="skeleton-block sk-w-pill" />
+            <span className="skeleton-block sk-w-pill" />
+          </div>
+        ))}
+      </div>
+      <div className="mobile-cards" aria-hidden="true">
+        {[1, 2, 3].map((idx) => (
+          <div key={idx} className="m-card skeleton-card">
+            <div className="skeleton-block sk-line-lg" />
+            <div className="skeleton-block sk-line-md" />
+            <div className="skeleton-block sk-line-sm" />
+          </div>
+        ))}
+      </div>
+    </main>
+  );
+}
+
 function CrmWorkspace() {
   const toast = useToast();
+  const confirm = useConfirm();
 
   const [appState, setAppState] = useState<AppStateResponse | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [filters, setFilters] = useState<TableFilters>(EMPTY_FILTERS);
   const [sortKey, setSortKey] = useState<SortKey>("next_contact_date");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [runningFollowups, setRunningFollowups] = useState(false);
+  const [sendingWhatsappId, setSendingWhatsappId] = useState<number | null>(null);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [drawerCustomerId, setDrawerCustomerId] = useState<number | null>(null);
+  const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
   const [settingsModal, setSettingsModal] = useState<{ open: boolean; tab: SettingsTab }>({
@@ -55,6 +90,7 @@ function CrmWorkspace() {
     try {
       const data = await api<AppStateResponse>("GET", "/api/state");
       setAppState(data);
+      setLoadError(null);
       setFilters((prev) => {
         const nextStatus =
           prev.status && data.config.statuses.some((s) => s.key === prev.status)
@@ -66,7 +102,11 @@ function CrmWorkspace() {
         return { ...prev, status: nextStatus, product: nextProduct };
       });
     } catch (err) {
-      toast(getErrorMessage(err));
+      const msg = getErrorMessage(err);
+      setLoadError(msg);
+      toast(msg, "error");
+    } finally {
+      setInitialLoading(false);
     }
   }, [toast]);
 
@@ -97,6 +137,24 @@ function CrmWorkspace() {
     }
     return map;
   }, [statuses]);
+
+  const statusUsageCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of customers) {
+      counts[c.status] = (counts[c.status] ?? 0) + 1;
+    }
+    return counts;
+  }, [customers]);
+
+  const productUsageCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of customers) {
+      for (const key of c.products) {
+        counts[key] = (counts[key] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [customers]);
 
   const dueCount = useMemo(
     () =>
@@ -153,6 +211,8 @@ function CrmWorkspace() {
 
   const handleSendWhatsapp = useCallback(
     async (id: number) => {
+      if (sendingWhatsappId !== null) return;
+      setSendingWhatsappId(id);
       const win = window.open("about:blank", "_blank");
       try {
         const { url } = await api<{ url: string; customer: Customer }>(
@@ -162,34 +222,28 @@ function CrmWorkspace() {
         if (win) win.location.href = url;
         else window.location.href = url;
         toast("וואטסאפ נפתח עם הודעה מוכנה – לחץ שליחה");
-      } catch (err) {
-        win?.close();
-        toast(getErrorMessage(err));
-      }
-    },
-    [toast],
-  );
-
-  const handleSendEmail = useCallback(
-    async (id: number) => {
-      try {
-        const { mode, customer } = await api<{ mode: MessageMode; customer: Customer }>(
-          "POST",
-          `/api/customers/${id}/email`,
-        );
-        const days = appState?.config.followup_days ?? 4;
-        if (mode === "simulated") {
-          toast(`מצב הדגמה: המייל ל${customer.full_name} נרשם (לא נשלח בפועל)`);
-        } else {
-          toast(`המייל נשלח ל${customer.full_name} · מעקב בעוד ${days} ימים`, "success");
-        }
         await load();
         if (drawerCustomerId === id) setTimelineRefreshKey((k) => k + 1);
       } catch (err) {
-        toast(getErrorMessage(err));
+        win?.close();
+        toast(getErrorMessage(err), "error");
+      } finally {
+        setSendingWhatsappId(null);
       }
     },
-    [appState?.config.followup_days, drawerCustomerId, load, toast],
+    [drawerCustomerId, load, sendingWhatsappId, toast],
+  );
+
+  const handleOpenEmailPreview = useCallback(async (id: number) => {
+    setEmailPreviewCustomerId(id);
+  }, []);
+
+  const handleEmailSent = useCallback(
+    async (id: number) => {
+      await load();
+      if (drawerCustomerId === id) setTimelineRefreshKey((k) => k + 1);
+    },
+    [drawerCustomerId, load],
   );
 
   const handleStatusChange = useCallback(
@@ -200,7 +254,7 @@ function CrmWorkspace() {
         await load();
         if (drawerCustomerId === id) setTimelineRefreshKey((k) => k + 1);
       } catch (err) {
-        toast(getErrorMessage(err));
+        toast(getErrorMessage(err), "error");
         await load();
       }
     },
@@ -213,7 +267,7 @@ function CrmWorkspace() {
         await api("POST", "/api/notifications/read", { id });
         await load();
       } catch (err) {
-        toast(getErrorMessage(err));
+        toast(getErrorMessage(err), "error");
       }
     },
     [load, toast],
@@ -221,18 +275,45 @@ function CrmWorkspace() {
 
   const handleRunFollowups = useCallback(async () => {
     if (runningFollowups) return;
+    const nowIso = localNowIso();
+    const dueFollowups = customers.filter(
+      (c) => !c.followup_sent_at && c.followup_due_at && c.followup_due_at <= nowIso,
+    ).length;
+
+    const modeNote =
+      emailMode === "real"
+        ? "מייל פעיל: מיילי המעקב שהגיע זמנם יישלחו ללקוחות בפועל."
+        : "מצב הדגמה: הבדיקה תירשם בהיסטוריה בלבד ולא יישלחו מיילים בפועל.";
+
+    const ok = await confirm({
+      title: "בדיקת מיילי מעקב",
+      message:
+        dueFollowups > 0
+          ? `זוהו ${dueFollowups} לקוחות שמחכים למייל מעקב כרגע. להריץ את הבדיקה עכשיו?`
+          : "כרגע אין לקוחות שעבר מועד המעקב שלהם. להריץ בדיקה בכל זאת?",
+      details: modeNote,
+      confirmLabel: dueFollowups > 0 ? "הרץ ושלח מעקבים" : "בדוק עכשיו",
+      tone: "primary",
+    });
+    if (!ok) return;
+
     setRunningFollowups(true);
     try {
       await api("POST", "/api/run-followups");
-      toast("הבדיקה הושלמה", "success");
+      toast(
+        dueFollowups > 0
+          ? `בדיקת המעקבים הושלמה (${dueFollowups} טופלו)`
+          : "הבדיקה הושלמה – לא נמצאו מעקבים ממתינים",
+        "success",
+      );
       await load();
       if (drawerCustomerId !== null) setTimelineRefreshKey((k) => k + 1);
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setRunningFollowups(false);
     }
-  }, [drawerCustomerId, load, runningFollowups, toast]);
+  }, [confirm, customers, drawerCustomerId, emailMode, load, runningFollowups, toast]);
 
   const handleProductAdded = useCallback((saved: ProductConfig) => {
     setAppState((prev) => {
@@ -295,7 +376,22 @@ function CrmWorkspace() {
         totalCount={customers.length}
       />
 
-      {appState && (
+      {initialLoading && !appState ? (
+        <LoadingSkeleton />
+      ) : !appState && loadError ? (
+        <main id="tableWrap">
+          <div className="load-error-card" role="alert">
+            <div className="load-error-icon">
+              <Icon name="alert-triangle" size={28} />
+            </div>
+            <h3>לא הצלחנו לטעון את רשימת הלקוחות</h3>
+            <p>{loadError}</p>
+            <button type="button" className="primary" onClick={() => void load()}>
+              נסה שוב
+            </button>
+          </div>
+        </main>
+      ) : appState ? (
         <CustomerTable
           customers={visibleCustomers}
           totalCount={customers.length}
@@ -304,14 +400,18 @@ function CrmWorkspace() {
           todayIso={todayIso}
           sortKey={sortKey}
           sortDir={sortDir}
+          hasActiveFilters={activeFilters}
+          sendingWhatsappId={sendingWhatsappId}
           onToggleSort={handleToggleSort}
           onCreateCustomer={openCreateCustomer}
+          onOpenImport={() => setImportOpen(true)}
+          onClearFilters={handleClearFilters}
           onEditCustomer={openCustomerDrawer}
           onSendWhatsapp={(id) => void handleSendWhatsapp(id)}
-          onSendEmail={(id) => void handleSendEmail(id)}
+          onSendEmail={(id) => void handleOpenEmailPreview(id)}
           onStatusChange={(id, status) => void handleStatusChange(id, status)}
         />
-      )}
+      ) : null}
 
       <CustomerEditDialog
         open={createModalOpen}
@@ -330,13 +430,20 @@ function CrmWorkspace() {
         products={products}
         todayIso={todayIso}
         timelineRefreshKey={timelineRefreshKey}
+        sendingWhatsapp={drawerCustomerId !== null && sendingWhatsappId === drawerCustomerId}
         onClose={closeCustomerDrawer}
         onSaved={load}
         onProductAdded={handleProductAdded}
         onManageStatuses={() => setSettingsModal({ open: true, tab: "statuses" })}
         onStatusChange={handleStatusChange}
         onSendWhatsapp={handleSendWhatsapp}
-        onSendEmail={handleSendEmail}
+        onSendEmail={handleOpenEmailPreview}
+      />
+
+      <EmailPreviewDialog
+        customerId={emailPreviewCustomerId}
+        onClose={() => setEmailPreviewCustomerId(null)}
+        onSent={handleEmailSent}
       />
 
       <ImportDialog
@@ -348,6 +455,8 @@ function CrmWorkspace() {
       <SettingsDialog
         open={settingsModal.open}
         initialTab={settingsModal.tab}
+        statusUsageCounts={statusUsageCounts}
+        productUsageCounts={productUsageCounts}
         onClose={() => setSettingsModal((prev) => ({ ...prev, open: false }))}
         onChanged={load}
       />
@@ -358,7 +467,9 @@ function CrmWorkspace() {
 export function App() {
   return (
     <ToastProvider>
-      <CrmWorkspace />
+      <ConfirmProvider>
+        <CrmWorkspace />
+      </ConfirmProvider>
     </ToastProvider>
   );
 }

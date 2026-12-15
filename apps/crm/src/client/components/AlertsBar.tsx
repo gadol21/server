@@ -8,6 +8,8 @@ export interface AlertsBarProps {
 }
 
 export function AlertsBar({ notifications, onDismiss }: AlertsBarProps) {
+  if (notifications.length === 0) return null;
+
   return (
     <section id="alerts" aria-label="התראות">
       {notifications.map((n) => {

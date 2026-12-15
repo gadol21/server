@@ -5,6 +5,14 @@ export function localTodayIso(now: Date = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
+export function localNowIso(now: Date = new Date()): string {
+  const datePart = localTodayIso(now);
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  return `${datePart}T${hh}:${mm}:${ss}`;
+}
+
 export function addLocalDaysIso(days: number, now: Date = new Date()): string {
   const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
   return localTodayIso(d);
@@ -15,6 +23,20 @@ export function fmtDateFull(iso: string | null): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   if (m) return `${m[3]}/${m[2]}/${m[1]}`;
   return new Date(iso).toLocaleDateString("he-IL");
+}
+
+export function fmtDateWithWeekday(iso: string | null): string {
+  if (!iso) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(iso);
+  if (!m) return fmtDateFull(iso);
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return fmtDateFull(iso);
+  const weekday = new Intl.DateTimeFormat("he-IL", { weekday: "long" }).format(d);
+  const dateStr = `${m[3]}/${m[2]}/${m[1]}`;
+  if (m[4] && m[5]) {
+    return `${weekday}, ${dateStr} בשעה ${m[4]}:${m[5]}`;
+  }
+  return `${weekday}, ${dateStr}`;
 }
 
 export type ContactUrgency = "" | "is-overdue" | "is-today";

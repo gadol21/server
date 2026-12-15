@@ -153,6 +153,11 @@ export const productSchema = z.object({
   sort_order: z.coerce.number().int().min(0).max(9999).default(100).describe("Display sort order."),
 });
 
+export const sendOfferEmailSchema = z.object({
+  subject: trimmedString.min(1, "נושא המייל הוא שדה חובה").max(500).optional(),
+  body: z.string().trim().min(1, "תוכן המייל לא יכול להיות ריק").max(20_000).optional(),
+});
+
 export function parsePositiveId(raw: string): number {
   if (!/^\d+$/.test(raw)) throw new ApiError("מזהה לא תקין", 400);
   const n = Number.parseInt(raw, 10);

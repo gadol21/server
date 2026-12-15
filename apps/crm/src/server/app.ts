@@ -23,6 +23,7 @@ import {
   parsePositiveId,
   productSchema,
   quickProductSchema,
+  sendOfferEmailSchema,
   settingsSchema,
   statusSchema,
   updateActivitySchema,
@@ -240,6 +241,27 @@ export function createApp({
     return c.json({ ok: true });
   };
 
+  const handleEmailPreview = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.previewOfferEmail(customerId));
+  };
+
+  const handleSendOfferEmail = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    const rawText = await c.req.text();
+    let overrides: { subject?: string; body?: string } | undefined;
+    if (rawText.trim()) {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        throw new ApiError("JSON לא תקין");
+      }
+      overrides = sendOfferEmailSchema.parse(parsedJson);
+    }
+    return service.sendOfferEmail(customerId, overrides);
+  };
+
   app.post("/api/customers", handleCreateCustomer);
   app.put("/api/customers/:id", handleUpdateCustomer);
   app.delete("/api/customers/:id", handleDeleteCustomer);
@@ -250,9 +272,10 @@ export function createApp({
     return c.json({ url, customer });
   });
 
+  app.get("/api/customers/:id/email-preview", handleEmailPreview);
+
   app.post("/api/customers/:id/email", async (c) => {
-    const customerId = parsePositiveId(c.req.param("id"));
-    const { mode, customer } = await service.sendOfferEmail(customerId);
+    const { mode, customer } = await handleSendOfferEmail(c);
     return c.json({ mode, customer });
   });
 
@@ -273,9 +296,10 @@ export function createApp({
     return c.json({ url, customer, lead: customer });
   });
 
+  app.get("/api/leads/:id/email-preview", handleEmailPreview);
+
   app.post("/api/leads/:id/email", async (c) => {
-    const customerId = parsePositiveId(c.req.param("id"));
-    const { mode, customer } = await service.sendOfferEmail(customerId);
+    const { mode, customer } = await handleSendOfferEmail(c);
     return c.json({ mode, customer, lead: customer });
   });
 

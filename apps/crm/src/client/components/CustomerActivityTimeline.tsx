@@ -11,9 +11,10 @@ import {
   type MessageMode,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
-import { fmtCurrencyIls, fmtDateFull, fmtDateTime } from "../dateUtils.js";
+import { fmtCurrencyIls, fmtDateFull, fmtDateTime, fmtDateWithWeekday } from "../dateUtils.js";
 import { applyDatePreset } from "../filters.js";
 import type { IconName } from "../icons.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { useToast } from "./Toast.js";
 
@@ -26,6 +27,7 @@ export interface CustomerActivityTimelineProps {
   error: boolean;
   /** External trigger (e.g. clicking "Call" in the drawer header) to preselect a kind and focus the composer. */
   focusRequest?: { kind: ManualActivityKind; nonce: number } | null;
+  onDraftChange?: (hasDraft: boolean) => void;
   onRefresh: () => Promise<void>;
   onCustomerUpdated: (customer: Customer) => void;
 }
@@ -71,7 +73,7 @@ const COMPOSER_DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = 
 
 const FILTER_OPTIONS: ReadonlyArray<{ key: TimelineFilter; label: string }> = [
   { key: "all", label: "הכל" },
-  { key: "notes_calls", label: "שיחות והערות" },
+  { key: "notes_calls", label: "שיחות, פגישות והערות" },
   { key: "messages", label: "הודעות" },
   { key: "quotes", label: "הצעות מחיר" },
   { key: "changes", label: "שינויים" },
@@ -95,24 +97,38 @@ function activityIcon(kind: ActivityKind): IconName {
   return "history";
 }
 
+function validateAmountInput(raw: string): { valid: boolean; value: number | null; error: string | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, value: null, error: null };
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 0 || n > 10_000_000) {
+    return { valid: false, value: null, error: "יש להזין סכום חיובי תקין (עד 10,000,000)" };
+  }
+  return { valid: true, value: n, error: null };
+}
+
 export function CustomerActivityTimeline({
   customerId,
   items,
   loading,
   error,
   focusRequest,
+  onDraftChange,
   onRefresh,
   onCustomerUpdated,
 }: CustomerActivityTimelineProps) {
   const toast = useToast();
+  const confirm = useConfirm();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [kind, setKind] = useState<ManualActivityKind>("note");
   const [content, setContent] = useState("");
   const [amountIls, setAmountIls] = useState("");
+  const [amountError, setAmountError] = useState<string | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [nextContactDate, setNextContactDate] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
 
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const [expandedMessages, setExpandedMessages] = useState<Set<number>>(() => new Set());
@@ -121,6 +137,7 @@ export function CustomerActivityTimeline({
   const [editKind, setEditKind] = useState<ManualActivityKind>("note");
   const [editContent, setEditContent] = useState("");
   const [editAmount, setEditAmount] = useState("");
+  const [editAmountError, setEditAmountError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
@@ -129,17 +146,25 @@ export function CustomerActivityTimeline({
     setKind("note");
     setContent("");
     setAmountIls("");
+    setAmountError(null);
     setShowDatePicker(false);
     setNextContactDate("");
+    setMobileComposerOpen(false);
     setFilter("all");
     setExpandedMessages(new Set());
     setEditingActivityId(null);
+    setEditAmountError(null);
   }, [customerId]);
+
+  useEffect(() => {
+    onDraftChange?.(Boolean(content.trim() || editingActivityId !== null));
+  }, [content, editingActivityId, onDraftChange]);
 
   // Honor external focus requests (e.g. clicking "Call" in the drawer header)
   useEffect(() => {
     if (!focusRequest) return;
     setKind(focusRequest.kind);
+    setMobileComposerOpen(true);
     queueMicrotask(() => textareaRef.current?.focus());
   }, [focusRequest]);
 
@@ -183,9 +208,17 @@ export function CustomerActivityTimeline({
       kind,
       content: trimmed,
     };
-    if (kind === "quote" && amountIls.trim() !== "") {
-      payload.amount_ils = Number(amountIls);
+    if (kind === "quote") {
+      const check = validateAmountInput(amountIls);
+      if (!check.valid) {
+        setAmountError(check.error);
+        return;
+      }
+      if (check.value !== null) {
+        payload.amount_ils = check.value;
+      }
     }
+    setAmountError(null);
     if (nextContactDate) {
       payload.next_contact_date = nextContactDate;
     }
@@ -199,8 +232,10 @@ export function CustomerActivityTimeline({
       );
       setContent("");
       setAmountIls("");
+      setAmountError(null);
       setNextContactDate("");
       setShowDatePicker(false);
+      setMobileComposerOpen(false);
       onCustomerUpdated(res.customer);
       toast(
         nextContactDate
@@ -210,7 +245,7 @@ export function CustomerActivityTimeline({
       );
       await onRefresh();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setSubmitting(false);
     }
@@ -222,44 +257,68 @@ export function CustomerActivityTimeline({
     setEditKind(activity.kind);
     setEditContent(activity.content);
     setEditAmount(activity.amount_ils !== null ? String(activity.amount_ils) : "");
+    setEditAmountError(null);
   };
 
   const cancelEditActivity = () => {
     setEditingActivityId(null);
+    setEditAmountError(null);
     setSavingEdit(false);
   };
 
   const handleSaveEdit = async (activityId: number) => {
     const trimmed = editContent.trim();
     if (!trimmed || savingEdit) return;
+
+    let amountValue: number | null = null;
+    if (editKind === "quote") {
+      const check = validateAmountInput(editAmount);
+      if (!check.valid) {
+        setEditAmountError(check.error);
+        return;
+      }
+      amountValue = check.value;
+    }
+    setEditAmountError(null);
+
     setSavingEdit(true);
     try {
       await api<CustomerActivity>("PUT", `/api/customers/${customerId}/activities/${activityId}`, {
         kind: editKind,
         content: trimmed,
-        amount_ils: editKind === "quote" ? (editAmount.trim() === "" ? null : Number(editAmount)) : null,
+        amount_ils: editKind === "quote" ? amountValue : null,
       });
       setEditingActivityId(null);
       toast("הפעילות עודכנה", "success");
       await onRefresh();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setSavingEdit(false);
     }
   };
 
-  const handleDeleteActivity = async (activityId: number) => {
+  const handleDeleteActivity = async (activity: CustomerActivity) => {
     if (deletingId !== null) return;
-    if (!window.confirm("למחוק את הפעילות לצמיתות?")) return;
-    setDeletingId(activityId);
+    const label = ACTIVITY_KIND_LABELS[activity.kind];
+    const snippet =
+      activity.content.length > 70 ? `${activity.content.slice(0, 70)}…` : activity.content;
+    const ok = await confirm({
+      title: `מחיקת ${label}`,
+      message: `למחוק את הפעילות ("${label}") לצמיתות?`,
+      details: snippet || undefined,
+      confirmLabel: "מחק פעילות",
+      tone: "danger",
+    });
+    if (!ok) return;
+    setDeletingId(activity.id);
     try {
-      await api("DELETE", `/api/customers/${customerId}/activities/${activityId}`);
-      if (editingActivityId === activityId) setEditingActivityId(null);
+      await api("DELETE", `/api/customers/${customerId}/activities/${activity.id}`);
+      if (editingActivityId === activity.id) setEditingActivityId(null);
       toast("הפעילות נמחקה", "success");
       await onRefresh();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setDeletingId(null);
     }
@@ -276,7 +335,24 @@ export function CustomerActivityTimeline({
 
   return (
     <div className="timeline-pane">
-      <form className="activity-composer" onSubmit={(e) => void handleSubmit(e)}>
+      {!mobileComposerOpen && (
+        <button
+          type="button"
+          className="primary mobile-composer-trigger"
+          onClick={() => {
+            setMobileComposerOpen(true);
+            queueMicrotask(() => textareaRef.current?.focus());
+          }}
+        >
+          <Icon name="plus" size={16} />
+          <span>הוסף הערה / שיחה / הצעה</span>
+        </button>
+      )}
+
+      <form
+        className={`activity-composer${mobileComposerOpen ? " mobile-open" : ""}`}
+        onSubmit={(e) => void handleSubmit(e)}
+      >
         <div className="composer-kinds" role="group" aria-label="סוג פעילות">
           {MANUAL_ACTIVITY_KINDS.map((k) => {
             const meta = MANUAL_KIND_META[k];
@@ -289,6 +365,7 @@ export function CustomerActivityTimeline({
                 aria-pressed={active}
                 onClick={() => {
                   setKind(k);
+                  setAmountError(null);
                   textareaRef.current?.focus();
                 }}
               >
@@ -297,6 +374,15 @@ export function CustomerActivityTimeline({
               </button>
             );
           })}
+          {mobileComposerOpen && (
+            <button
+              type="button"
+              className="link-inline mobile-composer-close"
+              onClick={() => setMobileComposerOpen(false)}
+            >
+              סגור
+            </button>
+          )}
         </div>
 
         <textarea
@@ -326,10 +412,15 @@ export function CustomerActivityTimeline({
                 dir="ltr"
                 inputMode="decimal"
                 placeholder="למשל 3500"
+                aria-invalid={amountError ? "true" : undefined}
                 value={amountIls}
-                onChange={(e) => setAmountIls(e.target.value)}
+                onChange={(e) => {
+                  setAmountIls(e.target.value);
+                  if (amountError) setAmountError(null);
+                }}
               />
             </label>
+            {amountError && <span className="field-error">{amountError}</span>}
           </div>
         )}
 
@@ -365,7 +456,7 @@ export function CustomerActivityTimeline({
             disabled={!content.trim() || submitting}
           >
             <Icon name="send" size={14} />
-            <span>הוסף לציר הזמן</span>
+            <span>{submitting ? "שומר…" : "הוסף לציר הזמן"}</span>
           </button>
         </div>
 
@@ -377,17 +468,24 @@ export function CustomerActivityTimeline({
               value={nextContactDate}
               onChange={(e) => setNextContactDate(e.target.value)}
             />
+            {nextContactDate && (
+              <small className="date-readout">{fmtDateWithWeekday(nextContactDate)}</small>
+            )}
             <div className="date-presets" aria-label="קיצורי תאריך מהירים">
-              {COMPOSER_DATE_PRESETS.map((p) => (
-                <button
-                  key={p.offset}
-                  type="button"
-                  className="chip-btn"
-                  onClick={() => setNextContactDate(applyDatePreset(p.offset))}
-                >
-                  {p.label}
-                </button>
-              ))}
+              {COMPOSER_DATE_PRESETS.map((p) => {
+                const active = nextContactDate === applyDatePreset(p.offset);
+                return (
+                  <button
+                    key={p.offset}
+                    type="button"
+                    className={`chip-btn${active ? " on" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => setNextContactDate(applyDatePreset(p.offset))}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -410,9 +508,19 @@ export function CustomerActivityTimeline({
         ))}
       </div>
 
-      <div className="timeline-feed" aria-live="polite">
+      <div className="timeline-feed">
         {loading && items.length === 0 ? (
-          <div className="tl-empty">טוען ציר זמן…</div>
+          <div className="tl-skeleton-list" aria-busy="true" aria-label="טוען ציר זמן">
+            {[1, 2, 3].map((idx) => (
+              <div key={idx} className="tl-skeleton">
+                <span className="skeleton-block sk-dot" />
+                <div className="tl-skeleton-card">
+                  <div className="skeleton-block sk-line-sm" />
+                  <div className="skeleton-block sk-line-lg" />
+                </div>
+              </div>
+            ))}
+          </div>
         ) : error ? (
           <div className="tl-empty tl-error">
             <span>לא ניתן לטעון את ציר הזמן</span>
@@ -443,7 +551,9 @@ export function CustomerActivityTimeline({
                       <div className="tl-card-head">
                         <span className="tl-kind-label">{ch.label}</span>
                         <span className={`tl-mode-pill mode-${m.mode}`}>{MODE_LABELS[m.mode]}</span>
-                        <time className="tl-time">{fmtDateTime(m.sent_at)}</time>
+                        <time className="tl-time" dir="ltr">
+                          {fmtDateTime(m.sent_at)}
+                        </time>
                       </div>
                       {m.subject && <div className="tl-msg-subject">{m.subject}</div>}
                       {m.error && <div className="tl-msg-error">{m.error}</div>}
@@ -477,6 +587,7 @@ export function CustomerActivityTimeline({
               const a = item.activity;
               const isManual = isManualActivityKind(a.kind);
               const isEditingThis = editingActivityId === a.id;
+              const kindLabel = ACTIVITY_KIND_LABELS[a.kind];
 
               if (!isManual) {
                 return (
@@ -486,7 +597,9 @@ export function CustomerActivityTimeline({
                     </div>
                     <div className="tl-system-row">
                       <span className="tl-system-text">{a.content}</span>
-                      <time className="tl-time">{fmtDateTime(a.created_at)}</time>
+                      <time className="tl-time" dir="ltr">
+                        {fmtDateTime(a.created_at)}
+                      </time>
                     </div>
                   </li>
                 );
@@ -499,12 +612,24 @@ export function CustomerActivityTimeline({
                   </div>
                   <div className="tl-card">
                     {isEditingThis ? (
-                      <div className="tl-edit-box">
+                      <div
+                        className="tl-edit-box"
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            cancelEditActivity();
+                          }
+                        }}
+                      >
                         <div className="tl-edit-row">
                           <select
                             aria-label="סוג פעילות לעריכה"
                             value={editKind}
-                            onChange={(e) => setEditKind(e.target.value as ManualActivityKind)}
+                            onChange={(e) => {
+                              setEditKind(e.target.value as ManualActivityKind);
+                              setEditAmountError(null);
+                            }}
                           >
                             {MANUAL_ACTIVITY_KINDS.map((k) => (
                               <option key={k} value={k}>
@@ -520,11 +645,16 @@ export function CustomerActivityTimeline({
                               dir="ltr"
                               placeholder="סכום (₪)"
                               aria-label="סכום הצעה לעריכה"
+                              aria-invalid={editAmountError ? "true" : undefined}
                               value={editAmount}
-                              onChange={(e) => setEditAmount(e.target.value)}
+                              onChange={(e) => {
+                                setEditAmount(e.target.value);
+                                if (editAmountError) setEditAmountError(null);
+                              }}
                             />
                           )}
                         </div>
+                        {editAmountError && <span className="field-error">{editAmountError}</span>}
                         <textarea
                           rows={3}
                           aria-label="עריכת תוכן פעילות"
@@ -546,27 +676,29 @@ export function CustomerActivityTimeline({
                             disabled={!editContent.trim() || savingEdit}
                             onClick={() => void handleSaveEdit(a.id)}
                           >
-                            שמור
+                            {savingEdit ? "שומר…" : "שמור"}
                           </button>
                         </div>
                       </div>
                     ) : (
                       <>
                         <div className="tl-card-head">
-                          <span className="tl-kind-label">{ACTIVITY_KIND_LABELS[a.kind]}</span>
+                          <span className="tl-kind-label">{kindLabel}</span>
                           {a.amount_ils !== null && (
                             <span className="tl-amount-pill">{fmtCurrencyIls(a.amount_ils)}</span>
                           )}
-                          <time className="tl-time">
-                            {fmtDateTime(a.created_at)}
-                            {a.updated_at ? " · נערך" : ""}
-                          </time>
+                          <span className="tl-time-wrap">
+                            <time className="tl-time" dir="ltr">
+                              {fmtDateTime(a.created_at)}
+                            </time>
+                            {a.updated_at && <span className="tl-edited">נערך</span>}
+                          </span>
                           <div className="tl-item-actions">
                             <button
                               type="button"
                               className="tl-icon-btn"
                               title="ערוך פעילות"
-                              aria-label="ערוך פעילות"
+                              aria-label={`ערוך פעילות (${kindLabel})`}
                               onClick={() => startEditActivity(a)}
                             >
                               <Icon name="pencil" size={13} />
@@ -575,9 +707,9 @@ export function CustomerActivityTimeline({
                               type="button"
                               className="tl-icon-btn danger-hover"
                               title="מחק פעילות"
-                              aria-label="מחק פעילות"
+                              aria-label={`מחק פעילות (${kindLabel})`}
                               disabled={deletingId === a.id}
-                              onClick={() => void handleDeleteActivity(a.id)}
+                              onClick={() => void handleDeleteActivity(a)}
                             >
                               <Icon name="trash" size={13} />
                             </button>

@@ -1,4 +1,13 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import type {
   BusinessSettings,
   EmailMode,
@@ -7,6 +16,7 @@ import type {
   StatusConfig,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { ModalDialog } from "./ModalDialog.js";
 import { useToast } from "./Toast.js";
@@ -16,6 +26,8 @@ export type SettingsTab = "general" | "statuses" | "products";
 export interface SettingsDialogProps {
   open: boolean;
   initialTab: SettingsTab;
+  statusUsageCounts?: Record<string, number>;
+  productUsageCounts?: Record<string, number>;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }
@@ -48,6 +60,18 @@ const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: "products", label: "מוצרים וקישורים" },
 ];
 
+const TEMPLATE_VARIABLES: ReadonlyArray<{ token: string; label: string }> = [
+  { token: "{first_name}", label: "שם פרטי" },
+  { token: "{full_name}", label: "שם מלא" },
+  { token: "{product_title}", label: "שם המוצר" },
+  { token: "{summary}", label: "תקציר" },
+  { token: "{links}", label: "קישורים" },
+  { token: "{business_name}", label: "שם העסק" },
+  { token: "{sender_name}", label: "שם השולח" },
+];
+
+type TemplateFieldKey = "whatsapp_template" | "followup_body" | "product_email_body";
+
 function productToForm(p: ProductConfig | null): ProductFormState {
   if (!p) {
     return {
@@ -71,24 +95,52 @@ function productToForm(p: ProductConfig | null): ProductFormState {
   };
 }
 
+function isProductFormEqual(a: ProductFormState, b: ProductFormState): boolean {
+  return (
+    a.key === b.key &&
+    a.title === b.title &&
+    a.summary === b.summary &&
+    a.videos === b.videos &&
+    a.pdf === b.pdf &&
+    a.email_subject === b.email_subject &&
+    a.email_body === b.email_body
+  );
+}
+
+function generateProductKey(): string {
+  const randomPart = Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, "0");
+  return `prod_${randomPart || "item"}`;
+}
+
 export function SettingsDialog({
   open,
   initialTab,
+  statusUsageCounts = {},
+  productUsageCounts = {},
   onClose,
   onChanged,
 }: SettingsDialogProps) {
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const toast = useToast();
-  const productKeyRef = useRef<HTMLInputElement>(null);
+  const confirm = useConfirm();
+  const productTitleRef = useRef<HTMLInputElement>(null);
+  const whatsappTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const followupTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const productBodyTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const activeTemplateTargetRef = useRef<TemplateFieldKey>("whatsapp_template");
   const tabRefs = useRef<Record<SettingsTab, HTMLButtonElement | null>>({
     general: null,
     statuses: null,
     products: null,
   });
 
+  const [loadingSettings, setLoadingSettings] = useState(false);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [general, setGeneral] = useState<BusinessSettings>(EMPTY_SETTINGS);
+  const [generalBaseline, setGeneralBaseline] = useState<BusinessSettings>(EMPTY_SETTINGS);
+  const [followupDaysText, setFollowupDaysText] = useState("4");
+  const [followupDaysBaselineText, setFollowupDaysBaselineText] = useState("4");
   const [emailMode, setEmailMode] = useState<EmailMode>("simulated");
   const [testEmailTo, setTestEmailTo] = useState("");
   const [statuses, setStatuses] = useState<StatusConfig[]>([]);
@@ -98,30 +150,49 @@ export function SettingsDialog({
   const [selectedProdKey, setSelectedProdKey] = useState("");
   const [creatingNewProd, setCreatingNewProd] = useState(false);
   const [productForm, setProductForm] = useState<ProductFormState>(() => productToForm(null));
+  const [productBaseline, setProductBaseline] = useState<ProductFormState>(() =>
+    productToForm(null),
+  );
+
+  const [savingGeneral, setSavingGeneral] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [addingStatus, setAddingStatus] = useState(false);
+  const [savingStatusKey, setSavingStatusKey] = useState<string | null>(null);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [deletingProduct, setDeletingProduct] = useState(false);
 
   const syncProductSelection = (list: ProductConfig[], preferredKey?: string) => {
     const active =
       (preferredKey && list.find((p) => p.key === preferredKey)) || list[0] || null;
     if (active) {
+      const formVal = productToForm(active);
       setSelectedProdKey(active.key);
       setCreatingNewProd(false);
-      setProductForm(productToForm(active));
+      setProductForm(formVal);
+      setProductBaseline(formVal);
     } else {
+      const formVal = productToForm(null);
       setSelectedProdKey("");
       setCreatingNewProd(true);
-      setProductForm(productToForm(null));
+      setProductForm(formVal);
+      setProductBaseline(formVal);
     }
   };
 
   useEffect(() => {
     if (!open) return;
     setActiveTab(initialTab);
+    setLoadingSettings(true);
 
     let cancelled = false;
     void api<SettingsResponse>("GET", "/api/settings")
       .then((data) => {
         if (cancelled) return;
         setGeneral(data.settings);
+        setGeneralBaseline(data.settings);
+        const daysStr = String(data.settings.followup_days ?? 4);
+        setFollowupDaysText(daysStr);
+        setFollowupDaysBaselineText(daysStr);
         setEmailMode(data.email_mode);
         setTestEmailTo((prev) => prev || data.smtp_from || "");
         setStatuses(data.statuses);
@@ -132,13 +203,48 @@ export function SettingsDialog({
         syncProductSelection(data.products);
       })
       .catch((err) => {
-        if (!cancelled) toast(getErrorMessage(err));
+        if (!cancelled) toast(getErrorMessage(err), "error");
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSettings(false);
       });
 
     return () => {
       cancelled = true;
     };
   }, [open, initialTab, toast]);
+
+  const isGeneralDirty = useMemo(
+    () =>
+      general.business_name !== generalBaseline.business_name ||
+      general.sender_name !== generalBaseline.sender_name ||
+      followupDaysText !== followupDaysBaselineText ||
+      general.whatsapp_template !== generalBaseline.whatsapp_template ||
+      general.followup_subject !== generalBaseline.followup_subject ||
+      general.followup_body !== generalBaseline.followup_body,
+    [followupDaysBaselineText, followupDaysText, general, generalBaseline],
+  );
+
+  const isProductDirty = useMemo(
+    () => !isProductFormEqual(productForm, productBaseline),
+    [productBaseline, productForm],
+  );
+
+  const requestClose = useCallback(async () => {
+    if (savingGeneral || savingProduct || deletingProduct) return;
+    if (isGeneralDirty || isProductDirty) {
+      const ok = await confirm({
+        title: "שינויים שלא נשמרו בהגדרות",
+        message: "יש שינויים בהגדרות שטרם נשמרו.",
+        details: "יציאה עכשיו תמחק את השינויים שביצעת.",
+        confirmLabel: "צא בלי לשמור",
+        cancelLabel: "חזור להגדרות",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    onClose();
+  }, [confirm, deletingProduct, isGeneralDirty, isProductDirty, onClose, savingGeneral, savingProduct]);
 
   const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
     // RTL tablist: ArrowLeft moves to next tab, ArrowRight moves to previous tab.
@@ -158,27 +264,75 @@ export function SettingsDialog({
     }
   };
 
+  const insertTokenIntoTemplate = (token: string, targetOverride?: TemplateFieldKey) => {
+    const targetKey = targetOverride ?? activeTemplateTargetRef.current;
+    const refMap: Record<TemplateFieldKey, HTMLTextAreaElement | null> = {
+      whatsapp_template: whatsappTextareaRef.current,
+      followup_body: followupTextareaRef.current,
+      product_email_body: productBodyTextareaRef.current,
+    };
+    const el = refMap[targetKey];
+
+    const insertText = (current: string): string => {
+      if (!el) return current ? `${current} ${token}` : token;
+      const start = el.selectionStart ?? current.length;
+      const end = el.selectionEnd ?? current.length;
+      const next = `${current.slice(0, start)}${token}${current.slice(end)}`;
+      queueMicrotask(() => {
+        el.focus();
+        const pos = start + token.length;
+        el.setSelectionRange?.(pos, pos);
+      });
+      return next;
+    };
+
+    if (targetKey === "whatsapp_template") {
+      setGeneral((prev) => ({ ...prev, whatsapp_template: insertText(prev.whatsapp_template) }));
+    } else if (targetKey === "followup_body") {
+      setGeneral((prev) => ({ ...prev, followup_body: insertText(prev.followup_body) }));
+    } else {
+      setProductForm((prev) => ({ ...prev, email_body: insertText(prev.email_body) }));
+    }
+  };
+
   const handleGeneralSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (savingGeneral) return;
+    const parsedDays = Number.parseInt(followupDaysText.trim(), 10);
+    if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+      toast("מספר ימי המעקב חייב להיות מספר שלם בין 1 ל-365", "error");
+      return;
+    }
+
     const payload: BusinessSettings = {
       business_name: general.business_name.trim(),
       sender_name: general.sender_name.trim(),
-      followup_days: Number(general.followup_days || 4),
+      followup_days: parsedDays,
       whatsapp_template: general.whatsapp_template,
       followup_subject: general.followup_subject.trim(),
       followup_body: general.followup_body,
     };
+    setSavingGeneral(true);
     try {
       await api<BusinessSettings>("PUT", "/api/settings", payload);
+      setGeneral(payload);
+      setGeneralBaseline(payload);
+      const nextDaysText = String(payload.followup_days);
+      setFollowupDaysText(nextDaysText);
+      setFollowupDaysBaselineText(nextDaysText);
       toast("ההגדרות הכלליות נשמרו", "success");
       await onChanged();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSavingGeneral(false);
     }
   };
 
   const handleTestEmailSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (sendingTestEmail) return;
+    setSendingTestEmail(true);
     try {
       const res = await api<{ mode: "sent" | "simulated"; to: string }>(
         "POST",
@@ -191,14 +345,17 @@ export function SettingsDialog({
         toast(`מייל בדיקה נשלח בהצלחה ל-${res.to}`, "success");
       }
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSendingTestEmail(false);
     }
   };
 
   const handleAddStatus = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const label = newStatusLabel.trim();
-    if (!label) return;
+    if (!label || addingStatus) return;
+    setAddingStatus(true);
     try {
       const saved = await api<StatusConfig>("POST", "/api/settings/statuses", { label });
       setStatuses((prev) => [...prev, saved]);
@@ -207,16 +364,20 @@ export function SettingsDialog({
       toast(`הסטטוס "${saved.label}" נוסף`, "success");
       await onChanged();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setAddingStatus(false);
     }
   };
 
   const handleSaveStatus = async (status: StatusConfig) => {
     const label = (statusDrafts[status.key] ?? "").trim();
     if (!label) {
-      toast("שם הסטטוס לא יכול להיות ריק");
+      toast("שם הסטטוס לא יכול להיות ריק", "error");
       return;
     }
+    if (savingStatusKey !== null) return;
+    setSavingStatusKey(status.key);
     try {
       const saved = await api<StatusConfig>(
         "PUT",
@@ -228,38 +389,90 @@ export function SettingsDialog({
       toast(`הסטטוס "${saved.label}" עודכן`, "success");
       await onChanged();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSavingStatusKey(null);
     }
   };
 
   const handleDeleteStatus = async (status: StatusConfig) => {
-    if (!window.confirm(`למחוק את הסטטוס "${status.label}"?`)) return;
+    const usedCount = statusUsageCounts[status.key] ?? 0;
+    const details =
+      usedCount > 0
+        ? `סטטוס זה משויך כרגע ל-${usedCount} לקוחות.`
+        : "לא נמצאו לקוחות המשויכים לסטטוס זה.";
+    const ok = await confirm({
+      title: `מחיקת סטטוס – ${status.label}`,
+      message: `למחוק את הסטטוס "${status.label}"?`,
+      details,
+      confirmLabel: "מחק סטטוס",
+      tone: "danger",
+    });
+    if (!ok) return;
     try {
       await api("DELETE", `/api/settings/statuses/${encodeURIComponent(status.key)}`);
       setStatuses((prev) => prev.filter((s) => s.key !== status.key));
       toast("הסטטוס נמחק", "success");
       await onChanged();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     }
   };
 
-  const handleSelectProduct = (key: string) => {
+  const handleSelectProduct = async (key: string) => {
+    if (key === selectedProdKey && !creatingNewProd) return;
+    if (isProductDirty) {
+      const ok = await confirm({
+        title: "שינויים שלא נשמרו במוצר",
+        message: "יש שינויים במוצר הנוכחי שטרם נשמרו.",
+        details: "מעבר למוצר אחר יבטל את השינויים.",
+        confirmLabel: "עבור בלי לשמור",
+        cancelLabel: "חזור למוצר",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
     setSelectedProdKey(key);
     const found = products.find((p) => p.key === key) ?? null;
+    const nextForm = productToForm(found);
     setCreatingNewProd(!found);
-    setProductForm(productToForm(found));
+    setProductForm(nextForm);
+    setProductBaseline(nextForm);
   };
 
-  const handleNewProduct = () => {
+  const handleNewProduct = async () => {
+    if (isProductDirty) {
+      const ok = await confirm({
+        title: "שינויים שלא נשמרו במוצר",
+        message: "יש שינויים במוצר הנוכחי שטרם נשמרו.",
+        details: "פתיחת מוצר חדש תבטל את השינויים שביצעת.",
+        confirmLabel: "צור מוצר חדש",
+        cancelLabel: "חזור לעריכה",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    const empty = productToForm(null);
+    setSelectedProdKey("");
     setCreatingNewProd(true);
-    setProductForm(productToForm(null));
-    queueMicrotask(() => productKeyRef.current?.focus());
+    setProductForm(empty);
+    setProductBaseline(empty);
+    queueMicrotask(() => productTitleRef.current?.focus());
   };
 
   const handleProductSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const key = productForm.key.trim().toLowerCase();
+    if (savingProduct) return;
+    const title = productForm.title.trim();
+    if (!title) return;
+
+    const rawKey = productForm.key.trim().toLowerCase();
+    const key = rawKey || generateProductKey();
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(key)) {
+      toast("מזהה המוצר חייב להכיל אותיות אנגליות קטנות, ספרות, מקף או קו תחתון בלבד", "error");
+      return;
+    }
+
     const existing = products.find((p) => p.key === key);
     const videos = productForm.videos
       .split(/\r?\n/)
@@ -267,15 +480,16 @@ export function SettingsDialog({
       .filter(Boolean);
 
     const payload = {
-      title: productForm.title.trim(),
+      title,
       summary: productForm.summary.trim(),
       videos,
       pdf: productForm.pdf.trim(),
-      email_subject: productForm.email_subject.trim(),
+      email_subject: productForm.email_subject.trim() || `${title} – פרטים והצעה`,
       email_body: productForm.email_body,
       sort_order: existing ? existing.sort_order : products.length,
     };
 
+    setSavingProduct(true);
     try {
       const saved = await api<ProductConfig>(
         "PUT",
@@ -291,14 +505,30 @@ export function SettingsDialog({
       toast(`המוצר "${saved.title}" נשמר`, "success");
       await onChanged();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSavingProduct(false);
     }
   };
 
   const handleDeleteProduct = async () => {
-    if (!selectedProdKey || creatingNewProd) return;
+    if (!selectedProdKey || creatingNewProd || deletingProduct) return;
     const prod = products.find((p) => p.key === selectedProdKey);
-    if (!window.confirm(`למחוק את המוצר "${prod?.title ?? selectedProdKey}"?`)) return;
+    const prodTitle = prod?.title ?? selectedProdKey;
+    const usedCount = productUsageCounts[selectedProdKey] ?? 0;
+    const details =
+      usedCount > 0
+        ? `מוצר זה מסומן כרגע אצל ${usedCount} לקוחות.`
+        : "לא נמצאו לקוחות שמסומן אצלם מוצר זה.";
+    const ok = await confirm({
+      title: `מחיקת מוצר – ${prodTitle}`,
+      message: `למחוק את המוצר "${prodTitle}"?`,
+      details,
+      confirmLabel: "מחק מוצר",
+      tone: "danger",
+    });
+    if (!ok) return;
+    setDeletingProduct(true);
     try {
       await api("DELETE", `/api/settings/products/${encodeURIComponent(selectedProdKey)}`);
       const nextProducts = products.filter((p) => p.key !== selectedProdKey);
@@ -307,7 +537,9 @@ export function SettingsDialog({
       toast("המוצר נמחק", "success");
       await onChanged();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setDeletingProduct(false);
     }
   };
 
@@ -315,393 +547,476 @@ export function SettingsDialog({
   const canDeleteProduct = !creatingNewProd && selectedProdKey !== "" && selectedProdKey !== "general";
 
   return (
-    <ModalDialog id="settingsDlg" className="wide" open={open} onClose={onClose} labelledBy={titleId}>
-      <div className="settings-head">
-        <h2 id={titleId}>
-          <span className="icon-slot">
-            <Icon name="settings" size={20} />
-          </span>
-          <span>הגדרות עסק, סטטוסים ומוצרים</span>
-        </h2>
-        <div className="seg" role="tablist" aria-label="קטגוריות הגדרות">
-          {TABS.map((tab, idx) => {
-            const selected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current[tab.id] = el;
-                }}
-                id={`${baseId}-tab-${tab.id}`}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                className={selected ? "on" : undefined}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {activeTab === "general" && (
-        <div
-          id="settingsGeneral"
-          role="tabpanel"
-          aria-labelledby={`${baseId}-tab-general`}
-        >
-          <form id="generalForm" onSubmit={(e) => void handleGeneralSubmit(e)}>
-            <div className="grid">
-              <label>
-                שם העסק
-                <input
-                  name="business_name"
-                  required
-                  value={general.business_name}
-                  onChange={(e) =>
-                    setGeneral((prev) => ({ ...prev, business_name: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label>
-                שם השולח
-                <input
-                  name="sender_name"
-                  required
-                  value={general.sender_name}
-                  onChange={(e) =>
-                    setGeneral((prev) => ({ ...prev, sender_name: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label>
-                מעקב אוטומטי אחרי (ימים)
-                <input
-                  name="followup_days"
-                  type="number"
-                  min={1}
-                  max={365}
-                  required
-                  value={general.followup_days}
-                  onChange={(e) =>
-                    setGeneral((prev) => ({
-                      ...prev,
-                      followup_days: Number(e.target.value),
-                    }))
-                  }
-                />
-              </label>
-
-              <div className="settings-vars">
-                <strong>משתנים זמינים בתבניות:</strong>
-                <code dir="ltr">
-                  {"{first_name} {full_name} {product_title} {summary} {links} {business_name} {sender_name}"}
-                </code>
-              </div>
-
-              <label className="wide">
-                תבנית הודעת וואטסאפ
-                <textarea
-                  name="whatsapp_template"
-                  rows={5}
-                  required
-                  value={general.whatsapp_template}
-                  onChange={(e) =>
-                    setGeneral((prev) => ({ ...prev, whatsapp_template: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="wide">
-                נושא מייל מעקב
-                <input
-                  name="followup_subject"
-                  required
-                  value={general.followup_subject}
-                  onChange={(e) =>
-                    setGeneral((prev) => ({ ...prev, followup_subject: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="wide">
-                תוכן מייל מעקב
-                <textarea
-                  name="followup_body"
-                  rows={5}
-                  required
-                  value={general.followup_body}
-                  onChange={(e) =>
-                    setGeneral((prev) => ({ ...prev, followup_body: e.target.value }))
-                  }
-                />
-              </label>
-            </div>
-
-            <div className="dlg-actions">
-              <button type="submit" className="primary">
-                שמור הגדרות כלליות
-              </button>
-            </div>
-          </form>
-
-          <hr className="sep" />
-
-          <form
-            id="testEmailForm"
-            className="smtp-box"
-            onSubmit={(e) => void handleTestEmailSubmit(e)}
-          >
-            <div className="smtp-info">
-              <strong>בדיקת שליחת מייל (SMTP)</strong>
-              <span
-                id="settingsMailMode"
-                className={emailMode === "real" ? "pill real" : "pill"}
-              >
-                {emailMode === "real"
-                  ? "מייל: פעיל (SMTP)"
-                  : "מייל: מצב הדגמה (לא נשלח בפועל)"}
-              </span>
-              <small>
-                הגדרות שרת ה-SMTP (שרת, משתמש וסיסמה) מנוהלות בצורה מאובטחת ב-
-                <code>CRM_ENV</code>.
-              </small>
-            </div>
-            <div className="urlrow">
-              <input
-                id="testEmailTo"
-                type="email"
-                dir="ltr"
-                placeholder="you@example.com"
-                value={testEmailTo}
-                onChange={(e) => setTestEmailTo(e.target.value)}
-              />
-              <button type="submit" className="ghost">
-                שלח מייל בדיקה
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {activeTab === "statuses" && (
-        <div
-          id="settingsStatuses"
-          role="tabpanel"
-          aria-labelledby={`${baseId}-tab-statuses`}
-        >
-          <p className="hint settings-hint-top">
-            הוסף, שנה שם או מחק סטטוסים שיופיעו בכרטיס הלקוח ובסינון הטבלה.
-          </p>
-
-          <form
-            id="addStatusForm"
-            className="urlrow status-add-row"
-            onSubmit={(e) => void handleAddStatus(e)}
-          >
-            <input
-              id="newStatusLabel"
-              type="text"
-              placeholder="שם סטטוס חדש (למשל: נשלחה הצעה)"
-              required
-              value={newStatusLabel}
-              onChange={(e) => setNewStatusLabel(e.target.value)}
-            />
-            <button type="submit" className="primary">
+    <ModalDialog id="settingsDlg" className="wide" open={open} onClose={() => void requestClose()} labelledBy={titleId}>
+      <div className="dlg-form">
+        <div className="dlg-head settings-dlg-head">
+          <div className="settings-head">
+            <h2 id={titleId}>
               <span className="icon-slot">
-                <Icon name="plus" size={15} />
+                <Icon name="settings" size={20} />
               </span>
-              <span>הוסף סטטוס</span>
-            </button>
-          </form>
-
-          <div id="statusList" className="status-list">
-            {statuses.map((s) => (
-              <div key={s.key} className="status-row">
-                <input
-                  type="text"
-                  className="status-label-input"
-                  aria-label="שם סטטוס"
-                  value={statusDrafts[s.key] ?? s.label}
-                  onChange={(e) =>
-                    setStatusDrafts((prev) => ({ ...prev, [s.key]: e.target.value }))
-                  }
-                />
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => void handleSaveStatus(s)}
-                >
-                  שמור
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  disabled={!canDeleteStatus}
-                  title={canDeleteStatus ? "מחק סטטוס" : "חייב להישאר לפחות סטטוס אחד"}
-                  onClick={() => void handleDeleteStatus(s)}
-                >
-                  מחק
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {activeTab === "products" && (
-        <div
-          id="settingsProducts"
-          role="tabpanel"
-          aria-labelledby={`${baseId}-tab-products`}
-        >
-          <div className="prod-bar">
-            <select
-              id="prodSelect"
-              aria-label="בחר מוצר לעריכה"
-              value={selectedProdKey}
-              onChange={(e) => handleSelectProduct(e.target.value)}
-            >
-              {products.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {p.title} ({p.key})
-                </option>
-              ))}
-            </select>
-            <button type="button" id="newProdBtn" className="ghost" onClick={handleNewProduct}>
-              <span className="icon-slot">
-                <Icon name="plus" size={15} />
-              </span>
-              <span>מוצר חדש</span>
-            </button>
-          </div>
-
-          <form id="productForm" onSubmit={(e) => void handleProductSubmit(e)}>
-            <div className="grid">
-              <label>
-                מזהה מוצר (באנגלית, למשל <code>workshop_kids</code>)
-                <input
-                  ref={productKeyRef}
-                  name="key"
-                  dir="ltr"
-                  required
-                  pattern="[a-z0-9][a-z0-9_-]{0,63}"
-                  readOnly={!creatingNewProd}
-                  value={productForm.key}
-                  onChange={(e) =>
-                    setProductForm((prev) => ({ ...prev, key: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label>
-                שם מוצר לתצוגה
-                <input
-                  name="title"
-                  required
-                  value={productForm.title}
-                  onChange={(e) =>
-                    setProductForm((prev) => ({ ...prev, title: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="wide">
-                תקציר המוצר
-                <textarea
-                  name="summary"
-                  rows={2}
-                  value={productForm.summary}
-                  onChange={(e) =>
-                    setProductForm((prev) => ({ ...prev, summary: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="wide">
-                קישורי סרטונים (YouTube / Drive – קישור אחד בכל שורה)
-                <textarea
-                  name="videos"
-                  dir="ltr"
-                  rows={3}
-                  placeholder="https://youtube.com/..."
-                  value={productForm.videos}
-                  onChange={(e) =>
-                    setProductForm((prev) => ({ ...prev, videos: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="wide">
-                קישור לקובץ PDF
-                <input
-                  name="pdf"
-                  type="url"
-                  dir="ltr"
-                  placeholder="https://drive.google.com/..."
-                  value={productForm.pdf}
-                  onChange={(e) =>
-                    setProductForm((prev) => ({ ...prev, pdf: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="wide">
-                נושא מייל הצעה
-                <input
-                  name="email_subject"
-                  required
-                  value={productForm.email_subject}
-                  onChange={(e) =>
-                    setProductForm((prev) => ({ ...prev, email_subject: e.target.value }))
-                  }
-                />
-              </label>
-
-              <label className="wide">
-                תוכן מייל הצעה
-                <textarea
-                  name="email_body"
-                  rows={6}
-                  required
-                  value={productForm.email_body}
-                  onChange={(e) =>
-                    setProductForm((prev) => ({ ...prev, email_body: e.target.value }))
-                  }
-                />
-              </label>
+              <span>הגדרות עסק, סטטוסים ומוצרים</span>
+            </h2>
+            <div className="seg" role="tablist" aria-label="קטגוריות הגדרות">
+              {TABS.map((tab, idx) => {
+                const selected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      tabRefs.current[tab.id] = el;
+                    }}
+                    id={`${baseId}-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
+                    className={selected ? "on" : undefined}
+                    onClick={() => setActiveTab(tab.id)}
+                    onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
-
-            <div className="dlg-actions">
-              <button
-                type="button"
-                id="delProdBtn"
-                className="danger"
-                disabled={!canDeleteProduct}
-                onClick={() => void handleDeleteProduct()}
-              >
-                מחק מוצר
-              </button>
-              <div className="spacer" />
-              <button type="submit" className="primary">
-                שמור מוצר
-              </button>
-            </div>
-          </form>
+          </div>
+          <button
+            type="button"
+            className="icon-close"
+            aria-label="סגור הגדרות"
+            onClick={() => void requestClose()}
+          >
+            <Icon name="x" size={18} />
+          </button>
         </div>
-      )}
 
-      <div className="dlg-actions settings-footer">
-        <div className="spacer" />
-        <button type="button" id="settingsClose" className="ghost" onClick={onClose}>
-          סגור
-        </button>
+        <div className="dlg-scroll">
+          {loadingSettings ? (
+            <div className="settings-skeleton" aria-busy="true" aria-label="טוען הגדרות">
+              <div className="skeleton-block sk-line-lg" />
+              <div className="skeleton-block sk-line-md" />
+              <div className="skeleton-block sk-box-lg" />
+            </div>
+          ) : (
+            <>
+              {activeTab === "general" && (
+                <div
+                  id="settingsGeneral"
+                  role="tabpanel"
+                  aria-labelledby={`${baseId}-tab-general`}
+                >
+                  <form id="generalForm" onSubmit={(e) => void handleGeneralSubmit(e)}>
+                    <div className="grid">
+                      <label>
+                        <span>שם העסק</span>
+                        <input
+                          name="business_name"
+                          required
+                          value={general.business_name}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({ ...prev, business_name: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label>
+                        <span>שם השולח</span>
+                        <input
+                          name="sender_name"
+                          required
+                          value={general.sender_name}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({ ...prev, sender_name: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label>
+                        <span>מעקב אוטומטי אחרי (ימים)</span>
+                        <input
+                          name="followup_days"
+                          type="number"
+                          min={1}
+                          max={365}
+                          required
+                          value={followupDaysText}
+                          onChange={(e) => setFollowupDaysText(e.target.value)}
+                        />
+                      </label>
+
+                      <div className="wide settings-vars">
+                        <strong>לחץ כדי להוסיף פרט משתנה לתבנית:</strong>
+                        <div className="var-chips" role="group" aria-label="הוספת משתנים לתבניות">
+                          {TEMPLATE_VARIABLES.map((v) => (
+                            <button
+                              key={v.token}
+                              type="button"
+                              className="chip-btn var-chip"
+                              title={`הוסף ${v.token}`}
+                              onClick={() => insertTokenIntoTemplate(v.token)}
+                            >
+                              + {v.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="wide">
+                        <span>תבנית הודעת וואטסאפ</span>
+                        <textarea
+                          ref={whatsappTextareaRef}
+                          name="whatsapp_template"
+                          rows={5}
+                          required
+                          className="template-textarea"
+                          value={general.whatsapp_template}
+                          onFocus={() => {
+                            activeTemplateTargetRef.current = "whatsapp_template";
+                          }}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({ ...prev, whatsapp_template: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label className="wide">
+                        <span>נושא מייל מעקב</span>
+                        <input
+                          name="followup_subject"
+                          required
+                          value={general.followup_subject}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({ ...prev, followup_subject: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label className="wide">
+                        <span>תוכן מייל מעקב</span>
+                        <textarea
+                          ref={followupTextareaRef}
+                          name="followup_body"
+                          rows={5}
+                          required
+                          className="template-textarea"
+                          value={general.followup_body}
+                          onFocus={() => {
+                            activeTemplateTargetRef.current = "followup_body";
+                          }}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({ ...prev, followup_body: e.target.value }))
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <div className="dlg-actions">
+                      <button type="submit" className="primary" disabled={savingGeneral}>
+                        {savingGeneral ? "שומר…" : "שמור הגדרות כלליות"}
+                      </button>
+                    </div>
+                  </form>
+
+                  <hr className="sep" />
+
+                  <form
+                    id="testEmailForm"
+                    className="smtp-box"
+                    onSubmit={(e) => void handleTestEmailSubmit(e)}
+                  >
+                    <div className="smtp-info">
+                      <strong>בדיקת שליחת מייל</strong>
+                      <span
+                        id="settingsMailMode"
+                        className={emailMode === "real" ? "pill real" : "pill"}
+                      >
+                        {emailMode === "real"
+                          ? "מייל: פעיל (SMTP)"
+                          : "מייל: מצב הדגמה (לא נשלח בפועל)"}
+                      </span>
+                      <small>
+                        הגדרות שרת הדואר מנוהלות בצורה מאובטחת בשרת על ידי מנהל המערכת.
+                      </small>
+                    </div>
+                    <div className="urlrow">
+                      <input
+                        id="testEmailTo"
+                        type="email"
+                        dir="ltr"
+                        aria-label="כתובת מייל לבדיקה"
+                        placeholder="you@example.com"
+                        value={testEmailTo}
+                        onChange={(e) => setTestEmailTo(e.target.value)}
+                      />
+                      <button type="submit" className="ghost" disabled={sendingTestEmail}>
+                        {sendingTestEmail ? "שולח…" : "שלח מייל בדיקה"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {activeTab === "statuses" && (
+                <div
+                  id="settingsStatuses"
+                  role="tabpanel"
+                  aria-labelledby={`${baseId}-tab-statuses`}
+                >
+                  <p className="hint settings-hint-top">
+                    הוסף, שנה שם או מחק סטטוסים שיופיעו בכרטיס הלקוח ובסינון הטבלה.
+                  </p>
+
+                  <form
+                    id="addStatusForm"
+                    className="urlrow status-add-row"
+                    onSubmit={(e) => void handleAddStatus(e)}
+                  >
+                    <input
+                      id="newStatusLabel"
+                      type="text"
+                      aria-label="שם סטטוס חדש"
+                      placeholder="שם סטטוס חדש (למשל: נשלחה הצעה)"
+                      required
+                      value={newStatusLabel}
+                      onChange={(e) => setNewStatusLabel(e.target.value)}
+                    />
+                    <button type="submit" className="primary" disabled={addingStatus}>
+                      <span className="icon-slot">
+                        <Icon name="plus" size={15} />
+                      </span>
+                      <span>{addingStatus ? "מוסיף…" : "הוסף סטטוס"}</span>
+                    </button>
+                  </form>
+
+                  <div id="statusList" className="status-list">
+                    {statuses.map((s) => {
+                      const draft = statusDrafts[s.key] ?? s.label;
+                      const isChanged = draft.trim() !== s.label && draft.trim() !== "";
+                      const isSavingThis = savingStatusKey === s.key;
+                      return (
+                        <div key={s.key} className="status-row">
+                          <input
+                            type="text"
+                            className="status-label-input"
+                            aria-label={`שם סטטוס: ${s.label}`}
+                            value={draft}
+                            onChange={(e) =>
+                              setStatusDrafts((prev) => ({ ...prev, [s.key]: e.target.value }))
+                            }
+                          />
+                          <div className="status-row-actions">
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={!isChanged || isSavingThis}
+                              onClick={() => void handleSaveStatus(s)}
+                            >
+                              {isSavingThis ? "שומר…" : "שמור"}
+                            </button>
+                            <button
+                              type="button"
+                              className="danger"
+                              disabled={!canDeleteStatus}
+                              title={canDeleteStatus ? "מחק סטטוס" : "חייב להישאר לפחות סטטוס אחד"}
+                              onClick={() => void handleDeleteStatus(s)}
+                            >
+                              מחק
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === "products" && (
+                <div
+                  id="settingsProducts"
+                  role="tabpanel"
+                  aria-labelledby={`${baseId}-tab-products`}
+                >
+                  <div className="prod-bar">
+                    <select
+                      id="prodSelect"
+                      aria-label="בחר מוצר לעריכה"
+                      value={selectedProdKey}
+                      onChange={(e) => void handleSelectProduct(e.target.value)}
+                    >
+                      {products.map((p) => (
+                        <option key={p.key} value={p.key}>
+                          {p.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" id="newProdBtn" className="ghost" onClick={() => void handleNewProduct()}>
+                      <span className="icon-slot">
+                        <Icon name="plus" size={15} />
+                      </span>
+                      <span>מוצר חדש</span>
+                    </button>
+                  </div>
+
+                  <form id="productForm" onSubmit={(e) => void handleProductSubmit(e)}>
+                    <div className="grid">
+                      <label className="wide">
+                        <span>שם מוצר לתצוגה</span>
+                        <input
+                          ref={productTitleRef}
+                          name="title"
+                          required
+                          placeholder="למשל: סדנת קצב לילדים"
+                          value={productForm.title}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({ ...prev, title: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label className="wide">
+                        <span>תקציר המוצר</span>
+                        <textarea
+                          name="summary"
+                          rows={2}
+                          value={productForm.summary}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({ ...prev, summary: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label className="wide">
+                        <span>קישורי סרטונים (YouTube / Drive – קישור אחד בכל שורה)</span>
+                        <textarea
+                          name="videos"
+                          dir="ltr"
+                          rows={3}
+                          placeholder="https://youtube.com/..."
+                          value={productForm.videos}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({ ...prev, videos: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label className="wide">
+                        <span>קישור לקובץ PDF</span>
+                        <input
+                          name="pdf"
+                          type="url"
+                          dir="ltr"
+                          placeholder="https://drive.google.com/..."
+                          value={productForm.pdf}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({ ...prev, pdf: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label className="wide">
+                        <span>נושא מייל הצעה</span>
+                        <input
+                          name="email_subject"
+                          required
+                          placeholder="למשל: מופע שירה בציבור – פרטים והצעה"
+                          value={productForm.email_subject}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({ ...prev, email_subject: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <div className="wide settings-vars">
+                        <strong>הוסף פרט משתנה לתוכן המייל:</strong>
+                        <div className="var-chips" role="group" aria-label="הוספת משתנים למייל הצעה">
+                          {TEMPLATE_VARIABLES.map((v) => (
+                            <button
+                              key={v.token}
+                              type="button"
+                              className="chip-btn var-chip"
+                              title={`הוסף ${v.token}`}
+                              onClick={() => insertTokenIntoTemplate(v.token, "product_email_body")}
+                            >
+                              + {v.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <label className="wide">
+                        <span>תוכן מייל הצעה</span>
+                        <textarea
+                          ref={productBodyTextareaRef}
+                          name="email_body"
+                          rows={6}
+                          required
+                          className="template-textarea"
+                          value={productForm.email_body}
+                          onFocus={() => {
+                            activeTemplateTargetRef.current = "product_email_body";
+                          }}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({ ...prev, email_body: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <details className="wide form-extra-details">
+                        <summary>הגדרה מתקדמת (מזהה מוצר במערכת)</summary>
+                        <div className="grid form-extra-grid">
+                          <label className="wide">
+                            <span>
+                              מזהה מוצר באנגלית (אופציונלי – ייווצר אוטומטית אם יישאר ריק, למשל{" "}
+                              <bdi dir="ltr">
+                                <code>workshop_kids</code>
+                              </bdi>
+                              )
+                            </span>
+                            <input
+                              name="key"
+                              dir="ltr"
+                              pattern="[a-z0-9][a-z0-9_-]{0,63}"
+                              readOnly={!creatingNewProd}
+                              placeholder="ייווצר אוטומטית"
+                              value={productForm.key}
+                              onChange={(e) =>
+                                setProductForm((prev) => ({ ...prev, key: e.target.value }))
+                              }
+                            />
+                          </label>
+                        </div>
+                      </details>
+                    </div>
+
+                    <div className="dlg-actions">
+                      <button
+                        type="button"
+                        id="delProdBtn"
+                        className="danger"
+                        disabled={!canDeleteProduct || deletingProduct || savingProduct}
+                        onClick={() => void handleDeleteProduct()}
+                      >
+                        {deletingProduct ? "מוחק…" : "מחק מוצר"}
+                      </button>
+                      <div className="spacer" />
+                      <button type="submit" className="primary" disabled={savingProduct}>
+                        {savingProduct ? "שומר…" : "שמור מוצר"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="dlg-actions settings-footer">
+          <div className="spacer" />
+          <button type="button" id="settingsClose" className="ghost" onClick={() => void requestClose()}>
+            סגור
+          </button>
+        </div>
       </div>
     </ModalDialog>
   );

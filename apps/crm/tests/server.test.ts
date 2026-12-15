@@ -230,12 +230,41 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(updated.products).toEqual(["sing_along", quickProd.key]);
     expect(updated.status).toBe("hot");
 
-    // Send simulated offer email -> starts followup timer
-    const emailRes = await app.request(`/api/customers/${customer.id}/email`, { method: "POST" });
+    // Preview offer email before sending
+    const previewRes = await app.request(`/api/customers/${customer.id}/email-preview`);
+    expect(previewRes.status).toBe(200);
+    const previewBody = (await previewRes.json()) as {
+      customer_id: number;
+      to: string;
+      subject: string;
+      body: string;
+      email_mode: string;
+      product_titles: string[];
+    };
+    expect(previewBody.customer_id).toBe(customer.id);
+    expect(previewBody.to).toBe("dana@example.com");
+    expect(previewBody.email_mode).toBe("simulated");
+    expect(previewBody.subject).toBeTruthy();
+    expect(previewBody.body).toContain("דנה");
+    expect(previewBody.product_titles).toContain("מופע פורים");
+
+    // Send simulated offer email with custom subject override -> starts followup timer
+    const emailRes = await app.request(`/api/customers/${customer.id}/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subject: "הצעה מותאמת לדנה", body: "שלום דנה, מצורפת ההצעה." }),
+    });
     expect(emailRes.status).toBe(200);
     const emailBody = (await emailRes.json()) as { mode: string; customer: Customer };
     expect(emailBody.mode).toBe("simulated");
     expect(emailBody.customer.followup_due_at).toBeTruthy();
+
+    const logAfterEmail = (await (await app.request(`/api/customers/${customer.id}/log`)).json()) as Array<{
+      subject: string;
+      body: string;
+    }>;
+    expect(logAfterEmail[0]?.subject).toBe("הצעה מותאמת לדנה");
+    expect(logAfterEmail[0]?.body).toBe("שלום דנה, מצורפת ההצעה.");
 
     // Set followup_due_at in the past and trigger followup sweep
     await app.request(`/api/customers/${customer.id}`, {
@@ -417,6 +446,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
 
     // WhatsApp & email reject when phone / email missing
     expect((await app.request(`/api/customers/${minimal.id}/whatsapp`, { method: "POST" })).status).toBe(400);
+    expect((await app.request(`/api/customers/${minimal.id}/email-preview`)).status).toBe(400);
     expect((await app.request(`/api/customers/${minimal.id}/email`, { method: "POST" })).status).toBe(400);
 
     // Add custom status, assign it, test rename & duplicate rejection & in-use delete rejection

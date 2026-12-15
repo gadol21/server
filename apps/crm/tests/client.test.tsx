@@ -1605,4 +1605,35 @@ describe("React CRM client", () => {
     const dateInput = within(perfDlg).getByLabelText(/תאריך ההופעה/) as HTMLInputElement;
     expect(dateInput.value).toBe(targetIso);
   });
+
+  it("returns to the main customers page when pressing the business name or icon", async () => {
+    const user = userEvent.setup();
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. Navigate to Performances section and click the business name to return home
+    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח הופעות" });
+
+    await user.click(document.getElementById("bizName")!);
+
+    expect(screen.queryByRole("heading", { name: "לוח הופעות" })).toBeNull();
+    expect(document.getElementById("navCustomersBtn")?.getAttribute("aria-current")).toBe("page");
+
+    // 2. Switch to "כל הלקוחות", apply a search filter, open a customer drawer, then click brand icon
+    await user.click(screen.getByRole("tab", { name: /כל הלקוחות/ }));
+    const searchInput = screen.getByPlaceholderText(/חיפוש לפי שם/) as HTMLInputElement;
+    await user.type(searchInput, "אורי");
+    expect(searchInput.value).toBe("אורי");
+
+    await user.click(screen.getAllByText("אורי לוי")[0]!);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    await user.click(document.querySelector("#brandHomeBtn .brand-logo")!);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((screen.getByPlaceholderText(/חיפוש לפי שם/) as HTMLInputElement).value).toBe("");
+    expect(document.getElementById("navCustomersBtn")?.getAttribute("aria-current")).toBe("page");
+  });
 });

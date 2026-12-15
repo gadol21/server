@@ -11,6 +11,7 @@ export interface HeaderProps {
   upcomingPerformancesCount: number;
   selectedPerformanceDate?: string | null;
   onSelectSection: (section: AppSection) => void;
+  onGoHome: () => void;
   onNewCustomer: () => void;
   onNewPerformance: () => void;
   onOpenImport: () => void;
@@ -25,6 +26,7 @@ export function Header({
   upcomingPerformancesCount,
   selectedPerformanceDate = null,
   onSelectSection,
+  onGoHome,
   onNewCustomer,
   onNewPerformance,
   onOpenImport,
@@ -60,6 +62,11 @@ export function Header({
     fn();
   };
 
+  const handleBrandClick = () => {
+    setMenuOpen(false);
+    onGoHome();
+  };
+
   const onPerformances = section === "performances";
 
   return (
@@ -72,17 +79,25 @@ export function Header({
         <div className="top-inner">
           <div className="top-brand">
             <h1>
-              <span className="icon-slot brand-icon">
-                <img
-                  src="/icon-192.png"
-                  alt=""
-                  width={32}
-                  height={32}
-                  decoding="async"
-                  className="brand-logo"
-                />
-              </span>
-              <span id="bizName">{businessName}</span>
+              <button
+                id="brandHomeBtn"
+                type="button"
+                className="brand-home-btn"
+                title="חזרה לדף הראשי"
+                onClick={handleBrandClick}
+              >
+                <span className="icon-slot brand-icon">
+                  <img
+                    src="/icon-192.png"
+                    alt=""
+                    width={32}
+                    height={32}
+                    decoding="async"
+                    className="brand-logo"
+                  />
+                </span>
+                <span id="bizName">{businessName}</span>
+              </button>
             </h1>
 
             <nav className="header-section-nav desktop-only-inline" aria-label="אזורים במערכת">

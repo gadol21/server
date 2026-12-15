@@ -572,6 +572,13 @@ function CrmWorkspace() {
     }
   };
 
+  const handleReturnHome = () => {
+    setSection("customers");
+    setDrawerCustomerId(null);
+    setFilters(EMPTY_FILTERS);
+    setWorkspaceTab(dueCustomers.length > 0 ? "today" : "all");
+  };
+
   return (
     <>
       <Header
@@ -583,6 +590,7 @@ function CrmWorkspace() {
           section === "performances" && perfView === "calendar" ? selectedCalendarDay : null
         }
         onSelectSection={setSection}
+        onGoHome={handleReturnHome}
         onNewCustomer={() => setCreateDialogOpen(true)}
         onNewPerformance={() =>
           setPerformanceDialog({

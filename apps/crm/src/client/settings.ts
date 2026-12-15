@@ -148,7 +148,7 @@ export function initSettingsDialog(reload: () => Promise<void>): SettingsControl
       statuses = [...statuses, saved];
       newStatusLabel.value = "";
       renderStatuses();
-      toast(`הסטטוס "${saved.label}" נוסף ✓`);
+      toast(`הסטטוס "${saved.label}" נוסף`, "success");
       await reload();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -178,7 +178,7 @@ export function initSettingsDialog(reload: () => Promise<void>): SettingsControl
         });
         statuses = statuses.map((s) => (s.key === key ? saved : s));
         renderStatuses();
-        toast(`הסטטוס "${saved.label}" עודכן ✓`);
+        toast(`הסטטוס "${saved.label}" עודכן`, "success");
         await reload();
       } catch (err) {
         toast(err instanceof Error ? err.message : String(err));
@@ -190,7 +190,7 @@ export function initSettingsDialog(reload: () => Promise<void>): SettingsControl
         await api("DELETE", `/api/settings/statuses/${encodeURIComponent(key)}`);
         statuses = statuses.filter((s) => s.key !== key);
         renderStatuses();
-        toast("הסטטוס נמחק ✓");
+        toast("הסטטוס נמחק", "success");
         await reload();
       } catch (err) {
         toast(err instanceof Error ? err.message : String(err));
@@ -220,7 +220,7 @@ export function initSettingsDialog(reload: () => Promise<void>): SettingsControl
     };
     try {
       await api<BusinessSettings>("PUT", "/api/settings", payload);
-      toast("ההגדרות הכלליות נשמרו ✓");
+      toast("ההגדרות הכלליות נשמרו", "success");
       await reload();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -235,11 +235,11 @@ export function initSettingsDialog(reload: () => Promise<void>): SettingsControl
         "/api/settings/test-email",
         { to: testEmailTo.value.trim() },
       );
-      toast(
-        res.mode === "simulated"
-          ? `מצב הדגמה: מייל בדיקה ל-${res.to} דולג (SMTP לא מוגדר)`
-          : `מייל בדיקה נשלח בהצלחה ל-${res.to} ✓`,
-      );
+      if (res.mode === "simulated") {
+        toast(`מצב הדגמה: מייל בדיקה ל-${res.to} דולג (SMTP לא מוגדר)`);
+      } else {
+        toast(`מייל בדיקה נשלח בהצלחה ל-${res.to}`, "success");
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
@@ -276,7 +276,7 @@ export function initSettingsDialog(reload: () => Promise<void>): SettingsControl
         products = products.map((p) => (p.key === saved.key ? saved : p));
       }
       renderProductSelect(saved.key);
-      toast(`המוצר "${saved.title}" נשמר ✓`);
+      toast(`המוצר "${saved.title}" נשמר`, "success");
       await reload();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -292,7 +292,7 @@ export function initSettingsDialog(reload: () => Promise<void>): SettingsControl
       await api("DELETE", `/api/settings/products/${encodeURIComponent(key)}`);
       products = products.filter((p) => p.key !== key);
       renderProductSelect();
-      toast("המוצר נמחק ✓");
+      toast("המוצר נמחק", "success");
       await reload();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));

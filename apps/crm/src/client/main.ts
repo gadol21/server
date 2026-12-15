@@ -16,8 +16,11 @@ import {
   type SortKey,
   type TableFilters,
 } from "./filters.js";
+import { hydrateIcons, renderIcon } from "./icons.js";
 import { initImportDialog } from "./import.js";
 import { initSettingsDialog } from "./settings.js";
+
+hydrateIcons();
 
 let state: AppStateResponse | null = null;
 let editingId: number | null = null;
@@ -123,14 +126,16 @@ function render(): void {
 function renderAlerts(): void {
   if (!state) return;
   qs("#alerts").innerHTML = state.notifications
-    .map(
-      (n) => `
+    .map((n) => {
+      const iconName =
+        n.kind === "error" ? "alert-triangle" : n.kind === "followup_manual" ? "phone" : "bell";
+      return `
     <div class="alert ${n.kind === "followup_manual" ? "manual" : n.kind === "error" ? "error" : ""}">
-      <span>${n.kind === "error" ? "⚠️" : n.kind === "followup_manual" ? "📞" : "🔔"}</span>
+      <span class="alert-icon">${renderIcon(iconName, { size: 17 })}</span>
       <span>${esc(n.text)}</span>
       <button type="button" data-read="${n.id}">הבנתי</button>
-    </div>`,
-    )
+    </div>`;
+    })
     .join("");
 }
 
@@ -141,7 +146,7 @@ function renderDueBanner(): void {
   const btn = qs<HTMLButtonElement>("#dueBannerBtn");
   if (dueCount > 0) {
     btn.hidden = false;
-    btn.textContent = `📅 ${dueCount} לקוחות ליצירת קשר היום / באיחור`;
+    btn.innerHTML = `${renderIcon("calendar-clock", { size: 15 })}<span>${dueCount} לקוחות ליצירת קשר היום / באיחור</span>`;
   } else {
     btn.hidden = true;
   }
@@ -167,7 +172,7 @@ function syncFilterControls(): void {
   const f = readFilters();
   const secondaryCount = [f.phone.trim(), f.email.trim(), f.status, f.product].filter(Boolean).length;
   const toggleBtn = qs<HTMLButtonElement>("#toggleFiltersBtn");
-  toggleBtn.textContent = secondaryCount > 0 ? `⚙️ סינון (${secondaryCount})` : "⚙️ סינון";
+  toggleBtn.innerHTML = `${renderIcon("sliders", { size: 15 })}<span>${secondaryCount > 0 ? `סינון (${secondaryCount})` : "סינון"}</span>`;
   toggleBtn.classList.toggle("has-active", secondaryCount > 0);
 
   document.querySelectorAll<HTMLButtonElement>("#mobileQuickDates .qchip").forEach((chip) => {
@@ -227,7 +232,7 @@ function renderProductsCell(products: string[]): string {
 
 function sortIndicator(key: SortKey): string {
   if (sortKey !== key) return "";
-  return sortDir === "asc" ? " ↑" : " ↓";
+  return renderIcon(sortDir === "asc" ? "arrow-up" : "arrow-down", { size: 13, className: "sort-icon" });
 }
 
 function buildStatusOptions(leadStatus: string): string {
@@ -273,18 +278,18 @@ function renderMobileCards(leads: Lead[]): string {
           <select class="status-inline" data-status-lead="${l.id}" aria-label="סטטוס עבור ${esc(l.full_name)}">
             ${buildStatusOptions(l.status)}
           </select>
-          ${l.phone ? `<span class="m-meta-item" dir="ltr">📞 ${esc(l.phone)}</span>` : ""}
-          ${location ? `<span class="m-meta-item">📍 ${esc(location)}</span>` : ""}
-          ${l.email ? `<span class="m-meta-item m-email" dir="ltr">✉️ ${esc(l.email)}</span>` : ""}
+          ${l.phone ? `<span class="m-meta-item">${renderIcon("phone", { size: 13 })}<span dir="ltr">${esc(l.phone)}</span></span>` : ""}
+          ${location ? `<span class="m-meta-item">${renderIcon("map-pin", { size: 13 })}<span>${esc(location)}</span></span>` : ""}
+          ${l.email ? `<span class="m-meta-item m-email">${renderIcon("mail", { size: 13 })}<span class="m-email-text" dir="ltr">${esc(l.email)}</span></span>` : ""}
           ${l.id_number ? `<span class="m-meta-item" dir="ltr">ת"ז/ח"פ: ${esc(l.id_number)}</span>` : ""}
         </div>
         ${prodsHtml}
         ${l.notes ? `<div class="m-notes">${esc(l.notes)}</div>` : ""}
         <div class="m-card-actions">
-          ${l.phone ? `<a class="m-act-btn btn-call" href="tel:${esc(phoneHref)}">📞 התקשר</a>` : ""}
-          <button type="button" class="m-act-btn btn-wa" data-act="wa" data-id="${l.id}" ${l.phone ? "" : "disabled"}>💬 וואטסאפ</button>
-          <button type="button" class="m-act-btn btn-mail" data-act="mail" data-id="${l.id}" ${l.email ? "" : "disabled"}>✉️ מייל</button>
-          <button type="button" class="m-act-btn btn-edit" data-act="edit" data-id="${l.id}">✎ כרטיס</button>
+          ${l.phone ? `<a class="m-act-btn btn-call" href="tel:${esc(phoneHref)}">${renderIcon("phone", { size: 15 })}<span>התקשר</span></a>` : ""}
+          <button type="button" class="m-act-btn btn-wa" data-act="wa" data-id="${l.id}" ${l.phone ? "" : "disabled"}>${renderIcon("whatsapp", { size: 15 })}<span>וואטסאפ</span></button>
+          <button type="button" class="m-act-btn btn-mail" data-act="mail" data-id="${l.id}" ${l.email ? "" : "disabled"}>${renderIcon("mail", { size: 15 })}<span>מייל</span></button>
+          <button type="button" class="m-act-btn btn-edit" data-act="edit" data-id="${l.id}">${renderIcon("pencil", { size: 15 })}<span>כרטיס</span></button>
         </div>
       </article>`;
     })
@@ -307,10 +312,10 @@ function renderTable(): void {
   if (total === 0) {
     qs("#tableWrap").innerHTML = `
       <div class="empty-state">
-        <div class="empty-icon">📋</div>
+        <div class="empty-icon">${renderIcon("clipboard-list", { size: 32 })}</div>
         <h3>עדיין אין לקוחות במערכת</h3>
         <p>לחץ על "יצירת לקוח/ה" כדי להוסיף לקוח ראשון, או ייבא קובץ לקוחות קיים.</p>
-        <button type="button" class="primary" data-act="create">＋ יצירת לקוח/ה</button>
+        <button type="button" class="primary" data-act="create">${renderIcon("user-plus", { size: 16 })}<span>יצירת לקוח/ה</span></button>
       </div>`;
     return;
   }
@@ -336,9 +341,9 @@ function renderTable(): void {
         <td class="col-prods">${renderProductsCell(l.products)}</td>
         <td class="col-actions">
           <div class="row-actions">
-            <button type="button" class="icon-btn btn-wa" data-act="wa" data-id="${l.id}" ${l.phone ? "" : "disabled"} title="${l.phone ? "שלח וואטסאפ" : "אין טלפון"}">💬</button>
-            <button type="button" class="icon-btn btn-mail" data-act="mail" data-id="${l.id}" ${l.email ? "" : "disabled"} title="${l.email ? "שלח מייל ל-" + esc(l.email) : "אין אימייל"}">✉️</button>
-            <button type="button" class="icon-btn" data-act="edit" data-id="${l.id}" title="פתח כרטיס לקוח">✎</button>
+            <button type="button" class="icon-btn btn-wa" data-act="wa" data-id="${l.id}" ${l.phone ? "" : "disabled"} title="${l.phone ? "שלח וואטסאפ" : "אין טלפון"}" aria-label="שלח וואטסאפ">${renderIcon("whatsapp", { size: 16 })}</button>
+            <button type="button" class="icon-btn btn-mail" data-act="mail" data-id="${l.id}" ${l.email ? "" : "disabled"} title="${l.email ? "שלח מייל ל-" + esc(l.email) : "אין אימייל"}" aria-label="שלח מייל">${renderIcon("mail", { size: 16 })}</button>
+            <button type="button" class="icon-btn" data-act="edit" data-id="${l.id}" title="פתח כרטיס לקוח" aria-label="פתח כרטיס לקוח">${renderIcon("pencil", { size: 15 })}</button>
           </div>
         </td>
       </tr>`,
@@ -414,11 +419,11 @@ async function sendMailAction(id: number): Promise<void> {
   try {
     const { mode, lead } = await api<{ mode: MessageMode; lead: Lead }>("POST", `/api/leads/${id}/email`);
     const days = state?.config.followup_days ?? 4;
-    toast(
-      mode === "simulated"
-        ? `מצב הדגמה: המייל ל${lead.full_name} נרשם (לא נשלח בפועל)`
-        : `המייל נשלח ל${lead.full_name} ✓ מעקב בעוד ${days} ימים`,
-    );
+    if (mode === "simulated") {
+      toast(`מצב הדגמה: המייל ל${lead.full_name} נרשם (לא נשלח בפועל)`);
+    } else {
+      toast(`המייל נשלח ל${lead.full_name} · מעקב בעוד ${days} ימים`, "success");
+    }
     await load();
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
@@ -527,7 +532,7 @@ async function addInlineProduct(): Promise<void> {
     }
     input.value = "";
     renderProductChips(currentSelected);
-    toast(`המוצר "${saved.title}" נוסף ונבחר ✓`);
+    toast(`המוצר "${saved.title}" נוסף ונבחר`, "success");
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
   }
@@ -644,7 +649,7 @@ document.addEventListener("change", async (e) => {
   const leadId = Number(sel.dataset.statusLead);
   try {
     await api<Lead>("PUT", `/api/leads/${leadId}`, { status: sel.value });
-    toast("הסטטוס עודכן ✓");
+    toast("הסטטוס עודכן", "success");
     await load();
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
@@ -655,7 +660,7 @@ document.addEventListener("change", async (e) => {
 qs("#runNow").addEventListener("click", async () => {
   try {
     await api("POST", "/api/run-followups");
-    toast("הבדיקה הושלמה");
+    toast("הבדיקה הושלמה", "success");
     await load();
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));
@@ -691,10 +696,10 @@ qs<HTMLFormElement>("#editForm").addEventListener("submit", async (e) => {
   try {
     if (editingId === null) {
       await api<Lead>("POST", "/api/leads", payload);
-      toast("הלקוח נוסף ✓");
+      toast("הלקוח נוסף", "success");
     } else {
       await api<Lead>("PUT", `/api/leads/${editingId}`, payload);
-      toast("השינויים נשמרו ✓");
+      toast("השינויים נשמרו", "success");
     }
     qs<HTMLDialogElement>("#editDlg").close();
     await load();
@@ -709,7 +714,7 @@ qs("#delBtn").addEventListener("click", async () => {
   try {
     await api("DELETE", `/api/leads/${editingId}`);
     qs<HTMLDialogElement>("#editDlg").close();
-    toast("הלקוח נמחק ✓");
+    toast("הלקוח נמחק", "success");
     await load();
   } catch (err) {
     toast(err instanceof Error ? err.message : String(err));

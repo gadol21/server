@@ -15,15 +15,15 @@
 <body>
 <header class="top">
   <div class="top-brand">
-    <h1>🎵 <span id="bizName">CRM</span></h1>
+    <h1><span class="icon-slot brand-icon" data-icon="brand" data-icon-size="28"></span><span id="bizName">CRM</span></h1>
     <span id="mailMode" class="pill"></span>
   </div>
   <div class="spacer"></div>
   <div class="top-actions">
-    <button id="newCustomerBtn" class="primary" type="button">＋ <span class="btn-label-full">יצירת לקוח/ה</span><span class="btn-label-short">חדש</span></button>
-    <button id="importBtn" class="ghost" type="button" title="ייבוא לקוחות מ-Excel / CSV / Word / Google">📥 <span class="btn-label">ייבוא לקוחות</span></button>
-    <button id="runNow" class="ghost" type="button" title="בדוק עכשיו אם יש מיילי מעקב שהגיע זמנם">⏱ <span class="btn-label">בדוק מעקבים</span></button>
-    <button id="settingsBtn" class="ghost" type="button" title="עריכת פרטי עסק, סטטוסים, מוצרים ותבניות הודעה">⚙️ <span class="btn-label">הגדרות</span></button>
+    <button id="newCustomerBtn" class="primary" type="button"><span class="icon-slot" data-icon="user-plus" data-icon-size="16"></span><span class="btn-label-full">יצירת לקוח/ה</span><span class="btn-label-short">חדש</span></button>
+    <button id="importBtn" class="ghost" type="button" title="ייבוא לקוחות מ-Excel / CSV / Word / Google"><span class="icon-slot" data-icon="import" data-icon-size="16"></span><span class="btn-label">ייבוא לקוחות</span></button>
+    <button id="runNow" class="ghost" type="button" title="בדוק עכשיו אם יש מיילי מעקב שהגיע זמנם"><span class="icon-slot" data-icon="timer" data-icon-size="16"></span><span class="btn-label">בדוק מעקבים</span></button>
+    <button id="settingsBtn" class="ghost" type="button" title="עריכת פרטי עסק, סטטוסים, מוצרים ותבניות הודעה"><span class="icon-slot" data-icon="settings" data-icon-size="16"></span><span class="btn-label">הגדרות</span></button>
   </div>
 </header>
 
@@ -34,7 +34,7 @@
     <span class="filter-label">חיפוש:</span>
     <div class="search-main-row">
       <input id="filterName" type="search" placeholder="חיפוש שם, טלפון, מייל, יישוב…">
-      <button id="toggleFiltersBtn" type="button" class="ghost mobile-only" aria-expanded="false">⚙️ סינון</button>
+      <button id="toggleFiltersBtn" type="button" class="ghost mobile-only" aria-expanded="false"><span class="icon-slot" data-icon="sliders" data-icon-size="15"></span><span>סינון</span></button>
     </div>
     <div id="extraFilters" class="extra-filters">
       <input id="filterPhone" type="search" placeholder="טלפון…">
@@ -82,7 +82,7 @@
   <form id="editForm" method="dialog" class="dlg-form">
     <div class="dlg-head">
       <h2 id="editTitle">יצירת לקוח/ה</h2>
-      <button type="button" id="closeEditX" class="icon-close" aria-label="סגור">✕</button>
+      <button type="button" id="closeEditX" class="icon-close" aria-label="סגור"><span class="icon-slot" data-icon="x" data-icon-size="18"></span></button>
     </div>
     <div class="dlg-scroll">
       <div class="grid">
@@ -109,7 +109,7 @@
           <label>
             <span class="label-row">
               <span>סטטוס</span>
-              <button type="button" id="manageStatusesShortcut" class="link-inline" title="עריכת רשימת הסטטוסים">⚙️ ערוך סטטוסים</button>
+              <button type="button" id="manageStatusesShortcut" class="link-inline" title="עריכת רשימת הסטטוסים"><span class="icon-slot" data-icon="settings" data-icon-size="13"></span><span>ערוך סטטוסים</span></button>
             </span>
             <select name="status"></select>
           </label>
@@ -119,7 +119,7 @@
           <div id="productChips" class="product-chips"></div>
           <div class="inline-add">
             <input id="newProductInline" type="text" placeholder="הוסף מוצר / מופע חדש…">
-            <button type="button" id="addProductInlineBtn" class="ghost">＋ הוסף</button>
+            <button type="button" id="addProductInlineBtn" class="ghost"><span class="icon-slot" data-icon="plus" data-icon-size="15"></span><span>הוסף</span></button>
           </div>
         </div>
         <label>ארגון / גוף<input name="organization" list="orgList"></label>
@@ -143,7 +143,7 @@
   <h2>ייבוא לקוחות מקובץ</h2>
   <div id="impStep1">
     <div id="dropZone" tabindex="0">
-      <div class="dz-icon">📄</div>
+      <div class="dz-icon"><span class="icon-slot" data-icon="file-up" data-icon-size="28"></span></div>
       <div><b>גרור לכאן קובץ</b> או <button type="button" id="pickBtn" class="link">בחר קובץ</button></div>
       <small>Excel (xlsx) · CSV · Word (docx)</small>
       <input id="fileInput" type="file" accept=".xlsx,.xls,.csv,.docx,.doc" hidden>
@@ -167,7 +167,7 @@
 
 <dialog id="settingsDlg" class="wide">
   <div class="settings-head">
-    <h2>⚙️ הגדרות עסק, סטטוסים ומוצרים</h2>
+    <h2><span class="icon-slot" data-icon="settings" data-icon-size="20"></span><span>הגדרות עסק, סטטוסים ומוצרים</span></h2>
     <div class="seg">
       <button type="button" id="tabGeneral" class="on">כללי ותבניות</button>
       <button type="button" id="tabStatuses">סטטוסים</button>
@@ -212,7 +212,7 @@
     <p class="hint" style="margin-top:0">הוסף, שנה שם או מחק סטטוסים שיופיעו בכרטיס הלקוח ובסינון הטבלה.</p>
     <form id="addStatusForm" class="urlrow" style="margin-bottom:14px">
       <input id="newStatusLabel" type="text" placeholder="שם סטטוס חדש (למשל: נשלחה הצעה)" required>
-      <button type="submit" class="primary">＋ הוסף סטטוס</button>
+      <button type="submit" class="primary"><span class="icon-slot" data-icon="plus" data-icon-size="15"></span><span>הוסף סטטוס</span></button>
     </form>
     <div id="statusList" class="status-list"></div>
   </div>
@@ -220,7 +220,7 @@
   <div id="settingsProducts" hidden>
     <div class="prod-bar">
       <select id="prodSelect"></select>
-      <button type="button" id="newProdBtn" class="ghost">＋ מוצר חדש</button>
+      <button type="button" id="newProdBtn" class="ghost"><span class="icon-slot" data-icon="plus" data-icon-size="15"></span><span>מוצר חדש</span></button>
     </div>
     <form id="productForm">
       <div class="grid">

@@ -20,23 +20,31 @@ import { useToast } from "./Toast.js";
 export interface CustomerEditDialogProps {
   open: boolean;
   customer?: Customer | null;
+  existingCustomers?: readonly Customer[];
   statuses: readonly StatusConfig[];
   products: Record<string, { title: string }>;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onProductAdded: (product: ProductConfig) => void;
   onManageStatuses: () => void;
+  onOpenExistingCustomer?: (id: number) => void;
+}
+
+function normalizeDigits(phone: string): string {
+  return phone.replace(/\D/g, "");
 }
 
 export function CustomerEditDialog({
   open,
   customer = null,
+  existingCustomers = [],
   statuses,
   products,
   onClose,
   onSaved,
   onProductAdded,
   onManageStatuses,
+  onOpenExistingCustomer,
 }: CustomerEditDialogProps) {
   const titleId = useId();
   const orgListId = useId();
@@ -56,6 +64,20 @@ export function CustomerEditDialog({
 
   const isEditing = customer !== null;
   const isDirty = useMemo(() => !isFormStateEqual(form, baseline), [form, baseline]);
+
+  const duplicateMatch = useMemo(() => {
+    if (isEditing || existingCustomers.length === 0) return null;
+    const digits = normalizeDigits(form.phone);
+    const emailLower = form.email.trim().toLowerCase();
+    if (digits.length < 7 && !emailLower) return null;
+    return (
+      existingCustomers.find((c) => {
+        if (digits.length >= 7 && normalizeDigits(c.phone) === digits) return true;
+        if (emailLower && c.email.trim().toLowerCase() === emailLower) return true;
+        return false;
+      }) ?? null
+    );
+  }, [existingCustomers, form.email, form.phone, isEditing]);
 
   useEffect(() => {
     if (!open) return;
@@ -225,12 +247,35 @@ export function CustomerEditDialog({
         </div>
 
         <div className="dlg-scroll">
+          {duplicateMatch && (
+            <div className="duplicate-notice" role="status">
+              <Icon name="info" size={16} />
+              <span>
+                נמצא לקוח קיים עם פרט זה: <strong>{duplicateMatch.full_name}</strong>
+              </span>
+              {onOpenExistingCustomer && (
+                <button
+                  type="button"
+                  className="link-inline"
+                  onClick={() => {
+                    onClose();
+                    onOpenExistingCustomer(duplicateMatch.id);
+                  }}
+                >
+                  פתח כרטיס קיים
+                </button>
+              )}
+            </div>
+          )}
+
           <CustomerFormFields
             form={form}
             statuses={statuses}
             products={products}
             isEditing={isEditing}
-            notesLabel="הערות קבועות / סיכום"
+            quickCapture={!isEditing}
+            notesLabel={isEditing ? "הערה נעוצה / סיכום" : "הערה קצרה / מה הלקוח מחפש"}
+            notesPlaceholder="למשל: מחפשת מופע ליום האישה במתנ״ס, לחזור מחר בבוקר…"
             fullNameRef={fullNameRef}
             newProductTitle={newProductTitle}
             addingProduct={addingProduct}

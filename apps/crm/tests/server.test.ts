@@ -248,6 +248,35 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(previewBody.body).toContain("דנה");
     expect(previewBody.product_titles).toContain("מופע פורים");
 
+    // Preview WhatsApp message and switch product_key without logging or auto-sending
+    const waPreviewRes = await app.request(`/api/customers/${customer.id}/whatsapp-preview`);
+    expect(waPreviewRes.status).toBe(200);
+    const waPreview = (await waPreviewRes.json()) as {
+      customer_id: number;
+      phone_digits: string;
+      text: string;
+      url: string;
+      product_key: string;
+      product_options: Array<{ key: string; title: string }>;
+    };
+    expect(waPreview.customer_id).toBe(customer.id);
+    expect(waPreview.phone_digits).toBe("972501234567");
+    expect(waPreview.product_key).toBe("sing_along");
+    expect(waPreview.product_options.map((p) => p.key)).toEqual(["sing_along", quickProd.key]);
+    expect(waPreview.text).toContain("דנה");
+    expect(waPreview.url).toContain("https://wa.me/972501234567?text=");
+
+    const waPreviewSwitchedRes = await app.request(
+      `/api/customers/${customer.id}/whatsapp-preview?product_key=${encodeURIComponent(quickProd.key)}`,
+    );
+    expect(waPreviewSwitchedRes.status).toBe(200);
+    const waPreviewSwitched = (await waPreviewSwitchedRes.json()) as {
+      product_key: string;
+      text: string;
+    };
+    expect(waPreviewSwitched.product_key).toBe(quickProd.key);
+    expect(waPreviewSwitched.text).toContain("מופע פורים");
+
     // Send simulated offer email with custom subject override -> starts followup timer
     const emailRes = await app.request(`/api/customers/${customer.id}/email`, {
       method: "POST",

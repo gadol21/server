@@ -262,14 +262,34 @@ export function createApp({
     return service.sendOfferEmail(customerId, overrides);
   };
 
+  const handleWhatsappPreview = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    const rawProductKey = c.req.query("product_key")?.trim() || undefined;
+    return c.json(await service.previewWhatsappMessage(customerId, rawProductKey));
+  };
+
   app.post("/api/customers", handleCreateCustomer);
   app.put("/api/customers/:id", handleUpdateCustomer);
   app.delete("/api/customers/:id", handleDeleteCustomer);
 
+  app.get("/api/customers/:id/whatsapp-preview", handleWhatsappPreview);
+
   app.post("/api/customers/:id/whatsapp", async (c) => {
     const customerId = parsePositiveId(c.req.param("id"));
-    const { url, customer } = await service.prepareWhatsappMessage(customerId);
-    return c.json({ url, customer });
+    let productKey: string | undefined;
+    const rawText = await c.req.text();
+    if (rawText.trim()) {
+      try {
+        const parsed = JSON.parse(rawText) as { product_key?: unknown };
+        if (typeof parsed.product_key === "string" && parsed.product_key.trim()) {
+          productKey = parsed.product_key.trim();
+        }
+      } catch {
+        throw new ApiError("JSON לא תקין");
+      }
+    }
+    const { url, text, customer } = await service.prepareWhatsappMessage(customerId, productKey);
+    return c.json({ url, text, customer });
   });
 
   app.get("/api/customers/:id/email-preview", handleEmailPreview);
@@ -290,10 +310,12 @@ export function createApp({
   app.put("/api/leads/:id", handleUpdateCustomer);
   app.delete("/api/leads/:id", handleDeleteCustomer);
 
+  app.get("/api/leads/:id/whatsapp-preview", handleWhatsappPreview);
+
   app.post("/api/leads/:id/whatsapp", async (c) => {
     const customerId = parsePositiveId(c.req.param("id"));
-    const { url, customer } = await service.prepareWhatsappMessage(customerId);
-    return c.json({ url, customer, lead: customer });
+    const { url, text, customer } = await service.prepareWhatsappMessage(customerId);
+    return c.json({ url, text, customer, lead: customer });
   });
 
   app.get("/api/leads/:id/email-preview", handleEmailPreview);

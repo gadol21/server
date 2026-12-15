@@ -4,7 +4,7 @@ import { buildWorkspaceUrlSearch, readWorkspaceUrlState } from "../src/client/ur
 
 describe("urlState helper", () => {
   it("parses defaults safely and ignores invalid query parameters", () => {
-    const parsed = readWorkspaceUrlState("?when=bogus&sort=unknown&dir=sideways&customer=abc");
+    const parsed = readWorkspaceUrlState("?view=invalid&when=bogus&sort=unknown&dir=sideways&customer=abc");
     expect(parsed).toEqual({
       filters: {
         name: "",
@@ -20,8 +20,9 @@ describe("urlState helper", () => {
     });
   });
 
-  it("round-trips filters, sort, and drawerCustomerId while omitting defaults", () => {
+  it("round-trips tab, filters, sort, and drawerCustomerId while omitting defaults", () => {
     const search = buildWorkspaceUrlSearch({
+      tab: "archive",
       filters: {
         name: "דנה",
         phone: "",
@@ -34,9 +35,10 @@ describe("urlState helper", () => {
       sortDir: "desc",
       drawerCustomerId: 12,
     });
-    expect(search).toBe("?q=%D7%93%D7%A0%D7%94&when=overdue_today&status=hot&product=sing_along&sort=full_name&dir=desc&customer=12");
+    expect(search).toBe("?view=archive&q=%D7%93%D7%A0%D7%94&when=overdue_today&status=hot&product=sing_along&sort=full_name&dir=desc&customer=12");
 
     const parsed = readWorkspaceUrlState(search);
+    expect(parsed.tab).toBe("archive");
     expect(parsed.filters.name).toBe("דנה");
     expect(parsed.filters.nextContact).toBe("overdue_today");
     expect(parsed.filters.status).toBe("hot");
@@ -46,6 +48,7 @@ describe("urlState helper", () => {
     expect(parsed.drawerCustomerId).toBe(12);
 
     const empty = buildWorkspaceUrlSearch({
+      tab: "all",
       filters: {
         name: "",
         phone: "",

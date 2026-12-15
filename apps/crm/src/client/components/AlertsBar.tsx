@@ -7,6 +7,14 @@ export interface AlertsBarProps {
   onDismiss: (id: number) => void;
 }
 
+function humanizeNotificationText(text: string): string {
+  // Soften contradictory simulated-mode copy so non-technical users immediately understand nothing was sent.
+  if (text.includes("מצב הדגמה") && text.startsWith("נשלח מייל מעקב")) {
+    return text.replace(/^נשלח מייל מעקב/, "תזכורת מעקב (מצב תרגול – לא נשלח בפועל):");
+  }
+  return text;
+}
+
 export function AlertsBar({ notifications, onDismiss }: AlertsBarProps) {
   if (notifications.length === 0) return null;
 
@@ -23,11 +31,15 @@ export function AlertsBar({ notifications, onDismiss }: AlertsBarProps) {
           n.kind === "followup_manual" ? "manual" : n.kind === "error" ? "error" : "";
 
         return (
-          <div key={n.id} className={kindClass ? `alert ${kindClass}` : "alert"}>
+          <div
+            key={n.id}
+            className={kindClass ? `alert ${kindClass}` : "alert"}
+            role={n.kind === "error" ? "alert" : "status"}
+          >
             <span className="alert-icon">
               <Icon name={iconName} size={17} />
             </span>
-            <span>{n.text}</span>
+            <span className="alert-text">{humanizeNotificationText(n.text)}</span>
             <button type="button" onClick={() => onDismiss(n.id)}>
               הבנתי
             </button>

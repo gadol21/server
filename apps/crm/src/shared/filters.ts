@@ -13,6 +13,15 @@ export interface TableFilters {
   product: string;
 }
 
+export const EMPTY_FILTERS: TableFilters = {
+  name: "",
+  phone: "",
+  email: "",
+  nextContact: "",
+  status: "",
+  product: "",
+};
+
 export function hasAnyFilter(f: TableFilters): boolean {
   return Boolean(
     f.name.trim() || f.phone.trim() || f.email.trim() || f.nextContact || f.status || f.product,

@@ -17,6 +17,7 @@ import type {
   ProductConfig,
   SettingsResponse,
   StatusConfig,
+  WhatsappPreviewResponse,
 } from "../src/shared/types.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -152,6 +153,8 @@ describe("React CRM client", () => {
   beforeEach(() => {
     window.history.replaceState(null, "", "/");
     window.sessionStorage.clear();
+    window.localStorage.clear();
+    document.querySelector('meta[name="color-scheme"]')?.remove();
     state = makeInitialState();
     nextActivityId = 200;
     activities = [
@@ -347,6 +350,36 @@ describe("React CRM client", () => {
           customer: cust,
         });
       }
+      if (method === "GET" && /^\/api\/customers\/\d+\/whatsapp-preview(\?.*)?$/.test(url)) {
+        const parsed = new URL(url, "http://localhost");
+        const id = Number(parsed.pathname.split("/")[3]);
+        const cust = state.customers.find((c) => c.id === id);
+        if (!cust || !cust.phone) {
+          return jsonResponse({ error: "ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה" }, 400);
+        }
+        const options = cust.products
+          .filter((k) => k !== "general")
+          .map((key) => ({ key, title: state.config.products[key]?.title ?? key }));
+        const reqKey = parsed.searchParams.get("product_key");
+        const selectedKey =
+          reqKey && state.config.products[reqKey]
+            ? reqKey
+            : options[0]?.key ?? "sing_along";
+        const selectedTitle = state.config.products[selectedKey]?.title ?? selectedKey;
+        const digits = `972${cust.phone.replace(/\D/g, "").replace(/^0/, "")}`;
+        const text = `היי ${cust.full_name}, פרטים על ${selectedTitle}`;
+        const resp: WhatsappPreviewResponse = {
+          customer_id: cust.id,
+          customer_name: cust.full_name,
+          phone: cust.phone,
+          phone_digits: digits,
+          text,
+          url: `https://wa.me/${digits}?text=${encodeURIComponent(text)}`,
+          product_key: selectedKey,
+          product_options: options,
+        };
+        return jsonResponse(resp);
+      }
       if (method === "POST" && /^\/api\/customers\/\d+\/whatsapp$/.test(url)) {
         const id = Number(url.split("/")[3]);
         const cust = state.customers.find((c) => c.id === id)!;
@@ -501,22 +534,37 @@ describe("React CRM client", () => {
     vi.unstubAllGlobals();
   });
 
-  it("loads state, filters, sorts with aria-sort, and dismisses notifications", async () => {
+  async function openManageMenuItem(
+    user: ReturnType<typeof userEvent.setup>,
+    itemId: "importBtn" | "settingsBtn" | "helpBtn",
+  ) {
+    await user.click(document.getElementById("manageMenuBtn")!);
+    await user.click(document.getElementById(itemId)!);
+  }
+
+  it("auto-defaults to Today tab when due items exist, supports 3-tab switching, search, sort, and alert dismissal", async () => {
     const user = userEvent.setup();
+    state.config.statuses.push({ key: "irrelevant", label: "לא רלוונטי", sort_order: 2 });
+    state.customers.push(
+      makeCustomer({
+        id: 3,
+        full_name: "יונתן שמעוני",
+        status: "irrelevant",
+        next_contact_date: "2020-01-01",
+      }),
+    );
+
     render(<App />);
 
     expect(await screen.findByText("הפקות מוזיקה")).toBeTruthy();
-    expect(screen.getByText("2 לקוחות")).toBeTruthy();
+    // Auto-defaults to Today tab because דנה כהן is overdue (irrelevant customer is excluded into Archive)
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.getElementById("workspaceHeading")?.textContent).toBe("1 פניות לטיפול היום");
     expect(screen.getByText("יש להתקשר לדנה כהן")).toBeTruthy();
 
-    const table = screen.getByRole("table");
-    const headers = within(table).getAllByRole("columnheader").map((th) => th.textContent?.trim());
-    expect(headers).toHaveLength(8);
-    expect(headers).not.toContain('ת"ז/ח"פ');
-    expect(headers).not.toContain("פרטי כתובת");
-    expect(within(table).getByLabelText("סטטוס עבור דנה כהן").classList.contains("tone-hot")).toBe(
-      true,
-    );
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    expect(within(agenda).getByRole("button", { name: "דנה כהן" })).toBeTruthy();
+    expect(within(agenda).queryByRole("button", { name: "אורי לוי" })).toBeNull();
 
     // Dismiss alert
     await user.click(screen.getByRole("button", { name: "הבנתי" }));
@@ -524,28 +572,56 @@ describe("React CRM client", () => {
       expect(screen.queryByText("יש להתקשר לדנה כהן")).toBeNull();
     });
 
+    // Switch to All active customers tab
+    await user.click(document.getElementById("tab-all")!);
+    expect(document.getElementById("tab-all")?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("2 לקוחות")).toBeTruthy();
+    expect(within(agenda).getByLabelText("סטטוס של דנה כהן").classList.contains("tone-hot")).toBe(true);
+    expect(within(agenda).queryByRole("button", { name: "יונתן שמעוני" })).toBeNull();
+
     // Search filter
-    const searchInput = screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…");
+    const searchInput = document.getElementById("filterName") as HTMLInputElement;
     await user.type(searchInput, "רעננה");
-    expect(screen.getByText("מציג 1 מתוך 2 לקוחות")).toBeTruthy();
+    expect(screen.getByText("מציג 1 מתוך 2")).toBeTruthy();
 
     // Clear filter
-    await user.click(screen.getByRole("button", { name: "נקה סינון" }));
+    await user.click(document.getElementById("clearFiltersBtn")!);
     expect(screen.getByText("2 לקוחות")).toBeTruthy();
 
-    // Sort by name and check aria-sort transitions
-    const nameSortBtn = screen.getByRole("button", { name: "שם מלא" });
-    const nameHeader = nameSortBtn.closest("th");
-    expect(nameHeader?.getAttribute("aria-sort")).toBeNull();
+    // Sort by name ascending via sort select
+    await user.selectOptions(document.getElementById("sortSelect")!, "full_name:asc");
+    const rows = Array.from(document.querySelectorAll(".agenda-row"));
+    expect(rows[0]?.textContent).toContain("אורי לוי");
 
-    await user.click(nameSortBtn);
-    expect(nameHeader?.getAttribute("aria-sort")).toBe("ascending");
-
-    await user.click(nameSortBtn);
-    expect(nameHeader?.getAttribute("aria-sort")).toBe("descending");
+    // Archive tab contains irrelevant customer
+    await user.click(document.getElementById("tab-archive")!);
+    expect(document.getElementById("tab-archive")?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("button", { name: "יונתן שמעוני" })).toBeTruthy();
   });
 
-  it("creates a customer with role and inline product, then opens CustomerDrawer with timeline, quote composer, and hybrid save", async () => {
+  it("snoozes a due customer with 1 click, shows celebratory Today-complete empty state, and supports Toast Undo", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    const row = document.querySelector('.agenda-row[data-customer-id="1"]') as HTMLElement;
+    expect(row).toBeTruthy();
+
+    await user.click(within(row).getAllByRole("button", { name: "+3 ימים" })[0]!);
+
+    // Last due customer snoozed -> celebratory Today-complete state + Undo toast
+    expect(await screen.findByText("היום טופל במלואו!")).toBeTruthy();
+    const toastEl = document.getElementById("toast")!;
+    expect(toastEl.textContent).toContain("התזכורת לדנה כהן נדחתה ב-3 ימים");
+
+    await user.click(within(toastEl).getByRole("button", { name: "בטל" }));
+    await waitFor(() => {
+      expect(screen.queryByText("היום טופל במלואו!")).toBeNull();
+      expect(document.querySelector('.agenda-row[data-customer-id="1"]')).toBeTruthy();
+    });
+  });
+
+  it("creates a customer with quick capture + duplicate detection, then opens Read-First CustomerDrawer, logs quote, and edits profile", async () => {
     const user = userEvent.setup();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<App />);
@@ -556,30 +632,38 @@ describe("React CRM client", () => {
     const editDlg = document.getElementById("editDlg")!;
     expect(editDlg.hasAttribute("open")).toBe(true);
 
-    // Fill name, role & add inline product
-    const nameInput = within(editDlg).getByLabelText("שם מלא *");
-    await user.type(nameInput, "רוני שחר");
-    const roleInput = within(editDlg).getByLabelText("תפקיד");
-    await user.type(roleInput, "רכזת קהילה");
+    // Non-blocking duplicate phone detection banner
+    await user.type(within(editDlg).getByLabelText("טלפון"), "052-7654321");
+    expect(within(editDlg).getByText(/נמצא לקוח קיים עם פרט זה:/)).toBeTruthy();
+    expect(within(editDlg).getByText("דנה כהן")).toBeTruthy();
 
-    const inlineProdInput = within(editDlg).getByPlaceholderText("הוסף מוצר / מופע חדש…");
+    // Clear phone to a fresh one, fill name, role & add inline show
+    await user.clear(within(editDlg).getByLabelText("טלפון"));
+    await user.type(within(editDlg).getByLabelText("טלפון"), "050-9998877");
+    await user.type(within(editDlg).getByLabelText("שם מלא *"), "רוני שחר");
+    await user.type(within(editDlg).getByLabelText("תפקיד"), "רכזת קהילה");
+
+    const inlineProdInput = within(editDlg).getByPlaceholderText("הוסף מופע / סדנה חדשה…");
     await user.type(inlineProdInput, "סדנת קצב");
     await user.click(within(editDlg).getByRole("button", { name: "הוסף" }));
-
     expect(await within(editDlg).findByText("סדנת קצב")).toBeTruthy();
 
     // Submit create form
     await user.click(within(editDlg).getByRole("button", { name: "שמור" }));
+    await user.click(document.getElementById("tab-all")!);
     await waitFor(() => {
       expect(screen.getByText("3 לקוחות")).toBeTruthy();
     });
 
-    // Open existing customer drawer by clicking on the customer name
-    const table = screen.getByRole("table");
-    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+    // Open existing customer drawer in Read-First mode
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    await user.click(within(agenda).getByRole("button", { name: "דנה כהן" }));
     const drawer = document.getElementById("customerDrawer")!;
     expect(drawer.hasAttribute("open")).toBe(true);
-    expect(within(drawer).getByText("מנהלת תרבות · מתנ״ס גילה")).toBeTruthy();
+    expect(within(drawer).getByText("מנהלת תרבות · מתנ״ס גילה · ירושלים")).toBeTruthy();
+    // Read-first mode: shows Copy buttons & Edit Profile CTA, no editable city input yet
+    expect(within(drawer).queryByLabelText("יישוב")).toBeNull();
+    expect(document.getElementById("editProfileBtn")).toBeTruthy();
 
     // Unified timeline shows email (with expandable body) and system status change
     expect(await within(drawer).findByText("הצעה לשירה בציבור")).toBeTruthy();
@@ -587,7 +671,7 @@ describe("React CRM client", () => {
     await user.click(within(drawer).getByRole("button", { name: "הצג תוכן מלא" }));
     expect(within(drawer).getByRole("button", { name: "הסתר תוכן" })).toBeTruthy();
 
-    // Add a quote activity with ILS amount + next contact date
+    // Add a quote activity with ILS amount
     await user.click(within(drawer).getByRole("button", { name: "הצעת מחיר" }));
     await user.type(within(drawer).getByLabelText("תוכן הפעילות"), "הצעה למופע פורים");
     await user.type(within(drawer).getByPlaceholderText("למשל 3500"), "4500");
@@ -618,28 +702,58 @@ describe("React CRM client", () => {
       expect(within(drawer).queryByText("הצעה מעודכנת לפורים")).toBeNull();
     });
 
-    // Hybrid save bar appears when editing profile details in the drawer
+    // Click explicit "ערוך פרטים" -> edit city -> save -> returns to Read-First summary
+    await user.click(document.getElementById("editProfileBtn")!);
     const cityInput = within(drawer).getByLabelText("יישוב");
     await user.clear(cityInput);
     await user.type(cityInput, "תל אביב");
-    expect(within(drawer).getByText("יש שינויים שלא נשמרו")).toBeTruthy();
     await user.click(within(drawer).getByRole("button", { name: "שמור שינויים" }));
     await waitFor(() => {
-      expect(within(drawer).queryByText("יש שינויים שלא נשמרו")).toBeNull();
-      expect(within(drawer).getByText("כל הפרטים שמורים")).toBeTruthy();
+      expect(document.getElementById("editProfileBtn")).toBeTruthy();
+      expect(within(drawer).getAllByText(/תל אביב/).length).toBeGreaterThan(0);
     });
   });
 
-  it("opens settings dialog, switches tabs via keyboard, saves general settings, and auto-generates product keys", async () => {
+  it("cancels scheduled auto-email from the Drawer Next Step ribbon with 1 click", async () => {
+    const user = userEvent.setup();
+    state.customers[0] = makeCustomer({
+      ...state.customers[0]!,
+      followup_due_at: "2026-12-18T09:00:00",
+    });
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    await user.click(within(agenda).getByRole("button", { name: "דנה כהן" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    expect(within(drawer).getByText(/מייל מעקב אוטומטי ב-/)).toBeTruthy();
+
+    await user.click(within(drawer).getByRole("button", { name: "בטל" }));
+    await waitFor(() => {
+      expect(within(drawer).queryByText(/מייל מעקב אוטומטי ב-/)).toBeNull();
+    });
+  });
+
+  it("opens settings via Manage menu, switches theme (light/dark/system), saves via sticky footer, and auto-generates show keys", async () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    await user.click(document.getElementById("settingsBtn")!);
+    await openManageMenuItem(user, "settingsBtn");
     const settingsDlg = document.getElementById("settingsDlg")!;
     expect(settingsDlg.hasAttribute("open")).toBe(true);
 
-    // Update business name in General tab
+    // 3-state theme selector updates localStorage and meta[name="color-scheme"]
+    await user.click(within(settingsDlg).getByRole("button", { name: "כהה" }));
+    expect(window.localStorage.getItem("color-scheme")).toBe("dark");
+    expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute("content")).toBe("dark");
+
+    await user.click(within(settingsDlg).getByRole("button", { name: "בהיר" }));
+    expect(window.localStorage.getItem("color-scheme")).toBe("light");
+    expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute("content")).toBe("light");
+
+    // Update business name in General tab and submit via sticky footer button
     const bizInput = await within(settingsDlg).findByLabelText("שם העסק");
     await waitFor(() => {
       expect((bizInput as HTMLInputElement).value).toBe("הפקות מוזיקה");
@@ -667,12 +781,12 @@ describe("React CRM client", () => {
     await user.click(within(settingsDlg).getByRole("button", { name: "הוסף סטטוס" }));
     expect(await within(settingsDlg).findByDisplayValue("נשלחה הצעה")).toBeTruthy();
 
-    // Switch to Products tab and create a product without typing an English system key
-    await user.click(within(settingsDlg).getByRole("tab", { name: "מוצרים וקישורים" }));
-    await user.click(within(settingsDlg).getByRole("button", { name: "מוצר חדש" }));
-    await user.type(within(settingsDlg).getByLabelText("שם מוצר לתצוגה"), "הופעה אקוסטית");
+    // Switch to Shows tab and create a show without typing an English system key
+    await user.click(within(settingsDlg).getByRole("tab", { name: "מופעים" }));
+    await user.click(within(settingsDlg).getByRole("button", { name: "מופע חדש" }));
+    await user.type(within(settingsDlg).getByLabelText("שם המופע / הסדנה לתצוגה"), "הופעה אקוסטית");
     await user.type(within(settingsDlg).getByLabelText("נושא מייל הצעה"), "הצעה להופעה אקוסטית");
-    await user.click(within(settingsDlg).getByRole("button", { name: "שמור מוצר" }));
+    await user.click(within(settingsDlg).getByRole("button", { name: "שמור מופע" }));
 
     await waitFor(() => {
       const prodPut = fetchMock.mock.calls.find(
@@ -685,12 +799,12 @@ describe("React CRM client", () => {
     });
   });
 
-  it("imports customers from Google URL through all 3 wizard steps", async () => {
+  it("imports customers from Google URL through all 3 wizard steps via Manage menu", async () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    await user.click(document.getElementById("importBtn")!);
+    await openManageMenuItem(user, "importBtn");
     const importDlg = document.getElementById("importDlg")!;
     expect(importDlg.hasAttribute("open")).toBe(true);
 
@@ -729,7 +843,7 @@ describe("React CRM client", () => {
 
     render(<App />);
 
-    expect(await screen.findByText("לא הצלחנו לטעון את רשימת הלקוחות")).toBeTruthy();
+    expect(await screen.findByText("לא ניתן לטעון את רשימת הלקוחות")).toBeTruthy();
     const alertToast = document.getElementById("toast")!;
     expect(alertToast.getAttribute("role")).toBe("alert");
     expect(alertToast.classList.contains("toast-error")).toBe(true);
@@ -740,13 +854,13 @@ describe("React CRM client", () => {
     expect(await screen.findByText("הפקות מוזיקה")).toBeTruthy();
   });
 
-  it("opens email preview before sending and confirms before running followups", async () => {
+  it("opens email preview before sending and triggers followups with confirmation inside Settings", async () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    const table = screen.getByRole("table");
-    await user.click(within(table).getByRole("button", { name: "שלח מייל ל-דנה כהן" }));
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    await user.click(within(agenda).getByRole("button", { name: "תצוגה מקדימה ושליחת מייל לדנה כהן" }));
 
     const previewDlg = document.getElementById("emailPreviewDlg")!;
     expect(previewDlg.hasAttribute("open")).toBe(true);
@@ -765,11 +879,15 @@ describe("React CRM client", () => {
       });
     });
 
-    // Trigger followups requires confirmation first
+    // Trigger followups from Settings General tab -> requires confirmation first
+    await openManageMenuItem(user, "settingsBtn");
+    const settingsDlg = document.getElementById("settingsDlg")!;
+    await within(settingsDlg).findByLabelText("שם העסק");
     await user.click(document.getElementById("runNow")!);
+
     const confirmDlg = document.getElementById("confirmDlg")!;
     expect(confirmDlg.hasAttribute("open")).toBe(true);
-    await user.click(within(confirmDlg).getByRole("button", { name: "בדוק עכשיו" }));
+    await user.click(within(confirmDlg).getByRole("button", { name: "הרץ בדיקה (תרגול)" }));
 
     await waitFor(() => {
       expect(
@@ -778,29 +896,67 @@ describe("React CRM client", () => {
     });
   });
 
-  it("refreshes drawer timeline after WhatsApp, guards unsaved drafts, cancels edit on Escape, and resets empty search", async () => {
+  it("opens WhatsApp preview with multi-show selector, edits text before opening wa.me, guards drafts, and opens HelpDialog", async () => {
     const user = userEvent.setup();
-    vi.stubGlobal("open", vi.fn(() => ({ location: { href: "" }, close: vi.fn() })));
+    const openSpy = vi.fn((_url?: string, _target?: string, _features?: string) => ({
+      location: { href: "" },
+      close: vi.fn(),
+    }));
+    vi.stubGlobal("open", openSpy);
+
+    state.customers[0] = makeCustomer({
+      ...state.customers[0]!,
+      products: ["sing_along", "band"],
+    });
+
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
+    // Click Practice Mode pill -> opens HelpDialog
+    await user.click(document.getElementById("mailMode")!);
+    const helpDlg = document.getElementById("helpDlg")!;
+    expect(helpDlg.hasAttribute("open")).toBe(true);
+    expect(within(helpDlg).getByText('מה זה "מצב תרגול"?')).toBeTruthy();
+    await user.click(within(helpDlg).getByRole("button", { name: "הבנתי" }));
+    expect(helpDlg.hasAttribute("open")).toBe(false);
+
     // Empty state reset CTA inside filtered empty state
-    const searchInput = screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…");
+    const searchInput = document.getElementById("filterName") as HTMLInputElement;
     await user.type(searchInput, "אין_התאמה_כזו");
-    const table = screen.getByRole("table");
-    await user.click(within(table).getByRole("button", { name: "הצג את כל הלקוחות" }));
-    expect(screen.getByText("2 לקוחות")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "הצג את כל הלקוחות" }));
+    expect(searchInput.value).toBe("");
 
     // Open drawer for דנה כהן
-    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    await user.click(within(agenda).getByRole("button", { name: "דנה כהן" }));
     const drawer = document.getElementById("customerDrawer")!;
     expect(await within(drawer).findByText("הצעה לשירה בציבור")).toBeTruthy();
 
-    // WhatsApp from drawer refreshes timeline
+    // WhatsApp from drawer opens WhatsappPreviewDialog, allows switching show & editing text
     const timelineCallsBefore = fetchMock.mock.calls.filter(
       ([u]) => u === "/api/customers/1/timeline",
     ).length;
     await user.click(within(drawer).getByRole("button", { name: "וואטסאפ" }));
+    const waDlg = document.getElementById("whatsappPreviewDlg")!;
+    expect(waDlg.hasAttribute("open")).toBe(true);
+    const waText = (await within(waDlg).findByLabelText(/נוסח ההודעה/)) as HTMLTextAreaElement;
+    expect(waText.value).toContain("שירה בציבור");
+
+    // Switch show to "הופעת להקה"
+    await user.click(within(waDlg).getByRole("button", { name: "הופעת להקה" }));
+    await waitFor(() => {
+      expect(waText.value).toContain("הופעת להקה");
+    });
+
+    await user.type(waText, " - נדבר מחר");
+    await user.click(within(waDlg).getByRole("button", { name: "פתח ב-WhatsApp" }));
+    expect(openSpy).toHaveBeenCalledWith(
+      expect.stringContaining("https://wa.me/972527654321?text="),
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(decodeURIComponent(String(openSpy.mock.calls[0]?.[0]))).toContain("נדבר מחר");
+
     await waitFor(() => {
       const timelineCallsAfter = fetchMock.mock.calls.filter(
         ([u]) => u === "/api/customers/1/timeline",
@@ -830,62 +986,72 @@ describe("React CRM client", () => {
     expect(drawer.hasAttribute("open")).toBe(true);
   });
 
-  it("truncates multi-product rows in desktop table to 1 badge plus +N pill while mobile cards show all badges", async () => {
+  it("shows up to 3 show pills plus +N overflow on agenda rows and flags general-only imports as needing classification", async () => {
     state.config.products.duo = { title: "הופעת דואו" };
+    state.config.products.kids = { title: "מופע לילדים" };
+    state.config.products.jazz = { title: "הרכב ג׳אז" };
     state.customers[0] = makeCustomer({
       id: 1,
       full_name: "דנה כהן",
-      role: "מנהלת תרבות ומפיקת אירועים",
-      organization: "מתנ״ס מרכז הרצליה",
+      role: "ועד עובדים",
+      organization: "ועד עובדים",
+      city: "הרצליה",
       status: "hot",
-      products: ["sing_along", "band", "duo"],
+      products: ["sing_along", "band", "duo", "kids"],
       next_contact_date: "2020-01-01",
+      notes: "רוצה מופע סוף שנה לעובדים",
+    });
+    state.customers[1] = makeCustomer({
+      id: 2,
+      full_name: "אורי לוי",
+      status: "new",
+      products: ["general"],
+      next_contact_date: "2020-01-02",
     });
 
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    const table = screen.getByRole("table");
-    const firstRow = within(table).getAllByRole("row")[1]!;
+    const firstRow = document.querySelector('.agenda-row[data-customer-id="1"]') as HTMLElement;
     expect(within(firstRow).getByText("שירה בציבור")).toBeTruthy();
-    expect(within(firstRow).queryByText("הופעת להקה")).toBeNull();
+    expect(within(firstRow).getByText("הופעת להקה")).toBeTruthy();
+    expect(within(firstRow).getByText("הופעת דואו")).toBeTruthy();
+    expect(within(firstRow).getByText("+1")).toBeTruthy();
+    // Deduplicates identical role & organization
+    expect(within(firstRow).getByText("ועד עובדים · הרצליה")).toBeTruthy();
+    // Pre-call note is immediately visible on the row
+    expect(within(firstRow).getByText("רוצה מופע סוף שנה לעובדים")).toBeTruthy();
 
-    const moreBadge = within(firstRow).getByText("+2");
-    expect(moreBadge.getAttribute("dir")).toBe("ltr");
-    expect(moreBadge.getAttribute("title")).toBe("הופעת להקה · הופעת דואו");
-    expect(moreBadge.getAttribute("aria-label")).toBe("ועוד 2 מוצרים: הופעת להקה, הופעת דואו");
-
-    const subMeta = firstRow.querySelector(".name-cell .sub-meta")!;
-    expect(subMeta.getAttribute("title")).toBe("מנהלת תרבות ומפיקת אירועים · מתנ״ס מרכז הרצליה");
-
-    const firstMobileCard = document.querySelector(".mobile-cards article")!;
-    expect(within(firstMobileCard as HTMLElement).getByText("שירה בציבור")).toBeTruthy();
-    expect(within(firstMobileCard as HTMLElement).getByText("הופעת להקה")).toBeTruthy();
-    expect(within(firstMobileCard as HTMLElement).getByText("הופעת דואו")).toBeTruthy();
+    const secondRow = document.querySelector('.agenda-row[data-customer-id="2"]') as HTMLElement;
+    expect(within(secondRow).getByText("דרוש סיווג מופע")).toBeTruthy();
   });
 
-  it("syncs workspace filters and drawer customer to URL and restores them on reload", async () => {
+  it("syncs workspace tab, filters, and drawer customer to URL and restores them on reload", async () => {
     const user = userEvent.setup();
     const { unmount } = render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    const searchInput = screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…");
-    await user.type(searchInput, "דנה");
-    const table = screen.getByRole("table");
-    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+    // Starts on Today tab -> serialized as view=today in URL
+    expect(window.location.search).toContain("view=today");
 
+    await user.click(document.getElementById("tab-all")!);
+    const searchInput = document.getElementById("filterName") as HTMLInputElement;
+    await user.type(searchInput, "דנה");
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    await user.click(within(agenda).getByRole("button", { name: "דנה כהן" }));
+
+    expect(window.location.search).not.toContain("view=today");
     expect(window.location.search).toContain("customer=1");
     expect(window.location.search).toContain("q=");
     unmount();
 
     // Reload from saved URL params
-    window.history.replaceState(null, "", "/?q=%D7%93%D7%A0%D7%94&status=hot&customer=1");
+    window.history.replaceState(null, "", "/?view=all&q=%D7%93%D7%A0%D7%94&status=hot&customer=1");
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    expect((screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…") as HTMLInputElement).value).toBe(
-      "דנה",
-    );
+    expect(document.getElementById("tab-all")?.getAttribute("aria-selected")).toBe("true");
+    expect((document.getElementById("filterName") as HTMLInputElement).value).toBe("דנה");
     const drawer = document.getElementById("customerDrawer")!;
     await waitFor(() => {
       expect(drawer.hasAttribute("open")).toBe(true);
@@ -898,8 +1064,8 @@ describe("React CRM client", () => {
     const { unmount } = render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    const table = screen.getByRole("table");
-    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    await user.click(within(agenda).getByRole("button", { name: "דנה כהן" }));
     const drawer = document.getElementById("customerDrawer")!;
     const composerInput = within(drawer).getByLabelText("תוכן הפעילות");
     await user.type(composerInput, "טיוטה שנשמרת אוטומטית");
@@ -924,13 +1090,14 @@ describe("React CRM client", () => {
     expect(window.sessionStorage.getItem("crm:timeline-draft:1")).toBeNull();
   });
 
-  it("navigates Next and Previous customers inside CustomerDrawer with dirty-change guard", async () => {
+  it("navigates Next and Previous customers inside CustomerDrawer with dirty-change guard in edit mode", async () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    const table = screen.getByRole("table");
-    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+    await user.click(document.getElementById("tab-all")!);
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    await user.click(within(agenda).getByRole("button", { name: "דנה כהן" }));
     const drawer = document.getElementById("customerDrawer")!;
     expect(within(drawer).getByText("1 / 2")).toBeTruthy();
 
@@ -940,7 +1107,8 @@ describe("React CRM client", () => {
     });
     expect(within(drawer).getByText("2 / 2")).toBeTruthy();
 
-    // Make dirty change then try navigating back
+    // Enter edit mode, make dirty change, then try navigating back
+    await user.click(document.getElementById("editProfileBtn")!);
     const cityInput = within(drawer).getByLabelText("יישוב");
     await user.clear(cityInput);
     await user.type(cityInput, "חיפה");
@@ -955,7 +1123,7 @@ describe("React CRM client", () => {
     });
   });
 
-  it("shows 3-step Import stepper + needs-review filter CTA and live template previews in Settings", async () => {
+  it("shows 3-step Import stepper + needs-review filter CTA and per-field live template previews in Settings", async () => {
     const user = userEvent.setup();
     const baseFetch = fetchMock;
     vi.stubGlobal(
@@ -982,8 +1150,8 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Settings live previews
-    await user.click(document.getElementById("settingsBtn")!);
+    // Settings live previews with per-field variable chips
+    await openManageMenuItem(user, "settingsBtn");
     const settingsDlg = document.getElementById("settingsDlg")!;
     const waBox = await within(settingsDlg).findByLabelText("תבנית הודעת וואטסאפ");
     await waitFor(() => {
@@ -991,18 +1159,25 @@ describe("React CRM client", () => {
     });
     await user.clear(waBox);
     await user.type(waBox, "שלום שלום ");
-    await user.click(within(settingsDlg).getAllByRole("button", { name: "+ שם פרטי" })[0]!);
+    const waVarGroup = within(settingsDlg).getByRole("group", { name: "הוספת שדות לתבנית וואטסאפ" });
+    await user.click(within(waVarGroup).getByRole("button", { name: "+ שם פרטי" }));
     const waPreview = within(settingsDlg).getByLabelText("תצוגה מקדימה להודעת וואטסאפ");
     expect(waPreview.textContent).toContain("שלום שלום דנה");
 
-    await user.click(within(settingsDlg).getByRole("tab", { name: "מוצרים וקישורים" }));
-    await user.selectOptions(within(settingsDlg).getByLabelText("בחר מוצר לעריכה"), "sing_along");
+    // Guarded tab switch discards unsaved general changes when confirmed
+    await user.click(within(settingsDlg).getByRole("tab", { name: "מופעים" }));
+    const switchConfirm = document.getElementById("confirmDlg")!;
+    expect(switchConfirm.hasAttribute("open")).toBe(true);
+    await user.click(within(switchConfirm).getByRole("button", { name: "עבור בלי לשמור" }));
+
+    await user.selectOptions(within(settingsDlg).getByLabelText("בחר מופע לעריכה"), "sing_along");
     const offerBody = within(settingsDlg).getByLabelText("תוכן מייל הצעה");
     await user.clear(offerBody);
     await user.type(offerBody, "הצעה למופע: ");
-    await user.click(within(settingsDlg).getAllByRole("button", { name: "+ שם מלא" })[0]!);
+    const offerVarGroup = within(settingsDlg).getByRole("group", { name: "הוספת שדות למייל הצעה" });
+    await user.click(within(offerVarGroup).getByRole("button", { name: "+ שם מלא" }));
     await user.type(offerBody, " - ");
-    await user.click(within(settingsDlg).getAllByRole("button", { name: "+ שם המוצר" })[0]!);
+    await user.click(within(offerVarGroup).getByRole("button", { name: "+ שם המופע" }));
     const offerPreview = within(settingsDlg).getByLabelText("תצוגה מקדימה למייל הצעה");
     expect(offerPreview.textContent).toContain("דנה כהן");
     expect(offerPreview.textContent).toContain("שירה בציבור");
@@ -1014,7 +1189,7 @@ describe("React CRM client", () => {
     }
 
     // Import 3-step stepper + needs-review filter CTA
-    await user.click(document.getElementById("importBtn")!);
+    await openManageMenuItem(user, "importBtn");
     const importDlg = document.getElementById("importDlg")!;
     const stepper = within(importDlg).getByLabelText("שלבי הייבוא");
     expect(within(stepper).getByText("בחירת קובץ").closest("li")?.getAttribute("aria-current")).toBe(
@@ -1036,9 +1211,7 @@ describe("React CRM client", () => {
     await user.click(within(importDlg).getByRole("button", { name: "הצג לקוחות שדורשים סיווג" }));
 
     expect(importDlg.hasAttribute("open")).toBe(false);
-    expect((screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…") as HTMLInputElement).value).toBe(
-      "דרוש סיווג ידני",
-    );
+    expect((document.getElementById("filterName") as HTMLInputElement).value).toBe("דרוש סיווג ידני");
   });
 
   it("renders the custom website icon image in the header instead of an inline SVG", async () => {
@@ -1057,7 +1230,8 @@ describe("React CRM client", () => {
     expect(logoImg?.getAttribute("height")).toBe("32");
   });
 
-  it("keeps phone and email table cells aligned with RTL headers while isolating LTR values", async () => {
+  it("keeps phone and email disabled/enabled row action slots aligned and isolates LTR values in Read-First drawer", async () => {
+    const user = userEvent.setup();
     state.customers.push(
       makeCustomer({
         id: 3,
@@ -1066,28 +1240,30 @@ describe("React CRM client", () => {
         phone: "",
         email: "",
         city: "",
-        next_contact_date: null,
+        next_contact_date: "2020-01-03",
       }),
     );
 
     render(<App />);
-    const table = await screen.findByRole("table");
-    const rows = within(table).getAllByRole("row");
+    await screen.findByText("הפקות מוזיקה");
 
-    // Populated row: <td> inherits RTL alignment, inline values have dir="ltr"
-    const populatedRow = rows.find((row) => row.textContent?.includes("דנה כהן"))!;
-    const populatedCells = within(populatedRow).getAllByRole("cell");
-    expect(populatedCells[1]!.getAttribute("dir")).toBeNull();
-    expect(populatedCells[2]!.getAttribute("dir")).toBeNull();
-    expect(within(populatedCells[1]!).getByText("052-7654321").getAttribute("dir")).toBe("ltr");
-    expect(within(populatedCells[2]!).getByRole("link", { name: "dana@example.com" }).getAttribute("dir")).toBe("ltr");
+    // Row with email has enabled mail button; row without email still renders disabled mail slot for alignment
+    const danaRow = document.querySelector('.agenda-row[data-customer-id="1"]') as HTMLElement;
+    const danaMailBtn = within(danaRow).getByRole("button", {
+      name: "תצוגה מקדימה ושליחת מייל לדנה כהן",
+    }) as HTMLButtonElement;
+    expect(danaMailBtn.disabled).toBe(false);
 
-    // Empty row: <td> inherits RTL alignment so all "—" fillers align uniformly under their headers
-    const emptyRow = rows.find((row) => row.textContent?.includes("מירב גבאי"))!;
-    const emptyCells = within(emptyRow).getAllByRole("cell");
-    for (const colIdx of [1, 2, 3, 4]) {
-      expect(emptyCells[colIdx]!.getAttribute("dir")).toBeNull();
-      expect(emptyCells[colIdx]!.textContent).toBe("—");
-    }
+    const meiravRow = document.querySelector('.agenda-row[data-customer-id="3"]') as HTMLElement;
+    const meiravMailBtn = within(meiravRow).getByRole("button", {
+      name: "אין כתובת מייל למירב גבאי",
+    }) as HTMLButtonElement;
+    expect(meiravMailBtn.disabled).toBe(true);
+
+    // Open Dana's drawer -> phone & email are rendered with dir="ltr" inside Read-First card
+    await user.click(within(danaRow).getByRole("button", { name: "דנה כהן" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    expect(within(drawer).getByText("052-7654321").closest("[dir='ltr']")).toBeTruthy();
+    expect(within(drawer).getByText("dana@example.com").closest("[dir='ltr']")).toBeTruthy();
   });
 });

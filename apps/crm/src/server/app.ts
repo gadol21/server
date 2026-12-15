@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { McpHttpHandler } from "@modelcontextprotocol/server";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { ZodError } from "zod";
 import {
@@ -18,13 +18,13 @@ import * as ingest from "./ingest.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
 import type { FollowupScheduler } from "./scheduler.js";
 import {
-  createLeadSchema,
+  createCustomerSchema,
   parsePositiveId,
   productSchema,
   quickProductSchema,
   settingsSchema,
   statusSchema,
-  updateLeadSchema,
+  updateCustomerSchema,
 } from "./schemas.js";
 import { CrmService } from "./service.js";
 
@@ -173,49 +173,76 @@ export function createApp({
 
   // ------------------------------------------------------------------- state
   app.get("/api/state", async (c) => {
-    return c.json(await service.getState());
+    const state = await service.getState();
+    // Preserve legacy `leads` alias on the wire for cached browser sessions during rollout.
+    return c.json({ ...state, leads: state.customers });
   });
 
-  // ------------------------------------------------------------------- leads
-  app.post("/api/leads", async (c) => {
+  // --------------------------------------------------------------- customers
+  const handleCreateCustomer = async (c: Context) => {
     const body = await c.req.json().catch(() => {
       throw new ApiError("JSON לא תקין");
     });
-    const data = createLeadSchema.parse(body);
+    const data = createCustomerSchema.parse(body);
     return c.json(await service.createCustomer(data));
-  });
+  };
 
-  app.put("/api/leads/:id", async (c) => {
-    const leadId = parsePositiveId(c.req.param("id"));
+  const handleUpdateCustomer = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
     const body = await c.req.json().catch(() => {
       throw new ApiError("JSON לא תקין");
     });
-    const data = updateLeadSchema.parse(body);
-    return c.json(await service.updateCustomer(leadId, data));
+    const data = updateCustomerSchema.parse(body);
+    return c.json(await service.updateCustomer(customerId, data));
+  };
+
+  const handleDeleteCustomer = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    await service.deleteCustomer(customerId);
+    return c.json({ ok: true });
+  };
+
+  const handleGetCustomerLog = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.getCustomerMessages(customerId));
+  };
+
+  app.post("/api/customers", handleCreateCustomer);
+  app.put("/api/customers/:id", handleUpdateCustomer);
+  app.delete("/api/customers/:id", handleDeleteCustomer);
+
+  app.post("/api/customers/:id/whatsapp", async (c) => {
+    const customerId = parsePositiveId(c.req.param("id"));
+    const { url, customer } = await service.prepareWhatsappMessage(customerId);
+    return c.json({ url, customer });
   });
 
-  app.delete("/api/leads/:id", async (c) => {
-    const leadId = parsePositiveId(c.req.param("id"));
-    await service.deleteCustomer(leadId);
-    return c.json({ ok: true });
+  app.post("/api/customers/:id/email", async (c) => {
+    const customerId = parsePositiveId(c.req.param("id"));
+    const { mode, customer } = await service.sendOfferEmail(customerId);
+    return c.json({ mode, customer });
   });
+
+  app.get("/api/customers/:id/log", handleGetCustomerLog);
+
+  // Backwards-compatible legacy aliases for cached clients / existing integrations
+  app.post("/api/leads", handleCreateCustomer);
+  app.put("/api/leads/:id", handleUpdateCustomer);
+  app.delete("/api/leads/:id", handleDeleteCustomer);
 
   app.post("/api/leads/:id/whatsapp", async (c) => {
-    const leadId = parsePositiveId(c.req.param("id"));
-    const { url, lead } = await service.prepareWhatsappMessage(leadId);
-    return c.json({ url, lead });
+    const customerId = parsePositiveId(c.req.param("id"));
+    const { url, customer } = await service.prepareWhatsappMessage(customerId);
+    return c.json({ url, customer, lead: customer });
   });
 
   app.post("/api/leads/:id/email", async (c) => {
-    const leadId = parsePositiveId(c.req.param("id"));
-    const { mode, lead } = await service.sendOfferEmail(leadId);
-    return c.json({ mode, lead });
+    const customerId = parsePositiveId(c.req.param("id"));
+    const { mode, customer } = await service.sendOfferEmail(customerId);
+    return c.json({ mode, customer, lead: customer });
   });
 
-  app.get("/api/leads/:id/log", async (c) => {
-    const leadId = parsePositiveId(c.req.param("id"));
-    return c.json(await service.getCustomerMessages(leadId));
-  });
+  app.get("/api/leads/:id/log", handleGetCustomerLog);
 
   // ----------------------------------------------------------- notifications
   app.post("/api/notifications/read", async (c) => {

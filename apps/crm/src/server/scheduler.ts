@@ -27,41 +27,41 @@ export class FollowupScheduler {
 
   private async executeSweep(): Promise<void> {
     const cfg = await this.store.loadRuntimeConfig();
-    const dueLeads = await this.store.listDueFollowups();
+    const dueCustomers = await this.store.listDueFollowups();
 
-    for (const lead of dueLeads) {
-      if (!lead.email) {
+    for (const customer of dueCustomers) {
+      if (!customer.email) {
         await this.store.withTransaction(async (conn) => {
           await this.store.notify(
-            lead.id,
+            customer.id,
             "followup_manual",
-            `עברו ${cfg.settings.followup_days} ימים מאז שנשלחה הצעה ל${lead.full_name} – אין מייל, כדאי לחזור בוואטסאפ/טלפון`,
+            `עברו ${cfg.settings.followup_days} ימים מאז שנשלחה הצעה ל${customer.full_name} – אין מייל, כדאי לחזור בוואטסאפ/טלפון`,
             conn,
           );
-          await this.store.markFollowupComplete(lead.id, conn);
+          await this.store.markFollowupComplete(customer.id, conn);
         });
         continue;
       }
 
-      const { subject, body } = followupEmail(lead, cfg);
+      const { subject, body } = followupEmail(customer, cfg);
       let mode: "sent" | "simulated";
       try {
-        mode = await sendMail(this.smtp, cfg.settings.sender_name, lead.email, subject, body);
+        mode = await sendMail(this.smtp, cfg.settings.sender_name, customer.email, subject, body);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await this.store.withTransaction(async (conn) => {
-          await this.store.logMessage(lead.id, "followup", subject, body, "failed", msg, conn);
-          await this.store.notify(lead.id, "error", `שליחת מייל מעקב ל${lead.full_name} נכשלה: ${msg}`, conn);
-          await this.store.postponeFollowup(lead.id, addHoursIso(1, new Date(), this.store.tz), conn);
+          await this.store.logMessage(customer.id, "followup", subject, body, "failed", msg, conn);
+          await this.store.notify(customer.id, "error", `שליחת מייל מעקב ל${customer.full_name} נכשלה: ${msg}`, conn);
+          await this.store.postponeFollowup(customer.id, addHoursIso(1, new Date(), this.store.tz), conn);
         });
         continue;
       }
 
       const suffix = mode === "simulated" ? " (מצב הדגמה – לא נשלח בפועל)" : "";
       await this.store.withTransaction(async (conn) => {
-        await this.store.logMessage(lead.id, "followup", subject, body, mode, "", conn);
-        await this.store.markFollowupComplete(lead.id, conn);
-        await this.store.notify(lead.id, "followup_sent", `נשלח מייל מעקב ל${lead.full_name}${suffix}`, conn);
+        await this.store.logMessage(customer.id, "followup", subject, body, mode, "", conn);
+        await this.store.markFollowupComplete(customer.id, conn);
+        await this.store.notify(customer.id, "followup_sent", `נשלח מייל מעקב ל${customer.full_name}${suffix}`, conn);
       });
     }
   }

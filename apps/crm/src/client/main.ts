@@ -1,6 +1,6 @@
 import type {
   AppStateResponse,
-  Lead,
+  Customer,
   MessageChannel,
   MessageLogEntry,
   MessageMode,
@@ -9,7 +9,7 @@ import type {
 import { api, esc, qs, toast } from "./api.js";
 import {
   applyDatePreset,
-  filterAndSortLeads,
+  filterAndSortCustomers,
   hasAnyFilter,
   type NextContactFilter,
   type SortDir,
@@ -142,7 +142,7 @@ function renderAlerts(): void {
 function renderDueBanner(): void {
   if (!state) return;
   const today = localTodayIso();
-  const dueCount = state.leads.filter((l) => l.next_contact_date && l.next_contact_date <= today).length;
+  const dueCount = state.customers.filter((c) => c.next_contact_date && c.next_contact_date <= today).length;
   const btn = qs<HTMLButtonElement>("#dueBannerBtn");
   if (dueCount > 0) {
     btn.hidden = false;
@@ -190,10 +190,10 @@ function hasActiveFilters(): boolean {
   return hasAnyFilter(readFilters());
 }
 
-function visibleLeads(): Lead[] {
+function visibleCustomers(): Customer[] {
   if (!state) return [];
-  return filterAndSortLeads(
-    state.leads,
+  return filterAndSortCustomers(
+    state.customers,
     readFilters(),
     { key: sortKey, dir: sortDir },
     statusLabelMap(),
@@ -235,33 +235,33 @@ function sortIndicator(key: SortKey): string {
   return renderIcon(sortDir === "asc" ? "arrow-up" : "arrow-down", { size: 13, className: "sort-icon" });
 }
 
-function buildStatusOptions(leadStatus: string): string {
+function buildStatusOptions(customerStatus: string): string {
   const statuses = state?.config.statuses ?? [];
   const statusOptions = statuses
     .map(
       (s) =>
-        `<option value="${esc(s.key)}" ${s.key === leadStatus ? "selected" : ""}>${esc(s.label)}</option>`,
+        `<option value="${esc(s.key)}" ${s.key === customerStatus ? "selected" : ""}>${esc(s.label)}</option>`,
     )
     .join("");
   const unknownStatusOpt =
-    leadStatus && !statuses.some((s) => s.key === leadStatus)
-      ? `<option value="${esc(leadStatus)}" selected>${esc(leadStatus)}</option>`
+    customerStatus && !statuses.some((s) => s.key === customerStatus)
+      ? `<option value="${esc(customerStatus)}" selected>${esc(customerStatus)}</option>`
       : "";
   return `${unknownStatusOpt}${statusOptions}`;
 }
 
-function renderMobileCards(leads: Lead[]): string {
-  if (leads.length === 0) {
+function renderMobileCards(customers: Customer[]): string {
+  if (customers.length === 0) {
     return `<div class="mobile-cards"><div class="no-results-card">לא נמצאו לקוחות התואמים לסינון</div></div>`;
   }
-  const cards = leads
-    .map((l) => {
-      const urgency = nextContactUrgency(l.next_contact_date);
-      const location = [l.city, l.address].filter(Boolean).join(" · ");
-      const phoneHref = l.phone.replace(/[^\d+]/g, "");
+  const cards = customers
+    .map((c) => {
+      const urgency = nextContactUrgency(c.next_contact_date);
+      const location = [c.city, c.address].filter(Boolean).join(" · ");
+      const phoneHref = c.phone.replace(/[^\d+]/g, "");
       const prodsHtml =
-        l.products.length > 0
-          ? `<div class="prod-tags">${l.products
+        c.products.length > 0
+          ? `<div class="prod-tags">${c.products
               .map((k) => `<span class="badge">${esc(state!.config.products[k]?.title || k)}</span>`)
               .join("")}</div>`
           : "";
@@ -269,27 +269,27 @@ function renderMobileCards(leads: Lead[]): string {
       return `<article class="m-card ${urgency}">
         <div class="m-card-head">
           <div class="m-card-title">
-            <button type="button" class="name-link m-name" data-act="edit" data-id="${l.id}">${esc(l.full_name)}</button>
-            ${l.organization ? `<div class="sub-meta">${esc(l.organization)}</div>` : ""}
+            <button type="button" class="name-link m-name" data-act="edit" data-id="${c.id}">${esc(c.full_name)}</button>
+            ${c.organization ? `<div class="sub-meta">${esc(c.organization)}</div>` : ""}
           </div>
-          <div class="m-card-date">${l.next_contact_date ? nextContactBadge(l.next_contact_date) : ""}</div>
+          <div class="m-card-date">${c.next_contact_date ? nextContactBadge(c.next_contact_date) : ""}</div>
         </div>
         <div class="m-card-meta">
-          <select class="status-inline" data-status-lead="${l.id}" aria-label="סטטוס עבור ${esc(l.full_name)}">
-            ${buildStatusOptions(l.status)}
+          <select class="status-inline" data-status-customer="${c.id}" aria-label="סטטוס עבור ${esc(c.full_name)}">
+            ${buildStatusOptions(c.status)}
           </select>
-          ${l.phone ? `<span class="m-meta-item">${renderIcon("phone", { size: 13 })}<span dir="ltr">${esc(l.phone)}</span></span>` : ""}
+          ${c.phone ? `<span class="m-meta-item">${renderIcon("phone", { size: 13 })}<span dir="ltr">${esc(c.phone)}</span></span>` : ""}
           ${location ? `<span class="m-meta-item">${renderIcon("map-pin", { size: 13 })}<span>${esc(location)}</span></span>` : ""}
-          ${l.email ? `<span class="m-meta-item m-email">${renderIcon("mail", { size: 13 })}<span class="m-email-text" dir="ltr">${esc(l.email)}</span></span>` : ""}
-          ${l.id_number ? `<span class="m-meta-item" dir="ltr">ת"ז/ח"פ: ${esc(l.id_number)}</span>` : ""}
+          ${c.email ? `<span class="m-meta-item m-email">${renderIcon("mail", { size: 13 })}<span class="m-email-text" dir="ltr">${esc(c.email)}</span></span>` : ""}
+          ${c.id_number ? `<span class="m-meta-item" dir="ltr">ת"ז/ח"פ: ${esc(c.id_number)}</span>` : ""}
         </div>
         ${prodsHtml}
-        ${l.notes ? `<div class="m-notes">${esc(l.notes)}</div>` : ""}
+        ${c.notes ? `<div class="m-notes">${esc(c.notes)}</div>` : ""}
         <div class="m-card-actions">
-          ${l.phone ? `<a class="m-act-btn btn-call" href="tel:${esc(phoneHref)}">${renderIcon("phone", { size: 15 })}<span>התקשר</span></a>` : ""}
-          <button type="button" class="m-act-btn btn-wa" data-act="wa" data-id="${l.id}" ${l.phone ? "" : "disabled"}>${renderIcon("whatsapp", { size: 15 })}<span>וואטסאפ</span></button>
-          <button type="button" class="m-act-btn btn-mail" data-act="mail" data-id="${l.id}" ${l.email ? "" : "disabled"}>${renderIcon("mail", { size: 15 })}<span>מייל</span></button>
-          <button type="button" class="m-act-btn btn-edit" data-act="edit" data-id="${l.id}">${renderIcon("pencil", { size: 15 })}<span>כרטיס</span></button>
+          ${c.phone ? `<a class="m-act-btn btn-call" href="tel:${esc(phoneHref)}">${renderIcon("phone", { size: 15 })}<span>התקשר</span></a>` : ""}
+          <button type="button" class="m-act-btn btn-wa" data-act="wa" data-id="${c.id}" ${c.phone ? "" : "disabled"}>${renderIcon("whatsapp", { size: 15 })}<span>וואטסאפ</span></button>
+          <button type="button" class="m-act-btn btn-mail" data-act="mail" data-id="${c.id}" ${c.email ? "" : "disabled"}>${renderIcon("mail", { size: 15 })}<span>מייל</span></button>
+          <button type="button" class="m-act-btn btn-edit" data-act="edit" data-id="${c.id}">${renderIcon("pencil", { size: 15 })}<span>כרטיס</span></button>
         </div>
       </article>`;
     })
@@ -300,13 +300,13 @@ function renderMobileCards(leads: Lead[]): string {
 function renderTable(): void {
   if (!state) return;
   syncFilterControls();
-  const leads = visibleLeads();
-  const total = state.leads.length;
+  const customers = visibleCustomers();
+  const total = state.customers.length;
   const filtered = hasActiveFilters();
 
   qs<HTMLButtonElement>("#clearFiltersBtn").hidden = !filtered;
   qs("#tableCount").textContent = filtered
-    ? `מציג ${leads.length} מתוך ${total} לקוחות`
+    ? `מציג ${customers.length} מתוך ${total} לקוחות`
     : `${total} לקוחות`;
 
   if (total === 0) {
@@ -320,30 +320,30 @@ function renderTable(): void {
     return;
   }
 
-  const rows = leads
+  const rows = customers
     .map(
-      (l) => `<tr>
+      (c) => `<tr>
         <td class="col-name">
-          <button type="button" class="name-link" data-act="edit" data-id="${l.id}">${esc(l.full_name)}</button>
-          ${l.organization ? `<div class="sub-meta">${esc(l.organization)}</div>` : ""}
+          <button type="button" class="name-link" data-act="edit" data-id="${c.id}">${esc(c.full_name)}</button>
+          ${c.organization ? `<div class="sub-meta">${esc(c.organization)}</div>` : ""}
         </td>
-        <td dir="ltr">${esc(l.id_number) || '<span class="muted">—</span>'}</td>
-        <td dir="ltr">${esc(l.phone) || '<span class="muted">—</span>'}</td>
-        <td dir="ltr">${l.email ? `<a class="email-link" href="mailto:${esc(l.email)}">${esc(l.email)}</a>` : '<span class="muted">—</span>'}</td>
-        <td class="col-addr">${esc(l.address) || '<span class="muted">—</span>'}</td>
-        <td>${esc(l.city) || '<span class="muted">—</span>'}</td>
-        <td>${nextContactBadge(l.next_contact_date)}</td>
+        <td dir="ltr">${esc(c.id_number) || '<span class="muted">—</span>'}</td>
+        <td dir="ltr">${esc(c.phone) || '<span class="muted">—</span>'}</td>
+        <td dir="ltr">${c.email ? `<a class="email-link" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '<span class="muted">—</span>'}</td>
+        <td class="col-addr">${esc(c.address) || '<span class="muted">—</span>'}</td>
+        <td>${esc(c.city) || '<span class="muted">—</span>'}</td>
+        <td>${nextContactBadge(c.next_contact_date)}</td>
         <td>
-          <select class="status-inline" data-status-lead="${l.id}" aria-label="סטטוס עבור ${esc(l.full_name)}">
-            ${buildStatusOptions(l.status)}
+          <select class="status-inline" data-status-customer="${c.id}" aria-label="סטטוס עבור ${esc(c.full_name)}">
+            ${buildStatusOptions(c.status)}
           </select>
         </td>
-        <td class="col-prods">${renderProductsCell(l.products)}</td>
+        <td class="col-prods">${renderProductsCell(c.products)}</td>
         <td class="col-actions">
           <div class="row-actions">
-            <button type="button" class="icon-btn btn-wa" data-act="wa" data-id="${l.id}" ${l.phone ? "" : "disabled"} title="${l.phone ? "שלח וואטסאפ" : "אין טלפון"}" aria-label="שלח וואטסאפ">${renderIcon("whatsapp", { size: 16 })}</button>
-            <button type="button" class="icon-btn btn-mail" data-act="mail" data-id="${l.id}" ${l.email ? "" : "disabled"} title="${l.email ? "שלח מייל ל-" + esc(l.email) : "אין אימייל"}" aria-label="שלח מייל">${renderIcon("mail", { size: 16 })}</button>
-            <button type="button" class="icon-btn" data-act="edit" data-id="${l.id}" title="פתח כרטיס לקוח" aria-label="פתח כרטיס לקוח">${renderIcon("pencil", { size: 15 })}</button>
+            <button type="button" class="icon-btn btn-wa" data-act="wa" data-id="${c.id}" ${c.phone ? "" : "disabled"} title="${c.phone ? "שלח וואטסאפ" : "אין טלפון"}" aria-label="שלח וואטסאפ">${renderIcon("whatsapp", { size: 16 })}</button>
+            <button type="button" class="icon-btn btn-mail" data-act="mail" data-id="${c.id}" ${c.email ? "" : "disabled"} title="${c.email ? "שלח מייל ל-" + esc(c.email) : "אין אימייל"}" aria-label="שלח מייל">${renderIcon("mail", { size: 16 })}</button>
+            <button type="button" class="icon-btn" data-act="edit" data-id="${c.id}" title="פתח כרטיס לקוח" aria-label="פתח כרטיס לקוח">${renderIcon("pencil", { size: 15 })}</button>
           </div>
         </td>
       </tr>`,
@@ -370,7 +370,7 @@ function renderTable(): void {
         <tbody>${rows || `<tr><td colspan="10" class="no-results">לא נמצאו לקוחות התואמים לסינון</td></tr>`}</tbody>
       </table>
     </div>
-    ${renderMobileCards(leads)}`;
+    ${renderMobileCards(customers)}`;
 }
 
 // ----------------------------------------------------------------- product chips
@@ -404,7 +404,7 @@ function getSelectedProducts(): string[] {
 async function sendWhatsapp(id: number): Promise<void> {
   const win = window.open("about:blank", "_blank");
   try {
-    const { url } = await api<{ url: string; lead: Lead }>("POST", `/api/leads/${id}/whatsapp`);
+    const { url } = await api<{ url: string; customer: Customer }>("POST", `/api/customers/${id}/whatsapp`);
     if (win) win.location.href = url;
     else window.location.href = url;
     toast("וואטסאפ נפתח עם הודעה מוכנה – לחץ שליחה");
@@ -417,12 +417,15 @@ async function sendWhatsapp(id: number): Promise<void> {
 
 async function sendMailAction(id: number): Promise<void> {
   try {
-    const { mode, lead } = await api<{ mode: MessageMode; lead: Lead }>("POST", `/api/leads/${id}/email`);
+    const { mode, customer } = await api<{ mode: MessageMode; customer: Customer }>(
+      "POST",
+      `/api/customers/${id}/email`,
+    );
     const days = state?.config.followup_days ?? 4;
     if (mode === "simulated") {
-      toast(`מצב הדגמה: המייל ל${lead.full_name} נרשם (לא נשלח בפועל)`);
+      toast(`מצב הדגמה: המייל ל${customer.full_name} נרשם (לא נשלח בפועל)`);
     } else {
-      toast(`המייל נשלח ל${lead.full_name} · מעקב בעוד ${days} ימים`, "success");
+      toast(`המייל נשלח ל${customer.full_name} · מעקב בעוד ${days} ימים`, "success");
     }
     await load();
   } catch (err) {
@@ -448,11 +451,11 @@ function openCreate(): void {
 
 async function openEdit(id: number): Promise<void> {
   if (!state) return;
-  const lead = state.leads.find((x) => x.id === id);
-  if (!lead) return;
+  const customer = state.customers.find((x) => x.id === id);
+  if (!customer) return;
   editingId = id;
   const f = qs<HTMLFormElement>("#editForm");
-  const fields: Array<keyof Lead> = [
+  const fields: Array<keyof Customer> = [
     "full_name",
     "id_number",
     "phone",
@@ -468,13 +471,13 @@ async function openEdit(id: number): Promise<void> {
   ];
   for (const k of fields) {
     const el = f.elements.namedItem(k) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null;
-    if (el) el.value = String(lead[k] ?? "");
+    if (el) el.value = String(customer[k] ?? "");
   }
   const dueEl = f.elements.namedItem("followup_due_at") as HTMLInputElement;
-  dueEl.value = (lead.followup_due_at || "").slice(0, 16);
-  renderProductChips(lead.products);
+  dueEl.value = (customer.followup_due_at || "").slice(0, 16);
+  renderProductChips(customer.products);
   qs<HTMLInputElement>("#newProductInline").value = "";
-  qs("#editTitle").textContent = `כרטיס לקוח – ${lead.full_name}`;
+  qs("#editTitle").textContent = `כרטיס לקוח – ${customer.full_name}`;
   qs("#delBtn").hidden = false;
   qs("#logBox").hidden = false;
   qs("#followupDueWrap").hidden = false;
@@ -484,7 +487,7 @@ async function openEdit(id: number): Promise<void> {
   qs<HTMLDialogElement>("#editDlg").showModal();
 
   try {
-    const log = await api<MessageLogEntry[]>("GET", `/api/leads/${id}/log`);
+    const log = await api<MessageLogEntry[]>("GET", `/api/customers/${id}/log`);
     const channelLabel: Record<MessageChannel, string> = {
       whatsapp: "וואטסאפ",
       email: "מייל",
@@ -644,11 +647,11 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
-  const sel = (e.target as HTMLElement | null)?.closest<HTMLSelectElement>("select[data-status-lead]");
+  const sel = (e.target as HTMLElement | null)?.closest<HTMLSelectElement>("select[data-status-customer]");
   if (!sel) return;
-  const leadId = Number(sel.dataset.statusLead);
+  const customerId = Number(sel.dataset.statusCustomer);
   try {
-    await api<Lead>("PUT", `/api/leads/${leadId}`, { status: sel.value });
+    await api<Customer>("PUT", `/api/customers/${customerId}`, { status: sel.value });
     toast("הסטטוס עודכן", "success");
     await load();
   } catch (err) {
@@ -695,10 +698,10 @@ qs<HTMLFormElement>("#editForm").addEventListener("submit", async (e) => {
 
   try {
     if (editingId === null) {
-      await api<Lead>("POST", "/api/leads", payload);
+      await api<Customer>("POST", "/api/customers", payload);
       toast("הלקוח נוסף", "success");
     } else {
-      await api<Lead>("PUT", `/api/leads/${editingId}`, payload);
+      await api<Customer>("PUT", `/api/customers/${editingId}`, payload);
       toast("השינויים נשמרו", "success");
     }
     qs<HTMLDialogElement>("#editDlg").close();
@@ -712,7 +715,7 @@ qs("#delBtn").addEventListener("click", async () => {
   if (editingId === null) return;
   if (!confirm("למחוק את הלקוח לצמיתות?")) return;
   try {
-    await api("DELETE", `/api/leads/${editingId}`);
+    await api("DELETE", `/api/customers/${editingId}`);
     qs<HTMLDialogElement>("#editDlg").close();
     toast("הלקוח נמחק", "success");
     await load();

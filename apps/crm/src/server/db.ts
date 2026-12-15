@@ -1,11 +1,11 @@
 import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
 import {
   type BusinessSettings,
+  type Customer,
+  type CustomerStatus,
   type ImportCard,
   type ImportCommitResponse,
   type ImportSkippedRow,
-  type Lead,
-  type LeadStatus,
   type MessageChannel,
   type MessageLogEntry,
   type MessageMode,
@@ -29,6 +29,8 @@ export class ApiError extends Error {
   }
 }
 
+// Physical MySQL table `leads` and foreign-key columns `lead_id` are kept as-is
+// for non-destructive backwards compatibility with the live production database and safe rollbacks.
 const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS leads (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -98,7 +100,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
-interface LeadRow extends RowDataPacket {
+interface CustomerRow extends RowDataPacket {
   id: number;
   full_name: string;
   id_number?: string;
@@ -108,7 +110,7 @@ interface LeadRow extends RowDataPacket {
   city: string;
   region: string;
   organization: string;
-  status: LeadStatus;
+  status: CustomerStatus;
   products_json?: string;
   next_contact_date?: string | null;
   notes: string;
@@ -183,7 +185,7 @@ export function splitLegacyBandDuoProducts(products: readonly string[]): string[
   return Array.from(new Set(products.flatMap((key) => (key === "band_duo" ? ["band", "duo"] : [key]))));
 }
 
-function rowToLead(row: LeadRow): Lead {
+function rowToCustomer(row: CustomerRow): Customer {
   return {
     id: Number(row.id),
     full_name: row.full_name,
@@ -217,7 +219,7 @@ function rowToStatus(row: StatusRow): StatusConfig {
 function rowToNotification(row: NotificationRow): NotificationItem {
   return {
     id: Number(row.id),
-    lead_id: row.lead_id === null ? null : Number(row.lead_id),
+    customer_id: row.lead_id === null ? null : Number(row.lead_id),
     kind: row.kind,
     text: row.text,
     created_at: row.created_at,
@@ -228,7 +230,7 @@ function rowToNotification(row: NotificationRow): NotificationItem {
 function rowToMessageLog(row: MessageLogRow): MessageLogEntry {
   return {
     id: Number(row.id),
-    lead_id: Number(row.lead_id),
+    customer_id: Number(row.lead_id),
     channel: row.channel,
     subject: row.subject,
     body: row.body,
@@ -267,33 +269,33 @@ function splitTags(text: string): string[] {
     .filter(Boolean);
 }
 
-export function mergeLeadChanges(lead: Lead, card: ImportCard, stamp: string): Partial<Lead> {
-  const changes: Partial<Lead> = {};
+export function mergeCustomerChanges(customer: Customer, card: ImportCard, stamp: string): Partial<Customer> {
+  const changes: Partial<Customer> = {};
   for (const field of ["email", "phone", "organization", "city", "region"] as const) {
-    if (card[field] && !(lead[field] || "").trim()) {
+    if (card[field] && !(customer[field] || "").trim()) {
       changes[field] = card[field];
     }
   }
 
-  const existingNotes = lead.notes || "";
+  const existingNotes = customer.notes || "";
   const lines: string[] = card.notes ? [card.notes] : [];
-  if (card.phone && lead.phone && ingest.phoneKey(card.phone) !== ingest.phoneKey(lead.phone)) {
+  if (card.phone && customer.phone && ingest.phoneKey(card.phone) !== ingest.phoneKey(customer.phone)) {
     lines.push(`טלפון נוסף מהקובץ: ${card.phone}`);
   }
-  if (card.email && lead.email && card.email !== ingest.emailKey(lead.email)) {
+  if (card.email && customer.email && card.email !== ingest.emailKey(customer.email)) {
     lines.push(`אימייל נוסף מהקובץ: ${card.email}`);
   }
   if (
     card.full_name !== card.organization &&
     card.full_name &&
-    ingest.normText(card.full_name) !== ingest.normText(lead.full_name)
+    ingest.normText(card.full_name) !== ingest.normText(customer.full_name)
   ) {
     lines.push(`איש קשר נוסף בקובץ: ${card.full_name}`);
   }
   if (
     card.organization &&
-    lead.organization &&
-    ingest.normText(card.organization) !== ingest.normText(lead.organization)
+    customer.organization &&
+    ingest.normText(card.organization) !== ingest.normText(customer.organization)
   ) {
     lines.push(`ארגון נוסף בקובץ: ${card.organization}`);
   }
@@ -303,7 +305,7 @@ export function mergeLeadChanges(lead: Lead, card: ImportCard, stamp: string): P
     changes.notes = `${existingNotes ? `${existingNotes}\n` : ""}[ייבוא ${stamp}] ${newLines.join("\n")}`;
   }
 
-  const tags = splitTags(lead.tags);
+  const tags = splitTags(customer.tags);
   const tag = `עודכן מקובץ חיצוני ${stamp}`;
   if (!tags.includes(tag)) {
     changes.tags = [...tags, tag].join(", ");
@@ -311,7 +313,7 @@ export function mergeLeadChanges(lead: Lead, card: ImportCard, stamp: string): P
   return changes;
 }
 
-export interface LeadCreateData {
+export interface CustomerCreateData {
   full_name: string;
   id_number?: string;
   phone?: string;
@@ -320,14 +322,14 @@ export interface LeadCreateData {
   city?: string;
   region?: string;
   organization?: string;
-  status?: LeadStatus;
+  status?: CustomerStatus;
   products?: string[];
   next_contact_date?: string | null;
   notes?: string;
   tags?: string;
 }
 
-export interface LeadUpdateData {
+export interface CustomerUpdateData {
   full_name?: string;
   id_number?: string;
   phone?: string;
@@ -336,7 +338,7 @@ export interface LeadUpdateData {
   city?: string;
   region?: string;
   organization?: string;
-  status?: LeadStatus;
+  status?: CustomerStatus;
   products?: string[];
   next_contact_date?: string | null;
   notes?: string;
@@ -396,7 +398,7 @@ export class CrmStore {
     return store;
   }
 
-  private async ensureLeadColumns(): Promise<void> {
+  private async ensureCustomerColumns(): Promise<void> {
     const [cols] = await this.pool.query<Array<RowDataPacket & { COLUMN_NAME: string }>>(
       `SELECT COLUMN_NAME
        FROM INFORMATION_SCHEMA.COLUMNS
@@ -427,7 +429,7 @@ export class CrmStore {
 
   /**
    * Idempotently splits the legacy combined `band_duo` product into separate `band`
-   * ("הופעת להקה") and `duo` ("הופעת דואו") products and migrates any lead assignments.
+   * ("הופעת להקה") and `duo` ("הופעת דואו") products and migrates any customer assignments.
    */
   private async migrateSplitBandDuoProduct(): Promise<void> {
     const [probe] = await this.pool.query<Array<RowDataPacket & { product_key: string }>>(
@@ -439,7 +441,7 @@ export class CrmStore {
     const duoDefault = DEFAULT_PRODUCTS.find((p) => p.key === "duo");
     if (!bandDefault || !duoDefault) return;
 
-    const updatedLeads = await this.withTransaction(async (conn) => {
+    const updatedCustomers = await this.withTransaction(async (conn) => {
       const [rows] = await conn.query<ProductRow[]>(
         `SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order
          FROM products
@@ -502,11 +504,11 @@ export class CrmStore {
         );
       }
 
-      const [leadRows] = await conn.query<Array<RowDataPacket & { id: number; products_json: string }>>(
+      const [customerRows] = await conn.query<Array<RowDataPacket & { id: number; products_json: string }>>(
         "SELECT id, products_json FROM leads WHERE products_json LIKE '%band_duo%'",
       );
       let migratedCount = 0;
-      for (const row of leadRows) {
+      for (const row of customerRows) {
         const current = parseProductsJson(row.products_json);
         if (!current.includes("band_duo")) continue;
         const migrated = splitLegacyBandDuoProducts(current);
@@ -522,7 +524,7 @@ export class CrmStore {
     });
 
     console.log(
-      `[db] split legacy product band_duo into band and duo (migrated ${updatedLeads} lead${updatedLeads === 1 ? "" : "s"})`,
+      `[db] split legacy product band_duo into band and duo (migrated ${updatedCustomers} customer${updatedCustomers === 1 ? "" : "s"})`,
     );
   }
 
@@ -530,7 +532,7 @@ export class CrmStore {
     for (const ddl of SCHEMA_STATEMENTS) {
       await this.pool.query(ddl);
     }
-    await this.ensureLeadColumns();
+    await this.ensureCustomerColumns();
 
     // Seed default business settings if missing.
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
@@ -740,10 +742,10 @@ export class CrmStore {
     if (productKey === ingest.GENERAL_PRODUCT) {
       throw new ApiError('לא ניתן למחוק את המוצר "כללי"', 400);
     }
-    const [leadRows] = await this.pool.query<Array<RowDataPacket & { products_json: string }>>(
+    const [customerRows] = await this.pool.query<Array<RowDataPacket & { products_json: string }>>(
       "SELECT products_json FROM leads",
     );
-    const inUse = leadRows.some((row) => parseProductsJson(row.products_json).includes(productKey));
+    const inUse = customerRows.some((row) => parseProductsJson(row.products_json).includes(productKey));
     if (inUse) {
       throw new ApiError("לא ניתן למחוק מוצר שמשויך ללקוחות קיימים", 409);
     }
@@ -755,10 +757,10 @@ export class CrmStore {
     }
   }
 
-  // ------------------------------------------------------------------- leads
-  async listLeads(): Promise<Lead[]> {
-    const [rows] = await this.pool.query<LeadRow[]>("SELECT * FROM leads ORDER BY id DESC");
-    return rows.map(rowToLead);
+  // --------------------------------------------------------------- customers
+  async listCustomers(): Promise<Customer[]> {
+    const [rows] = await this.pool.query<CustomerRow[]>("SELECT * FROM leads ORDER BY id DESC");
+    return rows.map(rowToCustomer);
   }
 
   async listUnreadNotifications(): Promise<NotificationItem[]> {
@@ -768,20 +770,20 @@ export class CrmStore {
     return rows.map(rowToNotification);
   }
 
-  async getLead(leadId: number, conn?: PoolConnection): Promise<Lead> {
+  async getCustomer(customerId: number, conn?: PoolConnection): Promise<Customer> {
     const q = conn ?? this.pool;
-    const [rows] = await q.query<LeadRow[]>("SELECT * FROM leads WHERE id = ?", [leadId]);
+    const [rows] = await q.query<CustomerRow[]>("SELECT * FROM leads WHERE id = ?", [customerId]);
     const row = rows[0];
     if (!row) throw new ApiError("הלקוח לא נמצא", 404);
-    return rowToLead(row);
+    return rowToCustomer(row);
   }
 
-  async startTimer(leadId: number, followupDays: number, conn?: PoolConnection): Promise<void> {
+  async startTimer(customerId: number, followupDays: number, conn?: PoolConnection): Promise<void> {
     const q = conn ?? this.pool;
     const due = addDaysIso(followupDays, new Date(), this.tz);
     await q.execute("UPDATE leads SET followup_due_at = ?, followup_sent_at = NULL WHERE id = ?", [
       due,
-      leadId,
+      customerId,
     ]);
   }
 
@@ -803,7 +805,7 @@ export class CrmStore {
     return chosen;
   }
 
-  async createLead(data: LeadCreateData, cfg: RuntimeConfig): Promise<Lead> {
+  async createCustomer(data: CustomerCreateData, cfg: RuntimeConfig): Promise<Customer> {
     const products = this.validateProducts(data.products, cfg);
     const status = this.validateStatus(data.status, cfg);
 
@@ -832,11 +834,11 @@ export class CrmStore {
         ],
       );
       const id = Number(res.insertId);
-      return this.getLead(id, conn);
+      return this.getCustomer(id, conn);
     });
   }
 
-  async updateLead(leadId: number, data: LeadUpdateData, cfg: RuntimeConfig): Promise<Lead> {
+  async updateCustomer(customerId: number, data: CustomerUpdateData, cfg: RuntimeConfig): Promise<Customer> {
     let validatedProducts: string[] | undefined;
     if (data.products !== undefined) {
       validatedProducts = this.validateProducts(data.products, cfg);
@@ -847,11 +849,11 @@ export class CrmStore {
     }
 
     return this.withTransaction(async (conn) => {
-      await this.getLead(leadId, conn);
+      await this.getCustomer(customerId, conn);
 
       const updates: string[] = [];
       const values: Array<string | number | null> = [];
-      const columnMap: Array<keyof Omit<LeadUpdateData, "products" | "status">> = [
+      const columnMap: Array<keyof Omit<CustomerUpdateData, "products" | "status">> = [
         "full_name",
         "id_number",
         "phone",
@@ -883,22 +885,22 @@ export class CrmStore {
         values.push(validatedStatus);
       }
       if (updates.length > 0) {
-        await conn.execute(`UPDATE leads SET ${updates.join(", ")} WHERE id = ?`, [...values, leadId]);
+        await conn.execute(`UPDATE leads SET ${updates.join(", ")} WHERE id = ?`, [...values, customerId]);
       }
-      return this.getLead(leadId, conn);
+      return this.getCustomer(customerId, conn);
     });
   }
 
-  async deleteLead(leadId: number): Promise<void> {
+  async deleteCustomer(customerId: number): Promise<void> {
     await this.withTransaction(async (conn) => {
-      await this.getLead(leadId, conn);
-      await conn.execute("DELETE FROM leads WHERE id = ?", [leadId]);
-      await conn.execute("DELETE FROM message_log WHERE lead_id = ?", [leadId]);
+      await this.getCustomer(customerId, conn);
+      await conn.execute("DELETE FROM leads WHERE id = ?", [customerId]);
+      await conn.execute("DELETE FROM message_log WHERE lead_id = ?", [customerId]);
     });
   }
 
   async logMessage(
-    leadId: number,
+    customerId: number,
     channel: MessageChannel,
     subject: string,
     body: string,
@@ -909,20 +911,20 @@ export class CrmStore {
     const q = conn ?? this.pool;
     await q.execute(
       "INSERT INTO message_log (lead_id, channel, subject, body, mode, error, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [leadId, channel, subject, body, mode, error, nowIso(this.tz)],
+      [customerId, channel, subject, body, mode, error, nowIso(this.tz)],
     );
   }
 
-  async getMessageLog(leadId: number): Promise<MessageLogEntry[]> {
+  async getMessageLog(customerId: number): Promise<MessageLogEntry[]> {
     const [rows] = await this.pool.query<MessageLogRow[]>(
       "SELECT * FROM message_log WHERE lead_id = ? ORDER BY id DESC",
-      [leadId],
+      [customerId],
     );
     return rows.map(rowToMessageLog);
   }
 
   async notify(
-    leadId: number | null,
+    customerId: number | null,
     kind: NotificationKind,
     text: string,
     conn?: PoolConnection,
@@ -930,7 +932,7 @@ export class CrmStore {
     const q = conn ?? this.pool;
     await q.execute(
       "INSERT INTO notifications (lead_id, kind, text, created_at, is_read) VALUES (?, ?, ?, ?, 0)",
-      [leadId, kind, text, nowIso(this.tz)],
+      [customerId, kind, text, nowIso(this.tz)],
     );
   }
 
@@ -942,25 +944,25 @@ export class CrmStore {
     }
   }
 
-  async listDueFollowups(): Promise<Lead[]> {
-    const [rows] = await this.pool.query<LeadRow[]>(
+  async listDueFollowups(): Promise<Customer[]> {
+    const [rows] = await this.pool.query<CustomerRow[]>(
       `SELECT * FROM leads
        WHERE followup_sent_at IS NULL
          AND followup_due_at IS NOT NULL
          AND followup_due_at <= ?`,
       [nowIso(this.tz)],
     );
-    return rows.map(rowToLead);
+    return rows.map(rowToCustomer);
   }
 
-  async markFollowupComplete(leadId: number, conn?: PoolConnection): Promise<void> {
+  async markFollowupComplete(customerId: number, conn?: PoolConnection): Promise<void> {
     const q = conn ?? this.pool;
-    await q.execute("UPDATE leads SET followup_sent_at = ? WHERE id = ?", [nowIso(this.tz), leadId]);
+    await q.execute("UPDATE leads SET followup_sent_at = ? WHERE id = ?", [nowIso(this.tz), customerId]);
   }
 
-  async postponeFollowup(leadId: number, dueIso: string, conn?: PoolConnection): Promise<void> {
+  async postponeFollowup(customerId: number, dueIso: string, conn?: PoolConnection): Promise<void> {
     const q = conn ?? this.pool;
-    await q.execute("UPDATE leads SET followup_due_at = ? WHERE id = ?", [dueIso, leadId]);
+    await q.execute("UPDATE leads SET followup_due_at = ? WHERE id = ?", [dueIso, customerId]);
   }
 
   // ------------------------------------------------------------------ import
@@ -997,18 +999,18 @@ export class CrmStore {
       const byEmail = new Map<string, number>();
       const byName = new Map<string, number>();
 
-      const index = (lead: Pick<Lead, "id" | "phone" | "email" | "full_name" | "organization">): void => {
-        const pk = ingest.phoneKey(lead.phone);
-        if (pk && !byPhone.has(pk)) byPhone.set(pk, lead.id);
-        const ek = ingest.emailKey(lead.email);
-        if (ek && !byEmail.has(ek)) byEmail.set(ek, lead.id);
-        const nk = ingest.nameOrgKey(lead.full_name, lead.organization);
-        if (!byName.has(nk)) byName.set(nk, lead.id);
+      const index = (customer: Pick<Customer, "id" | "phone" | "email" | "full_name" | "organization">): void => {
+        const pk = ingest.phoneKey(customer.phone);
+        if (pk && !byPhone.has(pk)) byPhone.set(pk, customer.id);
+        const ek = ingest.emailKey(customer.email);
+        if (ek && !byEmail.has(ek)) byEmail.set(ek, customer.id);
+        const nk = ingest.nameOrgKey(customer.full_name, customer.organization);
+        if (!byName.has(nk)) byName.set(nk, customer.id);
       };
 
-      const [existingRows] = await conn.query<LeadRow[]>("SELECT * FROM leads");
+      const [existingRows] = await conn.query<CustomerRow[]>("SELECT * FROM leads");
       for (const row of existingRows) {
-        index(rowToLead(row));
+        index(rowToCustomer(row));
       }
 
       for (const card of cards) {
@@ -1021,8 +1023,8 @@ export class CrmStore {
         }
 
         if (foundId !== undefined) {
-          const lead = await this.getLead(foundId, conn);
-          const changes = mergeLeadChanges(lead, card, stamp);
+          const customer = await this.getCustomer(foundId, conn);
+          const changes = mergeCustomerChanges(customer, card, stamp);
           const entries = Object.entries(changes).filter(
             (entry): entry is [string, string | number | null] => entry[1] !== undefined,
           );
@@ -1030,7 +1032,7 @@ export class CrmStore {
             const sets = entries.map(([k]) => `${k} = ?`).join(", ");
             const params: Array<string | number | null> = [...entries.map(([, v]) => v), foundId];
             await conn.execute(`UPDATE leads SET ${sets} WHERE id = ?`, params);
-            index({ ...lead, ...changes });
+            index({ ...customer, ...changes });
             result.updated += 1;
           } else {
             result.unchanged += 1;

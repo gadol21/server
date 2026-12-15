@@ -8,7 +8,7 @@ The CRM exposes a remote **Model Context Protocol (MCP)** server over **Streamab
 
 ## Exposed Tools
 
-### Customers (Leads)
+### Customers
 | Tool | Description |
 |---|---|
 | `list_customers` | List and search customers with filters (`query`, `phone`, `email`, `status`, `product`, `next_contact`), sorting (`sort_by`, `sort_dir`), and pagination (`limit`, `offset`). |

@@ -5,7 +5,7 @@ export const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export const trimmedString = z.string().trim();
 
-export const createLeadSchema = z.object({
+export const createCustomerSchema = z.object({
   full_name: trimmedString.min(1, "שם מלא הוא שדה חובה").describe("Customer full name (required)."),
   id_number: trimmedString.optional().describe("ID number or business/company registration number (ח.פ / ת.ז)."),
   phone: trimmedString.optional().describe("Phone number (e.g. 050-1234567 or +972501234567)."),
@@ -29,7 +29,7 @@ export const createLeadSchema = z.object({
   tags: trimmedString.optional().describe("Comma-separated tags."),
 });
 
-export const updateLeadSchema = z.object({
+export const updateCustomerSchema = z.object({
   full_name: trimmedString.min(1, "שם מלא הוא שדה חובה").optional().describe("Updated customer full name."),
   id_number: trimmedString.optional().describe("Updated ID / business number."),
   phone: trimmedString.optional().describe("Updated phone number."),

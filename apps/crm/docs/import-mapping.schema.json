@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "crm-import-mapping",
-  "title": "סכמת מיפוי לייבוא לקוחות: איך שורה בטבלה הופכת לכרטיס ליד",
-  "description": "שלושה שלבים: (1) TableAnalysis: תוצאת הפענוח והמיפוי האוטומטי לכל טבלה. (2) ColumnMapping: מה שהמשתמש יכול לשנות בתצוגה המקדימה. (3) LeadCard: הכרטיס שנוצר מכל שורה, ואחריו נכתב לטבלת leads.",
+  "title": "סכמת מיפוי לייבוא לקוחות: איך שורה בטבלה הופכת לכרטיס לקוח",
+  "description": "שלושה שלבים: (1) TableAnalysis: תוצאת הפענוח והמיפוי האוטומטי לכל טבלה. (2) ColumnMapping: מה שהמשתמש יכול לשנות בתצוגה המקדימה. (3) CustomerCard: הכרטיס שנוצר מכל שורה, ואחריו נכתב למסד הנתונים.",
   "$defs": {
     "FieldKey": {
       "description": "המשמעות שמוקצית לעמודה. phone ו-email יכולים להופיע בכמה עמודות. השאר פעם אחת בלבד לטבלה. 'notes' אוסף כל מלל חופשי, ו-'ignore' מדלג על העמודה.",
@@ -30,12 +30,12 @@
         "valid_count": { "type": "integer", "description": "שורות שיהפכו לכרטיס" },
         "skipped": { "type": "array", "items": { "type": "object", "properties": { "row": { "type": "integer" }, "reason": { "type": "string" } } } },
         "needs_review": { "type": "integer", "description": "כמה כרטיסים ייכנסו לקטגוריה 'כללי - נדרש סיווג ידני'" },
-        "preview": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/LeadCard" } }
+        "preview": { "type": "array", "maxItems": 3, "items": { "$ref": "#/$defs/CustomerCard" } }
       }
     },
-    "LeadCard": {
+    "CustomerCard": {
       "type": "object",
-      "description": "כרטיס ליד מנורמל. היעד: טבלת leads. כל שדה הוא תוצאת ניקוי, לא העתק של התא.",
+      "description": "כרטיס לקוח מנורמל. היעד: מסד הנתונים. כל שדה הוא תוצאת ניקוי, לא העתק של התא.",
       "required": ["full_name", "product", "needs_review"],
       "properties": {
         "row": { "type": "integer", "description": "מספר שורה בקובץ המקור" },
@@ -52,19 +52,19 @@
         "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "LeadRecord": {
+    "CustomerRecord": {
       "type": "object",
-      "description": "השורה שנכתבת בפועל ב-leads כשהכרטיס חדש. בליד קיים (אותו טלפון, או אימייל) אין יצירה, אלא מיזוג לפי MergeRules.",
+      "description": "השורה שנכתבת בפועל במסד הנתונים כשהכרטיס חדש. בלקוח קיים (אותו טלפון, או אימייל) אין יצירה, אלא מיזוג לפי MergeRules.",
       "properties": {
-        "status": { "const": "imported", "description": "'ליד חדש (יובא מקובץ)'" },
+        "status": { "const": "imported", "description": "'לקוח חדש (יובא מקובץ)'" },
         "tags": { "type": "string", "description": "מופרד בפסיקים: 'יובא מקובץ dd/mm/yyyy' ו/או 'דרוש סיווג ידני'" },
         "source": { "type": "string", "description": "שם הקובץ או 'Google Sheets' / 'Google Docs'" },
         "contact_date": { "type": "null", "description": "עדיין לא נוצר קשר" }
       },
-      "allOf": [{ "$ref": "#/$defs/LeadCard" }]
+      "allOf": [{ "$ref": "#/$defs/CustomerCard" }]
     },
     "MergeRules": {
-      "description": "ליד קיים = אותו מפתח טלפון (ספרות בפורמט בינלאומי), ואם אין: אותו אימייל. כרטיס בלי טלפון ואימייל נבדק לפי שם+ארגון.",
+      "description": "לקוח קיים = אותו מפתח טלפון (ספרות בפורמט בינלאומי), ואם אין: אותו אימייל. כרטיס בלי טלפון ואימייל נבדק לפי שם+ארגון.",
       "x-fill-empty-only": ["email", "phone", "organization", "city", "region"],
       "x-never-touched": ["status", "product", "followup_due_at", "followup_sent_at", "message_log", "contact_date", "event_date"],
       "x-append-to-notes": "[ייבוא dd/mm/yyyy] + הערות חדשות, אימייל/טלפון/איש קשר/ארגון נוספים שנמצאו (בלי לשכפל שורה שכבר קיימת)",

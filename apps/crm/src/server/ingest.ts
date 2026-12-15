@@ -3,7 +3,7 @@
  *
  * Parses tables from xlsx / csv / docx / Google Sheets / Google Docs,
  * auto-detects column semantics, normalizes phones & emails, categorizes
- * leads into products, and builds lead cards.
+ * customers into products, and builds customer cards.
  */
 import { unzipSync } from "fflate";
 import { XMLParser } from "fast-xml-parser";
@@ -1117,7 +1117,7 @@ export function analyzeTable(table: RawTable): TableAnalysis {
 }
 
 // --------------------------------------------------------------------------
-// Row -> Lead card
+// Row -> Customer card
 // --------------------------------------------------------------------------
 function isNotesHeader(h: string): boolean {
   return headerScore(h, "notes") >= 60;

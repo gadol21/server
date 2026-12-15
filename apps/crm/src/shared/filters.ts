@@ -1,4 +1,4 @@
-import type { Lead } from "./types.js";
+import type { Customer } from "./types.js";
 
 export type SortKey = "full_name" | "next_contact_date" | "status" | "created_at";
 export type SortDir = "asc" | "desc";
@@ -28,53 +28,53 @@ export function matchesPhoneQuery(phone: string, query: string): boolean {
   return false;
 }
 
-export function filterAndSortLeads(
-  leads: readonly Lead[],
+export function filterAndSortCustomers(
+  customers: readonly Customer[],
   filters: TableFilters,
   sort: { key: SortKey; dir: SortDir },
   statusLabels: Record<string, string>,
   todayIso: string,
   weekEndIso: string,
-): Lead[] {
+): Customer[] {
   const nameQ = filters.name.trim().toLowerCase();
   const phoneQ = filters.phone.trim();
   const emailQ = filters.email.trim().toLowerCase();
 
-  const filtered = leads.filter((l) => {
+  const filtered = customers.filter((c) => {
     if (nameQ) {
       const textHit = [
-        l.full_name,
-        l.organization,
-        l.id_number,
-        l.city,
-        l.address,
-        l.email,
-        l.notes,
-        l.tags,
+        c.full_name,
+        c.organization,
+        c.id_number,
+        c.city,
+        c.address,
+        c.email,
+        c.notes,
+        c.tags,
       ]
         .join(" ")
         .toLowerCase()
         .includes(nameQ);
-      const phoneHit = matchesPhoneQuery(l.phone, nameQ);
+      const phoneHit = matchesPhoneQuery(c.phone, nameQ);
       if (!textHit && !phoneHit) return false;
     }
-    if (phoneQ && !matchesPhoneQuery(l.phone, phoneQ)) return false;
-    if (emailQ && !l.email.toLowerCase().includes(emailQ)) return false;
-    if (filters.status && l.status !== filters.status) return false;
-    if (filters.product && !l.products.includes(filters.product)) return false;
+    if (phoneQ && !matchesPhoneQuery(c.phone, phoneQ)) return false;
+    if (emailQ && !c.email.toLowerCase().includes(emailQ)) return false;
+    if (filters.status && c.status !== filters.status) return false;
+    if (filters.product && !c.products.includes(filters.product)) return false;
 
     if (filters.nextContact === "overdue_today") {
-      if (!l.next_contact_date || l.next_contact_date > todayIso) return false;
+      if (!c.next_contact_date || c.next_contact_date > todayIso) return false;
     } else if (filters.nextContact === "today") {
-      if (l.next_contact_date !== todayIso) return false;
+      if (c.next_contact_date !== todayIso) return false;
     } else if (filters.nextContact === "week") {
-      if (!l.next_contact_date || l.next_contact_date < todayIso || l.next_contact_date > weekEndIso) {
+      if (!c.next_contact_date || c.next_contact_date < todayIso || c.next_contact_date > weekEndIso) {
         return false;
       }
     } else if (filters.nextContact === "scheduled") {
-      if (!l.next_contact_date) return false;
+      if (!c.next_contact_date) return false;
     } else if (filters.nextContact === "none") {
-      if (l.next_contact_date) return false;
+      if (c.next_contact_date) return false;
     }
     return true;
   });

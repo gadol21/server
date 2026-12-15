@@ -4,7 +4,12 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/server/app.js";
 import type { SmtpConfig } from "../src/server/config.js";
-import { ApiError, type CrmStore, type LeadCreateData, type LeadUpdateData } from "../src/server/db.js";
+import {
+  ApiError,
+  type CrmStore,
+  type CustomerCreateData,
+  type CustomerUpdateData,
+} from "../src/server/db.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import * as ingest from "../src/server/ingest.js";
 import { createCrmMcpHandler, MCP_REGISTRARS, type McpRegistrar } from "../src/server/mcp/index.js";
@@ -14,7 +19,7 @@ import { CrmService, type CrmStorePort } from "../src/server/service.js";
 import { addDaysIso, nowIso } from "../src/server/time.js";
 import type {
   BusinessSettings,
-  Lead,
+  Customer,
   MessageChannel,
   MessageLogEntry,
   MessageMode,
@@ -36,7 +41,7 @@ const SIMULATED_SMTP: SmtpConfig = {
 
 class InMemoryCrmStore implements CrmStorePort {
   readonly tz = "Asia/Jerusalem";
-  private nextLeadId = 1;
+  private nextCustomerId = 1;
   private nextMsgId = 1;
   private nextNotifId = 1;
 
@@ -45,7 +50,7 @@ class InMemoryCrmStore implements CrmStorePort {
   products: Map<string, ProductConfig> = new Map(
     DEFAULT_PRODUCTS.map((p) => [p.key, { ...p, videos: [...p.videos] }]),
   );
-  leads: Map<number, Lead> = new Map();
+  customers: Map<number, Customer> = new Map();
   messages: MessageLogEntry[] = [];
   notifications: NotificationItem[] = [];
 
@@ -85,8 +90,8 @@ class InMemoryCrmStore implements CrmStorePort {
     if (this.statuses.size <= 1) {
       throw new ApiError("חייב להישאר לפחות סטטוס אחד במערכת", 400);
     }
-    for (const lead of this.leads.values()) {
-      if (lead.status === statusKey) {
+    for (const customer of this.customers.values()) {
+      if (customer.status === statusKey) {
         throw new ApiError("לא ניתן למחוק סטטוס שמשויך ללקוחות קיימים", 409);
       }
     }
@@ -104,8 +109,8 @@ class InMemoryCrmStore implements CrmStorePort {
     if (productKey === ingest.GENERAL_PRODUCT) {
       throw new ApiError('לא ניתן למחוק את המוצר "כללי"', 400);
     }
-    for (const lead of this.leads.values()) {
-      if (lead.products.includes(productKey)) {
+    for (const customer of this.customers.values()) {
+      if (customer.products.includes(productKey)) {
         throw new ApiError("לא ניתן למחוק מוצר שמשויך ללקוחות קיימים", 409);
       }
     }
@@ -114,10 +119,10 @@ class InMemoryCrmStore implements CrmStorePort {
     }
   }
 
-  async listLeads(): Promise<Lead[]> {
-    return Array.from(this.leads.values())
+  async listCustomers(): Promise<Customer[]> {
+    return Array.from(this.customers.values())
       .sort((a, b) => b.id - a.id)
-      .map((l) => ({ ...l, products: [...l.products] }));
+      .map((c) => ({ ...c, products: [...c.products] }));
   }
 
   async listUnreadNotifications(): Promise<NotificationItem[]> {
@@ -127,17 +132,17 @@ class InMemoryCrmStore implements CrmStorePort {
       .map((n) => ({ ...n }));
   }
 
-  async getLead(leadId: number): Promise<Lead> {
-    const found = this.leads.get(leadId);
+  async getCustomer(customerId: number): Promise<Customer> {
+    const found = this.customers.get(customerId);
     if (!found) throw new ApiError("הלקוח לא נמצא", 404);
     return { ...found, products: [...found.products] };
   }
 
-  async startTimer(leadId: number, followupDays: number): Promise<void> {
-    const lead = this.leads.get(leadId);
-    if (!lead) throw new ApiError("הלקוח לא נמצא", 404);
-    lead.followup_due_at = addDaysIso(followupDays, new Date(), this.tz);
-    lead.followup_sent_at = null;
+  async startTimer(customerId: number, followupDays: number): Promise<void> {
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new ApiError("הלקוח לא נמצא", 404);
+    customer.followup_due_at = addDaysIso(followupDays, new Date(), this.tz);
+    customer.followup_sent_at = null;
   }
 
   private validateProducts(products: string[] | undefined, cfg: RuntimeConfig): string[] {
@@ -156,11 +161,11 @@ class InMemoryCrmStore implements CrmStorePort {
     return chosen;
   }
 
-  async createLead(data: LeadCreateData, cfg: RuntimeConfig): Promise<Lead> {
+  async createCustomer(data: CustomerCreateData, cfg: RuntimeConfig): Promise<Customer> {
     const products = this.validateProducts(data.products, cfg);
     const status = this.validateStatus(data.status, cfg);
-    const id = this.nextLeadId++;
-    const lead: Lead = {
+    const id = this.nextCustomerId++;
+    const customer: Customer = {
       id,
       full_name: data.full_name,
       id_number: data.id_number ?? "",
@@ -180,46 +185,46 @@ class InMemoryCrmStore implements CrmStorePort {
       tags: data.tags ?? "",
       source: "",
     };
-    this.leads.set(id, lead);
-    return { ...lead, products: [...lead.products] };
+    this.customers.set(id, customer);
+    return { ...customer, products: [...customer.products] };
   }
 
-  async updateLead(leadId: number, data: LeadUpdateData, cfg: RuntimeConfig): Promise<Lead> {
-    const lead = this.leads.get(leadId);
-    if (!lead) throw new ApiError("הלקוח לא נמצא", 404);
+  async updateCustomer(customerId: number, data: CustomerUpdateData, cfg: RuntimeConfig): Promise<Customer> {
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new ApiError("הלקוח לא נמצא", 404);
     if (data.products !== undefined) {
-      lead.products = this.validateProducts(data.products, cfg);
+      customer.products = this.validateProducts(data.products, cfg);
     }
     if (data.status !== undefined) {
-      lead.status = this.validateStatus(data.status, cfg);
+      customer.status = this.validateStatus(data.status, cfg);
     }
-    if (data.full_name !== undefined) lead.full_name = data.full_name;
-    if (data.id_number !== undefined) lead.id_number = data.id_number;
-    if (data.phone !== undefined) lead.phone = data.phone;
-    if (data.email !== undefined) lead.email = data.email;
-    if (data.address !== undefined) lead.address = data.address;
-    if (data.city !== undefined) lead.city = data.city;
-    if (data.region !== undefined) lead.region = data.region;
-    if (data.organization !== undefined) lead.organization = data.organization;
-    if (data.notes !== undefined) lead.notes = data.notes;
-    if (data.tags !== undefined) lead.tags = data.tags;
+    if (data.full_name !== undefined) customer.full_name = data.full_name;
+    if (data.id_number !== undefined) customer.id_number = data.id_number;
+    if (data.phone !== undefined) customer.phone = data.phone;
+    if (data.email !== undefined) customer.email = data.email;
+    if (data.address !== undefined) customer.address = data.address;
+    if (data.city !== undefined) customer.city = data.city;
+    if (data.region !== undefined) customer.region = data.region;
+    if (data.organization !== undefined) customer.organization = data.organization;
+    if (data.notes !== undefined) customer.notes = data.notes;
+    if (data.tags !== undefined) customer.tags = data.tags;
     if ("next_contact_date" in data && data.next_contact_date !== undefined) {
-      lead.next_contact_date = data.next_contact_date === "" ? null : data.next_contact_date;
+      customer.next_contact_date = data.next_contact_date === "" ? null : data.next_contact_date;
     }
     if ("followup_due_at" in data && data.followup_due_at !== undefined) {
-      lead.followup_due_at = data.followup_due_at === "" ? null : data.followup_due_at;
+      customer.followup_due_at = data.followup_due_at === "" ? null : data.followup_due_at;
     }
-    return { ...lead, products: [...lead.products] };
+    return { ...customer, products: [...customer.products] };
   }
 
-  async deleteLead(leadId: number): Promise<void> {
-    if (!this.leads.has(leadId)) throw new ApiError("הלקוח לא נמצא", 404);
-    this.leads.delete(leadId);
-    this.messages = this.messages.filter((m) => m.lead_id !== leadId);
+  async deleteCustomer(customerId: number): Promise<void> {
+    if (!this.customers.has(customerId)) throw new ApiError("הלקוח לא נמצא", 404);
+    this.customers.delete(customerId);
+    this.messages = this.messages.filter((m) => m.customer_id !== customerId);
   }
 
   async logMessage(
-    leadId: number,
+    customerId: number,
     channel: MessageChannel,
     subject: string,
     body: string,
@@ -228,7 +233,7 @@ class InMemoryCrmStore implements CrmStorePort {
   ): Promise<void> {
     this.messages.push({
       id: this.nextMsgId++,
-      lead_id: leadId,
+      customer_id: customerId,
       channel,
       subject,
       body,
@@ -238,17 +243,17 @@ class InMemoryCrmStore implements CrmStorePort {
     });
   }
 
-  async getMessageLog(leadId: number): Promise<MessageLogEntry[]> {
+  async getMessageLog(customerId: number): Promise<MessageLogEntry[]> {
     return this.messages
-      .filter((m) => m.lead_id === leadId)
+      .filter((m) => m.customer_id === customerId)
       .sort((a, b) => b.id - a.id)
       .map((m) => ({ ...m }));
   }
 
-  addNotification(leadId: number | null, kind: NotificationItem["kind"], text: string): NotificationItem {
+  addNotification(customerId: number | null, kind: NotificationItem["kind"], text: string): NotificationItem {
     const item: NotificationItem = {
       id: this.nextNotifId++,
-      lead_id: leadId,
+      customer_id: customerId,
       kind,
       text,
       created_at: nowIso(this.tz),
@@ -375,7 +380,7 @@ describe("CRM MCP server", () => {
     const client = await harness.connectClient();
     try {
       // Create two customers
-      const created1 = parseToolJson<{ customer: Lead }>(
+      const created1 = parseToolJson<{ customer: Customer }>(
         await client.callTool({
           name: "create_customer",
           arguments: {
@@ -397,7 +402,7 @@ describe("CRM MCP server", () => {
       expect(created1.customer.status).toBe("hot");
       expect(created1.customer.products).toEqual(["sing_along", "band"]);
 
-      const created2 = parseToolJson<{ customer: Lead }>(
+      const created2 = parseToolJson<{ customer: Customer }>(
         await client.callTool({
           name: "create_customer",
           arguments: {
@@ -412,7 +417,7 @@ describe("CRM MCP server", () => {
       expect(created2.customer.status).toBe("new");
 
       // List all with pagination
-      const page1 = parseToolJson<{ total: number; returned: number; offset: number; customers: Lead[] }>(
+      const page1 = parseToolJson<{ total: number; returned: number; offset: number; customers: Customer[] }>(
         await client.callTool({
           name: "list_customers",
           arguments: { sort_by: "full_name", sort_dir: "asc", limit: 1, offset: 0 },
@@ -423,7 +428,7 @@ describe("CRM MCP server", () => {
       expect(page1.customers[0]!.full_name).toBe("אבי לוי");
 
       // Search by query (phone digits without dashes) and filter by status/product
-      const filtered = parseToolJson<{ total: number; customers: Lead[] }>(
+      const filtered = parseToolJson<{ total: number; customers: Customer[] }>(
         await client.callTool({
           name: "list_customers",
           arguments: { query: "0501234567", status: "hot", product: "band" },
@@ -433,7 +438,7 @@ describe("CRM MCP server", () => {
       expect(filtered.customers[0]!.id).toBe(created1.customer.id);
 
       // Update customer fields and clear next_contact_date
-      const updated = parseToolJson<{ customer: Lead }>(
+      const updated = parseToolJson<{ customer: Customer }>(
         await client.callTool({
           name: "update_customer",
           arguments: {
@@ -450,7 +455,7 @@ describe("CRM MCP server", () => {
       expect(updated.customer.full_name).toBe("דנה כהן");
 
       // Prepare WhatsApp & send simulated offer email
-      const wa = parseToolJson<{ url: string; text: string; customer: Lead }>(
+      const wa = parseToolJson<{ url: string; text: string; customer: Customer }>(
         await client.callTool({
           name: "prepare_whatsapp_message",
           arguments: { id: created1.customer.id },
@@ -459,7 +464,7 @@ describe("CRM MCP server", () => {
       expect(wa.url).toMatch(/^https:\/\/wa\.me\/972501234567\?text=/);
       expect(wa.text).toContain("דנה");
 
-      const email = parseToolJson<{ mode: string; subject: string; customer: Lead }>(
+      const email = parseToolJson<{ mode: string; subject: string; customer: Customer }>(
         await client.callTool({
           name: "send_customer_email",
           arguments: { id: created1.customer.id },
@@ -469,13 +474,14 @@ describe("CRM MCP server", () => {
       expect(email.customer.followup_due_at).toBeTruthy();
 
       // Retrieve messages via both get_customer(include_messages) and get_customer_messages
-      const withMsgs = parseToolJson<{ customer: Lead; messages: MessageLogEntry[] }>(
+      const withMsgs = parseToolJson<{ customer: Customer; messages: MessageLogEntry[] }>(
         await client.callTool({
           name: "get_customer",
           arguments: { id: created1.customer.id, include_messages: true },
         }),
       );
       expect(withMsgs.messages).toHaveLength(2);
+      expect(withMsgs.messages[0]!.customer_id).toBe(created1.customer.id);
 
       const msgLog = parseToolJson<{ customer_id: number; messages: MessageLogEntry[] }>(
         await client.callTool({
@@ -489,7 +495,7 @@ describe("CRM MCP server", () => {
       const customersRes = await client.readResource({ uri: "crm://customers" });
       const resPayload = JSON.parse((customersRes.contents[0] as { text: string }).text) as {
         total: number;
-        customers: Lead[];
+        customers: Customer[];
       };
       expect(resPayload.total).toBe(2);
 
@@ -525,7 +531,7 @@ describe("CRM MCP server", () => {
       expect(badStatus.isError).toBe(true);
 
       // Missing email when sending offer email returns MCP tool error
-      const minimal = parseToolJson<{ customer: Lead }>(
+      const minimal = parseToolJson<{ customer: Customer }>(
         await client.callTool({
           name: "create_customer",
           arguments: { full_name: "ללא מייל" },

@@ -2,7 +2,7 @@
 
 ## Overview
 
-**This repository is production code.** It runs a live full-stack TypeScript CRM (Node 22, Hono, Vite, MySQL 8) managing real customer records, automated follow-up emails, and imports, deployed automatically via GitHub Actions. Treat every change as shipping directly to production users and live data.
+**This repository is production code.** It runs a live full-stack TypeScript CRM (Node 22, Hono, React, Vite, MySQL 8) managing real customer records, automated follow-up emails, and imports, deployed automatically via GitHub Actions. Treat every change as shipping directly to production users and live data.
 
 ## Core Engineering Principles
 

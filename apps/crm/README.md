@@ -4,10 +4,10 @@
 
 ## ארכיטקטורה
 
-אפליקציית Full-stack ב-TypeScript (Node 22, Hono + Vite) עם מסד נתונים **MySQL 8** (Oracle MySQL HeatWave בייצור, `docker-compose.yml` בפיתוח מקומי):
+אפליקציית Full-stack ב-TypeScript (Node 22, Hono + React + Vite) עם מסד נתונים **MySQL 8** (Oracle MySQL HeatWave בייצור, `docker-compose.yml` בפיתוח מקומי):
 
 ```
-דפדפן / PWA (TypeScript + RTL) ⇄ שרת Node/Hono (REST + מתזמן מעקבים) ⇄ MySQL 8 (leads, message_log, notifications, settings, products)
+דפדפן / PWA (TypeScript + React + RTL) ⇄ שרת Node/Hono (REST + מתזמן מעקבים) ⇄ MySQL 8 (leads, message_log, notifications, settings, products)
                                           │
                                           ├── SMTP (Gmail / כל ספק) ← מיילים ומיילי מעקב
                                           └── wa.me ← נפתח בדפדפן, ההודעה מוכנה ואתה לוחץ "שלח"

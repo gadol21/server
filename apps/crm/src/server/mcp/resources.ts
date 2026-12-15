@@ -44,4 +44,26 @@ export const registerResources: McpRegistrar = (server, service) => {
       };
     },
   );
+
+  server.registerResource(
+    "crm-performances",
+    "crm://performances",
+    {
+      title: "CRM Performances",
+      description: "Scheduled, completed, and canceled performances in chronological order.",
+      mimeType: "application/json",
+    },
+    async (uri) => {
+      const performances = await service.listPerformances();
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify({ total: performances.length, performances }, null, 2),
+          },
+        ],
+      };
+    },
+  );
 };

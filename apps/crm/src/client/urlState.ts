@@ -1,6 +1,8 @@
 import type { NextContactFilter, SortDir, SortKey, TableFilters } from "./filters.js";
 
 export type WorkspaceTab = "today" | "all" | "archive";
+export type AppSection = "customers" | "performances";
+export type PerformanceViewMode = "calendar" | "list";
 
 export interface WorkspaceUrlState {
   filters: TableFilters;
@@ -8,9 +10,15 @@ export interface WorkspaceUrlState {
   sortDir: SortDir;
   drawerCustomerId: number | null;
   tab?: WorkspaceTab;
+  section?: AppSection;
+  month?: string;
+  perfView?: PerformanceViewMode;
 }
 
 const VALID_TABS = new Set<WorkspaceTab>(["today", "all", "archive"]);
+const VALID_SECTIONS = new Set<AppSection>(["customers", "performances"]);
+const VALID_PERF_VIEWS = new Set<PerformanceViewMode>(["calendar", "list"]);
+const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const VALID_NEXT_CONTACT = new Set<NextContactFilter>([
   "",
@@ -61,6 +69,21 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     ? (rawTab as WorkspaceTab)
     : undefined;
 
+  const rawSection = params.get("section") ?? "";
+  const section: AppSection | undefined = VALID_SECTIONS.has(rawSection as AppSection)
+    ? (rawSection as AppSection)
+    : undefined;
+
+  const rawMonth = params.get("month") ?? "";
+  const month: string | undefined = MONTH_PARAM_RE.test(rawMonth) ? rawMonth : undefined;
+
+  const rawPerfView = params.get("pview") ?? "";
+  const perfView: PerformanceViewMode | undefined = VALID_PERF_VIEWS.has(
+    rawPerfView as PerformanceViewMode,
+  )
+    ? (rawPerfView as PerformanceViewMode)
+    : undefined;
+
   return {
     filters: {
       name: params.get("q") ?? "",
@@ -74,11 +97,19 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     sortDir,
     drawerCustomerId,
     ...(tab ? { tab } : {}),
+    ...(section ? { section } : {}),
+    ...(month ? { month } : {}),
+    ...(perfView ? { perfView } : {}),
   };
 }
 
 export function buildWorkspaceUrlSearch(state: WorkspaceUrlState): string {
   const params = new URLSearchParams();
+  if (state.section === "performances") {
+    params.set("section", "performances");
+    if (state.month) params.set("month", state.month);
+    if (state.perfView && state.perfView !== "calendar") params.set("pview", state.perfView);
+  }
   if (state.tab && state.tab !== "all") params.set("view", state.tab);
   if (state.filters.name) params.set("q", state.filters.name);
   if (state.filters.nextContact) params.set("when", state.filters.nextContact);

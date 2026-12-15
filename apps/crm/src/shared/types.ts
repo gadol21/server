@@ -77,6 +77,32 @@ export interface MessageLogEntry {
   sent_at: string;
 }
 
+export const PERFORMANCE_STATUSES = ["scheduled", "completed", "canceled"] as const;
+export type PerformanceStatus = (typeof PERFORMANCE_STATUSES)[number];
+
+export interface Performance {
+  id: number;
+  customer_id: number;
+  customer_name: string;
+  customer_organization: string;
+  customer_phone: string;
+  product_key: string | null;
+  event_date: string;
+  event_time: string | null;
+  duration_minutes: number;
+  location: string;
+  price_ils: number | null;
+  status: PerformanceStatus;
+  notes: string;
+  google_event_id: string | null;
+  google_synced_at: string | null;
+  reminder_sent_at: string | null;
+  thank_you_sent_at: string | null;
+  skip_automations: boolean;
+  created_at: string;
+  updated_at: string | null;
+}
+
 export type CustomerTimelineItem =
   | {
       item_type: "activity";
@@ -87,6 +113,11 @@ export type CustomerTimelineItem =
       item_type: "message";
       timestamp: string;
       message: MessageLogEntry;
+    }
+  | {
+      item_type: "performance";
+      timestamp: string;
+      performance: Performance;
     };
 
 export interface CustomerTimelineResponse {
@@ -146,6 +177,7 @@ export interface AppConfigSummary {
 
 export interface AppStateResponse {
   customers: Customer[];
+  performances?: Performance[];
   notifications: NotificationItem[];
   config: AppConfigSummary;
 }

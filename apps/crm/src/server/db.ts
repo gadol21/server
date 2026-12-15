@@ -15,6 +15,8 @@ import {
   type MessageMode,
   type NotificationItem,
   type NotificationKind,
+  type Performance,
+  type PerformanceStatus,
   type ProductConfig,
   type RuntimeConfig,
   type StatusConfig,
@@ -114,6 +116,28 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     email_body TEXT NOT NULL,
     sort_order INT NOT NULL DEFAULT 0
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS performances (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    lead_id BIGINT NOT NULL,
+    product_key VARCHAR(64) NULL,
+    event_date VARCHAR(20) NOT NULL,
+    event_time VARCHAR(10) NULL,
+    duration_minutes INT NOT NULL DEFAULT 60,
+    location VARCHAR(255) NOT NULL DEFAULT '',
+    price_ils DECIMAL(12, 2) NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'scheduled',
+    notes TEXT NOT NULL,
+    google_event_id VARCHAR(255) NULL,
+    google_synced_at VARCHAR(32) NULL,
+    reminder_sent_at VARCHAR(32) NULL,
+    thank_you_sent_at VARCHAR(32) NULL,
+    skip_automations TINYINT(1) NOT NULL DEFAULT 0,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NULL,
+    INDEX idx_performances_date (event_date, event_time),
+    INDEX idx_performances_lead_date (lead_id, event_date),
+    INDEX idx_performances_status_date (status, event_date)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 interface CustomerRow extends RowDataPacket {
@@ -193,6 +217,29 @@ interface ProductRow extends RowDataPacket {
   email_subject: string;
   email_body: string;
   sort_order: number;
+}
+
+interface PerformanceRow extends RowDataPacket {
+  id: number;
+  lead_id: number;
+  customer_name: string;
+  customer_organization: string;
+  customer_phone: string;
+  product_key: string | null;
+  event_date: string;
+  event_time: string | null;
+  duration_minutes: number;
+  location: string;
+  price_ils: string | number | null;
+  status: PerformanceStatus;
+  notes: string;
+  google_event_id: string | null;
+  google_synced_at: string | null;
+  reminder_sent_at: string | null;
+  thank_you_sent_at: string | null;
+  skip_automations: number;
+  created_at: string;
+  updated_at: string | null;
 }
 
 function parseProductsJson(raw: string | undefined | null): string[] {
@@ -331,6 +378,35 @@ function rowToProduct(row: ProductRow): ProductConfig {
   };
 }
 
+function rowToPerformance(row: PerformanceRow): Performance {
+  const price =
+    row.price_ils === null || row.price_ils === undefined || row.price_ils === ""
+      ? null
+      : Number(row.price_ils);
+  return {
+    id: Number(row.id),
+    customer_id: Number(row.lead_id),
+    customer_name: row.customer_name ?? "",
+    customer_organization: row.customer_organization ?? "",
+    customer_phone: row.customer_phone ?? "",
+    product_key: row.product_key ?? null,
+    event_date: row.event_date,
+    event_time: row.event_time ?? null,
+    duration_minutes: Number(row.duration_minutes) || 60,
+    location: row.location ?? "",
+    price_ils: Number.isFinite(price) ? price : null,
+    status: row.status,
+    notes: row.notes ?? "",
+    google_event_id: row.google_event_id ?? null,
+    google_synced_at: row.google_synced_at ?? null,
+    reminder_sent_at: row.reminder_sent_at ?? null,
+    thank_you_sent_at: row.thank_you_sent_at ?? null,
+    skip_automations: Boolean(row.skip_automations),
+    created_at: row.created_at,
+    updated_at: row.updated_at ?? null,
+  };
+}
+
 function splitTags(text: string): string[] {
   return (text || "")
     .split(",")
@@ -428,6 +504,40 @@ export interface ActivityUpdateData {
   kind?: ManualActivityKind;
   content?: string;
   amount_ils?: number | null;
+}
+
+export interface PerformanceListFilters {
+  from?: string;
+  to?: string;
+  customerId?: number;
+  status?: PerformanceStatus;
+}
+
+export interface PerformanceCreateData {
+  customer_id: number;
+  event_date: string;
+  event_time?: string | null;
+  duration_minutes?: number;
+  product_key?: string | null;
+  location?: string;
+  price_ils?: number | null;
+  status?: PerformanceStatus;
+  notes?: string;
+  skip_automations?: boolean;
+  activate_customer?: boolean;
+}
+
+export interface PerformanceUpdateData {
+  customer_id?: number;
+  event_date?: string;
+  event_time?: string | null;
+  duration_minutes?: number;
+  product_key?: string | null;
+  location?: string;
+  price_ils?: number | null;
+  status?: PerformanceStatus;
+  notes?: string;
+  skip_automations?: boolean;
 }
 
 function defaultStatusKey(cfg: RuntimeConfig): string {
@@ -834,6 +944,13 @@ export class CrmStore {
     if (inUse) {
       throw new ApiError("לא ניתן למחוק מוצר שמשויך ללקוחות קיימים", 409);
     }
+    const [perfRows] = await this.pool.query<Array<RowDataPacket & { id: number }>>(
+      "SELECT id FROM performances WHERE product_key = ? LIMIT 1",
+      [productKey],
+    );
+    if (perfRows.length > 0) {
+      throw new ApiError("לא ניתן למחוק מופע שמשויך להופעות קיימות", 409);
+    }
     const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM products WHERE product_key = ?", [
       productKey,
     ]);
@@ -1057,6 +1174,197 @@ export class CrmStore {
       await conn.execute("DELETE FROM leads WHERE id = ?", [customerId]);
       await conn.execute("DELETE FROM message_log WHERE lead_id = ?", [customerId]);
       await conn.execute("DELETE FROM customer_activities WHERE lead_id = ?", [customerId]);
+      await conn.execute("DELETE FROM performances WHERE lead_id = ?", [customerId]);
+    });
+  }
+
+  // ------------------------------------------------------------ performances
+  async listPerformances(filters: PerformanceListFilters = {}): Promise<Performance[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filters.from) {
+      clauses.push("p.event_date >= ?");
+      params.push(filters.from);
+    }
+    if (filters.to) {
+      clauses.push("p.event_date <= ?");
+      params.push(filters.to);
+    }
+    if (filters.customerId !== undefined) {
+      clauses.push("p.lead_id = ?");
+      params.push(filters.customerId);
+    }
+    if (filters.status) {
+      clauses.push("p.status = ?");
+      params.push(filters.status);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const [rows] = await this.pool.query<PerformanceRow[]>(
+      `SELECT p.*,
+              l.full_name AS customer_name,
+              l.organization AS customer_organization,
+              l.phone AS customer_phone
+       FROM performances p
+       INNER JOIN leads l ON l.id = p.lead_id
+       ${whereSql}
+       ORDER BY p.event_date ASC, COALESCE(p.event_time, '99:99') ASC, p.id ASC`,
+      params,
+    );
+    return rows.map(rowToPerformance);
+  }
+
+  async getPerformance(performanceId: number, conn?: PoolConnection): Promise<Performance> {
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<PerformanceRow[]>(
+      `SELECT p.*,
+              l.full_name AS customer_name,
+              l.organization AS customer_organization,
+              l.phone AS customer_phone
+       FROM performances p
+       INNER JOIN leads l ON l.id = p.lead_id
+       WHERE p.id = ?`,
+      [performanceId],
+    );
+    const row = rows[0];
+    if (!row) throw new ApiError("ההופעה לא נמצאה", 404);
+    return rowToPerformance(row);
+  }
+
+  async createPerformance(
+    data: PerformanceCreateData,
+    cfg: RuntimeConfig,
+  ): Promise<{ performance: Performance; customer: Customer }> {
+    const productKey = data.product_key ? data.product_key.trim() : null;
+    if (productKey !== null && !(productKey in cfg.products)) {
+      throw new ApiError("מופע לא קיים במערכת", 400);
+    }
+
+    return this.withTransaction(async (conn) => {
+      const previous = await this.getCustomer(data.customer_id, conn);
+      const createdAt = nowIso(this.tz);
+      const [res] = await conn.execute<ResultSetHeader>(
+        `INSERT INTO performances
+          (lead_id, product_key, event_date, event_time, duration_minutes, location, price_ils,
+           status, notes, skip_automations, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        [
+          data.customer_id,
+          productKey,
+          data.event_date,
+          data.event_time ?? null,
+          data.duration_minutes ?? 60,
+          data.location ?? "",
+          data.price_ils ?? null,
+          data.status ?? "scheduled",
+          data.notes ?? "",
+          data.skip_automations ? 1 : 0,
+          createdAt,
+        ],
+      );
+      const insertedId = Number(res.insertId);
+
+      if (data.activate_customer) {
+        if ("active" in cfg.statuses && previous.status !== "active") {
+          const fromLabel = cfg.statuses[previous.status]?.label ?? previous.status;
+          const toLabel = cfg.statuses.active?.label ?? "active";
+          await conn.execute("UPDATE leads SET status = ? WHERE id = ?", ["active", data.customer_id]);
+          await this.insertActivityRow(
+            data.customer_id,
+            "status_change",
+            `סטטוס שונה מ-"${fromLabel}" ל-"${toLabel}"`,
+            null,
+            { from: previous.status, to: "active", from_label: fromLabel, to_label: toLabel },
+            conn,
+          );
+        }
+        if (previous.followup_due_at !== null) {
+          await conn.execute("UPDATE leads SET followup_due_at = NULL WHERE id = ?", [data.customer_id]);
+        }
+      }
+
+      const [performance, customer] = await Promise.all([
+        this.getPerformance(insertedId, conn),
+        this.getCustomer(data.customer_id, conn),
+      ]);
+      return { performance, customer };
+    });
+  }
+
+  async updatePerformance(
+    performanceId: number,
+    data: PerformanceUpdateData,
+    cfg: RuntimeConfig,
+  ): Promise<Performance> {
+    if (data.product_key !== undefined && data.product_key !== null) {
+      if (!(data.product_key in cfg.products)) {
+        throw new ApiError("מופע לא קיים במערכת", 400);
+      }
+    }
+
+    return this.withTransaction(async (conn) => {
+      await this.getPerformance(performanceId, conn);
+      if (data.customer_id !== undefined) {
+        await this.getCustomer(data.customer_id, conn);
+      }
+
+      const updates: string[] = [];
+      const values: Array<string | number | null> = [];
+      if (data.customer_id !== undefined) {
+        updates.push("lead_id = ?");
+        values.push(data.customer_id);
+      }
+      if (data.product_key !== undefined) {
+        updates.push("product_key = ?");
+        values.push(data.product_key);
+      }
+      if (data.event_date !== undefined) {
+        updates.push("event_date = ?");
+        values.push(data.event_date);
+      }
+      if (data.event_time !== undefined) {
+        updates.push("event_time = ?");
+        values.push(data.event_time);
+      }
+      if (data.duration_minutes !== undefined) {
+        updates.push("duration_minutes = ?");
+        values.push(data.duration_minutes);
+      }
+      if (data.location !== undefined) {
+        updates.push("location = ?");
+        values.push(data.location);
+      }
+      if (data.price_ils !== undefined) {
+        updates.push("price_ils = ?");
+        values.push(data.price_ils);
+      }
+      if (data.status !== undefined) {
+        updates.push("status = ?");
+        values.push(data.status);
+      }
+      if (data.notes !== undefined) {
+        updates.push("notes = ?");
+        values.push(data.notes);
+      }
+      if (data.skip_automations !== undefined) {
+        updates.push("skip_automations = ?");
+        values.push(data.skip_automations ? 1 : 0);
+      }
+      if (updates.length > 0) {
+        updates.push("updated_at = ?");
+        values.push(nowIso(this.tz));
+        await conn.execute(`UPDATE performances SET ${updates.join(", ")} WHERE id = ?`, [
+          ...values,
+          performanceId,
+        ]);
+      }
+      return this.getPerformance(performanceId, conn);
+    });
+  }
+
+  async deletePerformance(performanceId: number): Promise<void> {
+    await this.withTransaction(async (conn) => {
+      await this.getPerformance(performanceId, conn);
+      await conn.execute("DELETE FROM performances WHERE id = ?", [performanceId]);
     });
   }
 

@@ -11,6 +11,9 @@ import {
   type CrmStore,
   type CustomerCreateData,
   type CustomerUpdateData,
+  type PerformanceCreateData,
+  type PerformanceListFilters,
+  type PerformanceUpdateData,
 } from "../src/server/db.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import * as ingest from "../src/server/ingest.js";
@@ -29,6 +32,7 @@ import {
   type MessageLogEntry,
   type MessageMode,
   type NotificationItem,
+  type Performance,
   type ProductConfig,
   type RuntimeConfig,
   type StatusConfig,
@@ -50,6 +54,7 @@ class InMemoryCrmStore implements CrmStorePort {
   private nextActivityId = 1;
   private nextMsgId = 1;
   private nextNotifId = 1;
+  private nextPerformanceId = 1;
 
   settings: BusinessSettings = { ...DEFAULT_SETTINGS };
   statuses: Map<string, StatusConfig> = new Map(DEFAULT_STATUSES.map((s) => [s.key, { ...s }]));
@@ -60,6 +65,7 @@ class InMemoryCrmStore implements CrmStorePort {
   activities: CustomerActivity[] = [];
   messages: MessageLogEntry[] = [];
   notifications: NotificationItem[] = [];
+  performances: Performance[] = [];
 
   async ping(): Promise<void> {}
 
@@ -120,6 +126,9 @@ class InMemoryCrmStore implements CrmStorePort {
       if (customer.products.includes(productKey)) {
         throw new ApiError("לא ניתן למחוק מוצר שמשויך ללקוחות קיימים", 409);
       }
+    }
+    if (this.performances.some((p) => p.product_key === productKey)) {
+      throw new ApiError("לא ניתן למחוק מוצר שמשויך להופעות קיימות", 409);
     }
     if (!this.products.delete(productKey)) {
       throw new ApiError("המוצר לא נמצא", 404);
@@ -264,6 +273,7 @@ class InMemoryCrmStore implements CrmStorePort {
     this.customers.delete(customerId);
     this.messages = this.messages.filter((m) => m.customer_id !== customerId);
     this.activities = this.activities.filter((a) => a.customer_id !== customerId);
+    this.performances = this.performances.filter((p) => p.customer_id !== customerId);
   }
 
   async listActivities(customerId: number): Promise<CustomerActivity[]> {
@@ -395,6 +405,136 @@ class InMemoryCrmStore implements CrmStorePort {
       }
     }
   }
+
+  private withCustomerInfo(p: Performance): Performance {
+    const c = this.customers.get(p.customer_id);
+    return {
+      ...p,
+      customer_name: c?.full_name ?? p.customer_name,
+      customer_phone: c?.phone ?? p.customer_phone,
+      customer_organization: c?.organization ?? p.customer_organization,
+    };
+  }
+
+  async listPerformances(filters?: PerformanceListFilters): Promise<Performance[]> {
+    return this.performances
+      .filter((p) => {
+        if (filters?.from && p.event_date < filters.from) return false;
+        if (filters?.to && p.event_date > filters.to) return false;
+        if (filters?.customerId !== undefined && p.customer_id !== filters.customerId) return false;
+        if (filters?.status && p.status !== filters.status) return false;
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          a.event_date.localeCompare(b.event_date) ||
+          (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99") ||
+          a.id - b.id,
+      )
+      .map((p) => this.withCustomerInfo(p));
+  }
+
+  async getPerformance(performanceId: number, _conn?: PoolConnection): Promise<Performance> {
+    const found = this.performances.find((p) => p.id === performanceId);
+    if (!found) throw new ApiError("ההופעה לא נמצאה", 404);
+    return this.withCustomerInfo(found);
+  }
+
+  async createPerformance(
+    data: PerformanceCreateData,
+    cfg: RuntimeConfig,
+  ): Promise<{ performance: Performance; customer: Customer }> {
+    const customer = this.customers.get(data.customer_id);
+    if (!customer) throw new ApiError("הלקוח לא נמצא", 404);
+    if (data.product_key && !(data.product_key in cfg.products)) {
+      throw new ApiError("סוג מוצר לא חוקי");
+    }
+    const perf: Performance = {
+      id: this.nextPerformanceId++,
+      customer_id: customer.id,
+      customer_name: customer.full_name,
+      customer_phone: customer.phone,
+      customer_organization: customer.organization,
+      event_date: data.event_date,
+      event_time: data.event_time ?? null,
+      duration_minutes: data.duration_minutes ?? 60,
+      product_key: data.product_key ?? null,
+      location: data.location ?? "",
+      price_ils: data.price_ils ?? null,
+      status: data.status ?? "scheduled",
+      notes: data.notes ?? "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: data.skip_automations ?? false,
+      created_at: nowIso(this.tz),
+      updated_at: null,
+    };
+    this.performances.push(perf);
+
+    if (data.activate_customer) {
+      customer.followup_due_at = null;
+      if ("active" in cfg.statuses && customer.status !== "active") {
+        const prev = customer.status;
+        customer.status = "active";
+        const fromLabel = cfg.statuses[prev]?.label ?? prev;
+        const toLabel = cfg.statuses.active?.label ?? "active";
+        this.activities.push({
+          id: this.nextActivityId++,
+          customer_id: customer.id,
+          kind: "status_change",
+          content: `סטטוס שונה מ-"${fromLabel}" ל-"${toLabel}"`,
+          amount_ils: null,
+          metadata: { from: prev, to: "active", from_label: fromLabel, to_label: toLabel },
+          created_at: nowIso(this.tz),
+          updated_at: null,
+        });
+      }
+    }
+
+    return {
+      performance: this.withCustomerInfo(perf),
+      customer: { ...customer, products: [...customer.products] },
+    };
+  }
+
+  async updatePerformance(
+    performanceId: number,
+    data: PerformanceUpdateData,
+    cfg: RuntimeConfig,
+  ): Promise<Performance> {
+    const existing = this.performances.find((p) => p.id === performanceId);
+    if (!existing) throw new ApiError("ההופעה לא נמצאה", 404);
+    if (data.customer_id !== undefined) {
+      const targetCustomer = this.customers.get(data.customer_id);
+      if (!targetCustomer) throw new ApiError("הלקוח לא נמצא", 404);
+      existing.customer_id = targetCustomer.id;
+      existing.customer_name = targetCustomer.full_name;
+      existing.customer_phone = targetCustomer.phone;
+      existing.customer_organization = targetCustomer.organization;
+    }
+    if (data.product_key !== undefined && data.product_key !== null && !(data.product_key in cfg.products)) {
+      throw new ApiError("סוג מוצר לא חוקי");
+    }
+    if (data.event_date !== undefined) existing.event_date = data.event_date;
+    if ("event_time" in data && data.event_time !== undefined) existing.event_time = data.event_time;
+    if (data.duration_minutes !== undefined) existing.duration_minutes = data.duration_minutes;
+    if ("product_key" in data && data.product_key !== undefined) existing.product_key = data.product_key;
+    if (data.location !== undefined) existing.location = data.location;
+    if ("price_ils" in data && data.price_ils !== undefined) existing.price_ils = data.price_ils;
+    if (data.status !== undefined) existing.status = data.status;
+    if (data.notes !== undefined) existing.notes = data.notes;
+    if (data.skip_automations !== undefined) existing.skip_automations = data.skip_automations;
+    existing.updated_at = nowIso(this.tz);
+    return this.withCustomerInfo(existing);
+  }
+
+  async deletePerformance(performanceId: number): Promise<void> {
+    const idx = this.performances.findIndex((p) => p.id === performanceId);
+    if (idx === -1) throw new ApiError("ההופעה לא נמצאה", 404);
+    this.performances.splice(idx, 1);
+  }
 }
 
 function parseToolJson<T>(result: { content?: unknown; isError?: boolean }): T {
@@ -456,10 +596,12 @@ describe("CRM MCP server", () => {
       expect(toolNames).toEqual([
         "add_customer_activity",
         "create_customer",
+        "create_performance",
         "create_product",
         "create_status",
         "delete_customer",
         "delete_customer_activity",
+        "delete_performance",
         "delete_product",
         "delete_status",
         "get_crm_config",
@@ -468,12 +610,14 @@ describe("CRM MCP server", () => {
         "get_customer_timeline",
         "list_customers",
         "list_notifications",
+        "list_performances",
         "mark_notifications_read",
         "prepare_whatsapp_message",
         "run_followups",
         "send_customer_email",
         "update_customer",
         "update_customer_activity",
+        "update_performance",
         "update_settings",
         "update_status",
         "upsert_product",
@@ -485,7 +629,11 @@ describe("CRM MCP server", () => {
       expect(listCustomersTool?.annotations?.readOnlyHint).toBe(true);
 
       const { resources } = await client.listResources();
-      expect(resources.map((r) => r.uri).sort()).toEqual(["crm://config", "crm://customers"]);
+      expect(resources.map((r) => r.uri).sort()).toEqual([
+        "crm://config",
+        "crm://customers",
+        "crm://performances",
+      ]);
 
       const cfgRes = await client.readResource({ uri: "crm://config" });
       const firstContent = cfgRes.contents[0];
@@ -937,6 +1085,99 @@ describe("CRM MCP server", () => {
         }),
       );
       expect(delRes.ok).toBe(true);
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("supports performance CRUD, atomic activate_customer, timeline cards, and crm://performances resource", async () => {
+    const harness = createTestHarness();
+    const client = await harness.connectClient();
+    const { store } = harness;
+    try {
+      const cfg = await store.loadRuntimeConfig();
+      const cust = await store.createCustomer(
+        {
+          full_name: "מרכז תרבות הרצליה",
+          status: "interested",
+          products: ["sing_along"],
+          email: "culture@herzliya.example",
+        },
+        cfg,
+      );
+      await store.startTimer(cust.id, 3);
+
+      const created = parseToolJson<{ performance: Performance; customer: Customer }>(
+        await client.callTool({
+          name: "create_performance",
+          arguments: {
+            customer_id: cust.id,
+            event_date: "2027-03-10",
+            event_time: "20:00",
+            duration_minutes: 90,
+            product_key: "sing_along",
+            location: "מתנ״ס הרצליה",
+            price_ils: 4200,
+            notes: "כולל הגברה",
+            activate_customer: true,
+          },
+        }),
+      );
+      expect(created.performance.id).toBeGreaterThan(0);
+      expect(created.performance.status).toBe("scheduled");
+      expect(created.performance.price_ils).toBe(4200);
+      expect(created.customer.status).toBe("active");
+      expect(created.customer.followup_due_at).toBeNull();
+
+      const listed = parseToolJson<{ total: number; performances: Performance[] }>(
+        await client.callTool({
+          name: "list_performances",
+          arguments: { from: "2027-03-01", to: "2027-03-31", customer_id: cust.id },
+        }),
+      );
+      expect(listed.total).toBe(1);
+      expect(listed.performances[0]?.location).toBe("מתנ״ס הרצליה");
+
+      const updated = parseToolJson<{ performance: Performance }>(
+        await client.callTool({
+          name: "update_performance",
+          arguments: {
+            id: created.performance.id,
+            status: "completed",
+            price_ils: 4500,
+          },
+        }),
+      );
+      expect(updated.performance.status).toBe("completed");
+      expect(updated.performance.price_ils).toBe(4500);
+
+      const timeline = parseToolJson<CustomerTimelineResponse>(
+        await client.callTool({ name: "get_customer_timeline", arguments: { id: cust.id } }),
+      );
+      expect(timeline.items.some((i) => i.item_type === "performance" && i.performance.id === created.performance.id)).toBe(true);
+
+      const res = await client.readResource({ uri: "crm://performances" });
+      const resJson = JSON.parse((res.contents[0] as { text: string }).text) as {
+        total: number;
+        performances: Performance[];
+      };
+      expect(resJson.total).toBe(1);
+      expect(resJson.performances.some((p) => p.id === created.performance.id)).toBe(true);
+
+      const del = parseToolJson<{ ok: boolean; deleted_performance_id: number }>(
+        await client.callTool({
+          name: "delete_performance",
+          arguments: { id: created.performance.id },
+        }),
+      );
+      expect(del.ok).toBe(true);
+      expect(del.deleted_performance_id).toBe(created.performance.id);
+
+      const afterDelete = parseToolJson<{ total: number; performances: Performance[] }>(
+        await client.callTool({ name: "list_performances", arguments: {} }),
+      );
+      expect(afterDelete.total).toBe(0);
     } finally {
       await client.close();
       await harness.mcpHandler.close();

@@ -4,6 +4,7 @@ import type {
   AppStateResponse,
   Customer,
   NotificationItem,
+  Performance,
   ProductConfig,
 } from "../shared/types.js";
 import { api, getErrorMessage } from "./api.js";
@@ -17,10 +18,13 @@ import { FilterToolbar } from "./components/FilterToolbar.js";
 import { Header } from "./components/Header.js";
 import { HelpDialog } from "./components/HelpDialog.js";
 import { ImportDialog } from "./components/ImportDialog.js";
+import { PerformanceDialog } from "./components/PerformanceDialog.js";
+import { PerformancesView } from "./components/PerformancesView.js";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
+import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
-import { addLocalDaysIso, localTodayIso } from "./dateUtils.js";
+import { addLocalDaysIso, currentMonthIso, localTodayIso } from "./dateUtils.js";
 import {
   EMPTY_FILTERS,
   filterAndSortCustomers,
@@ -31,6 +35,8 @@ import {
 import {
   buildWorkspaceUrlSearch,
   readWorkspaceUrlState,
+  type AppSection,
+  type PerformanceViewMode,
   type WorkspaceTab,
 } from "./urlState.js";
 
@@ -73,11 +79,20 @@ function CrmWorkspace() {
   const tabAutoSelectedRef = useRef(hasExplicitInitialTabOrFilter);
 
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [performances, setPerformances] = useState<Performance[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [config, setConfig] = useState<AppConfigSummary>(DEFAULT_CONFIG);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [todayIso, setTodayIso] = useState<string>(() => localTodayIso());
+
+  const [section, setSection] = useState<AppSection>(() => initialUrl.section ?? "customers");
+  const [calendarMonth, setCalendarMonth] = useState<string>(
+    () => initialUrl.month ?? currentMonthIso(localTodayIso()),
+  );
+  const [perfView, setPerfView] = useState<PerformanceViewMode>(
+    () => initialUrl.perfView ?? "calendar",
+  );
 
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
     () => initialUrl.tab ?? (hasExplicitInitialTabOrFilter ? "all" : "today"),
@@ -91,6 +106,12 @@ function CrmWorkspace() {
   );
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [performanceDialog, setPerformanceDialog] = useState<{
+    open: boolean;
+    performance: Performance | null;
+    initialDate?: string | null;
+    initialCustomerId?: number | null;
+  }>({ open: false, performance: null });
   const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -107,6 +128,7 @@ function CrmWorkspace() {
     try {
       const data = await api<AppStateResponse>("GET", "/api/state");
       setCustomers(data.customers);
+      setPerformances(data.performances ?? []);
       setNotifications(data.notifications);
       setConfig(data.config);
       const today = localTodayIso();
@@ -143,17 +165,24 @@ function CrmWorkspace() {
     void load(true);
   }, [load]);
 
-  // Dynamic browser tab title anchored to business name
+  // Dynamic browser tab title anchored to business name & active section
   useEffect(() => {
     if (typeof document === "undefined") return;
     const biz = config.business_name.trim();
-    document.title = biz && biz !== "CRM לקוחות" ? `${biz} – יומן לקוחות ומופעים` : "CRM לקוחות";
-  }, [config.business_name]);
+    if (section === "performances") {
+      document.title = biz && biz !== "CRM לקוחות" ? `${biz} – לוח הופעות` : "לוח הופעות";
+    } else {
+      document.title = biz && biz !== "CRM לקוחות" ? `${biz} – יומן לקוחות ומופעים` : "CRM לקוחות";
+    }
+  }, [config.business_name, section]);
 
-  // Keep workspace tab, filters, sort, and open drawer ID synced to URL query string
+  // Keep workspace section, tab, calendar state, filters, sort, and open drawer ID synced to URL query string
   useEffect(() => {
     if (typeof window === "undefined") return;
     const nextSearch = buildWorkspaceUrlSearch({
+      section,
+      month: calendarMonth !== currentMonthIso(todayIso) ? calendarMonth : undefined,
+      perfView,
       tab: workspaceTab,
       filters,
       sortKey,
@@ -164,7 +193,17 @@ function CrmWorkspace() {
       const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
       window.history.replaceState(null, "", nextUrl);
     }
-  }, [workspaceTab, filters, sortKey, sortDir, drawerCustomerId]);
+  }, [
+    section,
+    calendarMonth,
+    todayIso,
+    perfView,
+    workspaceTab,
+    filters,
+    sortKey,
+    sortDir,
+    drawerCustomerId,
+  ]);
 
   // Clear stale deep-linked customer ID if it does not exist after initial load
   useEffect(() => {
@@ -177,6 +216,7 @@ function CrmWorkspace() {
   const anyModalOpen =
     drawerCustomerId !== null ||
     createDialogOpen ||
+    performanceDialog.open ||
     emailPreviewCustomerId !== null ||
     whatsappPreviewCustomerId !== null ||
     importOpen ||
@@ -192,24 +232,51 @@ function CrmWorkspace() {
     return () => window.clearInterval(id);
   }, [anyModalOpen, load]);
 
-  // Quiet global keyboard shortcuts: `/` search, `n` new customer
+  // Quiet global keyboard shortcuts: `/` search, `n` new customer/performance
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (anyModalOpen) return;
       if (isEditableElement(e.target)) return;
 
-      if (e.key === "/") {
+      if (e.key === "/" && section === "customers") {
         e.preventDefault();
         searchInputRef.current?.focus();
       } else if (e.key === "n" || e.key === "N") {
         e.preventDefault();
-        setCreateDialogOpen(true);
+        if (section === "performances") {
+          setPerformanceDialog({ open: true, performance: null, initialDate: todayIso });
+        } else {
+          setCreateDialogOpen(true);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [anyModalOpen]);
+  }, [anyModalOpen, section, todayIso]);
+
+  const upcomingEndIso = useMemo(() => addLocalDaysIso(14), [todayIso]);
+
+  const upcomingPerformances = useMemo(
+    () =>
+      performances
+        .filter(
+          (p) =>
+            p.status === "scheduled" &&
+            p.event_date >= todayIso &&
+            p.event_date <= upcomingEndIso,
+        )
+        .sort((a, b) => a.event_date.localeCompare(b.event_date)),
+    [performances, todayIso, upcomingEndIso],
+  );
+
+  const drawerPerformances = useMemo(
+    () =>
+      drawerCustomerId !== null
+        ? performances.filter((p) => p.customer_id === drawerCustomerId)
+        : [],
+    [drawerCustomerId, performances],
+  );
 
   // Partition customers into Today (due/overdue active), Active (non-irrelevant), and Archive (irrelevant)
   const { dueCustomers, activeCustomers, archivedCustomers } = useMemo(() => {
@@ -497,12 +564,29 @@ function CrmWorkspace() {
     setFilters({ ...EMPTY_FILTERS, name: "דרוש סיווג ידני" });
   };
 
+  const handlePerformanceSaved = async (affectedCustomerId: number) => {
+    await load();
+    if (drawerCustomerId === affectedCustomerId) {
+      setTimelineRefreshKey((k) => k + 1);
+    }
+  };
+
   return (
     <>
       <Header
         businessName={config.business_name}
         emailMode={config.email_mode}
+        section={section}
+        upcomingPerformancesCount={upcomingPerformances.length}
+        onSelectSection={setSection}
         onNewCustomer={() => setCreateDialogOpen(true)}
+        onNewPerformance={() =>
+          setPerformanceDialog({
+            open: true,
+            performance: null,
+            initialDate: todayIso,
+          })
+        }
         onOpenImport={() => setImportOpen(true)}
         onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
         onOpenHelp={() => setHelpOpen(true)}
@@ -511,66 +595,113 @@ function CrmWorkspace() {
       <div className="workspace-container">
         <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
 
-        <FilterToolbar
-          workspaceTab={workspaceTab}
-          dueCount={dueCustomers.length}
-          activeCount={activeCustomers.length}
-          archivedCount={archivedCustomers.length}
-          filters={filters}
-          statuses={config.statuses}
-          products={config.products}
-          sortKey={sortKey}
-          sortDir={sortDir}
-          shownCount={visibleCustomers.length}
-          totalInTab={tabCohort.length}
-          searchInputRef={searchInputRef}
-          onSelectWorkspaceTab={handleSelectWorkspaceTab}
-          onChangeFilters={setFilters}
-          onClearFilters={handleClearFilters}
-          onChangeSort={(key, dir) => {
-            setSortKey(key);
-            setSortDir(dir);
-          }}
-        />
+        {section === "performances" ? (
+          <main id="tableWrap">
+            <PerformancesView
+              performances={performances}
+              products={config.products}
+              todayIso={todayIso}
+              monthIso={calendarMonth}
+              viewMode={perfView}
+              loading={initialLoading}
+              loadError={loadError}
+              onRetryLoad={() => {
+                setInitialLoading(true);
+                setLoadError(null);
+                void load(true);
+              }}
+              onChangeMonth={setCalendarMonth}
+              onChangeViewMode={setPerfView}
+              onCreatePerformance={(defaultDate) =>
+                setPerformanceDialog({
+                  open: true,
+                  performance: null,
+                  initialDate: defaultDate ?? todayIso,
+                })
+              }
+              onEditPerformance={(perf) =>
+                setPerformanceDialog({ open: true, performance: perf })
+              }
+              onOpenCustomer={(id) => setDrawerCustomerId(id)}
+            />
+          </main>
+        ) : (
+          <>
+            <FilterToolbar
+              workspaceTab={workspaceTab}
+              dueCount={dueCustomers.length}
+              activeCount={activeCustomers.length}
+              archivedCount={archivedCustomers.length}
+              filters={filters}
+              statuses={config.statuses}
+              products={config.products}
+              sortKey={sortKey}
+              sortDir={sortDir}
+              shownCount={visibleCustomers.length}
+              totalInTab={tabCohort.length}
+              searchInputRef={searchInputRef}
+              onSelectWorkspaceTab={handleSelectWorkspaceTab}
+              onChangeFilters={setFilters}
+              onClearFilters={handleClearFilters}
+              onChangeSort={(key, dir) => {
+                setSortKey(key);
+                setSortDir(dir);
+              }}
+            />
 
-        <main id="tableWrap">
-          <CustomerTable
-            customers={visibleCustomers}
-            totalCount={customers.length}
-            activeCount={activeCustomers.length}
-            workspaceTab={workspaceTab}
-            hasFilters={Boolean(
-              filters.name.trim() ||
-                (workspaceTab === "all" &&
-                  (filters.nextContact || filters.status || filters.product)),
+            {workspaceTab === "today" && upcomingPerformances.length > 0 && (
+              <UpcomingPerformancesStrip
+                performances={upcomingPerformances}
+                products={config.products}
+                todayIso={todayIso}
+                onEditPerformance={(perf) =>
+                  setPerformanceDialog({ open: true, performance: perf })
+                }
+                onOpenCalendar={() => setSection("performances")}
+              />
             )}
-            statuses={config.statuses}
-            products={config.products}
-            todayIso={todayIso}
-            loading={initialLoading}
-            loadError={loadError}
-            updatingStatusId={updatingStatusId}
-            snoozingId={snoozingId}
-            onRetryLoad={() => {
-              setInitialLoading(true);
-              setLoadError(null);
-              void load(true);
-            }}
-            onOpenCustomer={(id) => setDrawerCustomerId(id)}
-            onStatusChange={(id, status) => void handleStatusChange(id, status)}
-            onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
-            onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
-            onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
-            onCreateCustomer={() => setCreateDialogOpen(true)}
-            onOpenImport={() => setImportOpen(true)}
-            onClearFilters={handleClearFilters}
-            onSelectWorkspaceTab={handleSelectWorkspaceTab}
-          />
-        </main>
+
+            <main id="tableWrap">
+              <CustomerTable
+                customers={visibleCustomers}
+                totalCount={customers.length}
+                activeCount={activeCustomers.length}
+                workspaceTab={workspaceTab}
+                hasFilters={Boolean(
+                  filters.name.trim() ||
+                    (workspaceTab === "all" &&
+                      (filters.nextContact || filters.status || filters.product)),
+                )}
+                statuses={config.statuses}
+                products={config.products}
+                todayIso={todayIso}
+                loading={initialLoading}
+                loadError={loadError}
+                updatingStatusId={updatingStatusId}
+                snoozingId={snoozingId}
+                onRetryLoad={() => {
+                  setInitialLoading(true);
+                  setLoadError(null);
+                  void load(true);
+                }}
+                onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                onStatusChange={(id, status) => void handleStatusChange(id, status)}
+                onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
+                onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
+                onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
+                onCreateCustomer={() => setCreateDialogOpen(true)}
+                onOpenImport={() => setImportOpen(true)}
+                onClearFilters={handleClearFilters}
+                onSelectWorkspaceTab={handleSelectWorkspaceTab}
+              />
+            </main>
+          </>
+        )}
       </div>
 
       <CustomerDrawer
         customer={drawerCustomer}
+        performances={drawerPerformances}
         statuses={config.statuses}
         products={config.products}
         todayIso={todayIso}
@@ -587,6 +718,30 @@ function CrmWorkspace() {
         onSnoozeCustomer={handleSnoozeCustomer}
         onSendWhatsapp={handleOpenWhatsappPreview}
         onSendEmail={handleOpenEmailPreview}
+        onSchedulePerformance={(customerId) =>
+          setPerformanceDialog({
+            open: true,
+            performance: null,
+            initialDate: todayIso,
+            initialCustomerId: customerId,
+          })
+        }
+        onEditPerformance={(perf) =>
+          setPerformanceDialog({ open: true, performance: perf })
+        }
+      />
+
+      <PerformanceDialog
+        open={performanceDialog.open}
+        performance={performanceDialog.performance}
+        initialDate={performanceDialog.initialDate}
+        initialCustomerId={performanceDialog.initialCustomerId}
+        customers={customers}
+        products={config.products}
+        onClose={() => setPerformanceDialog({ open: false, performance: null })}
+        onSaved={handlePerformanceSaved}
+        onCustomerQuickCreated={load}
+        onOpenCustomerDrawer={(id) => setDrawerCustomerId(id)}
       />
 
       <CustomerEditDialog

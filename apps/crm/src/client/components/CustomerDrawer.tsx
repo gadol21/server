@@ -13,11 +13,19 @@ import type {
   Customer,
   CustomerTimelineResponse,
   ManualActivityKind,
+  Performance,
   ProductConfig,
   StatusConfig,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
-import { fmtDateFull, fmtDayMonth, fmtRelativeDays, nextContactUrgency } from "../dateUtils.js";
+import {
+  fmtCurrencyIls,
+  fmtDateFull,
+  fmtDayMonth,
+  fmtRelativeDays,
+  nextContactUrgency,
+} from "../dateUtils.js";
+import { PERFORMANCE_STATUS_META, performanceTitle } from "../performanceLabels.js";
 import { statusToneClass } from "../statusTone.js";
 import { clearTimelineDraft } from "../timelineDraft.js";
 import { useConfirm } from "./ConfirmDialog.js";
@@ -33,6 +41,7 @@ import { useToast } from "./Toast.js";
 
 export interface CustomerDrawerProps {
   customer: Customer | null;
+  performances?: readonly Performance[];
   statuses: readonly StatusConfig[];
   products: Record<string, { title: string }>;
   todayIso: string;
@@ -50,6 +59,8 @@ export interface CustomerDrawerProps {
   onSnoozeCustomer?: (id: number, days: number) => Promise<void>;
   onSendWhatsapp: (id: number) => Promise<void>;
   onSendEmail: (id: number) => Promise<void>;
+  onSchedulePerformance?: (customerId: number) => void;
+  onEditPerformance?: (performance: Performance) => void;
 }
 
 type DrawerMobileTab = "timeline" | "details";
@@ -62,6 +73,7 @@ function isOutsideDrawer(clientX: number, clientY: number, dlg: HTMLDialogElemen
 
 export function CustomerDrawer({
   customer,
+  performances = [],
   statuses,
   products,
   todayIso,
@@ -79,6 +91,8 @@ export function CustomerDrawer({
   onSnoozeCustomer,
   onSendWhatsapp,
   onSendEmail,
+  onSchedulePerformance,
+  onEditPerformance,
 }: CustomerDrawerProps) {
   const open = customer !== null;
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -835,6 +849,68 @@ export function CustomerDrawer({
                     </div>
                   </div>
 
+                  {/* Linked Performances Summary */}
+                  <div className="read-block">
+                    <div className="read-block-head">
+                      <span className="read-block-title">
+                        הופעות מתוכננות וקודמות ({performances.length})
+                      </span>
+                      {onSchedulePerformance && (
+                        <button
+                          type="button"
+                          id="scheduleCustomerPerfBtn"
+                          className="link-inline"
+                          onClick={() => onSchedulePerformance(customer.id)}
+                        >
+                          <Icon name="plus" size={13} />
+                          <span>קבע הופעה</span>
+                        </button>
+                      )}
+                    </div>
+                    {performances.length === 0 ? (
+                      <div className="read-card read-note-box">
+                        <p className="muted-inline">אין עדיין הופעות משויכות ללקוח זה.</p>
+                      </div>
+                    ) : (
+                      <div className="drawer-perf-list">
+                        {[...performances]
+                          .sort((a, b) => b.event_date.localeCompare(a.event_date))
+                          .slice(0, 3)
+                          .map((p) => {
+                            const meta = PERFORMANCE_STATUS_META[p.status];
+                            const showName = performanceTitle(p, products);
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                className={`drawer-perf-item ${meta.toneClass}`}
+                                onClick={() => onEditPerformance?.(p)}
+                              >
+                                <div className="drawer-perf-main">
+                                  <strong>{showName}</strong>
+                                  <span className="drawer-perf-when tabular-nums">
+                                    {fmtDayMonth(p.event_date)}
+                                    {p.event_time ? ` · ${p.event_time}` : ""}
+                                    {p.location ? ` · ${p.location}` : ""}
+                                  </span>
+                                </div>
+                                <div className="drawer-perf-side">
+                                  {p.price_ils !== null && (
+                                    <span className="drawer-perf-price tabular-nums">
+                                      {fmtCurrencyIls(p.price_ils)}
+                                    </span>
+                                  )}
+                                  <span className={`perf-status-pill ${meta.toneClass}`}>
+                                    {meta.label}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Pinned Note */}
                   <div className="read-block">
                     <span className="read-block-title">הערה נעוצה לשיחה</span>
@@ -968,12 +1044,14 @@ export function CustomerDrawer({
               <CustomerActivityTimeline
                 customerId={customer.id}
                 items={timelineItems}
+                products={products}
                 loading={timelineState.status === "loading"}
                 error={timelineState.status === "error"}
                 focusRequest={focusRequest}
                 onRefresh={() => fetchTimeline(customer.id)}
                 onCustomerUpdated={handleActivityCustomerUpdated}
                 onDraftChange={setTimelineHasDraft}
+                onEditPerformance={onEditPerformance}
               />
             </section>
           </div>

@@ -89,3 +89,62 @@ export function fmtRelativeDays(iso: string | null, now: Date = new Date()): str
 export function fmtCurrencyIls(amount: number): string {
   return `₪${amount.toLocaleString("he-IL", { maximumFractionDigits: 2 })}`;
 }
+
+export const HEBREW_WEEKDAYS_SHORT: readonly string[] = [
+  "א׳",
+  "ב׳",
+  "ג׳",
+  "ד׳",
+  "ה׳",
+  "ו׳",
+  "ש׳",
+];
+
+export const MONTH_ISO_RE = /^\d{4}-\d{2}$/;
+
+export function currentMonthIso(todayIso: string = localTodayIso()): string {
+  return todayIso.slice(0, 7);
+}
+
+export function shiftMonthIso(monthIso: string, delta: number): string {
+  const [yStr, mStr] = monthIso.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function fmtMonthYearHebrew(monthIso: string): string {
+  const [yStr, mStr] = monthIso.split("-");
+  const d = new Date(Number(yStr), Number(mStr) - 1, 1);
+  if (Number.isNaN(d.getTime())) return monthIso;
+  return new Intl.DateTimeFormat("he-IL", { month: "long", year: "numeric" }).format(d);
+}
+
+export interface CalendarDayCell {
+  iso: string;
+  dayOfMonth: number;
+  inMonth: boolean;
+}
+
+/** Build an Israeli Sunday-Saturday month calendar grid (5 or 6 weeks cleanly bounded). */
+export function buildMonthCalendarCells(monthIso: string): CalendarDayCell[] {
+  const [yStr, mStr] = monthIso.split("-");
+  const year = Number(yStr);
+  const monthIdx = Number(mStr) - 1;
+  const firstDay = new Date(year, monthIdx, 1);
+  const startDow = firstDay.getDay(); // 0 = Sunday (יום א׳)
+  const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
+  const totalCells = startDow + daysInMonth > 35 ? 42 : 35;
+
+  const cells: CalendarDayCell[] = [];
+  for (let i = 0; i < totalCells; i++) {
+    const dt = new Date(year, monthIdx, 1 - startDow + i);
+    cells.push({
+      iso: localTodayIso(dt),
+      dayOfMonth: dt.getDate(),
+      inMonth: dt.getFullYear() === year && dt.getMonth() === monthIdx,
+    });
+  }
+  return cells;
+}

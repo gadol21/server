@@ -9,21 +9,24 @@ import {
   type ManualActivityKind,
   type MessageChannel,
   type MessageMode,
+  type Performance,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDateTime, fmtDateWithWeekday } from "../dateUtils.js";
 import { applyDatePreset } from "../filters.js";
 import type { IconName } from "../icons.js";
+import { PERFORMANCE_STATUS_META, performanceTitle } from "../performanceLabels.js";
 import { clearTimelineDraft, loadTimelineDraft, saveTimelineDraft } from "../timelineDraft.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { useToast } from "./Toast.js";
 
-export type TimelineFilter = "all" | "notes_calls" | "messages" | "quotes" | "changes";
+export type TimelineFilter = "all" | "performances" | "notes_calls" | "messages" | "quotes" | "changes";
 
 export interface CustomerActivityTimelineProps {
   customerId: number;
   items: readonly CustomerTimelineItem[];
+  products?: Record<string, { title: string }>;
   loading: boolean;
   error: boolean;
   /** External trigger (e.g. clicking "Call" in the drawer header) to preselect a kind and focus the composer. */
@@ -31,6 +34,7 @@ export interface CustomerActivityTimelineProps {
   onDraftChange?: (hasDraft: boolean) => void;
   onRefresh: () => Promise<void>;
   onCustomerUpdated: (customer: Customer) => void;
+  onEditPerformance?: (performance: Performance) => void;
 }
 
 const MANUAL_KIND_META: Record<
@@ -74,6 +78,7 @@ const COMPOSER_DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = 
 
 const FILTER_OPTIONS: ReadonlyArray<{ key: TimelineFilter; label: string }> = [
   { key: "all", label: "הכל" },
+  { key: "performances", label: "הופעות" },
   { key: "notes_calls", label: "שיחות, פגישות והערות" },
   { key: "messages", label: "הודעות" },
   { key: "quotes", label: "הצעות מחיר" },
@@ -82,6 +87,7 @@ const FILTER_OPTIONS: ReadonlyArray<{ key: TimelineFilter; label: string }> = [
 
 function matchesFilter(item: CustomerTimelineItem, filter: TimelineFilter): boolean {
   if (filter === "all") return true;
+  if (filter === "performances") return item.item_type === "performance";
   if (filter === "messages") return item.item_type === "message";
   if (item.item_type !== "activity") return false;
   const kind = item.activity.kind;
@@ -111,12 +117,14 @@ function validateAmountInput(raw: string): { valid: boolean; value: number | nul
 export function CustomerActivityTimeline({
   customerId,
   items,
+  products = {},
   loading,
   error,
   focusRequest,
   onDraftChange,
   onRefresh,
   onCustomerUpdated,
+  onEditPerformance,
 }: CustomerActivityTimelineProps) {
   const toast = useToast();
   const confirm = useConfirm();
@@ -191,13 +199,16 @@ export function CustomerActivityTimeline({
   const filterCounts = useMemo(() => {
     const counts: Record<TimelineFilter, number> = {
       all: items.length,
+      performances: 0,
       notes_calls: 0,
       messages: 0,
       quotes: 0,
       changes: 0,
     };
     for (const item of items) {
-      if (item.item_type === "message") {
+      if (item.item_type === "performance") {
+        counts.performances += 1;
+      } else if (item.item_type === "message") {
         counts.messages += 1;
       } else if (item.activity.kind === "quote") {
         counts.quotes += 1;
@@ -583,6 +594,62 @@ export function CustomerActivityTimeline({
         ) : (
           <ol className="tl-list">
             {filteredItems.map((item) => {
+              if (item.item_type === "performance") {
+                const p = item.performance;
+                const statusMeta = PERFORMANCE_STATUS_META[p.status];
+                const title = performanceTitle(p, products);
+                return (
+                  <li
+                    key={`perf-${p.id}`}
+                    className={`tl-item tl-performance ${statusMeta.toneClass}`}
+                  >
+                    <div className="tl-dot">
+                      <Icon name="music" size={14} />
+                    </div>
+                    <div className="tl-card">
+                      <div className="tl-card-head">
+                        <span className="tl-kind-label">{title}</span>
+                        <span className={`perf-status-pill ${statusMeta.toneClass}`}>
+                          {statusMeta.label}
+                        </span>
+                        {p.price_ils !== null && (
+                          <span className="tl-amount-pill tabular-nums">
+                            {fmtCurrencyIls(p.price_ils)}
+                          </span>
+                        )}
+                        {onEditPerformance && (
+                          <div className="tl-item-actions">
+                            <button
+                              type="button"
+                              className="tl-icon-btn"
+                              title="ערוך הופעה"
+                              aria-label={`ערוך הופעה (${title})`}
+                              onClick={() => onEditPerformance(p)}
+                            >
+                              <Icon name="pencil" size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="tl-perf-meta tabular-nums">
+                        <span>
+                          <Icon name="calendar" size={13} />
+                          <span>{fmtDateWithWeekday(p.event_date)}</span>
+                          {p.event_time && <span> · {p.event_time}</span>}
+                        </span>
+                        {p.location && (
+                          <span>
+                            <Icon name="map-pin" size={13} />
+                            <span>{p.location}</span>
+                          </span>
+                        )}
+                      </div>
+                      {p.notes && <div className="tl-body">{p.notes}</div>}
+                    </div>
+                  </li>
+                );
+              }
+
               if (item.item_type === "message") {
                 const m = item.message;
                 const ch = CHANNEL_META[m.channel];

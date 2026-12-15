@@ -63,6 +63,38 @@ describe("urlState helper", () => {
     });
     expect(empty).toBe("");
   });
+
+  it("round-trips performances section, month, and view mode and ignores invalid values", () => {
+    const search = buildWorkspaceUrlSearch({
+      tab: "all",
+      filters: {
+        name: "",
+        phone: "",
+        email: "",
+        nextContact: "",
+        status: "",
+        product: "",
+      },
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+      section: "performances",
+      month: "2027-04",
+      perfView: "list",
+    });
+    expect(search).toBe("?section=performances&month=2027-04&pview=list");
+
+    expect(readWorkspaceUrlState(search)).toMatchObject({
+      section: "performances",
+      month: "2027-04",
+      perfView: "list",
+    });
+
+    const invalid = readWorkspaceUrlState("?section=unknown&month=2027-13&pview=grid");
+    expect(invalid.section).toBeUndefined();
+    expect(invalid.month).toBeUndefined();
+    expect(invalid.perfView).toBeUndefined();
+  });
 });
 
 describe("statusTone helper", () => {

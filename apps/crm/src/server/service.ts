@@ -15,6 +15,7 @@ import type {
   EmailPreviewResponse,
   MessageLogEntry,
   NotificationItem,
+  Performance,
   ProductConfig,
   SettingsResponse,
   StatusConfig,
@@ -28,6 +29,9 @@ import {
   type CrmStore,
   type CustomerCreateData,
   type CustomerUpdateData,
+  type PerformanceCreateData,
+  type PerformanceListFilters,
+  type PerformanceUpdateData,
 } from "./db.js";
 import { normalizePhoneForWa, offerEmail, sendMail, whatsappMessage } from "./mailer.js";
 import { KEY_RE } from "./schemas.js";
@@ -55,6 +59,11 @@ export type CrmStorePort = Pick<
   | "createActivity"
   | "updateActivity"
   | "deleteActivity"
+  | "listPerformances"
+  | "getPerformance"
+  | "createPerformance"
+  | "updatePerformance"
+  | "deletePerformance"
   | "logMessage"
   | "getMessageLog"
   | "markNotificationRead"
@@ -122,9 +131,10 @@ export class CrmService {
   }
 
   async getState(): Promise<AppStateResponse> {
-    const [cfg, customers, notifications] = await Promise.all([
+    const [cfg, customers, performances, notifications] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.listCustomers(),
+      this.store.listPerformances(),
       this.store.listUnreadNotifications(),
     ]);
     const productsSummary: Record<string, { title: string }> = {};
@@ -134,6 +144,7 @@ export class CrmService {
     }
     return {
       customers,
+      performances,
       notifications,
       config: {
         statuses: cfg.statusOrder.map((k) => cfg.statuses[k]!),
@@ -230,9 +241,10 @@ export class CrmService {
 
   async getCustomerTimeline(id: number): Promise<CustomerTimelineResponse> {
     await this.store.getCustomer(id);
-    const [activities, messages] = await Promise.all([
+    const [activities, messages, performances] = await Promise.all([
       this.store.listActivities(id),
       this.store.getMessageLog(id),
+      this.store.listPerformances({ customerId: id }),
     ]);
 
     // Exclude legacy "whatsapp opened" entries (wa.me links may not have been sent).
@@ -255,15 +267,26 @@ export class CrmService {
           message,
         }),
       ),
+      ...performances.map(
+        (performance): CustomerTimelineItem => ({
+          item_type: "performance",
+          timestamp: `${performance.event_date}T${performance.event_time ?? "00:00"}:00`,
+          performance,
+        }),
+      ),
     ];
+
+    const timelineItemId = (item: CustomerTimelineItem): number => {
+      if (item.item_type === "activity") return item.activity.id;
+      if (item.item_type === "message") return item.message.id;
+      return item.performance.id;
+    };
 
     items.sort((a, b) => {
       if (a.timestamp !== b.timestamp) {
         return b.timestamp.localeCompare(a.timestamp);
       }
-      const idA = a.item_type === "activity" ? a.activity.id : a.message.id;
-      const idB = b.item_type === "activity" ? b.activity.id : b.message.id;
-      return idB - idA;
+      return timelineItemId(b) - timelineItemId(a);
     });
 
     return {
@@ -290,6 +313,30 @@ export class CrmService {
 
   async deleteCustomerActivity(customerId: number, activityId: number): Promise<void> {
     await this.store.deleteActivity(customerId, activityId);
+  }
+
+  async listPerformances(filters: PerformanceListFilters = {}): Promise<Performance[]> {
+    return this.store.listPerformances(filters);
+  }
+
+  async getPerformance(id: number): Promise<Performance> {
+    return this.store.getPerformance(id);
+  }
+
+  async createPerformance(
+    data: PerformanceCreateData,
+  ): Promise<{ performance: Performance; customer: Customer }> {
+    const cfg = await this.store.loadRuntimeConfig();
+    return this.store.createPerformance(data, cfg);
+  }
+
+  async updatePerformance(id: number, data: PerformanceUpdateData): Promise<Performance> {
+    const cfg = await this.store.loadRuntimeConfig();
+    return this.store.updatePerformance(id, data, cfg);
+  }
+
+  async deletePerformance(id: number): Promise<void> {
+    await this.store.deletePerformance(id);
   }
 
   async prepareWhatsappMessage(

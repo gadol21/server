@@ -6,7 +6,7 @@ import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/ser
 import { followupEmail, normalizePhoneForWa, offerEmail, renderTemplate, sendMail, whatsappMessage } from "../src/server/mailer.js";
 import { createApp } from "../src/server/app.js";
 import { FollowupScheduler } from "../src/server/scheduler.js";
-import type { Customer, ImportCard, RuntimeConfig, StatusConfig } from "../src/shared/types.js";
+import type { Customer, ImportCard, Performance, RuntimeConfig, StatusConfig } from "../src/shared/types.js";
 
 const SAMPLE_CFG: RuntimeConfig = {
   settings: DEFAULT_SETTINGS,
@@ -148,6 +148,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
 
   beforeAll(async () => {
     store = await CrmStore.connect(MYSQL_URL!, "Asia/Jerusalem");
+    await store.pool.query("DELETE FROM performances");
     await store.pool.query("DELETE FROM customer_activities");
     await store.pool.query("DELETE FROM message_log");
     await store.pool.query("DELETE FROM notifications");
@@ -877,6 +878,128 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     // Cleanup customer
     const delCust = await app.request(`/api/customers/${created.id}`, { method: "DELETE" });
     expect(delCust.status).toBe(200);
+  });
+
+  it("supports performance CRUD, filters, atomic activate_customer, timeline cards, product guard, and cascade delete", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "רון מזרחי",
+        organization: "היכל התרבות כפר סבא",
+        phone: "052-8889900",
+        email: "ron@kfarsaba.example",
+        status: "interested",
+        products: ["sing_along"],
+      }),
+    });
+    expect(custRes.status).toBe(200);
+    const customer = (await custRes.json()) as Customer;
+    await store.startTimer(customer.id, 4);
+
+    // Create scheduled performance with activate_customer: true
+    const createRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_date: "2027-04-12",
+        event_time: "20:30",
+        duration_minutes: 90,
+        product_key: "sing_along",
+        location: "היכל התרבות כפר סבא",
+        price_ils: 5200,
+        notes: "בדיקת סאונד ב-18:30",
+        activate_customer: true,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const createdBody = (await createRes.json()) as {
+      performance: Performance;
+      customer: Customer;
+    };
+    expect(createdBody.performance.status).toBe("scheduled");
+    expect(createdBody.performance.price_ils).toBe(5200);
+    expect(createdBody.performance.duration_minutes).toBe(90);
+    expect(createdBody.performance.customer_name).toBe("רון מזרחי");
+    expect(createdBody.customer.status).toBe("active");
+    expect(createdBody.customer.followup_due_at).toBeNull();
+
+    // Filter by month range, customer_id, and status
+    const listMatch = await app.request(
+      `/api/performances?from=2027-04-01&to=2027-04-30&customer_id=${customer.id}&status=scheduled`,
+    );
+    expect(listMatch.status).toBe(200);
+    const listed = (await listMatch.json()) as Performance[];
+    expect(listed.length).toBe(1);
+    expect(listed[0]!.id).toBe(createdBody.performance.id);
+
+    const listEmpty = await app.request("/api/performances?from=2027-05-01&to=2027-05-31");
+    expect(listEmpty.status).toBe(200);
+    expect((await listEmpty.json()) as Performance[]).toEqual([]);
+
+    // Update performance status and price
+    const putRes = await app.request(`/api/performances/${createdBody.performance.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "completed", price_ils: 5500, notes: "מופע מוצלח" }),
+    });
+    expect(putRes.status).toBe(200);
+    const updatedPerf = (await putRes.json()) as Performance;
+    expect(updatedPerf.status).toBe("completed");
+    expect(updatedPerf.price_ils).toBe(5500);
+
+    // /api/state includes performances & /timeline returns performance card + status_change
+    const stateRes = await app.request("/api/state");
+    expect(stateRes.status).toBe(200);
+    const stateBody = (await stateRes.json()) as { performances?: Performance[] };
+    expect(stateBody.performances?.some((p) => p.id === updatedPerf.id)).toBe(true);
+
+    const tlRes = await app.request(`/api/customers/${customer.id}/timeline`);
+    expect(tlRes.status).toBe(200);
+    const tl = (await tlRes.json()) as {
+      items: Array<{ item_type: string; performance?: Performance }>;
+    };
+    expect(tl.items.some((i) => i.item_type === "performance" && i.performance?.id === updatedPerf.id)).toBe(true);
+
+    // Product used by a performance cannot be deleted (409) until performance is removed
+    const customProdRes = await app.request("/api/settings/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "מופע מיוחד לבדיקה" }),
+    });
+    expect(customProdRes.status).toBe(200);
+    const customProd = (await customProdRes.json()) as { key: string; title: string };
+
+    const customPerfRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_date: "2027-04-20",
+        product_key: customProd.key,
+        location: "רעננה",
+      }),
+    });
+    expect(customPerfRes.status).toBe(201);
+    const customPerf = ((await customPerfRes.json()) as { performance: Performance }).performance;
+    expect(customPerf.id).toBeGreaterThan(0);
+
+    const blockedProdDel = await app.request(`/api/settings/products/${customProd.key}`, { method: "DELETE" });
+    expect(blockedProdDel.status).toBe(409);
+
+    const delPerf1 = await app.request(`/api/performances/${updatedPerf.id}`, { method: "DELETE" });
+    expect(delPerf1.status).toBe(200);
+
+    // Deleting the customer cascades deletion of remaining customPerf
+    const delCust = await app.request(`/api/customers/${customer.id}`, { method: "DELETE" });
+    expect(delCust.status).toBe(200);
+
+    const afterCustDel = await app.request(`/api/performances?customer_id=${customer.id}`);
+    expect((await afterCustDel.json()) as Performance[]).toEqual([]);
+
+    const okProdDel = await app.request(`/api/settings/products/${customProd.key}`, { method: "DELETE" });
+    expect(okProdDel.status).toBe(200);
   });
 });
 

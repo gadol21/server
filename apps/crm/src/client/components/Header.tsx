@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { EmailMode } from "../../shared/types.js";
+import type { AppSection } from "../urlState.js";
 import { Icon } from "./Icon.js";
 
 export interface HeaderProps {
   businessName: string;
   emailMode: EmailMode;
+  section: AppSection;
+  upcomingPerformancesCount: number;
+  onSelectSection: (section: AppSection) => void;
   onNewCustomer: () => void;
+  onNewPerformance: () => void;
   onOpenImport: () => void;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
@@ -14,7 +19,11 @@ export interface HeaderProps {
 export function Header({
   businessName,
   emailMode,
+  section,
+  upcomingPerformancesCount,
+  onSelectSection,
   onNewCustomer,
+  onNewPerformance,
   onOpenImport,
   onOpenSettings,
   onOpenHelp,
@@ -48,6 +57,8 @@ export function Header({
     fn();
   };
 
+  const onPerformances = section === "performances";
+
   return (
     <>
       <a href="#tableWrap" className="skip-link">
@@ -70,6 +81,34 @@ export function Header({
               </span>
               <span id="bizName">{businessName}</span>
             </h1>
+
+            <nav className="header-section-nav desktop-only-inline" aria-label="אזורים במערכת">
+              <button
+                id="navCustomersBtn"
+                type="button"
+                className={section === "customers" ? "section-nav-btn active" : "section-nav-btn"}
+                aria-current={section === "customers" ? "page" : undefined}
+                onClick={() => onSelectSection("customers")}
+              >
+                <span>לקוחות</span>
+              </button>
+              <button
+                id="navPerformancesBtn"
+                type="button"
+                className={section === "performances" ? "section-nav-btn active" : "section-nav-btn"}
+                aria-current={section === "performances" ? "page" : undefined}
+                onClick={() => onSelectSection("performances")}
+              >
+                <Icon name="calendar-days" size={14} />
+                <span>הופעות</span>
+                {upcomingPerformancesCount > 0 && (
+                  <span className="section-nav-count tabular-nums">
+                    {upcomingPerformancesCount}
+                  </span>
+                )}
+              </button>
+            </nav>
+
             {!isReal && (
               <button
                 id="mailMode"
@@ -85,17 +124,31 @@ export function Header({
           </div>
 
           <div className="top-actions" ref={menuWrapRef}>
-            <button
-              id="newCustomerBtn"
-              className="primary desktop-only-inline"
-              type="button"
-              onClick={onNewCustomer}
-            >
-              <span className="icon-slot">
-                <Icon name="plus" size={16} />
-              </span>
-              <span>לקוח חדש</span>
-            </button>
+            {onPerformances ? (
+              <button
+                id="newPerformanceBtn"
+                className="primary desktop-only-inline"
+                type="button"
+                onClick={onNewPerformance}
+              >
+                <span className="icon-slot">
+                  <Icon name="plus" size={16} />
+                </span>
+                <span>הופעה חדשה</span>
+              </button>
+            ) : (
+              <button
+                id="newCustomerBtn"
+                className="primary desktop-only-inline"
+                type="button"
+                onClick={onNewCustomer}
+              >
+                <span className="icon-slot">
+                  <Icon name="plus" size={16} />
+                </span>
+                <span>לקוח חדש</span>
+              </button>
+            )}
 
             <button
               id="manageMenuBtn"
@@ -163,19 +216,57 @@ export function Header({
             )}
           </div>
         </div>
+
+        {/* Mobile 2-Section Switcher Bar */}
+        <nav className="mobile-section-nav mobile-only-flex" aria-label="אזורים במערכת">
+          <button
+            type="button"
+            className={section === "customers" ? "mobile-sec-btn active" : "mobile-sec-btn"}
+            aria-current={section === "customers" ? "page" : undefined}
+            onClick={() => onSelectSection("customers")}
+          >
+            <span>לקוחות</span>
+          </button>
+          <button
+            type="button"
+            className={section === "performances" ? "mobile-sec-btn active" : "mobile-sec-btn"}
+            aria-current={section === "performances" ? "page" : undefined}
+            onClick={() => onSelectSection("performances")}
+          >
+            <Icon name="calendar-days" size={15} />
+            <span>הופעות</span>
+            {upcomingPerformancesCount > 0 && (
+              <span className="section-nav-count tabular-nums">
+                {upcomingPerformancesCount}
+              </span>
+            )}
+          </button>
+        </nav>
       </header>
 
       {/* Mobile Bottom Thumb-Zone Primary Action Bar */}
       <div className="mobile-fab-bar mobile-only-flex">
-        <button
-          id="mobileNewCustomerBtn"
-          type="button"
-          className="primary mobile-fab-btn"
-          onClick={onNewCustomer}
-        >
-          <Icon name="plus" size={18} />
-          <span>לקוח חדש</span>
-        </button>
+        {onPerformances ? (
+          <button
+            id="mobileNewPerformanceBtn"
+            type="button"
+            className="primary mobile-fab-btn"
+            onClick={onNewPerformance}
+          >
+            <Icon name="plus" size={18} />
+            <span>הופעה חדשה</span>
+          </button>
+        ) : (
+          <button
+            id="mobileNewCustomerBtn"
+            type="button"
+            className="primary mobile-fab-btn"
+            onClick={onNewCustomer}
+          >
+            <Icon name="plus" size={18} />
+            <span>לקוח חדש</span>
+          </button>
+        )}
       </div>
     </>
   );

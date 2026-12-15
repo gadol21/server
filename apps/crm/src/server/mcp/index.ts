@@ -5,14 +5,15 @@ import { registerActivityTools } from "./tools/activities.js";
 import { registerConfigTools } from "./tools/config.js";
 import { registerCustomerTools } from "./tools/customers.js";
 import { registerNotificationTools } from "./tools/notifications.js";
+import { registerPerformanceTools } from "./tools/performances.js";
 import type { McpRegistrar } from "./types.js";
 
 export const MCP_SERVER_NAME = "crm-mcp-server";
 export const MCP_SERVER_VERSION = "1.0.0";
 
 const MCP_INSTRUCTIONS =
-  "CRM server for managing customers, activity timelines, statuses, products, messaging history, notifications, and automated follow-ups. " +
-  "Call get_crm_config before setting status or products on a customer if you are unsure of the valid keys.";
+  "CRM server for managing customers, booked performances, activity timelines, statuses, products, messaging history, notifications, and automated follow-ups. " +
+  "Call get_crm_config before setting status or products on a customer or performance if you are unsure of the valid keys.";
 
 /**
  * Central list of MCP capability registrars.
@@ -22,6 +23,7 @@ const MCP_INSTRUCTIONS =
 export const MCP_REGISTRARS: readonly McpRegistrar[] = [
   registerCustomerTools,
   registerActivityTools,
+  registerPerformanceTools,
   registerConfigTools,
   registerNotificationTools,
   registerResources,

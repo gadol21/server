@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MANUAL_ACTIVITY_KINDS } from "../shared/types.js";
+import { MANUAL_ACTIVITY_KINDS, PERFORMANCE_STATUSES } from "../shared/types.js";
 import { ApiError } from "./db.js";
 
 export const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -164,3 +164,144 @@ export function parsePositiveId(raw: string): number {
   if (!Number.isSafeInteger(n) || n <= 0) throw new ApiError("מזהה לא תקין", 400);
   return n;
 }
+
+export const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const TIME_24H_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function isValidIsoDate(val: string): boolean {
+  if (!ISO_DATE_RE.test(val)) return false;
+  const [yStr, mStr, dStr] = val.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+const nullableEventTimeSchema = z.preprocess((val) => {
+  if (val === "" || val === null || val === undefined) return null;
+  return typeof val === "string" ? val.trim() : val;
+}, z.string().regex(TIME_24H_RE, "שעה לא תקינה (HH:MM)").nullable());
+
+const nullableProductKeySchema = z.preprocess((val) => {
+  if (val === "" || val === null || val === undefined) return null;
+  return typeof val === "string" ? val.trim() : val;
+}, z.string().min(1).max(64).nullable());
+
+const requiredIsoDateSchema = trimmedString.refine(
+  (v) => isValidIsoDate(v),
+  "תאריך ההופעה חייב להיות בפורמט YYYY-MM-DD",
+);
+
+export const performanceStatusSchema = z.enum(PERFORMANCE_STATUSES);
+
+export const createPerformanceSchema = z.object({
+  customer_id: z.coerce
+    .number({ message: "יש לבחור לקוח" })
+    .int()
+    .positive("יש לבחור לקוח")
+    .describe("Numeric customer ID linked to this performance."),
+  event_date: requiredIsoDateSchema.describe("Performance date in YYYY-MM-DD format (required)."),
+  event_time: nullableEventTimeSchema
+    .optional()
+    .describe("Optional performance start time in 24-hour HH:MM format, or null."),
+  duration_minutes: z.coerce
+    .number({ message: "משך הופעה לא תקין" })
+    .int()
+    .min(15, "משך מינימלי 15 דקות")
+    .max(720, "משך מקסימלי 12 שעות")
+    .default(60)
+    .describe("Estimated performance duration in minutes (default 60)."),
+  product_key: nullableProductKeySchema
+    .optional()
+    .describe("Optional show/product key from CRM settings, or null."),
+  location: trimmedString
+    .max(255, "המיקום ארוך מדי")
+    .default("")
+    .describe("Venue, hall, city, or street address for the performance."),
+  price_ils: nullableAmountSchema
+    .optional()
+    .describe("Optional agreed price in ILS."),
+  status: performanceStatusSchema
+    .default("scheduled")
+    .describe("Performance lifecycle status: 'scheduled', 'completed', or 'canceled'."),
+  notes: trimmedString
+    .max(5000, "ההערה ארוכה מדי")
+    .default("")
+    .describe("Notes specific to this performance (logistics, audio requirements, schedule)."),
+  skip_automations: z
+    .boolean()
+    .default(false)
+    .describe("If true, skip future day-before/day-after reminder automations for this performance."),
+  activate_customer: z
+    .boolean()
+    .default(false)
+    .describe("If true, set customer status to 'active' and clear any pending quote follow-up email."),
+});
+
+export const updatePerformanceSchema = z
+  .object({
+    customer_id: z.coerce
+      .number({ message: "מזהה לקוח לא תקין" })
+      .int()
+      .positive("יש לבחור לקוח")
+      .optional()
+      .describe("Updated customer ID."),
+    event_date: requiredIsoDateSchema
+      .optional()
+      .describe("Updated performance date (YYYY-MM-DD)."),
+    event_time: nullableEventTimeSchema
+      .optional()
+      .describe("Updated start time (HH:MM), or null to clear."),
+    duration_minutes: z.coerce
+      .number({ message: "משך הופעה לא תקין" })
+      .int()
+      .min(15, "משך מינימלי 15 דקות")
+      .max(720, "משך מקסימלי 12 שעות")
+      .optional()
+      .describe("Updated duration in minutes (15-720)."),
+    product_key: nullableProductKeySchema
+      .optional()
+      .describe("Updated show/product key, or null to clear."),
+    location: trimmedString
+      .max(255, "המיקום ארוך מדי")
+      .optional()
+      .describe("Updated location/venue."),
+    price_ils: nullableAmountSchema
+      .optional()
+      .describe("Updated price in ILS, or null to clear."),
+    status: performanceStatusSchema
+      .optional()
+      .describe("Updated lifecycle status ('scheduled', 'completed', or 'canceled')."),
+    notes: trimmedString
+      .max(5000, "ההערה ארוכה מדי")
+      .optional()
+      .describe("Updated performance notes."),
+    skip_automations: z
+      .boolean()
+      .optional()
+      .describe("Updated flag to opt out of future automated reminders."),
+  })
+  .refine(
+    (data) => Object.values(data).some((v) => v !== undefined),
+    { message: "יש לספק לפחות שדה אחד לעדכון" },
+  );
+
+export const listPerformancesQuerySchema = z.object({
+  from: trimmedString
+    .refine((v) => v === "" || isValidIsoDate(v), "תאריך התחלה לא תקין (YYYY-MM-DD)")
+    .transform((v) => v || undefined)
+    .optional(),
+  to: trimmedString
+    .refine((v) => v === "" || isValidIsoDate(v), "תאריך סיום לא תקין (YYYY-MM-DD)")
+    .transform((v) => v || undefined)
+    .optional(),
+  customer_id: z.preprocess(
+    (val) => (val === "" || val === null || val === undefined ? undefined : val),
+    z.coerce.number().int().positive("מזהה לקוח לא תקין").optional(),
+  ),
+  status: z.preprocess(
+    (val) => (val === "" || val === null || val === undefined ? undefined : val),
+    performanceStatusSchema.optional(),
+  ),
+});

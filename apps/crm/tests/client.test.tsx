@@ -14,6 +14,7 @@ import type {
   ImportStartResponse,
   ManualActivityKind,
   MessageLogEntry,
+  Performance,
   ProductConfig,
   SettingsResponse,
   StatusConfig,
@@ -86,6 +87,7 @@ function makeInitialState(): AppStateResponse {
         read: false,
       },
     ],
+    performances: [],
     config: {
       business_name: "הפקות מוזיקה",
       email_mode: "simulated",
@@ -148,6 +150,7 @@ describe("React CRM client", () => {
   let activities: CustomerActivity[];
   let messages: MessageLogEntry[];
   let nextActivityId: number;
+  let nextPerformanceId: number;
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -157,6 +160,7 @@ describe("React CRM client", () => {
     document.querySelector('meta[name="color-scheme"]')?.remove();
     state = makeInitialState();
     nextActivityId = 200;
+    nextPerformanceId = 700;
     activities = [
       {
         id: 101,
@@ -231,6 +235,13 @@ describe("React CRM client", () => {
               item_type: "message",
               timestamp: message.sent_at,
               message,
+            })),
+          ...(state.performances ?? [])
+            .filter((p) => p.customer_id === id)
+            .map((performance): CustomerTimelineItem => ({
+              item_type: "performance",
+              timestamp: `${performance.event_date}T${performance.event_time ?? "00:00"}:00`,
+              performance,
             })),
         ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
         const resp: CustomerTimelineResponse = {
@@ -522,6 +533,85 @@ describe("React CRM client", () => {
           by_product: { "שירה בציבור": 1 },
         };
         return jsonResponse(resp);
+      }
+      if (method === "GET" && url.startsWith("/api/performances")) {
+        return jsonResponse(state.performances ?? []);
+      }
+      if (method === "POST" && url === "/api/performances") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          customer_id: number;
+          event_date: string;
+          event_time?: string | null;
+          duration_minutes?: number;
+          product_key?: string | null;
+          location?: string;
+          price_ils?: number | null;
+          status?: Performance["status"];
+          notes?: string;
+          activate_customer?: boolean;
+        };
+        let targetCustomer = state.customers.find((c) => c.id === body.customer_id)!;
+        if (body.activate_customer) {
+          const hasActive = state.config.statuses.some((s) => s.key === "active");
+          targetCustomer = {
+            ...targetCustomer,
+            status: hasActive ? "active" : targetCustomer.status,
+            followup_due_at: null,
+          };
+          state = {
+            ...state,
+            customers: state.customers.map((c) => (c.id === targetCustomer.id ? targetCustomer : c)),
+          };
+        }
+        const createdPerf: Performance = {
+          id: nextPerformanceId++,
+          customer_id: targetCustomer.id,
+          customer_name: targetCustomer.full_name,
+          customer_phone: targetCustomer.phone,
+          customer_organization: targetCustomer.organization,
+          event_date: body.event_date,
+          event_time: body.event_time ?? null,
+          duration_minutes: body.duration_minutes ?? 60,
+          product_key: body.product_key ?? null,
+          location: body.location ?? "",
+          price_ils: body.price_ils ?? null,
+          status: body.status ?? "scheduled",
+          notes: body.notes ?? "",
+          google_event_id: null,
+          google_synced_at: null,
+          reminder_sent_at: null,
+          thank_you_sent_at: null,
+          skip_automations: false,
+          created_at: "2026-12-15T12:00:00",
+          updated_at: null,
+        };
+        state = {
+          ...state,
+          performances: [...(state.performances ?? []), createdPerf],
+        };
+        return jsonResponse({ performance: createdPerf, customer: targetCustomer }, 201);
+      }
+      if (method === "PUT" && /^\/api\/performances\/\d+$/.test(url)) {
+        const perfId = Number(url.split("/").pop());
+        const body = JSON.parse(String(init?.body ?? "{}")) as Partial<Performance>;
+        let updatedPerf: Performance | undefined;
+        state = {
+          ...state,
+          performances: (state.performances ?? []).map((p) => {
+            if (p.id !== perfId) return p;
+            updatedPerf = { ...p, ...body, updated_at: "2026-12-15T12:10:00" };
+            return updatedPerf;
+          }),
+        };
+        return jsonResponse(updatedPerf ?? {});
+      }
+      if (method === "DELETE" && /^\/api\/performances\/\d+$/.test(url)) {
+        const perfId = Number(url.split("/").pop());
+        state = {
+          ...state,
+          performances: (state.performances ?? []).filter((p) => p.id !== perfId),
+        };
+        return jsonResponse({ ok: true });
       }
       return jsonResponse({ error: `Unhandled ${method} ${url}` }, 404);
     });
@@ -1265,5 +1355,173 @@ describe("React CRM client", () => {
     const drawer = document.getElementById("customerDrawer")!;
     expect(within(drawer).getByText("052-7654321").closest("[dir='ltr']")).toBeTruthy();
     expect(within(drawer).getByText("dana@example.com").closest("[dir='ltr']")).toBeTruthy();
+  });
+
+  it("switches to Performances calendar/list, computes KPI excluding canceled, and renders Upcoming strip on Today", async () => {
+    const user = userEvent.setup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const toIso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const todayIso = toIso(now);
+    const inThreeDays = new Date(now.getFullYear(), now.getMonth(), Math.min(28, now.getDate() + 3));
+    const upcomingIso = toIso(inThreeDays);
+    const sameMonthOther = new Date(now.getFullYear(), now.getMonth(), now.getDate() === 1 ? 2 : 1);
+    const canceledIso = toIso(sameMonthOther);
+
+    state.performances = [
+      {
+        id: 701,
+        customer_id: 1,
+        customer_name: "דנה כהן",
+        customer_phone: "052-7654321",
+        customer_organization: "מתנ״ס גילה",
+        event_date: upcomingIso,
+        event_time: "20:00",
+        duration_minutes: 90,
+        product_key: "sing_along",
+        location: "אולם גילה ירושלים",
+        price_ils: 4200,
+        status: "scheduled",
+        notes: "כולל הגברה",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        created_at: "2026-12-10T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 702,
+        customer_id: 2,
+        customer_name: "אורי לוי",
+        customer_phone: "054-1112233",
+        customer_organization: "",
+        event_date: canceledIso,
+        event_time: null,
+        duration_minutes: 60,
+        product_key: "band",
+        location: "רעננה",
+        price_ils: 9000,
+        status: "canceled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        created_at: "2026-12-10T10:00:00",
+        updated_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Upcoming strip visible on Today view for upcoming performance within 14 days
+    const upcomingStrip = screen.getByLabelText("הופעות קרובות ב-14 הימים הקרובים");
+    expect(within(upcomingStrip).getByText("דנה כהן", { exact: false })).toBeTruthy();
+    expect(within(upcomingStrip).getByText("אולם גילה ירושלים")).toBeTruthy();
+
+    // Switch top-level navigation to Performances ("הופעות")
+    const navButtons = screen.getAllByRole("button", { name: /הופעות/ });
+    await user.click(navButtons[0]!);
+    expect(await screen.findByRole("heading", { name: "לוח הופעות" })).toBeTruthy();
+
+    // KPI counts only non-canceled performances in the active month (1 performance, ₪4,200)
+    const kpiLine = document.querySelector(".perf-kpi-line")!;
+    expect(kpiLine.textContent).toContain("1 הופעות");
+    expect(kpiLine.textContent).toContain("4,200");
+    expect(kpiLine.textContent).not.toContain("13,200");
+
+    // Calendar shows Israeli RTL grid with Sunday first ("א׳") and lists upcoming event
+    const weekdays = document.querySelector(".perf-cal-weekdays")!;
+    expect(weekdays.firstElementChild?.textContent).toBe("א׳");
+    expect(screen.getAllByText("דנה כהן").length).toBeGreaterThan(0);
+
+    // Toggle to List view ("רשימה") and verify card details + customer link
+    await user.click(document.getElementById("perfViewListBtn")!);
+    expect(document.querySelector('[data-performance-id="701"]')).toBeTruthy();
+    expect(document.querySelector('[data-performance-id="702"]')).toBeTruthy();
+    expect(todayIso.length).toBe(10);
+  });
+
+  it("creates performance via combobox + inline quick customer, and shows/edits/deletes in Customer Drawer", async () => {
+    const user = userEvent.setup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const targetIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(Math.min(28, now.getDate() + 2))}`;
+
+    state.config.statuses.push({ key: "active", label: "לקוח פעיל", sort_order: 2 });
+    state.customers[0]!.followup_due_at = "2026-12-20T09:00:00";
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Switch to Performances and click "+ הופעה חדשה" (or a day cell)
+    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח הופעות" });
+
+    const newPerfBtns = screen.getAllByRole("button", { name: /הופעה חדשה/ });
+    await user.click(newPerfBtns[0]!);
+
+    const perfDlg = document.getElementById("performanceDlg")!;
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+
+    // Inline quick customer creation inside PerformanceDialog keeps modal open and selects the new customer
+    await user.click(document.getElementById("quickNewCustomerToggleBtn")!);
+    await user.type(within(perfDlg).getByLabelText(/שם איש קשר/), "יעל בר-אור");
+    await user.type(within(perfDlg).getByLabelText("טלפון"), "050-9876543");
+    await user.click(document.getElementById("saveQuickCustomerBtn")!);
+    await waitFor(() => {
+      expect(within(perfDlg).getByText("יעל בר-אור")).toBeTruthy();
+    });
+
+    // Switch to existing lead דנה כהן -> pre-checked activate_customer opt-in appears
+    await user.click(within(perfDlg).getByRole("button", { name: "החלף לקוח" }));
+    const combobox = within(perfDlg).getByRole("combobox", { name: "חיפוש ובחירת לקוח להופעה" });
+    await user.click(combobox);
+    await user.type(combobox, "דנה");
+    await user.click(await within(perfDlg).findByRole("option", { name: /דנה כהן/ }));
+
+    const activateCheckbox = within(perfDlg).getByRole("checkbox") as HTMLInputElement;
+    expect(activateCheckbox.checked).toBe(true);
+
+    const dateInput = within(perfDlg).getByLabelText(/תאריך ההופעה/) as HTMLInputElement;
+    await user.clear(dateInput);
+    await user.type(dateInput, targetIso);
+    await user.type(within(perfDlg).getByLabelText("שעה (אופציונלי)"), "19:30");
+    await user.type(within(perfDlg).getByLabelText("מחיר מוסכם (₪)"), "3800");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע הופעה" }));
+
+    await waitFor(() => {
+      expect(perfDlg.hasAttribute("open")).toBe(false);
+    });
+    expect(state.performances?.length).toBe(1);
+    expect(state.customers.find((c) => c.id === 1)?.status).toBe("active");
+    expect(state.customers.find((c) => c.id === 1)?.followup_due_at).toBeNull();
+
+    // Open דנה כהן Drawer from List view customer button -> Read-First shows performance & Timeline filter works
+    await user.click(document.getElementById("perfViewListBtn")!);
+    await user.click(document.querySelector(".perf-customer-link")!);
+
+    const drawer = document.getElementById("customerDrawer")!;
+    expect(await within(drawer).findByRole("button", { name: /קבע הופעה/ })).toBeTruthy();
+    expect(within(drawer).getAllByText(/19:30/).length).toBeGreaterThan(0);
+    const tlFilters = within(drawer).getByRole("group", { name: "סינון ציר זמן" });
+    await user.click(within(tlFilters).getByRole("button", { name: /הופעות\s*1/ }));
+    expect(within(drawer).getAllByText(/3,800/).length).toBeGreaterThan(0);
+
+    // Edit and delete performance via drawer card
+    await user.click(within(drawer).getByRole("button", { name: /ערוך הופעה/ }));
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+    await user.click(document.getElementById("deletePerformanceBtn")!);
+    const confirmDlg = document.getElementById("confirmDlg")!;
+    expect(confirmDlg.hasAttribute("open")).toBe(true);
+    await user.click(within(confirmDlg).getByRole("button", { name: "מחק הופעה" }));
+
+    await waitFor(() => {
+      expect(state.performances?.length).toBe(0);
+    });
   });
 });

@@ -20,6 +20,8 @@ import type { FollowupScheduler } from "./scheduler.js";
 import {
   createActivitySchema,
   createCustomerSchema,
+  createPerformanceSchema,
+  listPerformancesQuerySchema,
   parsePositiveId,
   productSchema,
   quickProductSchema,
@@ -28,6 +30,7 @@ import {
   statusSchema,
   updateActivitySchema,
   updateCustomerSchema,
+  updatePerformanceSchema,
 } from "./schemas.js";
 import { CrmService } from "./service.js";
 
@@ -330,6 +333,47 @@ export function createApp({
   app.post("/api/leads/:id/activities", handleCreateActivity);
   app.put("/api/leads/:id/activities/:activityId", handleUpdateActivity);
   app.delete("/api/leads/:id/activities/:activityId", handleDeleteActivity);
+
+  // ------------------------------------------------------------ performances
+  app.get("/api/performances", async (c) => {
+    const query = listPerformancesQuerySchema.parse({
+      from: c.req.query("from"),
+      to: c.req.query("to"),
+      customer_id: c.req.query("customer_id"),
+      status: c.req.query("status"),
+    });
+    return c.json(
+      await service.listPerformances({
+        from: query.from,
+        to: query.to,
+        customerId: query.customer_id,
+        status: query.status,
+      }),
+    );
+  });
+
+  app.post("/api/performances", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const data = createPerformanceSchema.parse(body);
+    return c.json(await service.createPerformance(data), 201);
+  });
+
+  app.put("/api/performances/:id", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const data = updatePerformanceSchema.parse(body);
+    return c.json(await service.updatePerformance(performanceId, data));
+  });
+
+  app.delete("/api/performances/:id", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    await service.deletePerformance(performanceId);
+    return c.json({ ok: true });
+  });
 
   // ----------------------------------------------------------- notifications
   app.post("/api/notifications/read", async (c) => {

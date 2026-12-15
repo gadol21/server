@@ -1,4 +1,12 @@
-import type { BusinessSettings, ProductConfig } from "../shared/types.js";
+import type { BusinessSettings, ProductConfig, StatusConfig } from "../shared/types.js";
+
+export const DEFAULT_STATUSES: StatusConfig[] = [
+  { key: "active", label: "לקוח פעיל", sort_order: 0 },
+  { key: "irrelevant", label: "לא רלוונטי", sort_order: 1 },
+  { key: "interested", label: "מתעניין", sort_order: 2 },
+  { key: "hot", label: "לקוח חם", sort_order: 3 },
+  { key: "new", label: "חדש", sort_order: 4 },
+];
 
 export const DEFAULT_SETTINGS: BusinessSettings = {
   business_name: "נורית אגמי- מוזיקה חיה לאירועים",

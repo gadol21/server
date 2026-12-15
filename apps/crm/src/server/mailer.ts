@@ -33,30 +33,55 @@ export function buildLinks(product: ProductConfig): string {
   return lines.join("\n");
 }
 
-function resolveProduct(lead: Pick<Lead, "product">, cfg: RuntimeConfig): ProductConfig {
-  const found = cfg.products[lead.product];
-  if (found) return found;
+function resolveProducts(lead: Pick<Lead, "products">, cfg: RuntimeConfig): ProductConfig[] {
+  const matched: ProductConfig[] = [];
+  for (const key of lead.products || []) {
+    const found = cfg.products[key];
+    if (found) matched.push(found);
+  }
+  return matched;
+}
+
+function resolvePrimaryProduct(lead: Pick<Lead, "products">, cfg: RuntimeConfig): ProductConfig {
+  const matched = resolveProducts(lead, cfg);
+  if (matched[0]) return matched[0];
+  if (cfg.products.general) return cfg.products.general;
   const firstKey = cfg.productOrder[0];
   if (firstKey && cfg.products[firstKey]) return cfg.products[firstKey]!;
   const fallback = Object.values(cfg.products)[0];
-  if (!fallback) {
-    throw new Error("לא הוגדרו מוצרים במערכת");
-  }
-  return fallback;
+  if (fallback) return fallback;
+  return {
+    key: "general",
+    title: cfg.settings.business_name,
+    summary: "",
+    videos: [],
+    pdf: "",
+    email_subject: `היכרות והצעה – ${cfg.settings.business_name}`,
+    email_body: `היי {first_name},\n\nאשמח להכיר ולספר על הפעילות שלי.\n\nבברכה,\n{business_name}`,
+    sort_order: 0,
+  };
 }
 
 export function renderTemplate(
   template: string,
-  lead: Pick<Lead, "full_name" | "product">,
+  lead: Pick<Lead, "full_name" | "products">,
   cfg: RuntimeConfig,
 ): string {
-  const product = resolveProduct(lead, cfg);
+  const matched = resolveProducts(lead, cfg);
+  const primary = resolvePrimaryProduct(lead, cfg);
+  const productTitle = matched.length > 0 ? matched.map((p) => p.title).join(", ") : primary.title;
+  const summary = matched.length > 0 ? matched.map((p) => p.summary).filter(Boolean).join("\n\n") : primary.summary;
+  const links =
+    matched.length > 0
+      ? matched.map((p) => buildLinks(p)).filter(Boolean).join("\n\n")
+      : buildLinks(primary);
+
   const values: Record<string, string> = {
     first_name: firstName(lead.full_name),
     full_name: lead.full_name,
-    product_title: product.title,
-    summary: product.summary,
-    links: buildLinks(product),
+    product_title: productTitle,
+    summary,
+    links,
     business_name: cfg.settings.business_name,
     sender_name: cfg.settings.sender_name,
   };
@@ -78,7 +103,7 @@ export function normalizePhoneForWa(phone: string): string {
 }
 
 export function whatsappMessage(
-  lead: Pick<Lead, "full_name" | "phone" | "product">,
+  lead: Pick<Lead, "full_name" | "phone" | "products">,
   cfg: RuntimeConfig,
 ): { text: string; url: string } {
   const text = renderTemplate(cfg.settings.whatsapp_template, lead, cfg);
@@ -87,18 +112,18 @@ export function whatsappMessage(
 }
 
 export function offerEmail(
-  lead: Pick<Lead, "full_name" | "product">,
+  lead: Pick<Lead, "full_name" | "products">,
   cfg: RuntimeConfig,
 ): { subject: string; body: string } {
-  const product = resolveProduct(lead, cfg);
+  const primary = resolvePrimaryProduct(lead, cfg);
   return {
-    subject: renderTemplate(product.email_subject, lead, cfg),
-    body: renderTemplate(product.email_body, lead, cfg),
+    subject: renderTemplate(primary.email_subject, lead, cfg),
+    body: renderTemplate(primary.email_body, lead, cfg),
   };
 }
 
 export function followupEmail(
-  lead: Pick<Lead, "full_name" | "product">,
+  lead: Pick<Lead, "full_name" | "products">,
   cfg: RuntimeConfig,
 ): { subject: string; body: string } {
   return {

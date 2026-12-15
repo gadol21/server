@@ -1,27 +1,41 @@
-import type { BusinessSettings, ProductConfig, SettingsResponse } from "../shared/types.js";
+import type { BusinessSettings, ProductConfig, SettingsResponse, StatusConfig } from "../shared/types.js";
 import { api, esc, qs, toast } from "./api.js";
 
-export function initSettingsDialog(reload: () => Promise<void>): void {
+export type SettingsTab = "general" | "statuses" | "products";
+
+export interface SettingsController {
+  open: (tab?: SettingsTab) => Promise<void>;
+}
+
+export function initSettingsDialog(reload: () => Promise<void>): SettingsController {
   const dlg = qs<HTMLDialogElement>("#settingsDlg");
   const tabGeneral = qs<HTMLButtonElement>("#tabGeneral");
+  const tabStatuses = qs<HTMLButtonElement>("#tabStatuses");
   const tabProducts = qs<HTMLButtonElement>("#tabProducts");
   const paneGeneral = qs("#settingsGeneral");
+  const paneStatuses = qs("#settingsStatuses");
   const paneProducts = qs("#settingsProducts");
   const generalForm = qs<HTMLFormElement>("#generalForm");
   const testEmailForm = qs<HTMLFormElement>("#testEmailForm");
   const testEmailTo = qs<HTMLInputElement>("#testEmailTo");
   const mailPill = qs("#settingsMailMode");
+  const addStatusForm = qs<HTMLFormElement>("#addStatusForm");
+  const newStatusLabel = qs<HTMLInputElement>("#newStatusLabel");
+  const statusListEl = qs("#statusList");
   const prodSelect = qs<HTMLSelectElement>("#prodSelect");
   const productForm = qs<HTMLFormElement>("#productForm");
   const delProdBtn = qs<HTMLButtonElement>("#delProdBtn");
 
   let products: ProductConfig[] = [];
+  let statuses: StatusConfig[] = [];
   let creatingNew = false;
 
-  function showTab(tab: "general" | "products"): void {
+  function showTab(tab: SettingsTab): void {
     paneGeneral.hidden = tab !== "general";
+    paneStatuses.hidden = tab !== "statuses";
     paneProducts.hidden = tab !== "products";
     tabGeneral.classList.toggle("on", tab === "general");
+    tabStatuses.classList.toggle("on", tab === "statuses");
     tabProducts.classList.toggle("on", tab === "products");
   }
 
@@ -39,6 +53,20 @@ export function initSettingsDialog(reload: () => Promise<void>): void {
     if (!testEmailTo.value && data.smtp_from) {
       testEmailTo.value = data.smtp_from;
     }
+  }
+
+  function renderStatuses(): void {
+    const canDelete = statuses.length > 1;
+    statusListEl.innerHTML = statuses
+      .map(
+        (s) => `
+      <div class="status-row" data-key="${esc(s.key)}">
+        <input type="text" class="status-label-input" value="${esc(s.label)}" aria-label="שם סטטוס">
+        <button type="button" class="ghost" data-st-act="save" data-key="${esc(s.key)}">שמור</button>
+        <button type="button" class="danger" data-st-act="del" data-key="${esc(s.key)}" ${canDelete ? "" : "disabled"} title="${canDelete ? "מחק סטטוס" : "חייב להישאר לפחות סטטוס אחד"}">מחק</button>
+      </div>`,
+      )
+      .join("");
   }
 
   function fillProductForm(p: ProductConfig | null): void {
@@ -90,23 +118,85 @@ export function initSettingsDialog(reload: () => Promise<void>): void {
     fillProductForm(active);
   }
 
-  async function openSettings(): Promise<void> {
+  async function openSettings(tab: SettingsTab = "general"): Promise<void> {
     try {
       const data = await api<SettingsResponse>("GET", "/api/settings");
       products = data.products;
+      statuses = data.statuses;
       fillGeneral(data.settings, data);
+      renderStatuses();
       renderProductSelect();
-      showTab("general");
-      dlg.showModal();
+      showTab(tab);
+      if (!dlg.open) dlg.showModal();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
   }
 
-  qs("#settingsBtn").addEventListener("click", () => void openSettings());
+  qs("#settingsBtn").addEventListener("click", () => void openSettings("general"));
   qs("#settingsClose").addEventListener("click", () => dlg.close());
   tabGeneral.addEventListener("click", () => showTab("general"));
+  tabStatuses.addEventListener("click", () => showTab("statuses"));
   tabProducts.addEventListener("click", () => showTab("products"));
+
+  addStatusForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const label = newStatusLabel.value.trim();
+    if (!label) return;
+    try {
+      const saved = await api<StatusConfig>("POST", "/api/settings/statuses", { label });
+      statuses = [...statuses, saved];
+      newStatusLabel.value = "";
+      renderStatuses();
+      toast(`הסטטוס "${saved.label}" נוסף ✓`);
+      await reload();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  statusListEl.addEventListener("click", async (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("button[data-st-act]");
+    if (!btn) return;
+    const key = btn.dataset.key;
+    const act = btn.dataset.stAct;
+    if (!key) return;
+
+    if (act === "save") {
+      const row = btn.closest<HTMLElement>(".status-row");
+      const input = row?.querySelector<HTMLInputElement>(".status-label-input");
+      const label = input?.value.trim() ?? "";
+      if (!label) {
+        toast("שם הסטטוס לא יכול להיות ריק");
+        return;
+      }
+      const existing = statuses.find((s) => s.key === key);
+      try {
+        const saved = await api<StatusConfig>("PUT", `/api/settings/statuses/${encodeURIComponent(key)}`, {
+          label,
+          sort_order: existing?.sort_order ?? 0,
+        });
+        statuses = statuses.map((s) => (s.key === key ? saved : s));
+        renderStatuses();
+        toast(`הסטטוס "${saved.label}" עודכן ✓`);
+        await reload();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    } else if (act === "del") {
+      const existing = statuses.find((s) => s.key === key);
+      if (!confirm(`למחוק את הסטטוס "${existing?.label ?? key}"?`)) return;
+      try {
+        await api("DELETE", `/api/settings/statuses/${encodeURIComponent(key)}`);
+        statuses = statuses.filter((s) => s.key !== key);
+        renderStatuses();
+        toast("הסטטוס נמחק ✓");
+        await reload();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    }
+  });
 
   prodSelect.addEventListener("change", () => {
     const found = products.find((p) => p.key === prodSelect.value) ?? null;
@@ -208,4 +298,6 @@ export function initSettingsDialog(reload: () => Promise<void>): void {
       toast(err instanceof Error ? err.message : String(err));
     }
   });
+
+  return { open: openSettings };
 }

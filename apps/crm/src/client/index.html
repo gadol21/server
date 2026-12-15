@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#5b3df5">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="CRM">
-<title>CRM הופעות וסדנאות</title>
+<title>CRM לקוחות</title>
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -14,60 +14,124 @@
 </head>
 <body>
 <header class="top">
-  <h1>🎵 <span id="bizName">CRM</span></h1>
-  <span id="mailMode" class="pill"></span>
-  <div class="spacer"></div>
-  <input id="search" type="search" placeholder="חיפוש לקוח, ארגון, טלפון…">
-  <div class="seg">
-    <button id="viewBoard" class="on" type="button">לוח</button>
-    <button id="viewTable" type="button">טבלה</button>
+  <div class="top-brand">
+    <h1>🎵 <span id="bizName">CRM</span></h1>
+    <span id="mailMode" class="pill"></span>
   </div>
-  <button id="importBtn" class="ghost" type="button" title="ייבוא לקוחות מ-Excel / CSV / Word / Google">📥 ייבוא לקוחות</button>
-  <button id="runNow" class="ghost" type="button" title="בדוק עכשיו אם יש מיילי מעקב שהגיע זמנם">⏱ בדוק מעקבים</button>
-  <button id="settingsBtn" class="ghost" type="button" title="עריכת פרטי עסק, מוצרים, קישורים ותבניות הודעה">⚙️ הגדרות</button>
+  <div class="spacer"></div>
+  <div class="top-actions">
+    <button id="newCustomerBtn" class="primary" type="button">＋ <span class="btn-label-full">יצירת לקוח/ה</span><span class="btn-label-short">חדש</span></button>
+    <button id="importBtn" class="ghost" type="button" title="ייבוא לקוחות מ-Excel / CSV / Word / Google">📥 <span class="btn-label">ייבוא לקוחות</span></button>
+    <button id="runNow" class="ghost" type="button" title="בדוק עכשיו אם יש מיילי מעקב שהגיע זמנם">⏱ <span class="btn-label">בדוק מעקבים</span></button>
+    <button id="settingsBtn" class="ghost" type="button" title="עריכת פרטי עסק, סטטוסים, מוצרים ותבניות הודעה">⚙️ <span class="btn-label">הגדרות</span></button>
+  </div>
 </header>
 
 <section id="alerts"></section>
 
-<form id="quickAdd" class="quick" autocomplete="off">
-  <input name="full_name" placeholder="שם מלא *" required>
-  <input name="phone" placeholder="טלפון *" required inputmode="tel">
-  <select name="product"></select>
-  <button type="submit" class="primary">＋ הוסף ליד</button>
-  <button type="button" id="moreToggle" class="link">עוד פרטים ▾</button>
-  <div id="moreFields" class="more" hidden>
-    <input name="email" type="email" placeholder="אימייל">
-    <input name="organization" list="orgList" placeholder="ארגון / גוף (מתנ״ס, ועד עובדים, פרטי…)">
-    <label>תאריך האירוע <input name="event_date" type="date"></label>
+<section class="toolbar" aria-label="סינון וחיפוש">
+  <div class="filters">
+    <span class="filter-label">חיפוש:</span>
+    <div class="search-main-row">
+      <input id="filterName" type="search" placeholder="חיפוש שם, טלפון, מייל, יישוב…">
+      <button id="toggleFiltersBtn" type="button" class="ghost mobile-only" aria-expanded="false">⚙️ סינון</button>
+    </div>
+    <div id="extraFilters" class="extra-filters">
+      <input id="filterPhone" type="search" placeholder="טלפון…">
+      <input id="filterEmail" type="search" placeholder="כתובת מייל…">
+      <select id="filterNextContact" aria-label="התאריך הבא ליצירת קשר">
+        <option value="">התאריך הבא ליצירת קשר: הכל</option>
+        <option value="overdue_today">באיחור והיום</option>
+        <option value="today">היום</option>
+        <option value="week">7 ימים קרובים</option>
+        <option value="scheduled">עם תאריך מתוכנן</option>
+        <option value="none">ללא תאריך</option>
+      </select>
+      <select id="filterStatus" aria-label="סטטוס"></select>
+      <select id="filterProduct" aria-label="מוצר / מופע"></select>
+      <button id="clearFiltersBtn" type="button" class="link" hidden>נקה סינון</button>
+    </div>
   </div>
-</form>
+  <div id="mobileQuickDates" class="mobile-quick-dates mobile-only" role="group" aria-label="סינון מהיר לפי תאריך קשר">
+    <button type="button" class="qchip on" data-qdate="">הכל</button>
+    <button type="button" class="qchip" data-qdate="overdue_today">באיחור והיום</button>
+    <button type="button" class="qchip" data-qdate="today">היום</button>
+    <button type="button" class="qchip" data-qdate="week">7 ימים</button>
+    <button type="button" class="qchip" data-qdate="none">ללא תאריך</button>
+  </div>
+  <div class="toolbar-meta">
+    <button id="dueBannerBtn" type="button" class="due-banner" hidden></button>
+    <select id="mobileSort" class="mobile-only mobile-sort" aria-label="מיון לקוחות">
+      <option value="next_contact_date:asc">מיון: תאריך קשר קרוב</option>
+      <option value="next_contact_date:desc">מיון: תאריך קשר רחוק</option>
+      <option value="full_name:asc">מיון: שם א–ת</option>
+      <option value="status:asc">מיון: סטטוס</option>
+    </select>
+    <span id="tableCount" class="table-count"></span>
+  </div>
+</section>
+
+<main id="tableWrap"></main>
+
 <datalist id="orgList">
   <option value="לקוח פרטי"><option value="מתנ״ס"><option value="ועד עובדים">
   <option value="גן / בית ספר"><option value="עירייה / מועצה"><option value="חברה עסקית">
 </datalist>
 
-<main id="board"></main>
-<div id="tableWrap" hidden></div>
-
 <dialog id="editDlg">
-  <form id="editForm" method="dialog">
-    <h2 id="editTitle">עריכת ליד</h2>
-    <div class="grid">
-      <label>שם מלא<input name="full_name" required></label>
-      <label>טלפון<input name="phone" required></label>
-      <label>אימייל<input name="email" type="email"></label>
-      <label>ארגון / גוף<input name="organization" list="orgList"></label>
-      <label>סוג מוצר<select name="product"></select></label>
-      <label>סטטוס<select name="status"></select></label>
-      <label>תאריך יצירת קשר<input name="contact_date" type="date"></label>
-      <label>תאריך האירוע<input name="event_date" type="date"></label>
-      <label>עיר / יישוב<input name="city"></label>
-      <label>אזור<input name="region"></label>
-      <label class="wide">תגיות (מופרדות בפסיק)<input name="tags"></label>
-      <label class="wide">מועד שליחת מייל מעקב<input name="followup_due_at" type="datetime-local"></label>
-      <label class="wide">הערות<textarea name="notes" rows="3"></textarea></label>
+  <form id="editForm" method="dialog" class="dlg-form">
+    <div class="dlg-head">
+      <h2 id="editTitle">יצירת לקוח/ה</h2>
+      <button type="button" id="closeEditX" class="icon-close" aria-label="סגור">✕</button>
     </div>
-    <details id="logBox"><summary>היסטוריית הודעות</summary><div id="logList"></div></details>
+    <div class="dlg-scroll">
+      <div class="grid">
+        <label>שם מלא *<input name="full_name" required></label>
+        <label>ת"ז/ח"פ<input name="id_number" dir="ltr" inputmode="numeric"></label>
+        <label>טלפון<input name="phone" dir="ltr" inputmode="tel"></label>
+        <label>כתובת מייל<input name="email" type="email" dir="ltr"></label>
+        <label>פרטי כתובת<input name="address" placeholder="רחוב ומספר בית"></label>
+        <label>יישוב<input name="city"></label>
+        <div class="field-group">
+          <label>התאריך הבא ליצירת קשר<input name="next_contact_date" type="date"></label>
+          <div class="date-presets" aria-label="קיצורי תאריך">
+            <button type="button" class="chip-btn" data-date-offset="0d">היום</button>
+            <button type="button" class="chip-btn" data-date-offset="3d">+3 ימים</button>
+            <button type="button" class="chip-btn" data-date-offset="7d">+שבוע</button>
+            <button type="button" class="chip-btn" data-date-offset="1m">+חודש</button>
+            <button type="button" class="chip-btn" data-date-offset="3m">+3 חודשים</button>
+            <button type="button" class="chip-btn" data-date-offset="6m">+6 חודשים</button>
+            <button type="button" class="chip-btn" data-date-offset="1y">+שנה</button>
+            <button type="button" class="chip-btn" data-date-offset="clear">נקה</button>
+          </div>
+        </div>
+        <div class="field-group">
+          <label>
+            <span class="label-row">
+              <span>סטטוס</span>
+              <button type="button" id="manageStatusesShortcut" class="link-inline" title="עריכת רשימת הסטטוסים">⚙️ ערוך סטטוסים</button>
+            </span>
+            <select name="status"></select>
+          </label>
+        </div>
+        <div class="wide product-picker-box">
+          <span class="field-title">מוצרים / מופעים (בחירה מרובה)</span>
+          <div id="productChips" class="product-chips"></div>
+          <div class="inline-add">
+            <input id="newProductInline" type="text" placeholder="הוסף מוצר / מופע חדש…">
+            <button type="button" id="addProductInlineBtn" class="ghost">＋ הוסף</button>
+          </div>
+        </div>
+        <label>ארגון / גוף<input name="organization" list="orgList"></label>
+        <label>אזור<input name="region"></label>
+        <label>תאריך יצירת קשר<input name="contact_date" type="date"></label>
+        <label>תאריך האירוע<input name="event_date" type="date"></label>
+        <label class="wide">תגיות (מופרדות בפסיק)<input name="tags"></label>
+        <label class="wide" id="followupDueWrap">מועד שליחת מייל מעקב<input name="followup_due_at" type="datetime-local"></label>
+        <label class="wide">הערות<textarea name="notes" rows="3"></textarea></label>
+      </div>
+      <details id="logBox"><summary>היסטוריית הודעות</summary><div id="logList"></div></details>
+    </div>
     <div class="dlg-actions">
       <button type="button" id="delBtn" class="danger">מחק</button>
       <div class="spacer"></div>
@@ -105,9 +169,10 @@
 
 <dialog id="settingsDlg" class="wide">
   <div class="settings-head">
-    <h2>⚙️ הגדרות עסק, מוצרים ותבניות</h2>
+    <h2>⚙️ הגדרות עסק, סטטוסים ומוצרים</h2>
     <div class="seg">
       <button type="button" id="tabGeneral" class="on">כללי ותבניות</button>
+      <button type="button" id="tabStatuses">סטטוסים</button>
       <button type="button" id="tabProducts">מוצרים וקישורים</button>
     </div>
   </div>
@@ -143,6 +208,15 @@
         <button type="submit" class="ghost">שלח מייל בדיקה</button>
       </div>
     </form>
+  </div>
+
+  <div id="settingsStatuses" hidden>
+    <p class="hint" style="margin-top:0">הוסף, שנה שם או מחק סטטוסים שיופיעו בכרטיס הלקוח ובסינון הטבלה.</p>
+    <form id="addStatusForm" class="urlrow" style="margin-bottom:14px">
+      <input id="newStatusLabel" type="text" placeholder="שם סטטוס חדש (למשל: נשלחה הצעה)" required>
+      <button type="submit" class="primary">＋ הוסף סטטוס</button>
+    </form>
+    <div id="statusList" class="status-list"></div>
   </div>
 
   <div id="settingsProducts" hidden>

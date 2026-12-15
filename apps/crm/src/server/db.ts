@@ -13,8 +13,9 @@ import {
   type NotificationKind,
   type ProductConfig,
   type RuntimeConfig,
+  type StatusConfig,
 } from "../shared/types.js";
-import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS } from "./defaults.js";
+import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "./defaults.js";
 import * as ingest from "./ingest.js";
 import { addDaysIso, nowIso, todayIso, todayStamp } from "./time.js";
 
@@ -32,22 +33,31 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS leads (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     full_name VARCHAR(255) NOT NULL,
+    id_number VARCHAR(64) NOT NULL DEFAULT '',
     phone VARCHAR(100) NOT NULL DEFAULT '',
     email VARCHAR(255) NOT NULL DEFAULT '',
+    address VARCHAR(255) NOT NULL DEFAULT '',
+    city VARCHAR(120) NOT NULL DEFAULT '',
+    region VARCHAR(120) NOT NULL DEFAULT '',
     organization VARCHAR(255) NOT NULL DEFAULT '',
-    status VARCHAR(32) NOT NULL DEFAULT 'new',
-    product VARCHAR(64) NOT NULL,
+    status VARCHAR(64) NOT NULL DEFAULT 'new',
+    products_json TEXT NOT NULL,
+    next_contact_date VARCHAR(20) NULL,
     contact_date VARCHAR(20) NULL,
     event_date VARCHAR(20) NULL,
     notes TEXT NOT NULL,
     followup_due_at VARCHAR(32) NULL,
     followup_sent_at VARCHAR(32) NULL,
     created_at VARCHAR(32) NOT NULL,
-    city VARCHAR(120) NOT NULL DEFAULT '',
-    region VARCHAR(120) NOT NULL DEFAULT '',
     tags VARCHAR(500) NOT NULL DEFAULT '',
     source VARCHAR(255) NOT NULL DEFAULT '',
-    INDEX idx_leads_followup (status, followup_sent_at, followup_due_at)
+    INDEX idx_leads_followup (followup_sent_at, followup_due_at),
+    INDEX idx_leads_next_contact (next_contact_date)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS statuses (
+    status_key VARCHAR(64) PRIMARY KEY,
+    label VARCHAR(120) NOT NULL,
+    sort_order INT NOT NULL DEFAULT 0
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS message_log (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -93,21 +103,30 @@ const SCHEMA_STATEMENTS: readonly string[] = [
 interface LeadRow extends RowDataPacket {
   id: number;
   full_name: string;
+  id_number?: string;
   phone: string;
   email: string;
+  address?: string;
+  city: string;
+  region: string;
   organization: string;
   status: LeadStatus;
-  product: string;
+  products_json?: string;
+  next_contact_date?: string | null;
   contact_date: string | null;
   event_date: string | null;
   notes: string;
   followup_due_at: string | null;
   followup_sent_at: string | null;
   created_at: string;
-  city: string;
-  region: string;
   tags: string;
   source: string;
+}
+
+interface StatusRow extends RowDataPacket {
+  status_key: string;
+  label: string;
+  sort_order: number;
 }
 
 interface MessageLogRow extends RowDataPacket {
@@ -150,25 +169,49 @@ interface ProductRow extends RowDataPacket {
   sort_order: number;
 }
 
+function parseProductsJson(raw: string | undefined | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return Array.from(new Set(parsed.map((v) => String(v).trim()).filter(Boolean)));
+    }
+  } catch {
+    // ignore malformed JSON
+  }
+  return [];
+}
+
 function rowToLead(row: LeadRow): Lead {
   return {
     id: Number(row.id),
     full_name: row.full_name,
+    id_number: row.id_number ?? "",
     phone: row.phone,
     email: row.email,
+    address: row.address ?? "",
+    city: row.city,
+    region: row.region,
     organization: row.organization,
     status: row.status,
-    product: row.product,
+    products: parseProductsJson(row.products_json),
+    next_contact_date: row.next_contact_date ?? null,
     contact_date: row.contact_date,
     event_date: row.event_date,
     notes: row.notes,
     followup_due_at: row.followup_due_at,
     followup_sent_at: row.followup_sent_at,
     created_at: row.created_at,
-    city: row.city,
-    region: row.region,
     tags: row.tags,
     source: row.source,
+  };
+}
+
+function rowToStatus(row: StatusRow): StatusConfig {
+  return {
+    key: row.status_key,
+    label: row.label,
+    sort_order: Number(row.sort_order),
   };
 }
 
@@ -271,33 +314,44 @@ export function mergeLeadChanges(lead: Lead, card: ImportCard, stamp: string): P
 
 export interface LeadCreateData {
   full_name: string;
-  phone: string;
+  id_number?: string;
+  phone?: string;
   email?: string;
+  address?: string;
+  city?: string;
+  region?: string;
   organization?: string;
   status?: LeadStatus;
-  product?: string;
+  products?: string[];
+  next_contact_date?: string | null;
   contact_date?: string | null;
   event_date?: string | null;
   notes?: string;
-  city?: string;
-  region?: string;
   tags?: string;
 }
 
 export interface LeadUpdateData {
   full_name?: string;
+  id_number?: string;
   phone?: string;
   email?: string;
+  address?: string;
+  city?: string;
+  region?: string;
   organization?: string;
   status?: LeadStatus;
-  product?: string;
+  products?: string[];
+  next_contact_date?: string | null;
   contact_date?: string | null;
   event_date?: string | null;
   notes?: string;
   followup_due_at?: string | null;
-  city?: string;
-  region?: string;
   tags?: string;
+}
+
+function defaultStatusKey(cfg: RuntimeConfig): string {
+  if ("new" in cfg.statuses) return "new";
+  return cfg.statusOrder[0] ?? "";
 }
 
 export class CrmStore {
@@ -347,10 +401,40 @@ export class CrmStore {
     return store;
   }
 
+  private async ensureLeadColumns(): Promise<void> {
+    const [cols] = await this.pool.query<Array<RowDataPacket & { COLUMN_NAME: string }>>(
+      `SELECT COLUMN_NAME
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'leads'`,
+    );
+    const existing = new Set(cols.map((c) => c.COLUMN_NAME.toLowerCase()));
+
+    const additions: Array<[string, string]> = [
+      ["id_number", "ALTER TABLE leads ADD COLUMN id_number VARCHAR(64) NOT NULL DEFAULT '' AFTER full_name"],
+      ["address", "ALTER TABLE leads ADD COLUMN address VARCHAR(255) NOT NULL DEFAULT '' AFTER email"],
+      ["next_contact_date", "ALTER TABLE leads ADD COLUMN next_contact_date VARCHAR(20) NULL AFTER contact_date"],
+    ];
+    for (const [col, sql] of additions) {
+      if (!existing.has(col)) {
+        await this.pool.query(sql);
+      }
+    }
+    if (!existing.has("products_json")) {
+      await this.pool.query("ALTER TABLE leads ADD COLUMN products_json TEXT NULL");
+      await this.pool.query("UPDATE leads SET products_json = '[]' WHERE products_json IS NULL");
+      await this.pool.query("ALTER TABLE leads MODIFY COLUMN products_json TEXT NOT NULL");
+    }
+    if (existing.has("product")) {
+      await this.pool.query("ALTER TABLE leads MODIFY COLUMN product VARCHAR(64) NOT NULL DEFAULT ''");
+    }
+    await this.pool.query("ALTER TABLE leads MODIFY COLUMN status VARCHAR(64) NOT NULL DEFAULT 'new'");
+  }
+
   private async initSchema(): Promise<void> {
     for (const ddl of SCHEMA_STATEMENTS) {
       await this.pool.query(ddl);
     }
+    await this.ensureLeadColumns();
 
     // Seed default business settings if missing.
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
@@ -370,6 +454,19 @@ export class CrmStore {
           DEFAULT_SETTINGS.followup_body,
         ],
       );
+    }
+
+    // Seed default statuses if statuses table is empty.
+    const [statusCount] = await this.pool.query<Array<RowDataPacket & { cnt: number }>>(
+      "SELECT COUNT(*) AS cnt FROM statuses",
+    );
+    if ((statusCount[0]?.cnt ?? 0) === 0) {
+      for (const s of DEFAULT_STATUSES) {
+        await this.pool.execute(
+          `INSERT INTO statuses (status_key, label, sort_order) VALUES (?, ?, ?)`,
+          [s.key, s.label, s.sort_order],
+        );
+      }
     }
 
     // Seed default products if products table is empty.
@@ -447,7 +544,19 @@ export class CrmStore {
       products[p.key] = p;
       productOrder.push(p.key);
     }
-    return { settings, products, productOrder };
+
+    const [statusRows] = await this.pool.query<StatusRow[]>(
+      "SELECT status_key, label, sort_order FROM statuses ORDER BY sort_order ASC, status_key ASC",
+    );
+    const statuses: Record<string, StatusConfig> = {};
+    const statusOrder: string[] = [];
+    for (const row of statusRows) {
+      const s = rowToStatus(row);
+      statuses[s.key] = s;
+      statusOrder.push(s.key);
+    }
+
+    return { settings, products, productOrder, statuses, statusOrder };
   }
 
   async updateSettings(settings: BusinessSettings): Promise<BusinessSettings> {
@@ -466,6 +575,40 @@ export class CrmStore {
       ],
     );
     return settings;
+  }
+
+  async upsertStatus(status: StatusConfig): Promise<StatusConfig> {
+    await this.pool.execute(
+      `INSERT INTO statuses (status_key, label, sort_order)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         label = VALUES(label),
+         sort_order = VALUES(sort_order)`,
+      [status.key, status.label, status.sort_order],
+    );
+    return status;
+  }
+
+  async deleteStatus(statusKey: string): Promise<void> {
+    const [totalRows] = await this.pool.query<Array<RowDataPacket & { cnt: number }>>(
+      "SELECT COUNT(*) AS cnt FROM statuses",
+    );
+    if ((totalRows[0]?.cnt ?? 0) <= 1) {
+      throw new ApiError("חייב להישאר לפחות סטטוס אחד במערכת", 400);
+    }
+    const [used] = await this.pool.query<Array<RowDataPacket & { cnt: number }>>(
+      "SELECT COUNT(*) AS cnt FROM leads WHERE status = ?",
+      [statusKey],
+    );
+    if ((used[0]?.cnt ?? 0) > 0) {
+      throw new ApiError("לא ניתן למחוק סטטוס שמשויך ללקוחות קיימים", 409);
+    }
+    const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM statuses WHERE status_key = ?", [
+      statusKey,
+    ]);
+    if (res.affectedRows === 0) {
+      throw new ApiError("הסטטוס לא נמצא", 404);
+    }
   }
 
   async upsertProduct(product: ProductConfig): Promise<ProductConfig> {
@@ -499,12 +642,12 @@ export class CrmStore {
     if (productKey === ingest.GENERAL_PRODUCT) {
       throw new ApiError('לא ניתן למחוק את המוצר "כללי"', 400);
     }
-    const [used] = await this.pool.query<Array<RowDataPacket & { cnt: number }>>(
-      "SELECT COUNT(*) AS cnt FROM leads WHERE product = ?",
-      [productKey],
+    const [leadRows] = await this.pool.query<Array<RowDataPacket & { products_json: string }>>(
+      "SELECT products_json FROM leads",
     );
-    if ((used[0]?.cnt ?? 0) > 0) {
-      throw new ApiError("לא ניתן למחוק מוצר שמשויך ללידים קיימים", 409);
+    const inUse = leadRows.some((row) => parseProductsJson(row.products_json).includes(productKey));
+    if (inUse) {
+      throw new ApiError("לא ניתן למחוק מוצר שמשויך ללקוחות קיימים", 409);
     }
     const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM products WHERE product_key = ?", [
       productKey,
@@ -531,7 +674,7 @@ export class CrmStore {
     const q = conn ?? this.pool;
     const [rows] = await q.query<LeadRow[]>("SELECT * FROM leads WHERE id = ?", [leadId]);
     const row = rows[0];
-    if (!row) throw new ApiError("הליד לא נמצא", 404);
+    if (!row) throw new ApiError("הלקוח לא נמצא", 404);
     return rowToLead(row);
   }
 
@@ -544,80 +687,89 @@ export class CrmStore {
     ]);
   }
 
-  async changeStatus(
-    leadId: number,
-    newStatus: LeadStatus,
-    followupDays: number,
-    conn?: PoolConnection,
-  ): Promise<void> {
-    const q = conn ?? this.pool;
-    const current = await this.getLead(leadId, conn);
-    await q.execute("UPDATE leads SET status = ? WHERE id = ?", [newStatus, leadId]);
-    if (newStatus === "offer_sent" && current.status !== "offer_sent") {
-      await this.startTimer(leadId, followupDays, conn);
-    } else if (newStatus !== "offer_sent") {
-      await q.execute("UPDATE leads SET followup_due_at = NULL WHERE id = ?", [leadId]);
+  private validateProducts(products: string[] | undefined, cfg: RuntimeConfig): string[] {
+    const list = Array.from(new Set((products ?? []).map((p) => p.trim()).filter(Boolean)));
+    for (const p of list) {
+      if (!(p in cfg.products)) {
+        throw new ApiError("סוג מוצר לא חוקי");
+      }
     }
+    return list;
+  }
+
+  private validateStatus(status: string | undefined, cfg: RuntimeConfig): string {
+    const chosen = (status ?? "").trim() || defaultStatusKey(cfg);
+    if (chosen && !(chosen in cfg.statuses)) {
+      throw new ApiError("סטטוס לא חוקי");
+    }
+    return chosen;
   }
 
   async createLead(data: LeadCreateData, cfg: RuntimeConfig): Promise<Lead> {
-    const product = data.product || cfg.productOrder[0] || ingest.GENERAL_PRODUCT;
-    if (!(product in cfg.products)) {
-      throw new ApiError("סוג מוצר לא חוקי");
-    }
+    const products = this.validateProducts(data.products, cfg);
+    const status = this.validateStatus(data.status, cfg);
     const contactDate = data.contact_date || todayIso(this.tz);
-    const desiredStatus: LeadStatus = data.status ?? "new";
 
     return this.withTransaction(async (conn) => {
       const [res] = await conn.execute<ResultSetHeader>(
         `INSERT INTO leads
-          (full_name, phone, email, organization, status, product, contact_date, event_date,
-           notes, city, region, tags, source, created_at)
-         VALUES (?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+          (full_name, id_number, phone, email, address, city, region, organization,
+           status, products_json, next_contact_date, contact_date, event_date,
+           notes, tags, source, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
         [
           data.full_name,
-          data.phone,
+          data.id_number ?? "",
+          data.phone ?? "",
           data.email ?? "",
+          data.address ?? "",
+          data.city ?? "",
+          data.region ?? "",
           data.organization ?? "",
-          product,
+          status,
+          JSON.stringify(products),
+          data.next_contact_date || null,
           contactDate,
           data.event_date || null,
           data.notes ?? "",
-          data.city ?? "",
-          data.region ?? "",
           data.tags ?? "",
           nowIso(this.tz),
         ],
       );
       const id = Number(res.insertId);
-      if (desiredStatus !== "new") {
-        await this.changeStatus(id, desiredStatus, cfg.settings.followup_days, conn);
-      }
       return this.getLead(id, conn);
     });
   }
 
   async updateLead(leadId: number, data: LeadUpdateData, cfg: RuntimeConfig): Promise<Lead> {
-    if (data.product !== undefined && !(data.product in cfg.products)) {
-      throw new ApiError("סוג מוצר לא חוקי");
+    let validatedProducts: string[] | undefined;
+    if (data.products !== undefined) {
+      validatedProducts = this.validateProducts(data.products, cfg);
     }
+    let validatedStatus: string | undefined;
+    if (data.status !== undefined) {
+      validatedStatus = this.validateStatus(data.status, cfg);
+    }
+
     return this.withTransaction(async (conn) => {
       await this.getLead(leadId, conn);
 
       const updates: string[] = [];
       const values: Array<string | number | null> = [];
-      const columnMap: Array<keyof Omit<LeadUpdateData, "status">> = [
+      const columnMap: Array<keyof Omit<LeadUpdateData, "products" | "status">> = [
         "full_name",
+        "id_number",
         "phone",
         "email",
+        "address",
+        "city",
+        "region",
         "organization",
-        "product",
+        "next_contact_date",
         "contact_date",
         "event_date",
         "notes",
         "followup_due_at",
-        "city",
-        "region",
         "tags",
       ];
       for (const col of columnMap) {
@@ -625,17 +777,26 @@ export class CrmStore {
           updates.push(`${col} = ?`);
           const val = data[col] ?? null;
           values.push(
-            (col === "followup_due_at" || col === "event_date" || col === "contact_date") && val === ""
+            (col === "followup_due_at" ||
+              col === "event_date" ||
+              col === "contact_date" ||
+              col === "next_contact_date") &&
+              val === ""
               ? null
               : val,
           );
         }
       }
+      if (validatedProducts !== undefined) {
+        updates.push("products_json = ?");
+        values.push(JSON.stringify(validatedProducts));
+      }
+      if (validatedStatus !== undefined) {
+        updates.push("status = ?");
+        values.push(validatedStatus);
+      }
       if (updates.length > 0) {
         await conn.execute(`UPDATE leads SET ${updates.join(", ")} WHERE id = ?`, [...values, leadId]);
-      }
-      if (data.status !== undefined) {
-        await this.changeStatus(leadId, data.status, cfg.settings.followup_days, conn);
       }
       return this.getLead(leadId, conn);
     });
@@ -697,8 +858,7 @@ export class CrmStore {
   async listDueFollowups(): Promise<Lead[]> {
     const [rows] = await this.pool.query<LeadRow[]>(
       `SELECT * FROM leads
-       WHERE status = 'offer_sent'
-         AND followup_sent_at IS NULL
+       WHERE followup_sent_at IS NULL
          AND followup_due_at IS NOT NULL
          AND followup_due_at <= ?`,
       [nowIso(this.tz)],
@@ -708,10 +868,7 @@ export class CrmStore {
 
   async markFollowupComplete(leadId: number, conn?: PoolConnection): Promise<void> {
     const q = conn ?? this.pool;
-    await q.execute("UPDATE leads SET followup_sent_at = ?, status = 'followup' WHERE id = ?", [
-      nowIso(this.tz),
-      leadId,
-    ]);
+    await q.execute("UPDATE leads SET followup_sent_at = ? WHERE id = ?", [nowIso(this.tz), leadId]);
   }
 
   async postponeFollowup(leadId: number, dueIso: string, conn?: PoolConnection): Promise<void> {
@@ -745,6 +902,8 @@ export class CrmStore {
       warnings: cards.filter((c) => c.warnings.length > 0).length,
       by_product: {},
     };
+
+    const importStatus = defaultStatusKey(cfg);
 
     return this.withTransaction(async (conn) => {
       const byPhone = new Map<string, number>();
@@ -792,26 +951,24 @@ export class CrmStore {
           continue;
         }
 
-        const productKey =
-          card.product in cfg.products
-            ? card.product
-            : ingest.GENERAL_PRODUCT in cfg.products
-              ? ingest.GENERAL_PRODUCT
-              : (cfg.productOrder[0] ?? card.product);
+        const matchedProduct = !card.needs_review && card.product in cfg.products ? card.product : null;
+        const products = matchedProduct ? [matchedProduct] : [];
         const tags = [`יובא מקובץ ${stamp}`, ...(card.needs_review ? ["דרוש סיווג ידני"] : [])];
         const [ins] = await conn.execute<ResultSetHeader>(
           `INSERT INTO leads
-            (full_name, phone, email, organization, status, product, notes, city, region, tags, source, created_at)
-           VALUES (?, ?, ?, ?, 'imported', ?, ?, ?, ?, ?, ?, ?)`,
+            (full_name, id_number, phone, email, address, city, region, organization,
+             status, products_json, notes, tags, source, created_at)
+           VALUES (?, '', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             card.full_name,
             card.phone,
             card.email,
-            card.organization,
-            productKey,
-            card.notes,
             card.city,
             card.region,
+            card.organization,
+            importStatus,
+            JSON.stringify(products),
+            card.notes,
             tags.join(", "),
             source,
             nowIso(this.tz),
@@ -826,7 +983,7 @@ export class CrmStore {
         });
         result.created += 1;
         if (card.needs_review) result.needs_review += 1;
-        const title = cfg.products[productKey]?.title ?? productKey;
+        const title = matchedProduct ? (cfg.products[matchedProduct]?.title ?? matchedProduct) : "ללא מוצר";
         result.by_product[title] = (result.by_product[title] ?? 0) + 1;
       }
 

@@ -1,3 +1,5 @@
+import { renderIcon } from "./icons.js";
+
 export function qs<T extends HTMLElement = HTMLElement>(selector: string): T {
   const el = document.querySelector<T>(selector);
   if (!el) throw new Error(`Missing element: ${selector}`);
@@ -49,10 +51,17 @@ export async function api<T>(method: string, url: string, body?: unknown): Promi
   return data;
 }
 
+export type ToastVariant = "default" | "success";
+
 let toastTimer: number | undefined;
-export function toast(msg: string): void {
+export function toast(msg: string, variant?: ToastVariant): void {
   const t = qs("#toast");
-  t.textContent = msg;
+  const isSuccess = variant === "success" || (variant === undefined && msg.includes("✓"));
+  const cleanMsg = isSuccess ? msg.replace(/\s*✓\s*/g, " ").replace(/\s{2,}/g, " ").trim() : msg;
+  t.classList.toggle("toast-success", isSuccess);
+  t.innerHTML = isSuccess
+    ? `${renderIcon("check-circle", { size: 16, className: "toast-icon" })}<span>${esc(cleanMsg)}</span>`
+    : `<span>${esc(cleanMsg)}</span>`;
   t.classList.add("show");
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => t.classList.remove("show"), 3200);

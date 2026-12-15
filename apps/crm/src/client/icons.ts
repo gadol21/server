@@ -18,7 +18,6 @@ function escapeAttr(value: string): string {
 }
 
 export type IconName =
-  | "brand"
   | "user-plus"
   | "plus"
   | "import"
@@ -56,24 +55,12 @@ export type SvgPrimitive =
 
 export interface IconSpec {
   viewBox: string;
-  mode: "stroke" | "fill" | "brand";
+  mode: "stroke" | "fill";
   strokeWidth?: number;
   shapes: readonly SvgPrimitive[];
 }
 
 export const ICONS: Record<IconName, IconSpec> = {
-  brand: {
-    viewBox: "0 0 512 512",
-    mode: "brand",
-    shapes: [
-      { tag: "rect", width: 512, height: 512, rx: 120 },
-      {
-        tag: "path",
-        d: "M210 342c0 28-26 50-58 50s-58-22-58-50 26-50 58-50c12 0 23 3 32 8V164l184-40v174c0 28-26 50-58 50s-58-22-58-50 26-50 58-50c12 0 23 3 32 8V186l-132 29v127z",
-        fill: "#ffffff",
-      },
-    ],
-  },
   "user-plus": {
     viewBox: "0 0 24 24",
     mode: "stroke",
@@ -351,7 +338,7 @@ export function isIconName(value: string): value is IconName {
   return Object.prototype.hasOwnProperty.call(ICONS, value);
 }
 
-function serializePrimitive(shape: SvgPrimitive, brandGradId: string): string {
+function serializePrimitive(shape: SvgPrimitive): string {
   switch (shape.tag) {
     case "path":
       return `<path d="${escapeAttr(shape.d)}"${shape.fill ? ` fill="${escapeAttr(shape.fill)}"` : ""}/>`;
@@ -369,7 +356,7 @@ function serializePrimitive(shape: SvgPrimitive, brandGradId: string): string {
         shape.y !== undefined ? `y="${shape.y}"` : "",
         shape.rx !== undefined ? `rx="${shape.rx}"` : "",
         shape.ry !== undefined ? `ry="${shape.ry}"` : "",
-        shape.fill ? `fill="${escapeAttr(shape.fill)}"` : brandGradId ? `fill="url(#${brandGradId})"` : "",
+        shape.fill ? `fill="${escapeAttr(shape.fill)}"` : "",
       ].filter(Boolean);
       return `<rect ${attrs.join(" ")}/>`;
     }
@@ -384,20 +371,12 @@ export function renderIcon(name: IconName, options: RenderIconOptions = {}): str
     ? `role="img" aria-label="${escapeAttr(options.label)}"`
     : `aria-hidden="true"`;
 
-  let paintAttrs = "";
-  if (spec.mode === "stroke") {
-    const sw = spec.strokeWidth ?? 1.9;
-    paintAttrs = `fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"`;
-  } else if (spec.mode === "fill") {
-    paintAttrs = `fill="currentColor"`;
-  }
+  const paintAttrs =
+    spec.mode === "stroke"
+      ? `fill="none" stroke="currentColor" stroke-width="${spec.strokeWidth ?? 1.9}" stroke-linecap="round" stroke-linejoin="round"`
+      : `fill="currentColor"`;
 
-  const brandGradId = spec.mode === "brand" ? "crm-brand-grad" : "";
-  const defs =
-    spec.mode === "brand"
-      ? `<defs><linearGradient id="${brandGradId}" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6b4dff"/><stop offset="100%" stop-color="#3558e6"/></linearGradient></defs>`
-      : "";
-  const body = defs + spec.shapes.map((s) => serializePrimitive(s, brandGradId)).join("");
+  const body = spec.shapes.map((s) => serializePrimitive(s)).join("");
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="${spec.viewBox}" ${paintAttrs} class="${cls}" ${a11y} focusable="false">${body}</svg>`;
 }

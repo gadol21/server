@@ -28,7 +28,14 @@ export function Header({
         <div className="top-brand">
           <h1>
             <span className="icon-slot brand-icon">
-              <Icon name="brand" size={28} />
+              <img
+                src="/icon-192.png"
+                alt=""
+                width={32}
+                height={32}
+                decoding="async"
+                className="brand-logo"
+              />
             </span>
             <span id="bizName">{businessName}</span>
           </h1>

@@ -145,6 +145,8 @@ export function PerformanceDialog({
   const confirm = useConfirm();
   const dateRef = useRef<HTMLInputElement>(null);
   const customerSearchRef = useRef<HTMLInputElement>(null);
+  const comboboxRef = useRef<HTMLDivElement>(null);
+  const quickNameRef = useRef<HTMLInputElement>(null);
 
   const [form, setForm] = useState<PerformanceFormState>(() =>
     buildInitialState(performance, initialDate, initialCustomerId, customers, products),
@@ -167,6 +169,17 @@ export function PerformanceDialog({
 
   const isEditing = performance !== null;
   const isDirty = useMemo(() => !isStateEqual(form, baseline), [form, baseline]);
+
+  useEffect(() => {
+    if (!open || !comboboxOpen) return;
+    const handlePointerDown = (e: globalThis.PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && comboboxRef.current?.contains(target)) return;
+      setComboboxOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handlePointerDown, true);
+  }, [open, comboboxOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -486,7 +499,23 @@ export function PerformanceDialog({
               ) : (
                 <div className="customer-picker-wrap">
                   <div className="customer-picker-input-row">
-                    <div className="customer-combobox">
+                    <div
+                      ref={comboboxRef}
+                      className="customer-combobox"
+                      onBlur={(e) => {
+                        const next = e.relatedTarget as Node | null;
+                        if (!next || !comboboxRef.current?.contains(next)) {
+                          setComboboxOpen(false);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (comboboxOpen && e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setComboboxOpen(false);
+                        }
+                      }}
+                    >
                       <label htmlFor={comboboxInputId} className="visually-hidden">
                         חיפוש ובחירת לקוח להופעה
                       </label>
@@ -505,6 +534,7 @@ export function PerformanceDialog({
                         placeholder="חפשי שם לקוח, ארגון, טלפון או יישוב…"
                         value={customerSearch}
                         onFocus={() => setComboboxOpen(true)}
+                        onClick={() => setComboboxOpen(true)}
                         onChange={(e) => {
                           setCustomerSearch(e.target.value);
                           setComboboxOpen(true);
@@ -547,7 +577,16 @@ export function PerformanceDialog({
                       id="quickNewCustomerToggleBtn"
                       className="ghost"
                       aria-expanded={quickCreateOpen}
-                      onClick={() => setQuickCreateOpen((v) => !v)}
+                      onClick={() => {
+                        setComboboxOpen(false);
+                        setQuickCreateOpen((v) => {
+                          const next = !v;
+                          if (next) {
+                            queueMicrotask(() => quickNameRef.current?.focus());
+                          }
+                          return next;
+                        });
+                      }}
                     >
                       <Icon name="user-plus" size={15} />
                       <span>לקוח חדש מהיר</span>
@@ -560,6 +599,7 @@ export function PerformanceDialog({
                         <label htmlFor={quickNameId}>
                           <span>שם איש קשר *</span>
                           <input
+                            ref={quickNameRef}
                             id={quickNameId}
                             type="text"
                             placeholder="למשל: אורי כהן"
@@ -651,15 +691,19 @@ export function PerformanceDialog({
                   />
                 </label>
 
-                <label htmlFor={locationInputId}>
-                  <span>מיקום / אולם</span>
+                <label htmlFor={durationId}>
+                  <span>משך ההופעה (דקות)</span>
                   <input
-                    id={locationInputId}
-                    name="location"
-                    type="text"
-                    placeholder="מתנ״ס, אולם אירועים, כתובת או עיר…"
-                    value={form.location}
-                    onChange={(e) => setForm((prev) => ({ ...prev, location: e.target.value }))}
+                    id={durationId}
+                    name="duration_minutes"
+                    type="number"
+                    min={15}
+                    max={720}
+                    dir="ltr"
+                    value={form.durationMinutes}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, durationMinutes: e.target.value }))
+                    }
                   />
                 </label>
 
@@ -687,6 +731,18 @@ export function PerformanceDialog({
                     </span>
                   )}
                 </div>
+
+                <label htmlFor={locationInputId} className="wide">
+                  <span>מיקום / אולם</span>
+                  <input
+                    id={locationInputId}
+                    name="location"
+                    type="text"
+                    placeholder="מתנ״ס, אולם אירועים, כתובת או עיר…"
+                    value={form.location}
+                    onChange={(e) => setForm((prev) => ({ ...prev, location: e.target.value }))}
+                  />
+                </label>
 
                 <label htmlFor={productSelectId}>
                   <span>מופע / סדנה</span>
@@ -753,30 +809,6 @@ export function PerformanceDialog({
                 <span>{smartOptInLabel}</span>
               </label>
             )}
-
-            <details className="form-extra-details">
-              <summary>פרטים נוספים (משך הופעה והכנה ליומן Google)</summary>
-              <div className="grid form-extra-grid">
-                <label htmlFor={durationId}>
-                  <span>משך משוער (דקות)</span>
-                  <input
-                    id={durationId}
-                    name="duration_minutes"
-                    type="number"
-                    min={15}
-                    max={720}
-                    dir="ltr"
-                    value={form.durationMinutes}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, durationMinutes: e.target.value }))
-                    }
-                  />
-                </label>
-                <div className="field-hint perf-future-hint">
-                  נתוני המועד, המיקום והמשך נשמרים בצורה מוכנה לסנכרון עתידי מול Google Calendar ולתזכורות אוטומטיות יום לפני/אחרי ההופעה.
-                </div>
-              </div>
-            </details>
           </div>
         </div>
 

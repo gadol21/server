@@ -1,17 +1,10 @@
-export const STATUSES = {
-  imported: "ליד חדש (יובא מקובץ)",
-  new: "פנייה ראשונית",
-  offer_sent: "נשלחה הצעה",
-  followup: "מעקב",
-  closed: "סגור",
-  irrelevant: "לא רלוונטי",
-} as const;
+export type LeadStatus = string;
 
-export type LeadStatus = keyof typeof STATUSES;
-
-export const LEAD_STATUS_LIST = Object.keys(STATUSES) as LeadStatus[];
-
-export const NEW_STATUSES: readonly LeadStatus[] = ["new", "imported"];
+export interface StatusConfig {
+  key: string;
+  label: string;
+  sort_order: number;
+}
 
 export const FIELD_LABELS = {
   full_name: "שם איש קשר",
@@ -31,19 +24,22 @@ export type ImportField = keyof typeof FIELD_LABELS;
 export interface Lead {
   id: number;
   full_name: string;
+  id_number: string;
   phone: string;
   email: string;
+  address: string;
+  city: string;
+  region: string;
   organization: string;
   status: LeadStatus;
-  product: string;
+  products: string[];
+  next_contact_date: string | null;
   contact_date: string | null;
   event_date: string | null;
   notes: string;
   followup_due_at: string | null;
   followup_sent_at: string | null;
   created_at: string;
-  city: string;
-  region: string;
   tags: string;
   source: string;
 }
@@ -97,12 +93,14 @@ export interface RuntimeConfig {
   settings: BusinessSettings;
   products: Record<string, ProductConfig>;
   productOrder: string[];
+  statuses: Record<string, StatusConfig>;
+  statusOrder: string[];
 }
 
 export type EmailMode = "real" | "simulated";
 
 export interface AppConfigSummary {
-  statuses: Record<LeadStatus, string>;
+  statuses: StatusConfig[];
   products: Record<string, { title: string }>;
   followup_days: number;
   email_mode: EmailMode;
@@ -118,6 +116,7 @@ export interface AppStateResponse {
 export interface SettingsResponse {
   settings: BusinessSettings;
   products: ProductConfig[];
+  statuses: StatusConfig[];
   email_mode: EmailMode;
   smtp_from: string;
 }

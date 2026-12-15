@@ -6,14 +6,10 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { z, ZodError } from "zod";
 import {
   FIELD_LABELS,
-  LEAD_STATUS_LIST,
-  NEW_STATUSES,
-  STATUSES,
   type AppStateResponse,
   type ImportField,
   type ImportStartResponse,
   type ImportTableDescription,
-  type LeadStatus,
   type RuntimeConfig,
   type SettingsResponse,
 } from "../shared/types.js";
@@ -29,38 +25,42 @@ interface ImportSession {
   ts: number;
 }
 
-const leadStatusEnum = z.enum(LEAD_STATUS_LIST as [LeadStatus, ...LeadStatus[]]);
-
 const trimmedString = z.string().transform((s) => s.trim());
 
 const createLeadSchema = z.object({
-  full_name: trimmedString.pipe(z.string().min(1, "שם וטלפון הם שדות חובה")),
-  phone: trimmedString.pipe(z.string().min(1, "שם וטלפון הם שדות חובה")),
+  full_name: trimmedString.pipe(z.string().min(1, "שם מלא הוא שדה חובה")),
+  id_number: trimmedString.optional(),
+  phone: trimmedString.optional(),
   email: trimmedString.optional(),
+  address: trimmedString.optional(),
+  city: trimmedString.optional(),
+  region: trimmedString.optional(),
   organization: trimmedString.optional(),
-  status: leadStatusEnum.optional(),
-  product: trimmedString.optional(),
+  status: trimmedString.optional(),
+  products: z.array(trimmedString).optional(),
+  next_contact_date: trimmedString.nullable().optional(),
   contact_date: trimmedString.nullable().optional(),
   event_date: trimmedString.nullable().optional(),
   notes: trimmedString.optional(),
-  city: trimmedString.optional(),
-  region: trimmedString.optional(),
   tags: trimmedString.optional(),
 });
 
 const updateLeadSchema = z.object({
   full_name: trimmedString.pipe(z.string().min(1, "שם מלא הוא שדה חובה")).optional(),
+  id_number: trimmedString.optional(),
   phone: trimmedString.optional(),
   email: trimmedString.optional(),
+  address: trimmedString.optional(),
+  city: trimmedString.optional(),
+  region: trimmedString.optional(),
   organization: trimmedString.optional(),
-  status: leadStatusEnum.optional(),
-  product: trimmedString.optional(),
+  status: trimmedString.optional(),
+  products: z.array(trimmedString).optional(),
+  next_contact_date: trimmedString.nullable().optional(),
   contact_date: trimmedString.nullable().optional(),
   event_date: trimmedString.nullable().optional(),
   notes: trimmedString.optional(),
   followup_due_at: trimmedString.nullable().optional(),
-  city: trimmedString.optional(),
-  region: trimmedString.optional(),
   tags: trimmedString.optional(),
 });
 
@@ -73,6 +73,15 @@ const settingsSchema = z.object({
   followup_body: z.string().min(1, "תוכן מייל המעקב לא יכול להיות ריק"),
 });
 
+const statusSchema = z.object({
+  label: trimmedString.pipe(z.string().min(1, "שם הסטטוס הוא שדה חובה").max(120)),
+  sort_order: z.coerce.number().int().min(0).max(9999).optional(),
+});
+
+const quickProductSchema = z.object({
+  title: trimmedString.pipe(z.string().min(1, "שם המוצר הוא שדה חובה").max(255)),
+});
+
 const productSchema = z.object({
   title: trimmedString.pipe(z.string().min(1, "שם המוצר הוא שדה חובה")),
   summary: z.string().default(""),
@@ -83,7 +92,7 @@ const productSchema = z.object({
   sort_order: z.coerce.number().int().min(0).max(9999).default(100),
 });
 
-const PRODUCT_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const VALID_IMPORT_FIELDS = new Set<string>(Object.keys(FIELD_LABELS));
 
 function describeTable(idx: number, analysis: ingest.TableAnalysis, cfg: RuntimeConfig): ImportTableDescription {
@@ -222,7 +231,7 @@ export function createApp({ store, smtp, scheduler, staticDir }: CreateAppOption
       leads,
       notifications,
       config: {
-        statuses: { ...STATUSES },
+        statuses: cfg.statusOrder.map((k) => cfg.statuses[k]!),
         products: productsSummary,
         followup_days: cfg.settings.followup_days,
         email_mode: smtp.host ? "real" : "simulated",
@@ -265,11 +274,11 @@ export function createApp({ store, smtp, scheduler, staticDir }: CreateAppOption
     const cfg = await store.loadRuntimeConfig();
     const result = await store.withTransaction(async (conn) => {
       const lead = await store.getLead(leadId, conn);
+      if (!lead.phone.trim()) {
+        throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
+      }
       const { text, url } = whatsappMessage(lead, cfg);
       await store.logMessage(leadId, "whatsapp", "", text, "opened", "", conn);
-      if (NEW_STATUSES.includes(lead.status)) {
-        await store.changeStatus(leadId, "offer_sent", cfg.settings.followup_days, conn);
-      }
       return { url, lead: await store.getLead(leadId, conn) };
     });
     return c.json(result);
@@ -280,7 +289,7 @@ export function createApp({ store, smtp, scheduler, staticDir }: CreateAppOption
     const cfg = await store.loadRuntimeConfig();
     const lead = await store.getLead(leadId);
     if (!lead.email) {
-      throw new ApiError("לליד הזה אין כתובת מייל – הוסף אותה בעריכה");
+      throw new ApiError("ללקוח הזה אין כתובת מייל – הוסף אותה בעריכה");
     }
     const { subject, body } = offerEmail(lead, cfg);
     let mode: "sent" | "simulated";
@@ -294,11 +303,7 @@ export function createApp({ store, smtp, scheduler, staticDir }: CreateAppOption
 
     const updated = await store.withTransaction(async (conn) => {
       await store.logMessage(leadId, "email", subject, body, mode, "", conn);
-      if (NEW_STATUSES.includes(lead.status) || lead.status === "followup") {
-        await store.changeStatus(leadId, "offer_sent", cfg.settings.followup_days, conn);
-      } else {
-        await store.startTimer(leadId, cfg.settings.followup_days, conn);
-      }
+      await store.startTimer(leadId, cfg.settings.followup_days, conn);
       return store.getLead(leadId, conn);
     });
     return c.json({ mode, lead: updated });
@@ -328,6 +333,7 @@ export function createApp({ store, smtp, scheduler, staticDir }: CreateAppOption
     const payload: SettingsResponse = {
       settings: cfg.settings,
       products: cfg.productOrder.map((k) => cfg.products[k]!),
+      statuses: cfg.statusOrder.map((k) => cfg.statuses[k]!),
       email_mode: smtp.host ? "real" : "simulated",
       smtp_from: smtp.from_email || smtp.user || "",
     };
@@ -343,9 +349,85 @@ export function createApp({ store, smtp, scheduler, staticDir }: CreateAppOption
     return c.json(saved);
   });
 
+  app.post("/api/settings/statuses", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = statusSchema.parse(body);
+    const cfg = await store.loadRuntimeConfig();
+    const duplicate = Object.values(cfg.statuses).some((s) => s.label === parsed.label);
+    if (duplicate) {
+      throw new ApiError("סטטוס בשם הזה כבר קיים", 409);
+    }
+    const key = `st_${crypto.randomBytes(4).toString("hex")}`;
+    const maxOrder = cfg.statusOrder.reduce((m, k) => Math.max(m, cfg.statuses[k]?.sort_order ?? 0), -1);
+    const saved = await store.upsertStatus({
+      key,
+      label: parsed.label,
+      sort_order: parsed.sort_order ?? maxOrder + 1,
+    });
+    return c.json(saved);
+  });
+
+  app.put("/api/settings/statuses/:key", async (c) => {
+    const key = c.req.param("key").trim();
+    if (!KEY_RE.test(key)) {
+      throw new ApiError("מזהה סטטוס לא תקין");
+    }
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = statusSchema.parse(body);
+    const cfg = await store.loadRuntimeConfig();
+    const duplicate = Object.values(cfg.statuses).some((s) => s.key !== key && s.label === parsed.label);
+    if (duplicate) {
+      throw new ApiError("סטטוס בשם הזה כבר קיים", 409);
+    }
+    const existing = cfg.statuses[key];
+    const maxOrder = cfg.statusOrder.reduce((m, k) => Math.max(m, cfg.statuses[k]?.sort_order ?? 0), -1);
+    const saved = await store.upsertStatus({
+      key,
+      label: parsed.label,
+      sort_order: parsed.sort_order ?? existing?.sort_order ?? maxOrder + 1,
+    });
+    return c.json(saved);
+  });
+
+  app.delete("/api/settings/statuses/:key", async (c) => {
+    const key = c.req.param("key").trim();
+    await store.deleteStatus(key);
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/settings/products", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = quickProductSchema.parse(body);
+    const cfg = await store.loadRuntimeConfig();
+    const existing = Object.values(cfg.products).find((p) => p.title === parsed.title);
+    if (existing) {
+      return c.json(existing);
+    }
+    const key = `prod_${crypto.randomBytes(4).toString("hex")}`;
+    const maxOrder = cfg.productOrder.reduce((m, k) => Math.max(m, cfg.products[k]?.sort_order ?? 0), -1);
+    const saved = await store.upsertProduct({
+      key,
+      title: parsed.title,
+      summary: "",
+      videos: [],
+      pdf: "",
+      email_subject: `${parsed.title} – פרטים והצעה`,
+      email_body:
+        "היי {first_name},\n\nמצורפים הפרטים על {product_title}:\n{summary}\n\n{links}\n\nבברכה,\n{business_name}",
+      sort_order: maxOrder + 1,
+    });
+    return c.json(saved);
+  });
+
   app.put("/api/settings/products/:key", async (c) => {
     const key = c.req.param("key").trim();
-    if (!PRODUCT_KEY_RE.test(key)) {
+    if (!KEY_RE.test(key)) {
       throw new ApiError("מזהה מוצר חייב להכיל אותיות אנגליות קטנות, ספרות, מקף או קו תחתון בלבד");
     }
     const body = await c.req.json().catch(() => {

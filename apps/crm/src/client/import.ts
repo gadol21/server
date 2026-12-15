@@ -224,7 +224,7 @@ export function initImportDialog(reload: () => Promise<void>): void {
         <div class="res"><b>${r.unchanged}</b>ללא שינוי</div>
         <div class="res ${r.skipped.length ? "bad" : ""}"><b>${r.skipped.length}</b>שורות דולגו</div>
       </div>
-      <p>הכרטיסים החדשים נמצאים בעמודה <b>"ליד חדש (יובא מקובץ)"</b>, מוכנים לשליחת וואטסאפ או מייל.</p>
+      <p>הכרטיסים החדשים נוספו לטבלת הלקוחות ומוכנים לשליחת וואטסאפ או מייל.</p>
       ${byProduct ? `<ul class="res-list">${byProduct}</ul>` : ""}
       ${r.needs_review ? `<p class="warn">${r.needs_review} כרטיסים סומנו "כללי – נדרש סיווג ידני" (חפש "דרוש סיווג ידני" בתגיות).</p>` : ""}
       ${r.warnings ? `<p>${r.warnings} שורות עם טלפון/אימייל לא תקין. הערכים נשמרו בהערות הכרטיס.</p>` : ""}

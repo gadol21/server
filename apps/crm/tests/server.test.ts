@@ -1,16 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseBindAddr, type SmtpConfig } from "../src/server/config.js";
 import { CrmStore, mergeLeadChanges } from "../src/server/db.js";
-import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS } from "../src/server/defaults.js";
+import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import { followupEmail, normalizePhoneForWa, offerEmail, renderTemplate, sendMail, whatsappMessage } from "../src/server/mailer.js";
 import { createApp } from "../src/server/app.js";
 import { FollowupScheduler } from "../src/server/scheduler.js";
-import type { ImportCard, Lead, RuntimeConfig } from "../src/shared/types.js";
+import type { ImportCard, Lead, RuntimeConfig, StatusConfig } from "../src/shared/types.js";
 
 const SAMPLE_CFG: RuntimeConfig = {
   settings: DEFAULT_SETTINGS,
   products: Object.fromEntries(DEFAULT_PRODUCTS.map((p) => [p.key, p])),
   productOrder: DEFAULT_PRODUCTS.map((p) => p.key),
+  statuses: Object.fromEntries(DEFAULT_STATUSES.map((s) => [s.key, s])),
+  statusOrder: DEFAULT_STATUSES.map((s) => s.key),
 };
 
 const SIMULATED_SMTP: SmtpConfig = {
@@ -31,16 +33,23 @@ describe("Config and mailer helpers", () => {
     expect(() => parseBindAddr("not-a-bind-addr", undefined, undefined)).toThrow();
   });
 
-  it("normalizes Israeli numbers for wa.me and renders templates", () => {
+  it("normalizes Israeli numbers for wa.me and renders templates with single, multiple, or empty products", () => {
     expect(normalizePhoneForWa("050-123-4567")).toBe("972501234567");
     expect(normalizePhoneForWa("+972 52 765 4321")).toBe("972527654321");
     expect(normalizePhoneForWa("00 44 20 7946 0958")).toBe("442079460958");
 
-    const lead = { full_name: "דנה כהן", phone: "050-1234567", product: "sing_along" };
+    const lead = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along"] };
     const { text, url } = whatsappMessage(lead, SAMPLE_CFG);
     expect(text).toContain("היי דנה!");
     expect(text).toContain("מופע שירה בציבור");
     expect(url).toMatch(/^https:\/\/wa\.me\/972501234567\?text=/);
+
+    const multiLead = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along", "band_duo"] };
+    const multiText = whatsappMessage(multiLead, SAMPLE_CFG).text;
+    expect(multiText).toContain("מופע שירה בציבור, הופעת להקה / דואו");
+
+    const emptyLead = { full_name: "דנה כהן", phone: "050-1234567", products: [] };
+    expect(offerEmail(emptyLead, SAMPLE_CFG).body).toContain("היי דנה");
 
     const offer = offerEmail(lead, SAMPLE_CFG);
     expect(offer.subject).toContain("מופע שירה בציבור");
@@ -57,15 +66,28 @@ describe("Config and mailer helpers", () => {
     expect(mode).toBe("simulated");
   });
 
+  it("includes the five requested default statuses", () => {
+    expect(DEFAULT_STATUSES.map((s) => s.label)).toEqual([
+      "לקוח פעיל",
+      "לא רלוונטי",
+      "מתעניין",
+      "לקוח חם",
+      "חדש",
+    ]);
+  });
+
   it("merges duplicate import cards without overwriting existing status or fields", () => {
     const existing: Lead = {
       id: 1,
       full_name: "דנה כהן",
+      id_number: "123456789",
       phone: "+972501234567",
       email: "",
+      address: "",
       organization: "מתנס רעננה",
-      status: "offer_sent",
-      product: "adult_workshop",
+      status: "hot",
+      products: ["adult_workshop"],
+      next_contact_date: "2026-01-10",
       contact_date: "2026-01-01",
       event_date: null,
       notes: "שיחה קודמת",
@@ -96,7 +118,7 @@ describe("Config and mailer helpers", () => {
     expect(changes.city).toBe("רעננה");
     expect(changes.region).toBe("שרון והסביבה");
     expect(changes.status).toBeUndefined();
-    expect(changes.product).toBeUndefined();
+    expect(changes.products).toBeUndefined();
     expect(changes.notes).toContain("שיחה קודמת");
     expect(changes.notes).toContain("[ייבוא 14/12/2026] הערה חדשה");
     expect(changes.tags).toContain("עודכן מקובץ חיצוני 14/12/2026");
@@ -123,7 +145,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     if (store) await store.close();
   });
 
-  it("responds to /api/health and returns seeded settings in /api/state", async () => {
+  it("responds to /api/health and returns seeded settings and statuses in /api/state", async () => {
     const health = await app.request("/api/health");
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({ ok: true });
@@ -132,34 +154,66 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(stateRes.status).toBe(200);
     const state = (await stateRes.json()) as {
       leads: Lead[];
-      config: { email_mode: string; products: Record<string, { title: string }> };
+      config: { email_mode: string; statuses: StatusConfig[]; products: Record<string, { title: string }> };
     };
     expect(state.config.email_mode).toBe("simulated");
     expect(state.config.products.sing_along?.title).toBe("מופע שירה בציבור");
+    expect(state.config.statuses.map((s) => s.label)).toEqual([
+      "לקוח פעיל",
+      "לא רלוונטי",
+      "מתעניין",
+      "לקוח חם",
+      "חדש",
+    ]);
   });
 
-  it("supports full lead lifecycle, simulated email, followups, and settings editing", async () => {
-    // Create lead
+  it("supports full customer lifecycle, multi-select products, editable statuses, simulated email, and followups", async () => {
+    // Create customer with default empty products and new fields
     const createRes = await app.request("/api/leads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         full_name: "דנה כהן",
+        id_number: "514937374",
         phone: "050-1234567",
         email: "dana@example.com",
-        product: "sing_along",
+        address: "הרצל 12",
+        city: "ירושלים",
+        next_contact_date: "2026-12-20",
       }),
     });
     expect(createRes.status).toBe(200);
     const lead = (await createRes.json()) as Lead;
     expect(lead.status).toBe("new");
+    expect(lead.products).toEqual([]);
+    expect(lead.id_number).toBe("514937374");
+    expect(lead.address).toBe("הרצל 12");
+    expect(lead.next_contact_date).toBe("2026-12-20");
 
-    // Send simulated offer email -> transitions to offer_sent with followup_due_at
+    // Quick-add a product and assign multiple products
+    const quickProdRes = await app.request("/api/settings/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "מופע פורים" }),
+    });
+    expect(quickProdRes.status).toBe(200);
+    const quickProd = (await quickProdRes.json()) as { key: string; title: string };
+
+    const updateRes = await app.request(`/api/leads/${lead.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ products: ["sing_along", quickProd.key], status: "hot" }),
+    });
+    expect(updateRes.status).toBe(200);
+    const updated = (await updateRes.json()) as Lead;
+    expect(updated.products).toEqual(["sing_along", quickProd.key]);
+    expect(updated.status).toBe("hot");
+
+    // Send simulated offer email -> starts followup timer
     const emailRes = await app.request(`/api/leads/${lead.id}/email`, { method: "POST" });
     expect(emailRes.status).toBe(200);
     const emailBody = (await emailRes.json()) as { mode: string; lead: Lead };
     expect(emailBody.mode).toBe("simulated");
-    expect(emailBody.lead.status).toBe("offer_sent");
     expect(emailBody.lead.followup_due_at).toBeTruthy();
 
     // Set followup_due_at in the past and trigger followup sweep
@@ -176,9 +230,19 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       notifications: Array<{ kind: string }>;
     };
     const updatedLead = afterState.leads.find((l) => l.id === lead.id);
-    expect(updatedLead?.status).toBe("followup");
     expect(updatedLead?.followup_sent_at).toBeTruthy();
     expect(afterState.notifications.some((n) => n.kind === "followup_sent")).toBe(true);
+
+    // Add and delete custom status
+    const addStatusRes = await app.request("/api/settings/statuses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "בבדיקה" }),
+    });
+    expect(addStatusRes.status).toBe(200);
+    const customStatus = (await addStatusRes.json()) as StatusConfig;
+    const delStatusRes = await app.request(`/api/settings/statuses/${customStatus.key}`, { method: "DELETE" });
+    expect(delStatusRes.status).toBe(200);
 
     // Update settings & add/delete custom product
     const putSettings = await app.request("/api/settings", {
@@ -206,9 +270,11 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     const delProd = await app.request("/api/settings/products/custom_show", { method: "DELETE" });
     expect(delProd.status).toBe(200);
 
-    // Delete lead
+    // Delete lead & quick product
     const delLead = await app.request(`/api/leads/${lead.id}`, { method: "DELETE" });
     expect(delLead.status).toBe(200);
+    const delQuickProd = await app.request(`/api/settings/products/${quickProd.key}`, { method: "DELETE" });
+    expect(delQuickProd.status).toBe(200);
   });
 
   it("imports CSV leads and merges duplicates without overwriting status", async () => {
@@ -249,5 +315,197 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     const res2 = (await commit2.json()) as { created: number; updated: number };
     expect(res2.created).toBe(0);
     expect(res2.updated).toBe(1);
+  });
+
+  it("enforces status and product constraints, validation, and empty-contact safeguards", async () => {
+    // Reject empty full_name
+    const badName = await app.request("/api/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: "   " }),
+    });
+    expect(badName.status).toBe(400);
+
+    // Reject unknown status & unknown product
+    const badStatus = await app.request("/api/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: "בדיקה", status: "nonexistent" }),
+    });
+    expect(badStatus.status).toBe(400);
+
+    const badProd = await app.request("/api/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: "בדיקה", products: ["nonexistent"] }),
+    });
+    expect(badProd.status).toBe(400);
+
+    // Create customer with name only (no phone, no email, no products)
+    const minimalRes = await app.request("/api/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: "לקוח מינימלי" }),
+    });
+    expect(minimalRes.status).toBe(200);
+    const minimal = (await minimalRes.json()) as Lead;
+    expect(minimal.phone).toBe("");
+    expect(minimal.email).toBe("");
+    expect(minimal.products).toEqual([]);
+    expect(minimal.next_contact_date).toBeNull();
+
+    // WhatsApp & email reject when phone / email missing
+    expect((await app.request(`/api/leads/${minimal.id}/whatsapp`, { method: "POST" })).status).toBe(400);
+    expect((await app.request(`/api/leads/${minimal.id}/email`, { method: "POST" })).status).toBe(400);
+
+    // Add custom status, assign it, test rename & duplicate rejection & in-use delete rejection
+    const stRes = await app.request("/api/settings/statuses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "ממתין לאישור" }),
+    });
+    expect(stRes.status).toBe(200);
+    const st = (await stRes.json()) as StatusConfig;
+
+    // Duplicate label on POST -> 409
+    const dupStRes = await app.request("/api/settings/statuses", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "ממתין לאישור" }),
+    });
+    expect(dupStRes.status).toBe(409);
+
+    // Duplicate label on PUT -> 409
+    const dupRenameRes = await app.request(`/api/settings/statuses/${st.key}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "לקוח חם" }),
+    });
+    expect(dupRenameRes.status).toBe(409);
+
+    // Valid rename -> 200
+    const renameRes = await app.request(`/api/settings/statuses/${st.key}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "ממתין לחתימה" }),
+    });
+    expect(renameRes.status).toBe(200);
+    expect(((await renameRes.json()) as StatusConfig).label).toBe("ממתין לחתימה");
+
+    // Assign custom status + quick product + next_contact_date + duplicate products (should deduplicate)
+    const qpRes = await app.request("/api/settings/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "סדנת חנוכה" }),
+    });
+    expect(qpRes.status).toBe(200);
+    const qp = (await qpRes.json()) as { key: string; title: string };
+
+    // Calling quick-add again with same title returns existing product instead of duplicating
+    const qpAgain = await app.request("/api/settings/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "סדנת חנוכה" }),
+    });
+    expect(qpAgain.status).toBe(200);
+    expect(((await qpAgain.json()) as { key: string }).key).toBe(qp.key);
+
+    const assignRes = await app.request(`/api/leads/${minimal.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: st.key,
+        products: [qp.key, qp.key, "sing_along"],
+        next_contact_date: "2026-12-30",
+      }),
+    });
+    expect(assignRes.status).toBe(200);
+    const assigned = (await assignRes.json()) as Lead;
+    expect(assigned.products).toEqual([qp.key, "sing_along"]);
+    expect(assigned.next_contact_date).toBe("2026-12-30");
+
+    // Deleting in-use status or in-use product -> 409
+    expect((await app.request(`/api/settings/statuses/${st.key}`, { method: "DELETE" })).status).toBe(409);
+    expect((await app.request(`/api/settings/products/${qp.key}`, { method: "DELETE" })).status).toBe(409);
+
+    // Clearing next_contact_date and removing products
+    const clearRes = await app.request(`/api/leads/${minimal.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ next_contact_date: "", products: [], status: "new" }),
+    });
+    expect(clearRes.status).toBe(200);
+    const cleared = (await clearRes.json()) as Lead;
+    expect(cleared.next_contact_date).toBeNull();
+    expect(cleared.products).toEqual([]);
+
+    // Now deleting the unused custom status & product succeeds
+    expect((await app.request(`/api/settings/statuses/${st.key}`, { method: "DELETE" })).status).toBe(200);
+    expect((await app.request(`/api/settings/products/${qp.key}`, { method: "DELETE" })).status).toBe(200);
+
+    // Clean up lead
+    expect((await app.request(`/api/leads/${minimal.id}`, { method: "DELETE" })).status).toBe(200);
+  });
+
+  it("safely upgrades a legacy leads table schema without losing compatibility", async () => {
+    const legacyUrl = new URL(MYSQL_URL!);
+    legacyUrl.pathname = "/crm_legacy_upgrade_test";
+    const baseUrl = new URL(MYSQL_URL!);
+    baseUrl.pathname = "/";
+
+    // Create a fresh DB with the OLD leads schema
+    const mysql = await import("mysql2/promise");
+    const admin = await mysql.createConnection({ uri: baseUrl.toString() });
+    try {
+      await admin.query("DROP DATABASE IF EXISTS crm_legacy_upgrade_test");
+      await admin.query("CREATE DATABASE crm_legacy_upgrade_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+      await admin.query("USE crm_legacy_upgrade_test");
+      await admin.query(`CREATE TABLE leads (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        full_name VARCHAR(255) NOT NULL,
+        phone VARCHAR(100) NOT NULL DEFAULT '',
+        email VARCHAR(255) NOT NULL DEFAULT '',
+        organization VARCHAR(255) NOT NULL DEFAULT '',
+        status VARCHAR(32) NOT NULL DEFAULT 'new',
+        product VARCHAR(64) NOT NULL,
+        contact_date VARCHAR(20) NULL,
+        event_date VARCHAR(20) NULL,
+        notes TEXT NOT NULL,
+        followup_due_at VARCHAR(32) NULL,
+        followup_sent_at VARCHAR(32) NULL,
+        created_at VARCHAR(32) NOT NULL,
+        city VARCHAR(120) NOT NULL DEFAULT '',
+        region VARCHAR(120) NOT NULL DEFAULT '',
+        tags VARCHAR(500) NOT NULL DEFAULT '',
+        source VARCHAR(255) NOT NULL DEFAULT ''
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    } finally {
+      await admin.end();
+    }
+
+    const upgradedStore = await CrmStore.connect(legacyUrl.toString(), "Asia/Jerusalem");
+    try {
+      const cfg = await upgradedStore.loadRuntimeConfig();
+      expect(cfg.statusOrder).toHaveLength(5);
+      const created = await upgradedStore.createLead(
+        {
+          full_name: "לקוח אחרי שדרוג",
+          id_number: "123456789",
+          address: "דיזנגוף 10",
+          next_contact_date: "2026-12-25",
+          products: ["sing_along"],
+        },
+        cfg,
+      );
+      expect(created.id_number).toBe("123456789");
+      expect(created.address).toBe("דיזנגוף 10");
+      expect(created.next_contact_date).toBe("2026-12-25");
+      expect(created.products).toEqual(["sing_along"]);
+    } finally {
+      await upgradedStore.close();
+      const cleanup = await mysql.createConnection({ uri: baseUrl.toString() });
+      await cleanup.query("DROP DATABASE IF EXISTS crm_legacy_upgrade_test");
+      await cleanup.end();
+    }
   });
 });

@@ -1,4 +1,4 @@
-export type LeadStatus = string;
+export type CustomerStatus = string;
 
 export interface StatusConfig {
   key: string;
@@ -21,7 +21,7 @@ export const FIELD_LABELS = {
 
 export type ImportField = keyof typeof FIELD_LABELS;
 
-export interface Lead {
+export interface Customer {
   id: number;
   full_name: string;
   id_number: string;
@@ -31,7 +31,7 @@ export interface Lead {
   city: string;
   region: string;
   organization: string;
-  status: LeadStatus;
+  status: CustomerStatus;
   products: string[];
   next_contact_date: string | null;
   notes: string;
@@ -47,7 +47,7 @@ export type MessageMode = "sent" | "simulated" | "failed" | "opened";
 
 export interface MessageLogEntry {
   id: number;
-  lead_id: number;
+  customer_id: number;
   channel: MessageChannel;
   subject: string;
   body: string;
@@ -60,7 +60,7 @@ export type NotificationKind = "followup_sent" | "followup_manual" | "error";
 
 export interface NotificationItem {
   id: number;
-  lead_id: number | null;
+  customer_id: number | null;
   kind: NotificationKind;
   text: string;
   created_at: string;
@@ -106,7 +106,7 @@ export interface AppConfigSummary {
 }
 
 export interface AppStateResponse {
-  leads: Lead[];
+  customers: Customer[];
   notifications: NotificationItem[];
   config: AppConfigSummary;
 }

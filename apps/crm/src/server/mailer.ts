@@ -1,5 +1,5 @@
 import nodemailer from "nodemailer";
-import type { Lead, MessageMode, ProductConfig, RuntimeConfig } from "../shared/types.js";
+import type { Customer, MessageMode, ProductConfig, RuntimeConfig } from "../shared/types.js";
 import type { SmtpConfig } from "./config.js";
 
 function escapeHtml(text: string): string {
@@ -33,17 +33,17 @@ export function buildLinks(product: ProductConfig): string {
   return lines.join("\n");
 }
 
-function resolveProducts(lead: Pick<Lead, "products">, cfg: RuntimeConfig): ProductConfig[] {
+function resolveProducts(customer: Pick<Customer, "products">, cfg: RuntimeConfig): ProductConfig[] {
   const matched: ProductConfig[] = [];
-  for (const key of lead.products || []) {
+  for (const key of customer.products || []) {
     const found = cfg.products[key];
     if (found) matched.push(found);
   }
   return matched;
 }
 
-function resolvePrimaryProduct(lead: Pick<Lead, "products">, cfg: RuntimeConfig): ProductConfig {
-  const matched = resolveProducts(lead, cfg);
+function resolvePrimaryProduct(customer: Pick<Customer, "products">, cfg: RuntimeConfig): ProductConfig {
+  const matched = resolveProducts(customer, cfg);
   if (matched[0]) return matched[0];
   if (cfg.products.general) return cfg.products.general;
   const firstKey = cfg.productOrder[0];
@@ -64,11 +64,11 @@ function resolvePrimaryProduct(lead: Pick<Lead, "products">, cfg: RuntimeConfig)
 
 export function renderTemplate(
   template: string,
-  lead: Pick<Lead, "full_name" | "products">,
+  customer: Pick<Customer, "full_name" | "products">,
   cfg: RuntimeConfig,
 ): string {
-  const matched = resolveProducts(lead, cfg);
-  const primary = resolvePrimaryProduct(lead, cfg);
+  const matched = resolveProducts(customer, cfg);
+  const primary = resolvePrimaryProduct(customer, cfg);
   const productTitle = matched.length > 0 ? matched.map((p) => p.title).join(", ") : primary.title;
   const summary = matched.length > 0 ? matched.map((p) => p.summary).filter(Boolean).join("\n\n") : primary.summary;
   const links =
@@ -77,8 +77,8 @@ export function renderTemplate(
       : buildLinks(primary);
 
   const values: Record<string, string> = {
-    first_name: firstName(lead.full_name),
-    full_name: lead.full_name,
+    first_name: firstName(customer.full_name),
+    full_name: customer.full_name,
     product_title: productTitle,
     summary,
     links,
@@ -103,32 +103,32 @@ export function normalizePhoneForWa(phone: string): string {
 }
 
 export function whatsappMessage(
-  lead: Pick<Lead, "full_name" | "phone" | "products">,
+  customer: Pick<Customer, "full_name" | "phone" | "products">,
   cfg: RuntimeConfig,
 ): { text: string; url: string } {
-  const text = renderTemplate(cfg.settings.whatsapp_template, lead, cfg);
-  const url = `https://wa.me/${normalizePhoneForWa(lead.phone)}?text=${encodeURIComponent(text)}`;
+  const text = renderTemplate(cfg.settings.whatsapp_template, customer, cfg);
+  const url = `https://wa.me/${normalizePhoneForWa(customer.phone)}?text=${encodeURIComponent(text)}`;
   return { text, url };
 }
 
 export function offerEmail(
-  lead: Pick<Lead, "full_name" | "products">,
+  customer: Pick<Customer, "full_name" | "products">,
   cfg: RuntimeConfig,
 ): { subject: string; body: string } {
-  const primary = resolvePrimaryProduct(lead, cfg);
+  const primary = resolvePrimaryProduct(customer, cfg);
   return {
-    subject: renderTemplate(primary.email_subject, lead, cfg),
-    body: renderTemplate(primary.email_body, lead, cfg),
+    subject: renderTemplate(primary.email_subject, customer, cfg),
+    body: renderTemplate(primary.email_body, customer, cfg),
   };
 }
 
 export function followupEmail(
-  lead: Pick<Lead, "full_name" | "products">,
+  customer: Pick<Customer, "full_name" | "products">,
   cfg: RuntimeConfig,
 ): { subject: string; body: string } {
   return {
-    subject: renderTemplate(cfg.settings.followup_subject, lead, cfg),
-    body: renderTemplate(cfg.settings.followup_body, lead, cfg),
+    subject: renderTemplate(cfg.settings.followup_subject, customer, cfg),
+    body: renderTemplate(cfg.settings.followup_body, customer, cfg),
   };
 }
 

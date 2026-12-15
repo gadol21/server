@@ -10,7 +10,7 @@ export const MCP_SERVER_NAME = "crm-mcp-server";
 export const MCP_SERVER_VERSION = "1.0.0";
 
 const MCP_INSTRUCTIONS =
-  "CRM server for managing customers (leads), statuses, products, messaging history, notifications, and automated follow-ups. " +
+  "CRM server for managing customers, statuses, products, messaging history, notifications, and automated follow-ups. " +
   "Call get_crm_config before setting status or products on a customer if you are unsure of the valid keys.";
 
 /**

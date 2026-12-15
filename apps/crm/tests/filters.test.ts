@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   applyDatePreset,
-  filterAndSortLeads,
+  filterAndSortCustomers,
   hasAnyFilter,
   matchesPhoneQuery,
   type TableFilters,
 } from "../src/client/filters.js";
-import type { Lead } from "../src/shared/types.js";
+import type { Customer } from "../src/shared/types.js";
 
 const EMPTY_FILTERS: TableFilters = {
   name: "",
@@ -25,7 +25,7 @@ const STATUS_LABELS: Record<string, string> = {
   new: "חדש",
 };
 
-function makeLead(overrides: Partial<Lead> & { id: number; full_name: string }): Lead {
+function makeCustomer(overrides: Partial<Customer> & { id: number; full_name: string }): Customer {
   return {
     id_number: "",
     phone: "",
@@ -47,8 +47,8 @@ function makeLead(overrides: Partial<Lead> & { id: number; full_name: string }):
   };
 }
 
-const SAMPLE_LEADS: Lead[] = [
-  makeLead({
+const SAMPLE_CUSTOMERS: Customer[] = [
+  makeCustomer({
     id: 1,
     full_name: "אגודת בוגרי האוניברסיטה",
     id_number: "514937374",
@@ -61,7 +61,7 @@ const SAMPLE_LEADS: Lead[] = [
     products: ["sing_along", "band", "duo"],
     next_contact_date: "2026-12-12", // overdue
   }),
-  makeLead({
+  makeCustomer({
     id: 2,
     full_name: "דנה כהן",
     id_number: "034829104",
@@ -74,7 +74,7 @@ const SAMPLE_LEADS: Lead[] = [
     products: ["early_childhood"],
     next_contact_date: "2026-12-14", // today
   }),
-  makeLead({
+  makeCustomer({
     id: 3,
     full_name: "בית אקשטיין",
     id_number: "511605719",
@@ -86,7 +86,7 @@ const SAMPLE_LEADS: Lead[] = [
     products: ["sing_along", "adult_workshop"],
     next_contact_date: "2026-12-19", // within 7 days
   }),
-  makeLead({
+  makeCustomer({
     id: 4,
     full_name: "אורי דרומי",
     phone: "054-9988776",
@@ -96,7 +96,7 @@ const SAMPLE_LEADS: Lead[] = [
     products: [],
     next_contact_date: "2026-12-28", // > 7 days
   }),
-  makeLead({
+  makeCustomer({
     id: 5,
     full_name: "בית בכפר",
     phone: "053-3322110",
@@ -130,96 +130,96 @@ describe("Table filtering and sorting", () => {
   });
 
   it("filters incrementally as the user types in name, phone, and email inputs", () => {
-    const byName = filterAndSortLeads(
-      SAMPLE_LEADS,
+    const byName = filterAndSortCustomers(
+      SAMPLE_CUSTOMERS,
       { ...EMPTY_FILTERS, name: "דנה" },
       { key: "next_contact_date", dir: "asc" },
       STATUS_LABELS,
       TODAY,
       WEEK_END,
     );
-    expect(byName.map((l) => l.id)).toEqual([2]);
+    expect(byName.map((c) => c.id)).toEqual([2]);
 
     // Also searches city, id_number, address, organization, notes
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, name: "כפר סבא" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([3, 5]);
 
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, name: "514937" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([1]);
 
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, phone: "052-765" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([2]);
 
     // Email search is case-insensitive
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, email: "dana@example" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([2]);
 
     // Unified main search box also matches phone (without dashes) and email for mobile users
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, name: "050412" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([1]);
 
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, name: "uri@mail" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([4]);
   });
 
   it("filters by next_contact_date presets accurately", () => {
     const run = (nextContact: TableFilters["nextContact"]) =>
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, nextContact },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id);
+      ).map((c) => c.id);
 
     expect(run("overdue_today")).toEqual([1, 2]);
     expect(run("today")).toEqual([2]);
@@ -230,51 +230,51 @@ describe("Table filtering and sorting", () => {
 
   it("filters by status, multi-select product, and combined criteria", () => {
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, product: "sing_along" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([1, 3]);
 
     expect(
-      filterAndSortLeads(
-        SAMPLE_LEADS,
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
         { ...EMPTY_FILTERS, product: "sing_along", status: "active" },
         { key: "next_contact_date", dir: "asc" },
         STATUS_LABELS,
         TODAY,
         WEEK_END,
-      ).map((l) => l.id),
+      ).map((c) => c.id),
     ).toEqual([3]);
   });
 
   it("sorts by next_contact_date keeping null dates at the bottom, and sorts by name and status", () => {
-    const ascDates = filterAndSortLeads(
-      SAMPLE_LEADS,
+    const ascDates = filterAndSortCustomers(
+      SAMPLE_CUSTOMERS,
       EMPTY_FILTERS,
       { key: "next_contact_date", dir: "asc" },
       STATUS_LABELS,
       TODAY,
       WEEK_END,
     );
-    expect(ascDates.map((l) => l.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(ascDates.map((c) => c.id)).toEqual([1, 2, 3, 4, 5]);
 
-    const descDates = filterAndSortLeads(
-      SAMPLE_LEADS,
+    const descDates = filterAndSortCustomers(
+      SAMPLE_CUSTOMERS,
       EMPTY_FILTERS,
       { key: "next_contact_date", dir: "desc" },
       STATUS_LABELS,
       TODAY,
       WEEK_END,
     );
-    expect(descDates.map((l) => l.id)).toEqual([4, 3, 2, 1, 5]);
+    expect(descDates.map((c) => c.id)).toEqual([4, 3, 2, 1, 5]);
 
-    const byNameAsc = filterAndSortLeads(
-      SAMPLE_LEADS,
+    const byNameAsc = filterAndSortCustomers(
+      SAMPLE_CUSTOMERS,
       EMPTY_FILTERS,
       { key: "full_name", dir: "asc" },
       STATUS_LABELS,

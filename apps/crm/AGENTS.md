@@ -30,7 +30,7 @@
 
 ### 5. Backwards-Compatible Changes
 - **Database schema & data:** Production runs against a persistent MySQL database with live customer data. Schema changes in `src/server/db.ts` must be additive and idempotent (e.g., `CREATE TABLE IF NOT EXISTS`, checking `INFORMATION_SCHEMA.COLUMNS` before `ALTER TABLE`, backfilling safe defaults). Never make destructive schema changes (dropping/renaming tables or columns, tightening constraints on existing data) without a safe migration strategy.
-- **Stored JSON & records:** Keep reading legacy shapes gracefully (e.g., `products_json`, `videos_json`, existing statuses, settings, and message history). Do not break or overwrite existing lead statuses, notes, or logs during updates or imports.
+- **Stored JSON & records:** Keep reading legacy shapes gracefully (e.g., `products_json`, `videos_json`, existing statuses, settings, and message history). Do not break or overwrite existing customer statuses, notes, or logs during updates or imports.
 - **API & contracts:** Avoid breaking existing `/api/*` routes, request/response shapes, and query parameters. Prefer additive optional fields with sensible defaults.
 - **Configuration & deployment:** Keep `.env` variables and defaults backwards compatible so existing production deployments (`CRM_ENV`) continue to boot cleanly without manual reconfiguration.
 

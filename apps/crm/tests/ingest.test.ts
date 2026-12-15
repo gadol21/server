@@ -239,7 +239,7 @@ describe("Files", () => {
       { name: "utf-16", bytes: iconv.encode(text, "utf16") },
     ];
     for (const { name, bytes } of encodings) {
-      const tables = ingest.parseAny(bytes, "leads.csv");
+      const tables = ingest.parseAny(bytes, "customers.csv");
       const a = ingest.analyzeTable(tables[0]!);
       expect(ingest.buildCards(a)[0][0]!.product, name).toBe("early_childhood");
     }

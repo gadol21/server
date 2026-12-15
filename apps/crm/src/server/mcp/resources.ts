@@ -28,7 +28,7 @@ export const registerResources: McpRegistrar = (server, service) => {
     "crm://customers",
     {
       title: "CRM Customers",
-      description: "Current list of all customers (leads) in the CRM.",
+      description: "Current list of all customers in the CRM.",
       mimeType: "application/json",
     },
     async (uri) => {

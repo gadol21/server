@@ -1,12 +1,12 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseBindAddr, type SmtpConfig } from "../src/server/config.js";
-import { CrmStore, mergeLeadChanges, splitLegacyBandDuoProducts } from "../src/server/db.js";
+import { CrmStore, mergeCustomerChanges, splitLegacyBandDuoProducts } from "../src/server/db.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import { followupEmail, normalizePhoneForWa, offerEmail, renderTemplate, sendMail, whatsappMessage } from "../src/server/mailer.js";
 import { createApp } from "../src/server/app.js";
 import { FollowupScheduler } from "../src/server/scheduler.js";
-import type { ImportCard, Lead, RuntimeConfig, StatusConfig } from "../src/shared/types.js";
+import type { Customer, ImportCard, RuntimeConfig, StatusConfig } from "../src/shared/types.js";
 
 const SAMPLE_CFG: RuntimeConfig = {
   settings: DEFAULT_SETTINGS,
@@ -39,27 +39,27 @@ describe("Config and mailer helpers", () => {
     expect(normalizePhoneForWa("+972 52 765 4321")).toBe("972527654321");
     expect(normalizePhoneForWa("00 44 20 7946 0958")).toBe("442079460958");
 
-    const lead = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along"] };
-    const { text, url } = whatsappMessage(lead, SAMPLE_CFG);
+    const customer = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along"] };
+    const { text, url } = whatsappMessage(customer, SAMPLE_CFG);
     expect(text).toContain("היי דנה!");
     expect(text).toContain("מופע שירה בציבור");
     expect(url).toMatch(/^https:\/\/wa\.me\/972501234567\?text=/);
 
-    const multiLead = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along", "band", "duo"] };
-    const multiText = whatsappMessage(multiLead, SAMPLE_CFG).text;
+    const multiCustomer = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along", "band", "duo"] };
+    const multiText = whatsappMessage(multiCustomer, SAMPLE_CFG).text;
     expect(multiText).toContain("מופע שירה בציבור, הופעת להקה, הופעת דואו");
 
-    const emptyLead = { full_name: "דנה כהן", phone: "050-1234567", products: [] };
-    expect(offerEmail(emptyLead, SAMPLE_CFG).body).toContain("היי דנה");
+    const emptyCustomer = { full_name: "דנה כהן", phone: "050-1234567", products: [] };
+    expect(offerEmail(emptyCustomer, SAMPLE_CFG).body).toContain("היי דנה");
 
-    const offer = offerEmail(lead, SAMPLE_CFG);
+    const offer = offerEmail(customer, SAMPLE_CFG);
     expect(offer.subject).toContain("מופע שירה בציבור");
     expect(offer.body).toContain("היי דנה");
 
-    const followup = followupEmail(lead, SAMPLE_CFG);
+    const followup = followupEmail(customer, SAMPLE_CFG);
     expect(followup.subject).toContain("מופע שירה בציבור");
     expect(followup.body).toContain("היי דנה");
-    expect(renderTemplate("{unknown} {first_name}", lead, SAMPLE_CFG)).toBe("{unknown} דנה");
+    expect(renderTemplate("{unknown} {first_name}", customer, SAMPLE_CFG)).toBe("{unknown} דנה");
   });
 
   it("simulates sending mail when SMTP host is empty", async () => {
@@ -90,7 +90,7 @@ describe("Config and mailer helpers", () => {
   });
 
   it("merges duplicate import cards without overwriting existing status or fields", () => {
-    const existing: Lead = {
+    const existing: Customer = {
       id: 1,
       full_name: "דנה כהן",
       id_number: "123456789",
@@ -124,7 +124,7 @@ describe("Config and mailer helpers", () => {
       matched: [],
       warnings: [],
     };
-    const changes = mergeLeadChanges(existing, incoming, "14/12/2026");
+    const changes = mergeCustomerChanges(existing, incoming, "14/12/2026");
     expect(changes.email).toBe("dana@example.com");
     expect(changes.city).toBe("רעננה");
     expect(changes.region).toBe("שרון והסביבה");
@@ -164,9 +164,12 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     const stateRes = await app.request("/api/state");
     expect(stateRes.status).toBe(200);
     const state = (await stateRes.json()) as {
-      leads: Lead[];
+      customers: Customer[];
+      leads: Customer[];
       config: { email_mode: string; statuses: StatusConfig[]; products: Record<string, { title: string }> };
     };
+    expect(state.customers).toEqual([]);
+    expect(state.leads).toEqual([]);
     expect(state.config.email_mode).toBe("simulated");
     expect(state.config.products.sing_along?.title).toBe("מופע שירה בציבור");
     expect(state.config.products.band?.title).toBe("הופעת להקה");
@@ -183,7 +186,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
 
   it("supports full customer lifecycle, multi-select products, editable statuses, simulated email, and followups", async () => {
     // Create customer with default empty products and new fields
-    const createRes = await app.request("/api/leads", {
+    const createRes = await app.request("/api/customers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -197,12 +200,12 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       }),
     });
     expect(createRes.status).toBe(200);
-    const lead = (await createRes.json()) as Lead;
-    expect(lead.status).toBe("new");
-    expect(lead.products).toEqual([]);
-    expect(lead.id_number).toBe("514937374");
-    expect(lead.address).toBe("הרצל 12");
-    expect(lead.next_contact_date).toBe("2026-12-20");
+    const customer = (await createRes.json()) as Customer;
+    expect(customer.status).toBe("new");
+    expect(customer.products).toEqual([]);
+    expect(customer.id_number).toBe("514937374");
+    expect(customer.address).toBe("הרצל 12");
+    expect(customer.next_contact_date).toBe("2026-12-20");
 
     // Quick-add a product and assign multiple products
     const quickProdRes = await app.request("/api/settings/products", {
@@ -213,25 +216,25 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(quickProdRes.status).toBe(200);
     const quickProd = (await quickProdRes.json()) as { key: string; title: string };
 
-    const updateRes = await app.request(`/api/leads/${lead.id}`, {
+    const updateRes = await app.request(`/api/customers/${customer.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ products: ["sing_along", quickProd.key], status: "hot" }),
     });
     expect(updateRes.status).toBe(200);
-    const updated = (await updateRes.json()) as Lead;
+    const updated = (await updateRes.json()) as Customer;
     expect(updated.products).toEqual(["sing_along", quickProd.key]);
     expect(updated.status).toBe("hot");
 
     // Send simulated offer email -> starts followup timer
-    const emailRes = await app.request(`/api/leads/${lead.id}/email`, { method: "POST" });
+    const emailRes = await app.request(`/api/customers/${customer.id}/email`, { method: "POST" });
     expect(emailRes.status).toBe(200);
-    const emailBody = (await emailRes.json()) as { mode: string; lead: Lead };
+    const emailBody = (await emailRes.json()) as { mode: string; customer: Customer };
     expect(emailBody.mode).toBe("simulated");
-    expect(emailBody.lead.followup_due_at).toBeTruthy();
+    expect(emailBody.customer.followup_due_at).toBeTruthy();
 
     // Set followup_due_at in the past and trigger followup sweep
-    await app.request(`/api/leads/${lead.id}`, {
+    await app.request(`/api/customers/${customer.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ followup_due_at: "2020-01-01T00:00:00" }),
@@ -240,12 +243,12 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(runRes.status).toBe(200);
 
     const afterState = (await (await app.request("/api/state")).json()) as {
-      leads: Lead[];
-      notifications: Array<{ kind: string }>;
+      customers: Customer[];
+      notifications: Array<{ kind: string; customer_id: number | null }>;
     };
-    const updatedLead = afterState.leads.find((l) => l.id === lead.id);
-    expect(updatedLead?.followup_sent_at).toBeTruthy();
-    expect(afterState.notifications.some((n) => n.kind === "followup_sent")).toBe(true);
+    const updatedCustomer = afterState.customers.find((c) => c.id === customer.id);
+    expect(updatedCustomer?.followup_sent_at).toBeTruthy();
+    expect(afterState.notifications.some((n) => n.kind === "followup_sent" && n.customer_id === customer.id)).toBe(true);
 
     // Add and delete custom status
     const addStatusRes = await app.request("/api/settings/statuses", {
@@ -284,18 +287,57 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     const delProd = await app.request("/api/settings/products/custom_show", { method: "DELETE" });
     expect(delProd.status).toBe(200);
 
-    // Delete lead & quick product
-    const delLead = await app.request(`/api/leads/${lead.id}`, { method: "DELETE" });
-    expect(delLead.status).toBe(200);
+    // Delete customer & quick product
+    const delCustomer = await app.request(`/api/customers/${customer.id}`, { method: "DELETE" });
+    expect(delCustomer.status).toBe(200);
     const delQuickProd = await app.request(`/api/settings/products/${quickProd.key}`, { method: "DELETE" });
     expect(delQuickProd.status).toBe(200);
   });
 
-  it("imports CSV leads and merges duplicates without overwriting status", async () => {
+  it("keeps backwards-compatible /api/leads aliases and /api/state leads alias working", async () => {
+    const createdRes = await app.request("/api/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "לקוח תאימות",
+        phone: "050-555-6666",
+        email: "compat@example.com",
+      }),
+    });
+    expect(createdRes.status).toBe(200);
+    const created = (await createdRes.json()) as Customer;
+
+    const stateRes = await app.request("/api/state");
+    const state = (await stateRes.json()) as { customers: Customer[]; leads: Customer[] };
+    expect(state.customers.some((c) => c.id === created.id)).toBe(true);
+    expect(state.leads.some((c) => c.id === created.id)).toBe(true);
+
+    const waRes = await app.request(`/api/leads/${created.id}/whatsapp`, { method: "POST" });
+    expect(waRes.status).toBe(200);
+    const waBody = (await waRes.json()) as { url: string; customer: Customer; lead: Customer };
+    expect(waBody.customer.id).toBe(created.id);
+    expect(waBody.lead.id).toBe(created.id);
+
+    const emailRes = await app.request(`/api/leads/${created.id}/email`, { method: "POST" });
+    expect(emailRes.status).toBe(200);
+    const emailBody = (await emailRes.json()) as { mode: string; customer: Customer; lead: Customer };
+    expect(emailBody.customer.id).toBe(created.id);
+    expect(emailBody.lead.id).toBe(created.id);
+
+    const logRes = await app.request(`/api/leads/${created.id}/log`);
+    expect(logRes.status).toBe(200);
+    const log = (await logRes.json()) as Array<{ customer_id: number }>;
+    expect(log).toHaveLength(2);
+    expect(log[0]!.customer_id).toBe(created.id);
+
+    expect((await app.request(`/api/leads/${created.id}`, { method: "DELETE" })).status).toBe(200);
+  });
+
+  it("imports CSV customers and merges duplicates without overwriting status", async () => {
     const csv1 = "שם;טלפון;ארגון\nדנה כהן;0501234567;גן שקד\n";
     const up1 = await app.request("/api/import/file", {
       method: "POST",
-      headers: { "X-Filename": encodeURIComponent("leads.csv") },
+      headers: { "X-Filename": encodeURIComponent("customers.csv") },
       body: Buffer.from(csv1, "utf8"),
     });
     expect(up1.status).toBe(200);
@@ -317,7 +359,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     const csv2 = "שם;טלפון;אימייל;ארגון\nדנה כהן;050-123-4567;dana@gan.co.il;גן שקד\n";
     const up2 = await app.request("/api/import/file", {
       method: "POST",
-      headers: { "X-Filename": encodeURIComponent("leads2.csv") },
+      headers: { "X-Filename": encodeURIComponent("customers2.csv") },
       body: Buffer.from(csv2, "utf8"),
     });
     const start2 = (await up2.json()) as { import_id: string };
@@ -333,7 +375,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
 
   it("enforces status and product constraints, validation, and empty-contact safeguards", async () => {
     // Reject empty full_name
-    const badName = await app.request("/api/leads", {
+    const badName = await app.request("/api/customers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ full_name: "   " }),
@@ -341,14 +383,14 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(badName.status).toBe(400);
 
     // Reject unknown status & unknown product
-    const badStatus = await app.request("/api/leads", {
+    const badStatus = await app.request("/api/customers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ full_name: "בדיקה", status: "nonexistent" }),
     });
     expect(badStatus.status).toBe(400);
 
-    const badProd = await app.request("/api/leads", {
+    const badProd = await app.request("/api/customers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ full_name: "בדיקה", products: ["nonexistent"] }),
@@ -356,21 +398,21 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(badProd.status).toBe(400);
 
     // Create customer with name only (no phone, no email, no products)
-    const minimalRes = await app.request("/api/leads", {
+    const minimalRes = await app.request("/api/customers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ full_name: "לקוח מינימלי" }),
     });
     expect(minimalRes.status).toBe(200);
-    const minimal = (await minimalRes.json()) as Lead;
+    const minimal = (await minimalRes.json()) as Customer;
     expect(minimal.phone).toBe("");
     expect(minimal.email).toBe("");
     expect(minimal.products).toEqual([]);
     expect(minimal.next_contact_date).toBeNull();
 
     // WhatsApp & email reject when phone / email missing
-    expect((await app.request(`/api/leads/${minimal.id}/whatsapp`, { method: "POST" })).status).toBe(400);
-    expect((await app.request(`/api/leads/${minimal.id}/email`, { method: "POST" })).status).toBe(400);
+    expect((await app.request(`/api/customers/${minimal.id}/whatsapp`, { method: "POST" })).status).toBe(400);
+    expect((await app.request(`/api/customers/${minimal.id}/email`, { method: "POST" })).status).toBe(400);
 
     // Add custom status, assign it, test rename & duplicate rejection & in-use delete rejection
     const stRes = await app.request("/api/settings/statuses", {
@@ -424,7 +466,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(qpAgain.status).toBe(200);
     expect(((await qpAgain.json()) as { key: string }).key).toBe(qp.key);
 
-    const assignRes = await app.request(`/api/leads/${minimal.id}`, {
+    const assignRes = await app.request(`/api/customers/${minimal.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -434,7 +476,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       }),
     });
     expect(assignRes.status).toBe(200);
-    const assigned = (await assignRes.json()) as Lead;
+    const assigned = (await assignRes.json()) as Customer;
     expect(assigned.products).toEqual([qp.key, "sing_along"]);
     expect(assigned.next_contact_date).toBe("2026-12-30");
 
@@ -443,13 +485,13 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect((await app.request(`/api/settings/products/${qp.key}`, { method: "DELETE" })).status).toBe(409);
 
     // Clearing next_contact_date and removing products
-    const clearRes = await app.request(`/api/leads/${minimal.id}`, {
+    const clearRes = await app.request(`/api/customers/${minimal.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ next_contact_date: "", products: [], status: "new" }),
     });
     expect(clearRes.status).toBe(200);
-    const cleared = (await clearRes.json()) as Lead;
+    const cleared = (await clearRes.json()) as Customer;
     expect(cleared.next_contact_date).toBeNull();
     expect(cleared.products).toEqual([]);
 
@@ -457,8 +499,8 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect((await app.request(`/api/settings/statuses/${st.key}`, { method: "DELETE" })).status).toBe(200);
     expect((await app.request(`/api/settings/products/${qp.key}`, { method: "DELETE" })).status).toBe(200);
 
-    // Clean up lead
-    expect((await app.request(`/api/leads/${minimal.id}`, { method: "DELETE" })).status).toBe(200);
+    // Clean up customer
+    expect((await app.request(`/api/customers/${minimal.id}`, { method: "DELETE" })).status).toBe(200);
   });
 
   it("safely upgrades a legacy leads table schema without losing compatibility", async () => {
@@ -501,7 +543,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     try {
       const cfg = await upgradedStore.loadRuntimeConfig();
       expect(cfg.statusOrder).toHaveLength(5);
-      const created = await upgradedStore.createLead(
+      const created = await upgradedStore.createCustomer(
         {
           full_name: "לקוח אחרי שדרוג",
           id_number: "123456789",
@@ -523,7 +565,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     }
   });
 
-  it("idempotently splits legacy band_duo product into band and duo and migrates existing leads", async () => {
+  it("idempotently splits legacy band_duo product into band and duo and migrates existing customers", async () => {
     const legacyUrl = new URL(MYSQL_URL!);
     legacyUrl.pathname = "/crm_band_duo_migration_test";
     const baseUrl = new URL(MYSQL_URL!);
@@ -599,12 +641,12 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       expect(cfg1.products.duo?.pdf).toBe("https://drive.google.com/custom.pdf");
       expect(cfg1.productOrder).toEqual(["sing_along", "band", "duo", "general"]);
 
-      const leads = await store1.listLeads();
-      expect(leads).toHaveLength(1);
-      expect(leads[0]!.products).toEqual(["sing_along", "band", "duo"]);
+      const customers = await store1.listCustomers();
+      expect(customers).toHaveLength(1);
+      expect(customers[0]!.products).toEqual(["sing_along", "band", "duo"]);
 
       // Reconnecting is idempotent and does not re-create deleted products
-      await store1.updateLead(leads[0]!.id, { products: ["sing_along", "band"] }, cfg1);
+      await store1.updateCustomer(customers[0]!.id, { products: ["sing_along", "band"] }, cfg1);
       await store1.deleteProduct("duo");
       await store1.close();
       store1 = undefined;
@@ -636,7 +678,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
         return JSON.parse(blocks.find((b) => b.type === "text")!.text!) as T;
       };
 
-      const created = parseText<{ customer: Lead }>(
+      const created = parseText<{ customer: Customer }>(
         await client.callTool({
           name: "create_customer",
           arguments: {
@@ -651,11 +693,11 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       expect(created.customer.id).toBeGreaterThan(0);
 
       // Visible through REST /api/state
-      const state = (await (await app.request("/api/state")).json()) as { leads: Lead[] };
-      expect(state.leads.some((l) => l.id === created.customer.id && l.full_name === "רוני שמיר")).toBe(true);
+      const state = (await (await app.request("/api/state")).json()) as { customers: Customer[] };
+      expect(state.customers.some((c) => c.id === created.customer.id && c.full_name === "רוני שמיר")).toBe(true);
 
       // Modify through MCP
-      const updated = parseText<{ customer: Lead }>(
+      const updated = parseText<{ customer: Customer }>(
         await client.callTool({
           name: "update_customer",
           arguments: {
@@ -668,7 +710,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       expect(updated.customer.status).toBe("hot");
 
       // Search through MCP
-      const listed = parseText<{ total: number; customers: Lead[] }>(
+      const listed = parseText<{ total: number; customers: Customer[] }>(
         await client.callTool({
           name: "list_customers",
           arguments: { query: "גבעתיים", status: "hot" },

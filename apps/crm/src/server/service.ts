@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import {
-  filterAndSortLeads,
+  filterAndSortCustomers,
   type NextContactFilter,
   type SortDir,
   type SortKey,
@@ -8,7 +8,7 @@ import {
 import type {
   AppStateResponse,
   BusinessSettings,
-  Lead,
+  Customer,
   MessageLogEntry,
   NotificationItem,
   ProductConfig,
@@ -16,7 +16,7 @@ import type {
   StatusConfig,
 } from "../shared/types.js";
 import type { SmtpConfig } from "./config.js";
-import { ApiError, type CrmStore, type LeadCreateData, type LeadUpdateData } from "./db.js";
+import { ApiError, type CrmStore, type CustomerCreateData, type CustomerUpdateData } from "./db.js";
 import { offerEmail, sendMail, whatsappMessage } from "./mailer.js";
 import { KEY_RE } from "./schemas.js";
 import { addDaysIso, todayIso } from "./time.js";
@@ -32,13 +32,13 @@ export type CrmStorePort = Pick<
   | "deleteStatus"
   | "upsertProduct"
   | "deleteProduct"
-  | "listLeads"
+  | "listCustomers"
   | "listUnreadNotifications"
-  | "getLead"
+  | "getCustomer"
   | "startTimer"
-  | "createLead"
-  | "updateLead"
-  | "deleteLead"
+  | "createCustomer"
+  | "updateCustomer"
+  | "deleteCustomer"
   | "logMessage"
   | "getMessageLog"
   | "markNotificationRead"
@@ -71,7 +71,7 @@ export interface ListCustomersResult {
   total: number;
   returned: number;
   offset: number;
-  customers: Lead[];
+  customers: Customer[];
 }
 
 export class CrmService {
@@ -86,9 +86,9 @@ export class CrmService {
   }
 
   async getState(): Promise<AppStateResponse> {
-    const [cfg, leads, notifications] = await Promise.all([
+    const [cfg, customers, notifications] = await Promise.all([
       this.store.loadRuntimeConfig(),
-      this.store.listLeads(),
+      this.store.listCustomers(),
       this.store.listUnreadNotifications(),
     ]);
     const productsSummary: Record<string, { title: string }> = {};
@@ -97,7 +97,7 @@ export class CrmService {
       if (p) productsSummary[key] = { title: p.title };
     }
     return {
-      leads,
+      customers,
       notifications,
       config: {
         statuses: cfg.statusOrder.map((k) => cfg.statuses[k]!),
@@ -121,9 +121,9 @@ export class CrmService {
   }
 
   async listCustomers(options: ListCustomersOptions = {}): Promise<ListCustomersResult> {
-    const [cfg, leads] = await Promise.all([
+    const [cfg, customers] = await Promise.all([
       this.store.loadRuntimeConfig(),
-      this.store.listLeads(),
+      this.store.listCustomers(),
     ]);
     const statusLabels: Record<string, string> = {};
     for (const key of cfg.statusOrder) {
@@ -134,8 +134,8 @@ export class CrmService {
     const today = todayIso(this.store.tz);
     const weekEnd = addDaysIso(7, new Date(), this.store.tz).slice(0, 10);
 
-    const filtered = filterAndSortLeads(
-      leads,
+    const filtered = filterAndSortCustomers(
+      customers,
       {
         name: options.query ?? "",
         phone: options.phone ?? "",
@@ -167,56 +167,56 @@ export class CrmService {
     };
   }
 
-  async getCustomer(id: number): Promise<Lead> {
-    return this.store.getLead(id);
+  async getCustomer(id: number): Promise<Customer> {
+    return this.store.getCustomer(id);
   }
 
-  async createCustomer(data: LeadCreateData): Promise<Lead> {
+  async createCustomer(data: CustomerCreateData): Promise<Customer> {
     const cfg = await this.store.loadRuntimeConfig();
-    return this.store.createLead(data, cfg);
+    return this.store.createCustomer(data, cfg);
   }
 
-  async updateCustomer(id: number, data: LeadUpdateData): Promise<Lead> {
+  async updateCustomer(id: number, data: CustomerUpdateData): Promise<Customer> {
     const cfg = await this.store.loadRuntimeConfig();
-    return this.store.updateLead(id, data, cfg);
+    return this.store.updateCustomer(id, data, cfg);
   }
 
   async deleteCustomer(id: number): Promise<void> {
-    await this.store.deleteLead(id);
+    await this.store.deleteCustomer(id);
   }
 
   async getCustomerMessages(id: number, verifyExists = false): Promise<MessageLogEntry[]> {
     if (verifyExists) {
-      await this.store.getLead(id);
+      await this.store.getCustomer(id);
     }
     return this.store.getMessageLog(id);
   }
 
-  async prepareWhatsappMessage(id: number): Promise<{ url: string; text: string; lead: Lead }> {
+  async prepareWhatsappMessage(id: number): Promise<{ url: string; text: string; customer: Customer }> {
     const cfg = await this.store.loadRuntimeConfig();
     return this.store.withTransaction(async (conn) => {
-      const lead = await this.store.getLead(id, conn);
-      if (!lead.phone.trim()) {
+      const customer = await this.store.getCustomer(id, conn);
+      if (!customer.phone.trim()) {
         throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
       }
-      const { text, url } = whatsappMessage(lead, cfg);
+      const { text, url } = whatsappMessage(customer, cfg);
       await this.store.logMessage(id, "whatsapp", "", text, "opened", "", conn);
-      return { url, text, lead: await this.store.getLead(id, conn) };
+      return { url, text, customer: await this.store.getCustomer(id, conn) };
     });
   }
 
   async sendOfferEmail(
     id: number,
-  ): Promise<{ mode: "sent" | "simulated"; subject: string; lead: Lead }> {
+  ): Promise<{ mode: "sent" | "simulated"; subject: string; customer: Customer }> {
     const cfg = await this.store.loadRuntimeConfig();
-    const lead = await this.store.getLead(id);
-    if (!lead.email) {
+    const customer = await this.store.getCustomer(id);
+    if (!customer.email) {
       throw new ApiError("ללקוח הזה אין כתובת מייל – הוסף אותה בעריכה");
     }
-    const { subject, body } = offerEmail(lead, cfg);
+    const { subject, body } = offerEmail(customer, cfg);
     let mode: "sent" | "simulated";
     try {
-      mode = await sendMail(this.smtp, cfg.settings.sender_name, lead.email, subject, body);
+      mode = await sendMail(this.smtp, cfg.settings.sender_name, customer.email, subject, body);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await this.store.logMessage(id, "email", subject, body, "failed", msg);
@@ -226,9 +226,9 @@ export class CrmService {
     const updated = await this.store.withTransaction(async (conn) => {
       await this.store.logMessage(id, "email", subject, body, mode, "", conn);
       await this.store.startTimer(id, cfg.settings.followup_days, conn);
-      return this.store.getLead(id, conn);
+      return this.store.getCustomer(id, conn);
     });
-    return { mode, subject, lead: updated };
+    return { mode, subject, customer: updated };
   }
 
   async listUnreadNotifications(): Promise<NotificationItem[]> {

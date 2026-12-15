@@ -731,10 +731,9 @@ dialog.drawer-dialog {
   padding: 0;
   border: 0;
   border-inline-start: 1px solid var(--line);
+  border-radius: 0;
   border-start-start-radius: 16px;
   border-end-start-radius: 16px;
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
   background: var(--bg);
   color: var(--ink);
   overflow: hidden;

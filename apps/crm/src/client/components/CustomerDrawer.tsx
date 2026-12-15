@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import type {
   Customer,
   CustomerTimelineResponse,
@@ -8,6 +8,7 @@ import type {
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtDateFull, fmtRelativeDays } from "../dateUtils.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { CustomerActivityTimeline } from "./CustomerActivityTimeline.js";
 import {
   CustomerFormFields,
@@ -24,6 +25,7 @@ export interface CustomerDrawerProps {
   products: Record<string, { title: string }>;
   todayIso: string;
   timelineRefreshKey: number;
+  sendingWhatsapp?: boolean;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onProductAdded: (product: ProductConfig) => void;
@@ -35,12 +37,19 @@ export interface CustomerDrawerProps {
 
 type DrawerMobileTab = "timeline" | "details";
 
+function isOutsideDrawer(clientX: number, clientY: number, dlg: HTMLDialogElement): boolean {
+  const r = dlg.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return false;
+  return clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom;
+}
+
 export function CustomerDrawer({
   customer,
   statuses,
   products,
   todayIso,
   timelineRefreshKey,
+  sendingWhatsapp = false,
   onClose,
   onSaved,
   onProductAdded,
@@ -51,10 +60,12 @@ export function CustomerDrawer({
 }: CustomerDrawerProps) {
   const open = customer !== null;
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const pressedOutsideRef = useRef(false);
   const titleId = useId();
   const orgListId = useId();
   const roleListId = useId();
   const toast = useToast();
+  const confirm = useConfirm();
 
   const [form, setForm] = useState<CustomerFormState>(() => initialFormState(customer, statuses));
   const [baseline, setBaseline] = useState<CustomerFormState>(() =>
@@ -64,6 +75,8 @@ export function CustomerDrawer({
   const [addingProduct, setAddingProduct] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [changingStatus, setChangingStatus] = useState(false);
+  const [timelineHasDraft, setTimelineHasDraft] = useState(false);
   const [mobileTab, setMobileTab] = useState<DrawerMobileTab>("timeline");
   const [focusRequest, setFocusRequest] = useState<{
     kind: ManualActivityKind;
@@ -114,6 +127,7 @@ export function CustomerDrawer({
   useEffect(() => {
     if (!customer) {
       setTimelineState({ status: "idle", data: null });
+      setTimelineHasDraft(false);
       return;
     }
     const next = initialFormState(customer, statuses);
@@ -122,6 +136,8 @@ export function CustomerDrawer({
     setNewProductTitle("");
     setSaving(false);
     setDeleting(false);
+    setChangingStatus(false);
+    setTimelineHasDraft(false);
     setMobileTab("timeline");
     setTimelineState({ status: "loading", data: null });
     void fetchTimeline(customer.id);
@@ -158,12 +174,27 @@ export function CustomerDrawer({
     void fetchTimeline(customer.id);
   }, [customer, timelineRefreshKey, fetchTimeline]);
 
-  const requestClose = useCallback(() => {
-    if (isDirty && !window.confirm("יש שינויים שלא נשמרו בכרטיס הלקוח. לצאת בלי לשמור?")) {
-      return;
+  const requestClose = useCallback(async () => {
+    if (saving || deleting) return;
+    if (isDirty || timelineHasDraft) {
+      const details =
+        isDirty && timelineHasDraft
+          ? "יש שינויים שלא נשמרו בפרטי הלקוח וגם טיוטה פתוחה בציר הזמן."
+          : timelineHasDraft
+            ? "יש טיוטת פעילות פתוחה בציר הזמן שעדיין לא נוספה."
+            : "יש שינויים בפרטי הלקוח שעדיין לא נשמרו.";
+      const ok = await confirm({
+        title: "שינויים שלא נשמרו",
+        message: "לצאת מכרטיס הלקוח בלי לשמור?",
+        details,
+        confirmLabel: "צא בלי לשמור",
+        cancelLabel: "חזור לכרטיס",
+        tone: "danger",
+      });
+      if (!ok) return;
     }
     onClose();
-  }, [isDirty, onClose]);
+  }, [confirm, deleting, isDirty, onClose, saving, timelineHasDraft]);
 
   const updateField = <K extends keyof CustomerFormState>(
     key: K,
@@ -196,7 +227,7 @@ export function CustomerDrawer({
       setNewProductTitle("");
       toast(`המוצר "${saved.title}" נוסף ונבחר`, "success");
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setAddingProduct(false);
     }
@@ -229,7 +260,7 @@ export function CustomerDrawer({
       toast("השינויים נשמרו", "success");
       await Promise.all([onSaved(), fetchTimeline(customer.id)]);
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setSaving(false);
     }
@@ -241,9 +272,19 @@ export function CustomerDrawer({
 
   const handleDeleteCustomer = async () => {
     if (!customer || deleting) return;
-    if (!window.confirm("למחוק את הלקוח לצמיתות? כל היסטוריית ההודעות והפעילויות יימחקו.")) {
-      return;
-    }
+    const itemCount = timelineState.data?.items.length ?? 0;
+    const details =
+      itemCount > 0
+        ? `יימחקו לצמיתות גם ${itemCount} פריטים בציר הזמן ובהיסטוריית ההודעות.`
+        : "כל היסטוריית ההודעות והפעילויות של לקוח זה יימחקו לצמיתות.";
+    const ok = await confirm({
+      title: `מחיקת לקוח – ${customer.full_name}`,
+      message: `למחוק את ${customer.full_name} לצמיתות?`,
+      details,
+      confirmLabel: "מחק לקוח לצמיתות",
+      tone: "danger",
+    });
+    if (!ok) return;
     setDeleting(true);
     try {
       await api("DELETE", `/api/customers/${customer.id}`);
@@ -251,27 +292,31 @@ export function CustomerDrawer({
       onClose();
       await onSaved();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setDeleting(false);
     }
   };
 
   const handleQuickStatus = async (nextStatus: string) => {
-    if (!customer) return;
-    await onStatusChange(customer.id, nextStatus);
-    await fetchTimeline(customer.id);
+    if (!customer || changingStatus) return;
+    setChangingStatus(true);
+    try {
+      await onStatusChange(customer.id, nextStatus);
+      await fetchTimeline(customer.id);
+    } finally {
+      setChangingStatus(false);
+    }
   };
 
   const handleQuickWhatsapp = async () => {
-    if (!customer) return;
+    if (!customer || sendingWhatsapp) return;
     await onSendWhatsapp(customer.id);
   };
 
   const handleQuickEmail = async () => {
     if (!customer) return;
     await onSendEmail(customer.id);
-    await fetchTimeline(customer.id);
   };
 
   const handleQuickCall = () => {
@@ -301,6 +346,16 @@ export function CustomerDrawer({
   const timelineItems = timelineState.data?.items ?? [];
   const lastContactAt = timelineState.data?.last_contact_at ?? null;
 
+  const handlePointerDown = (e: PointerEvent<HTMLDialogElement>) => {
+    const dlg = dialogRef.current;
+    if (!dlg) {
+      pressedOutsideRef.current = false;
+      return;
+    }
+    pressedOutsideRef.current =
+      e.target === dlg && isOutsideDrawer(e.clientX, e.clientY, dlg);
+  };
+
   return (
     <dialog
       ref={dialogRef}
@@ -309,12 +364,21 @@ export function CustomerDrawer({
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
-        requestClose();
+        void requestClose();
       }}
+      onPointerDown={handlePointerDown}
       onClick={(e) => {
-        // Clicking the backdrop directly targets the <dialog> element itself
-        if (e.target === dialogRef.current) {
-          requestClose();
+        const dlg = dialogRef.current;
+        const wasPressedOutside = pressedOutsideRef.current;
+        pressedOutsideRef.current = false;
+        if (e.target !== dlg || !dlg) return;
+        const r = dlg.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) {
+          void requestClose();
+          return;
+        }
+        if (wasPressedOutside && isOutsideDrawer(e.clientX, e.clientY, dlg)) {
+          void requestClose();
         }
       }}
     >
@@ -330,7 +394,7 @@ export function CustomerDrawer({
                 type="button"
                 className="icon-close"
                 aria-label="סגור כרטיס לקוח"
-                onClick={requestClose}
+                onClick={() => void requestClose()}
               >
                 <Icon name="x" size={18} />
               </button>
@@ -341,6 +405,7 @@ export function CustomerDrawer({
                 <select
                   className="status-inline drawer-status-select"
                   aria-label={`סטטוס עבור ${customer.full_name}`}
+                  disabled={changingStatus}
                   value={customer.status}
                   onChange={(e) => void handleQuickStatus(e.target.value)}
                 >
@@ -353,7 +418,7 @@ export function CustomerDrawer({
                 </select>
                 <button
                   type="button"
-                  className="link-inline"
+                  className="link-inline desktop-only-meta"
                   title="עריכת רשימת הסטטוסים"
                   onClick={onManageStatuses}
                 >
@@ -387,19 +452,19 @@ export function CustomerDrawer({
                 <button
                   type="button"
                   className="drawer-act-btn btn-wa"
-                  disabled={!customer.phone}
+                  disabled={!customer.phone || sendingWhatsapp}
                   title={customer.phone ? "שלח וואטסאפ" : "אין טלפון"}
                   onClick={() => void handleQuickWhatsapp()}
                 >
                   <Icon name="whatsapp" size={15} />
-                  <span>וואטסאפ</span>
+                  <span>{sendingWhatsapp ? "פותח…" : "וואטסאפ"}</span>
                 </button>
 
                 <button
                   type="button"
                   className="drawer-act-btn btn-mail"
                   disabled={!customer.email}
-                  title={customer.email ? `שלח מייל ל-${customer.email}` : "אין אימייל"}
+                  title={customer.email ? `תצוגה מקדימה ושליחת מייל ל-${customer.email}` : "אין אימייל"}
                   onClick={() => void handleQuickEmail()}
                 >
                   <Icon name="mail" size={15} />
@@ -430,11 +495,11 @@ export function CustomerDrawer({
                       : `קשר הבא · ${fmtDateFull(customer.next_contact_date)}`}
                 </span>
               )}
-              <span className="drawer-meta-pill muted">
+              <span className="drawer-meta-pill muted desktop-only-meta">
                 נוצר ב-{fmtDateFull(customer.created_at)}
               </span>
               {customer.source && (
-                <span className="drawer-meta-pill muted">מקור: {customer.source}</span>
+                <span className="drawer-meta-pill muted desktop-only-meta">מקור: {customer.source}</span>
               )}
             </div>
 
@@ -472,6 +537,23 @@ export function CustomerDrawer({
                 onSubmit={(e) => void handleSaveProfile(e)}
               >
                 <div className="drawer-details-scroll">
+                  <div className="mobile-details-meta">
+                    <span className="drawer-meta-pill muted">
+                      נוצר ב-{fmtDateFull(customer.created_at)}
+                    </span>
+                    {customer.source && (
+                      <span className="drawer-meta-pill muted">מקור: {customer.source}</span>
+                    )}
+                    <button
+                      type="button"
+                      className="link-inline"
+                      onClick={onManageStatuses}
+                    >
+                      <Icon name="settings" size={13} />
+                      <span>ערוך סטטוסים</span>
+                    </button>
+                  </div>
+
                   <CustomerFormFields
                     form={form}
                     statuses={statuses}
@@ -500,13 +582,13 @@ export function CustomerDrawer({
                       onClick={() => void handleDeleteCustomer()}
                     >
                       <Icon name="trash" size={14} />
-                      <span>מחק לקוח לצמיתות</span>
+                      <span>{deleting ? "מוחק…" : "מחק לקוח לצמיתות"}</span>
                     </button>
                   </div>
                 </div>
 
-                {isDirty && (
-                  <div className="drawer-save-bar">
+                {isDirty ? (
+                  <div className="drawer-save-bar is-dirty">
                     <span className="drawer-dirty-hint">יש שינויים שלא נשמרו</span>
                     <div className="drawer-save-actions">
                       <button
@@ -518,9 +600,14 @@ export function CustomerDrawer({
                         ביטול שינויים
                       </button>
                       <button type="submit" className="primary" disabled={saving}>
-                        שמור שינויים
+                        {saving ? "שומר…" : "שמור שינויים"}
                       </button>
                     </div>
+                  </div>
+                ) : (
+                  <div className="drawer-save-bar is-saved" aria-live="polite">
+                    <Icon name="check-circle" size={15} />
+                    <span>כל הפרטים שמורים</span>
                   </div>
                 )}
               </form>
@@ -533,6 +620,7 @@ export function CustomerDrawer({
                 loading={timelineState.status === "loading"}
                 error={timelineState.status === "error"}
                 focusRequest={focusRequest}
+                onDraftChange={setTimelineHasDraft}
                 onRefresh={() => fetchTimeline(customer.id)}
                 onCustomerUpdated={handleActivityCustomerUpdated}
               />

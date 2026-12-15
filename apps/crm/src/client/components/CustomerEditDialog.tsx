@@ -1,14 +1,16 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   Customer,
   ProductConfig,
   StatusConfig,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import {
   CustomerFormFields,
   defaultStatusKey,
   initialFormState,
+  isFormStateEqual,
   type CustomerFormState,
 } from "./CustomerFormFields.js";
 import { Icon } from "./Icon.js";
@@ -40,19 +42,26 @@ export function CustomerEditDialog({
   const orgListId = useId();
   const roleListId = useId();
   const toast = useToast();
+  const confirm = useConfirm();
   const fullNameRef = useRef<HTMLInputElement>(null);
 
   const [form, setForm] = useState<CustomerFormState>(() => initialFormState(customer, statuses));
+  const [baseline, setBaseline] = useState<CustomerFormState>(() =>
+    initialFormState(customer, statuses),
+  );
   const [newProductTitle, setNewProductTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [addingProduct, setAddingProduct] = useState(false);
 
   const isEditing = customer !== null;
+  const isDirty = useMemo(() => !isFormStateEqual(form, baseline), [form, baseline]);
 
   useEffect(() => {
     if (!open) return;
-    setForm(initialFormState(customer, statuses));
+    const initial = initialFormState(customer, statuses);
+    setForm(initial);
+    setBaseline(initial);
     setNewProductTitle("");
     setSaving(false);
     setDeleting(false);
@@ -67,9 +76,27 @@ export function CustomerEditDialog({
   // If statuses arrive/update while creating a new customer and status is empty, pick default.
   useEffect(() => {
     if (open && !customer && !form.status && statuses.length > 0) {
-      setForm((prev) => ({ ...prev, status: defaultStatusKey(statuses) }));
+      const def = defaultStatusKey(statuses);
+      setForm((prev) => ({ ...prev, status: def }));
+      setBaseline((prev) => (prev.status ? prev : { ...prev, status: def }));
     }
   }, [open, customer, form.status, statuses]);
+
+  const requestClose = useCallback(async () => {
+    if (saving || deleting) return;
+    if (isDirty) {
+      const ok = await confirm({
+        title: "שינויים שלא נשמרו",
+        message: "יש פרטים שמולאו ועדיין לא נשמרו.",
+        details: "יציאה עכשיו תמחק את הפרטים שהזנת.",
+        confirmLabel: "צא בלי לשמור",
+        cancelLabel: "חזור לטופס",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    onClose();
+  }, [confirm, deleting, isDirty, onClose, saving]);
 
   const updateField = <K extends keyof CustomerFormState>(
     key: K,
@@ -106,7 +133,7 @@ export function CustomerEditDialog({
       setNewProductTitle("");
       toast(`המוצר "${saved.title}" נוסף ונבחר`, "success");
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setAddingProduct(false);
     }
@@ -148,7 +175,7 @@ export function CustomerEditDialog({
       onClose();
       await onSaved();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setSaving(false);
     }
@@ -156,7 +183,14 @@ export function CustomerEditDialog({
 
   const handleDelete = async () => {
     if (!customer || deleting) return;
-    if (!window.confirm("למחוק את הלקוח לצמיתות?")) return;
+    const ok = await confirm({
+      title: `מחיקת לקוח – ${customer.full_name}`,
+      message: `למחוק את ${customer.full_name} לצמיתות?`,
+      details: "הלקוח, היסטוריית ההודעות והפעילויות שלו יימחקו לצמיתות.",
+      confirmLabel: "מחק לקוח לצמיתות",
+      tone: "danger",
+    });
+    if (!ok) return;
     setDeleting(true);
     try {
       await api("DELETE", `/api/customers/${customer.id}`);
@@ -164,14 +198,14 @@ export function CustomerEditDialog({
       toast("הלקוח נמחק", "success");
       await onSaved();
     } catch (err) {
-      toast(getErrorMessage(err));
+      toast(getErrorMessage(err), "error");
     } finally {
       setDeleting(false);
     }
   };
 
   return (
-    <ModalDialog id="editDlg" open={open} onClose={onClose} labelledBy={titleId}>
+    <ModalDialog id="editDlg" open={open} onClose={() => void requestClose()} labelledBy={titleId}>
       <form id="editForm" className="dlg-form" onSubmit={(e) => void handleSubmit(e)}>
         <div className="dlg-head">
           <h2 id={titleId}>
@@ -182,7 +216,7 @@ export function CustomerEditDialog({
             id="closeEditX"
             className="icon-close"
             aria-label="סגור"
-            onClick={onClose}
+            onClick={() => void requestClose()}
           >
             <span className="icon-slot">
               <Icon name="x" size={18} />
@@ -223,11 +257,11 @@ export function CustomerEditDialog({
             </button>
           )}
           <div className="spacer" />
-          <button type="button" id="cancelBtn" className="ghost" onClick={onClose}>
+          <button type="button" id="cancelBtn" className="ghost" onClick={() => void requestClose()}>
             ביטול
           </button>
           <button type="submit" className="primary" disabled={saving}>
-            שמור
+            {saving ? "שומר…" : "שמור"}
           </button>
         </div>
       </form>

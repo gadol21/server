@@ -51,12 +51,7 @@ export function FilterToolbar({
 }: FilterToolbarProps) {
   const [extraOpen, setExtraOpen] = useState(false);
 
-  const secondaryCount = [
-    filters.phone.trim(),
-    filters.email.trim(),
-    filters.status,
-    filters.product,
-  ].filter(Boolean).length;
+  const secondaryCount = [filters.status, filters.product].filter(Boolean).length;
 
   const currentSortVal = `${sortKey}:${sortDir}`;
   const mobileSortVal = MOBILE_SORT_VALUES.has(currentSortVal)
@@ -75,6 +70,7 @@ export function FilterToolbar({
           <input
             id="filterName"
             type="search"
+            aria-label="חיפוש לקוחות לפי שם, טלפון, מייל או יישוב"
             placeholder="חיפוש שם, טלפון, מייל, יישוב…"
             value={filters.name}
             onChange={(e) => updateField("name", e.target.value)}
@@ -92,20 +88,6 @@ export function FilterToolbar({
         </div>
 
         <div id="extraFilters" className={`extra-filters${extraOpen ? " open" : ""}`}>
-          <input
-            id="filterPhone"
-            type="search"
-            placeholder="טלפון…"
-            value={filters.phone}
-            onChange={(e) => updateField("phone", e.target.value)}
-          />
-          <input
-            id="filterEmail"
-            type="search"
-            placeholder="כתובת מייל…"
-            value={filters.email}
-            onChange={(e) => updateField("email", e.target.value)}
-          />
           <select
             id="filterNextContact"
             aria-label="התאריך הבא ליצירת קשר"
@@ -145,11 +127,6 @@ export function FilterToolbar({
               </option>
             ))}
           </select>
-          {hasActiveFilters && (
-            <button id="clearFiltersBtn" type="button" className="link" onClick={onClearFilters}>
-              נקה סינון
-            </button>
-          )}
         </div>
       </div>
 
@@ -203,6 +180,11 @@ export function FilterToolbar({
           <option value="full_name:asc">מיון: שם א–ת</option>
           <option value="status:asc">מיון: סטטוס</option>
         </select>
+        {hasActiveFilters && (
+          <button id="clearFiltersBtn" type="button" className="link clear-filters-btn" onClick={onClearFilters}>
+            נקה סינון
+          </button>
+        )}
         <span id="tableCount" className="table-count">
           {hasActiveFilters
             ? `מציג ${visibleCount} מתוך ${totalCount} לקוחות`

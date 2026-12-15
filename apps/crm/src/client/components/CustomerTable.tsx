@@ -11,8 +11,12 @@ export interface CustomerTableProps {
   todayIso: string;
   sortKey: SortKey;
   sortDir: SortDir;
+  hasActiveFilters?: boolean;
+  sendingWhatsappId?: number | null;
   onToggleSort: (key: SortKey) => void;
   onCreateCustomer: () => void;
+  onOpenImport?: () => void;
+  onClearFilters?: () => void;
   onEditCustomer: (customer: Customer) => void;
   onSendWhatsapp: (id: number) => void;
   onSendEmail: (id: number) => void;
@@ -65,21 +69,46 @@ function ProductTags({
   productKeys,
   products,
   showEmptyDash = false,
+  maxVisible,
 }: {
   productKeys: readonly string[];
   products: Record<string, { title: string }>;
   showEmptyDash?: boolean;
+  maxVisible?: number;
 }) {
   if (productKeys.length === 0) {
     return showEmptyDash ? <span className="muted">—</span> : null;
   }
+
+  const limit = maxVisible !== undefined && maxVisible > 0 ? maxVisible : productKeys.length;
+  const visibleKeys = productKeys.slice(0, limit);
+  const hiddenKeys = productKeys.slice(limit);
+  const allTitles = productKeys.map((key) => products[key]?.title || key);
+  const hiddenTitles = hiddenKeys.map((key) => products[key]?.title || key);
+
   return (
-    <div className="prod-tags">
-      {productKeys.map((key) => (
-        <span key={key} className="badge">
-          {products[key]?.title || key}
+    <div
+      className={maxVisible !== undefined ? "prod-tags prod-tags-single" : "prod-tags"}
+      title={hiddenKeys.length > 0 ? allTitles.join(" · ") : undefined}
+    >
+      {visibleKeys.map((key) => {
+        const title = products[key]?.title || key;
+        return (
+          <span key={key} className="badge badge-item" title={maxVisible !== undefined ? title : undefined}>
+            {title}
+          </span>
+        );
+      })}
+      {hiddenKeys.length > 0 && (
+        <span
+          className="badge badge-more"
+          dir="ltr"
+          title={hiddenTitles.join(" · ")}
+          aria-label={`ועוד ${hiddenKeys.length} מוצרים: ${hiddenTitles.join(", ")}`}
+        >
+          +{hiddenKeys.length}
         </span>
-      ))}
+      )}
     </div>
   );
 }
@@ -129,8 +158,12 @@ export function CustomerTable({
   todayIso,
   sortKey,
   sortDir,
+  hasActiveFilters = false,
+  sendingWhatsappId = null,
   onToggleSort,
   onCreateCustomer,
+  onOpenImport,
+  onClearFilters,
   onEditCustomer,
   onSendWhatsapp,
   onSendEmail,
@@ -145,10 +178,18 @@ export function CustomerTable({
           </div>
           <h3>עדיין אין לקוחות במערכת</h3>
           <p>לחץ על &quot;יצירת לקוח/ה&quot; כדי להוסיף לקוח ראשון, או ייבא קובץ לקוחות קיים.</p>
-          <button type="button" className="primary" onClick={onCreateCustomer}>
-            <Icon name="user-plus" size={16} />
-            <span>יצירת לקוח/ה</span>
-          </button>
+          <div className="empty-actions">
+            <button type="button" className="primary" onClick={onCreateCustomer}>
+              <Icon name="user-plus" size={16} />
+              <span>יצירת לקוח/ה</span>
+            </button>
+            {onOpenImport && (
+              <button type="button" className="ghost" onClick={onOpenImport}>
+                <Icon name="file-up" size={16} />
+                <span>ייבוא לקוחות מקובץ</span>
+              </button>
+            )}
+          </div>
         </div>
       </main>
     );
@@ -194,12 +235,20 @@ export function CustomerTable({
             {customers.length === 0 ? (
               <tr>
                 <td colSpan={10} className="no-results">
-                  לא נמצאו לקוחות התואמים לסינון
+                  <div className="no-results-box">
+                    <span>לא נמצאו לקוחות התואמים לסינון</span>
+                    {hasActiveFilters && onClearFilters && (
+                      <button type="button" className="ghost" onClick={onClearFilters}>
+                        הצג את כל הלקוחות
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ) : (
               customers.map((c) => {
                 const subMeta = [c.role, c.organization].filter(Boolean).join(" · ");
+                const waDisabled = !c.phone || sendingWhatsappId === c.id;
                 return (
                 <tr
                   key={c.id}
@@ -211,14 +260,21 @@ export function CustomerTable({
                   }}
                 >
                   <td className="col-name">
-                    <button
-                      type="button"
-                      className="name-link"
-                      onClick={() => onEditCustomer(c)}
-                    >
-                      {c.full_name}
-                    </button>
-                    {subMeta && <div className="sub-meta">{subMeta}</div>}
+                    <div className="name-cell">
+                      <button
+                        type="button"
+                        className="name-link"
+                        title={c.full_name}
+                        onClick={() => onEditCustomer(c)}
+                      >
+                        {c.full_name}
+                      </button>
+                      {subMeta && (
+                        <div className="sub-meta" title={subMeta}>
+                          {subMeta}
+                        </div>
+                      )}
+                    </div>
                   </td>
                   <td dir="ltr">{c.id_number || <span className="muted">—</span>}</td>
                   <td dir="ltr">{c.phone || <span className="muted">—</span>}</td>
@@ -231,7 +287,9 @@ export function CustomerTable({
                       <span className="muted">—</span>
                     )}
                   </td>
-                  <td className="col-addr">{c.address || <span className="muted">—</span>}</td>
+                  <td className="col-addr" title={c.address || undefined}>
+                    {c.address || <span className="muted">—</span>}
+                  </td>
                   <td>{c.city || <span className="muted">—</span>}</td>
                   <td>
                     <NextContactBadge iso={c.next_contact_date} todayIso={todayIso} />
@@ -251,6 +309,7 @@ export function CustomerTable({
                       productKeys={c.products}
                       products={products}
                       showEmptyDash
+                      maxVisible={1}
                     />
                   </td>
                   <td className="col-actions">
@@ -258,9 +317,9 @@ export function CustomerTable({
                       <button
                         type="button"
                         className="icon-btn btn-wa"
-                        disabled={!c.phone}
+                        disabled={waDisabled}
                         title={c.phone ? "שלח וואטסאפ" : "אין טלפון"}
-                        aria-label="שלח וואטסאפ"
+                        aria-label={`שלח וואטסאפ ל-${c.full_name}`}
                         onClick={() => onSendWhatsapp(c.id)}
                       >
                         <Icon name="whatsapp" size={16} />
@@ -269,8 +328,8 @@ export function CustomerTable({
                         type="button"
                         className="icon-btn btn-mail"
                         disabled={!c.email}
-                        title={c.email ? `שלח מייל ל-${c.email}` : "אין אימייל"}
-                        aria-label="שלח מייל"
+                        title={c.email ? `תצוגה מקדימה ושליחת מייל ל-${c.email}` : "אין אימייל"}
+                        aria-label={`שלח מייל ל-${c.full_name}`}
                         onClick={() => onSendEmail(c.id)}
                       >
                         <Icon name="mail" size={16} />
@@ -279,7 +338,7 @@ export function CustomerTable({
                         type="button"
                         className="icon-btn"
                         title="פתח כרטיס לקוח"
-                        aria-label="פתח כרטיס לקוח"
+                        aria-label={`פתח כרטיס לקוח של ${c.full_name}`}
                         onClick={() => onEditCustomer(c)}
                       >
                         <Icon name="pencil" size={15} />
@@ -296,13 +355,23 @@ export function CustomerTable({
 
       <div className="mobile-cards">
         {customers.length === 0 ? (
-          <div className="no-results-card">לא נמצאו לקוחות התואמים לסינון</div>
+          <div className="no-results-card">
+            <div className="no-results-box">
+              <span>לא נמצאו לקוחות התואמים לסינון</span>
+              {hasActiveFilters && onClearFilters && (
+                <button type="button" className="ghost" onClick={onClearFilters}>
+                  הצג את כל הלקוחות
+                </button>
+              )}
+            </div>
+          </div>
         ) : (
           customers.map((c) => {
             const urgency = nextContactUrgency(c.next_contact_date, todayIso);
             const location = [c.city, c.address].filter(Boolean).join(" · ");
             const phoneHref = c.phone.replace(/[^\d+]/g, "");
             const subMeta = [c.role, c.organization].filter(Boolean).join(" · ");
+            const waDisabled = !c.phone || sendingWhatsappId === c.id;
 
             return (
               <article key={c.id} className={urgency ? `m-card ${urgency}` : "m-card"}>
@@ -354,8 +423,9 @@ export function CustomerTable({
                     </span>
                   )}
                   {c.id_number && (
-                    <span className="m-meta-item" dir="ltr">
-                      ת&quot;ז/ח&quot;פ: {c.id_number}
+                    <span className="m-meta-item">
+                      <span>ת&quot;ז/ח&quot;פ:</span>
+                      <span dir="ltr">{c.id_number}</span>
                     </span>
                   )}
                 </div>
@@ -366,7 +436,11 @@ export function CustomerTable({
 
                 <div className="m-card-actions">
                   {c.phone && (
-                    <a className="m-act-btn btn-call" href={`tel:${phoneHref}`}>
+                    <a
+                      className="m-act-btn btn-call"
+                      href={`tel:${phoneHref}`}
+                      aria-label={`התקשר אל ${c.full_name}`}
+                    >
                       <Icon name="phone" size={15} />
                       <span>התקשר</span>
                     </a>
@@ -374,7 +448,8 @@ export function CustomerTable({
                   <button
                     type="button"
                     className="m-act-btn btn-wa"
-                    disabled={!c.phone}
+                    disabled={waDisabled}
+                    aria-label={`שלח וואטסאפ ל-${c.full_name}`}
                     onClick={() => onSendWhatsapp(c.id)}
                   >
                     <Icon name="whatsapp" size={15} />
@@ -384,6 +459,7 @@ export function CustomerTable({
                     type="button"
                     className="m-act-btn btn-mail"
                     disabled={!c.email}
+                    aria-label={`שלח מייל ל-${c.full_name}`}
                     onClick={() => onSendEmail(c.id)}
                   >
                     <Icon name="mail" size={15} />
@@ -392,6 +468,7 @@ export function CustomerTable({
                   <button
                     type="button"
                     className="m-act-btn btn-edit"
+                    aria-label={`פתח כרטיס לקוח של ${c.full_name}`}
                     onClick={() => onEditCustomer(c)}
                   >
                     <Icon name="pencil" size={15} />

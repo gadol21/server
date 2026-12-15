@@ -12,6 +12,7 @@ import type {
   CustomerActivity,
   CustomerTimelineItem,
   CustomerTimelineResponse,
+  EmailPreviewResponse,
   MessageLogEntry,
   NotificationItem,
   ProductConfig,
@@ -302,15 +303,42 @@ export class CrmService {
     return { url, text, customer };
   }
 
+  async previewOfferEmail(id: number): Promise<EmailPreviewResponse> {
+    const [cfg, customer] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getCustomer(id),
+    ]);
+    if (!customer.email) {
+      throw new ApiError("ללקוח הזה אין כתובת מייל – הוסף אותה בעריכה");
+    }
+    const { subject, body } = offerEmail(customer, cfg);
+    const product_titles = customer.products
+      .map((k) => cfg.products[k]?.title)
+      .filter((t): t is string => Boolean(t));
+    return {
+      customer_id: customer.id,
+      customer_name: customer.full_name,
+      to: customer.email,
+      subject,
+      body,
+      email_mode: this.smtp.host ? "real" : "simulated",
+      followup_days: cfg.settings.followup_days,
+      product_titles,
+    };
+  }
+
   async sendOfferEmail(
     id: number,
+    overrides?: { subject?: string; body?: string },
   ): Promise<{ mode: "sent" | "simulated"; subject: string; customer: Customer }> {
     const cfg = await this.store.loadRuntimeConfig();
     const customer = await this.store.getCustomer(id);
     if (!customer.email) {
       throw new ApiError("ללקוח הזה אין כתובת מייל – הוסף אותה בעריכה");
     }
-    const { subject, body } = offerEmail(customer, cfg);
+    const rendered = offerEmail(customer, cfg);
+    const subject = overrides?.subject?.trim() || rendered.subject;
+    const body = overrides?.body?.trim() || rendered.body;
     let mode: "sent" | "simulated";
     try {
       mode = await sendMail(this.smtp, cfg.settings.sender_name, customer.email, subject, body);

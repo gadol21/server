@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
 
 export interface ModalDialogProps {
   id?: string;
@@ -6,7 +6,14 @@ export interface ModalDialogProps {
   onClose: () => void;
   labelledBy: string;
   className?: string;
+  closeOnBackdrop?: boolean;
   children: ReactNode;
+}
+
+function isOutsideDialog(clientX: number, clientY: number, dlg: HTMLDialogElement): boolean {
+  const r = dlg.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return false;
+  return clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom;
 }
 
 /**
@@ -20,9 +27,11 @@ export function ModalDialog({
   onClose,
   labelledBy,
   className,
+  closeOnBackdrop = true,
   children,
 }: ModalDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const pressedOutsideRef = useRef(false);
 
   useEffect(() => {
     const dlg = ref.current;
@@ -45,12 +54,36 @@ export function ModalDialog({
     }
   }, [open]);
 
+  const handlePointerDown = (e: PointerEvent<HTMLDialogElement>) => {
+    const dlg = ref.current;
+    if (!dlg || !closeOnBackdrop) {
+      pressedOutsideRef.current = false;
+      return;
+    }
+    pressedOutsideRef.current =
+      e.target === dlg && isOutsideDialog(e.clientX, e.clientY, dlg);
+  };
+
   return (
     <dialog
       ref={ref}
       id={id}
       className={className}
       aria-labelledby={labelledBy}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (open) onClose();
+      }}
+      onPointerDown={handlePointerDown}
+      onClick={(e) => {
+        const dlg = ref.current;
+        const wasPressedOutside = pressedOutsideRef.current;
+        pressedOutsideRef.current = false;
+        if (!closeOnBackdrop || !open || !dlg || e.target !== dlg) return;
+        if (wasPressedOutside && isOutsideDialog(e.clientX, e.clientY, dlg)) {
+          onClose();
+        }
+      }}
       onClose={() => {
         if (open) onClose();
       }}

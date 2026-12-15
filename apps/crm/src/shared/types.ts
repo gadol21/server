@@ -158,6 +158,17 @@ export interface SettingsResponse {
   smtp_from: string;
 }
 
+export interface EmailPreviewResponse {
+  customer_id: number;
+  customer_name: string;
+  to: string;
+  subject: string;
+  body: string;
+  email_mode: EmailMode;
+  followup_days: number;
+  product_titles: string[];
+}
+
 export interface ImportColumnDetail {
   field: ImportField;
   reason: string;

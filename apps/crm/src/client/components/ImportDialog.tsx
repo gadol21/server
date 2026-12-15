@@ -404,8 +404,8 @@ export function ImportDialog({
                                 <b>{p.full_name}</b>
                               </td>
                               <td>{p.organization}</td>
-                              <td dir="ltr">{p.phone || "—"}</td>
-                              <td dir="ltr">{p.email || "—"}</td>
+                              <td>{p.phone ? <span dir="ltr">{p.phone}</span> : "—"}</td>
+                              <td>{p.email ? <span dir="ltr">{p.email}</span> : "—"}</td>
                               <td>{p.city || "—"}</td>
                               <td>
                                 <span className={`badge${p.needs_review ? " review" : ""}`}>

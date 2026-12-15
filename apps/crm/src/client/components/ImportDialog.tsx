@@ -12,13 +12,27 @@ import { useToast } from "./Toast.js";
 
 export interface ImportDialogProps {
   open: boolean;
+  products?: Record<string, { title: string }>;
   onClose: () => void;
   onCommitted: () => Promise<void>;
+  onFilterNeedsReview?: () => void;
 }
 
 type ImportStep = 1 | 2 | 3;
 
-export function ImportDialog({ open, onClose, onCommitted }: ImportDialogProps) {
+const IMPORT_STEPS: ReadonlyArray<{ step: ImportStep; label: string }> = [
+  { step: 1, label: "בחירת קובץ" },
+  { step: 2, label: "בדיקה והתאמה" },
+  { step: 3, label: "סיכום" },
+];
+
+export function ImportDialog({
+  open,
+  products = {},
+  onClose,
+  onCommitted,
+  onFilterNeedsReview,
+}: ImportDialogProps) {
   const titleId = useId();
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -193,9 +207,29 @@ export function ImportDialog({ open, onClose, onCommitted }: ImportDialogProps) 
           </button>
         </div>
 
+        <ol className="import-stepper" aria-label="שלבי הייבוא">
+          {IMPORT_STEPS.map((item) => {
+            const isCurrent = step === item.step;
+            const isDone = step > item.step;
+            return (
+              <li
+                key={item.step}
+                className={`imp-step${isCurrent ? " active" : ""}${isDone ? " done" : ""}`}
+                aria-current={isCurrent ? "step" : undefined}
+              >
+                <span className="imp-step-num" aria-hidden="true">
+                  {item.step}
+                </span>
+                <span className="imp-step-label">{item.label}</span>
+              </li>
+            );
+          })}
+        </ol>
+
         <div className="dlg-scroll">
           {step === 1 && (
             <div id="impStep1">
+              <p className="imp-lead">הקובץ נבדק קודם בתצוגה מקדימה — שום דבר לא נשמר לפני האישור שלך.</p>
               <div
                 id="dropZone"
                 className={dragOver ? "over" : undefined}
@@ -427,17 +461,27 @@ export function ImportDialog({ open, onClose, onCommitted }: ImportDialogProps) 
                 <ul className="res-list">
                   {Object.entries(commitResult.by_product).map(([k, count]) => (
                     <li key={k}>
-                      {k}: {count}
+                      {products[k]?.title ?? k}: {count}
                     </li>
                   ))}
                 </ul>
               )}
 
               {commitResult.needs_review > 0 && (
-                <p className="warn">
-                  {commitResult.needs_review} כרטיסים סומנו &quot;כללי – נדרש סיווג ידני&quot; (חפש
-                  &quot;דרוש סיווג ידני&quot; בתגיות).
-                </p>
+                <div className="imp-review-callout">
+                  <p className="warn">
+                    {commitResult.needs_review} כרטיסים סומנו &quot;כללי – נדרש סיווג ידני&quot;.
+                  </p>
+                  {onFilterNeedsReview && (
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => onFilterNeedsReview()}
+                    >
+                      הצג לקוחות שדורשים סיווג
+                    </button>
+                  )}
+                </div>
               )}
 
               {commitResult.warnings > 0 && (

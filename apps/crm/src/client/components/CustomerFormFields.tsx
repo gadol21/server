@@ -273,6 +273,7 @@ export function CustomerFormFields({
                 </div>
                 <select
                   id={statusSelectId}
+                  className="status-select-field"
                   name="status"
                   value={form.status}
                   onChange={(e) => onUpdateField("status", e.target.value)}
@@ -455,7 +456,7 @@ export function CustomerFormFields({
                       </small>
                     ) : null}
                     <small className="field-hint">
-                      מועד שליחת מייל המעקב האוטומטי — אפשר להשאיר ריק לביטול
+                      נקבע אוטומטית לאחר שליחת מייל הצעה — אפשר לשנות מועד או להשאיר ריק לביטול המעקב.
                     </small>
                   </div>
                 )}

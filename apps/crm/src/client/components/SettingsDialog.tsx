@@ -112,6 +112,12 @@ function generateProductKey(): string {
   return `prod_${randomPart || "item"}`;
 }
 
+function renderSampleTemplate(template: string, values: Record<string, string>): string {
+  return template.replace(/\{(\w+)\}/g, (match, key: string) =>
+    key in values ? (values[key] ?? match) : match,
+  );
+}
+
 export function SettingsDialog({
   open,
   initialTab,
@@ -546,6 +552,55 @@ export function SettingsDialog({
   const canDeleteStatus = statuses.length > 1;
   const canDeleteProduct = !creatingNewProd && selectedProdKey !== "" && selectedProdKey !== "general";
 
+  const sampleProduct = products.find((p) => p.key !== "general") ?? products[0] ?? null;
+  const generalSampleLinksList = (sampleProduct?.videos ?? [])
+    .filter(Boolean)
+    .map((v) => `סרטון: ${v}`);
+  if (sampleProduct?.pdf) {
+    generalSampleLinksList.push(`קובץ PDF: ${sampleProduct.pdf}`);
+  }
+  const generalSampleVars: Record<string, string> = {
+    first_name: "דנה",
+    full_name: "דנה כהן",
+    product_title: sampleProduct?.title || "מופע שירה בציבור",
+    summary: sampleProduct?.summary || "ערב שירה משותפת בליווי חי ואווירה חמה.",
+    links:
+      generalSampleLinksList.length > 0
+        ? generalSampleLinksList.join("\n")
+        : "סרטון: https://youtube.com/watch?v=demo",
+    business_name: general.business_name.trim() || "שם העסק שלך",
+    sender_name: general.sender_name.trim() || "שם השולח",
+  };
+  const whatsappPreviewText = renderSampleTemplate(general.whatsapp_template, generalSampleVars);
+  const followupPreviewSubject = renderSampleTemplate(general.followup_subject, generalSampleVars);
+  const followupPreviewBody = renderSampleTemplate(general.followup_body, generalSampleVars);
+
+  const prodVideoLines = productForm.videos
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((v) => `סרטון: ${v}`);
+  if (productForm.pdf.trim()) {
+    prodVideoLines.push(`קובץ PDF: ${productForm.pdf.trim()}`);
+  }
+  const productSampleVars: Record<string, string> = {
+    first_name: "דנה",
+    full_name: "דנה כהן",
+    product_title: productForm.title.trim() || "שם המוצר",
+    summary: productForm.summary.trim() || "תקציר המוצר יופיע כאן",
+    links:
+      prodVideoLines.length > 0
+        ? prodVideoLines.join("\n")
+        : "סרטון: https://youtube.com/watch?v=demo",
+    business_name: general.business_name.trim() || "שם העסק שלך",
+    sender_name: general.sender_name.trim() || "שם השולח",
+  };
+  const productEmailPreviewSubject = renderSampleTemplate(
+    productForm.email_subject || `${productSampleVars.product_title} – פרטים והצעה`,
+    productSampleVars,
+  );
+  const productEmailPreviewBody = renderSampleTemplate(productForm.email_body, productSampleVars);
+
   return (
     <ModalDialog id="settingsDlg" className="wide" open={open} onClose={() => void requestClose()} labelledBy={titleId}>
       <div className="dlg-form">
@@ -643,6 +698,9 @@ export function SettingsDialog({
                           value={followupDaysText}
                           onChange={(e) => setFollowupDaysText(e.target.value)}
                         />
+                        <small className="field-hint">
+                          מספר הימים אחרי שליחת מייל הצעה שבהם המערכת שולחת מייל מעקב אוטומטי.
+                        </small>
                       </label>
 
                       <div className="wide settings-vars">
@@ -662,23 +720,29 @@ export function SettingsDialog({
                         </div>
                       </div>
 
-                      <label className="wide">
-                        <span>תבנית הודעת וואטסאפ</span>
-                        <textarea
-                          ref={whatsappTextareaRef}
-                          name="whatsapp_template"
-                          rows={5}
-                          required
-                          className="template-textarea"
-                          value={general.whatsapp_template}
-                          onFocus={() => {
-                            activeTemplateTargetRef.current = "whatsapp_template";
-                          }}
-                          onChange={(e) =>
-                            setGeneral((prev) => ({ ...prev, whatsapp_template: e.target.value }))
-                          }
-                        />
-                      </label>
+                      <div className="wide field-group">
+                        <label>
+                          <span>תבנית הודעת וואטסאפ</span>
+                          <textarea
+                            ref={whatsappTextareaRef}
+                            name="whatsapp_template"
+                            rows={5}
+                            required
+                            className="template-textarea"
+                            value={general.whatsapp_template}
+                            onFocus={() => {
+                              activeTemplateTargetRef.current = "whatsapp_template";
+                            }}
+                            onChange={(e) =>
+                              setGeneral((prev) => ({ ...prev, whatsapp_template: e.target.value }))
+                            }
+                          />
+                        </label>
+                        <div className="template-preview-box" aria-label="תצוגה מקדימה להודעת וואטסאפ">
+                          <div className="template-preview-head">תצוגה מקדימה לדוגמה (דנה כהן)</div>
+                          <div className="template-preview-body">{whatsappPreviewText}</div>
+                        </div>
+                      </div>
 
                       <label className="wide">
                         <span>נושא מייל מעקב</span>
@@ -692,23 +756,34 @@ export function SettingsDialog({
                         />
                       </label>
 
-                      <label className="wide">
-                        <span>תוכן מייל מעקב</span>
-                        <textarea
-                          ref={followupTextareaRef}
-                          name="followup_body"
-                          rows={5}
-                          required
-                          className="template-textarea"
-                          value={general.followup_body}
-                          onFocus={() => {
-                            activeTemplateTargetRef.current = "followup_body";
-                          }}
-                          onChange={(e) =>
-                            setGeneral((prev) => ({ ...prev, followup_body: e.target.value }))
-                          }
-                        />
-                      </label>
+                      <div className="wide field-group">
+                        <label>
+                          <span>תוכן מייל מעקב</span>
+                          <textarea
+                            ref={followupTextareaRef}
+                            name="followup_body"
+                            rows={5}
+                            required
+                            className="template-textarea"
+                            value={general.followup_body}
+                            onFocus={() => {
+                              activeTemplateTargetRef.current = "followup_body";
+                            }}
+                            onChange={(e) =>
+                              setGeneral((prev) => ({ ...prev, followup_body: e.target.value }))
+                            }
+                          />
+                        </label>
+                        <div className="template-preview-box" aria-label="תצוגה מקדימה למייל מעקב">
+                          <div className="template-preview-head">תצוגה מקדימה למייל מעקב (דנה כהן)</div>
+                          {followupPreviewSubject && (
+                            <div className="template-preview-subject">
+                              <strong>נושא:</strong> {followupPreviewSubject}
+                            </div>
+                          )}
+                          <div className="template-preview-body">{followupPreviewBody}</div>
+                        </div>
+                      </div>
                     </div>
 
                     <div className="dlg-actions">
@@ -944,23 +1019,34 @@ export function SettingsDialog({
                         </div>
                       </div>
 
-                      <label className="wide">
-                        <span>תוכן מייל הצעה</span>
-                        <textarea
-                          ref={productBodyTextareaRef}
-                          name="email_body"
-                          rows={6}
-                          required
-                          className="template-textarea"
-                          value={productForm.email_body}
-                          onFocus={() => {
-                            activeTemplateTargetRef.current = "product_email_body";
-                          }}
-                          onChange={(e) =>
-                            setProductForm((prev) => ({ ...prev, email_body: e.target.value }))
-                          }
-                        />
-                      </label>
+                      <div className="wide field-group">
+                        <label>
+                          <span>תוכן מייל הצעה</span>
+                          <textarea
+                            ref={productBodyTextareaRef}
+                            name="email_body"
+                            rows={6}
+                            required
+                            className="template-textarea"
+                            value={productForm.email_body}
+                            onFocus={() => {
+                              activeTemplateTargetRef.current = "product_email_body";
+                            }}
+                            onChange={(e) =>
+                              setProductForm((prev) => ({ ...prev, email_body: e.target.value }))
+                            }
+                          />
+                        </label>
+                        <div className="template-preview-box" aria-label="תצוגה מקדימה למייל הצעה">
+                          <div className="template-preview-head">תצוגה מקדימה למייל הצעה (דנה כהן)</div>
+                          {productEmailPreviewSubject && (
+                            <div className="template-preview-subject">
+                              <strong>נושא:</strong> {productEmailPreviewSubject}
+                            </div>
+                          )}
+                          <div className="template-preview-body">{productEmailPreviewBody}</div>
+                        </div>
+                      </div>
 
                       <details className="wide form-extra-details">
                         <summary>הגדרה מתקדמת (מזהה מוצר במערכת)</summary>

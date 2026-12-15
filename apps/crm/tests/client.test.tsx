@@ -1524,4 +1524,43 @@ describe("React CRM client", () => {
       expect(state.performances?.length).toBe(0);
     });
   });
+
+  it("closes the PerformanceDialog customer dropdown when clicking outside, pressing Escape, or toggling quick new customer", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח הופעות" });
+    await user.click(screen.getAllByRole("button", { name: /הופעה חדשה/ })[0]!);
+
+    const perfDlg = document.getElementById("performanceDlg")!;
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+
+    const combobox = within(perfDlg).getByRole("combobox", { name: "חיפוש ובחירת לקוח להופעה" });
+    // Opening dialog focuses combobox -> dropdown is open
+    await waitFor(() => {
+      expect(within(perfDlg).getByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeTruthy();
+    });
+    expect(combobox.getAttribute("aria-expanded")).toBe("true");
+
+    // 1. Clicking outside the combobox (on dialog title) closes the dropdown
+    await user.click(within(perfDlg).getByRole("heading", { name: "קביעת הופעה חדשה" }));
+    expect(within(perfDlg).queryByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeNull();
+    expect(combobox.getAttribute("aria-expanded")).toBe("false");
+
+    // 2. Re-opening via click and pressing Escape closes only the dropdown, keeping dialog open
+    await user.click(combobox);
+    expect(within(perfDlg).getByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(within(perfDlg).queryByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeNull();
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+
+    // 3. Re-opening via click and clicking "לקוח חדש מהיר" closes the dropdown and shows quick-create panel
+    await user.click(combobox);
+    expect(within(perfDlg).getByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeTruthy();
+    await user.click(document.getElementById("quickNewCustomerToggleBtn")!);
+    expect(within(perfDlg).queryByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeNull();
+    expect(within(perfDlg).getByRole("group", { name: "יצירת לקוח מהיר" })).toBeTruthy();
+  });
 });

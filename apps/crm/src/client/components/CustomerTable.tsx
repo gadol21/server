@@ -278,10 +278,10 @@ export function CustomerTable({
                       )}
                     </div>
                   </td>
-                  <td dir="ltr">{c.phone || <span className="muted">—</span>}</td>
-                  <td dir="ltr">
+                  <td>{c.phone ? <span dir="ltr">{c.phone}</span> : <span className="muted">—</span>}</td>
+                  <td>
                     {c.email ? (
-                      <a className="email-link" href={`mailto:${c.email}`} title={c.email}>
+                      <a className="email-link" dir="ltr" href={`mailto:${c.email}`} title={c.email}>
                         {c.email}
                       </a>
                     ) : (

@@ -1056,4 +1056,38 @@ describe("React CRM client", () => {
     expect(logoImg?.getAttribute("width")).toBe("32");
     expect(logoImg?.getAttribute("height")).toBe("32");
   });
+
+  it("keeps phone and email table cells aligned with RTL headers while isolating LTR values", async () => {
+    state.customers.push(
+      makeCustomer({
+        id: 3,
+        full_name: "מירב גבאי",
+        organization: "מרכז יבור הרצליה",
+        phone: "",
+        email: "",
+        city: "",
+        next_contact_date: null,
+      }),
+    );
+
+    render(<App />);
+    const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row");
+
+    // Populated row: <td> inherits RTL alignment, inline values have dir="ltr"
+    const populatedRow = rows.find((row) => row.textContent?.includes("דנה כהן"))!;
+    const populatedCells = within(populatedRow).getAllByRole("cell");
+    expect(populatedCells[1]!.getAttribute("dir")).toBeNull();
+    expect(populatedCells[2]!.getAttribute("dir")).toBeNull();
+    expect(within(populatedCells[1]!).getByText("052-7654321").getAttribute("dir")).toBe("ltr");
+    expect(within(populatedCells[2]!).getByRole("link", { name: "dana@example.com" }).getAttribute("dir")).toBe("ltr");
+
+    // Empty row: <td> inherits RTL alignment so all "—" fillers align uniformly under their headers
+    const emptyRow = rows.find((row) => row.textContent?.includes("מירב גבאי"))!;
+    const emptyCells = within(emptyRow).getAllByRole("cell");
+    for (const colIdx of [1, 2, 3, 4]) {
+      expect(emptyCells[colIdx]!.getAttribute("dir")).toBeNull();
+      expect(emptyCells[colIdx]!.textContent).toBe("—");
+    }
+  });
 });

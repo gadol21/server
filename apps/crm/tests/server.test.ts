@@ -93,6 +93,7 @@ describe("Config and mailer helpers", () => {
     const existing: Customer = {
       id: 1,
       full_name: "דנה כהן",
+      role: "",
       id_number: "123456789",
       phone: "+972501234567",
       email: "",
@@ -113,6 +114,7 @@ describe("Config and mailer helpers", () => {
     const incoming: ImportCard = {
       row: 2,
       full_name: "דנה כהן",
+      role: "מנהלת תרבות",
       organization: "מתנס רעננה",
       phone: "+972501234567",
       email: "dana@example.com",
@@ -126,6 +128,7 @@ describe("Config and mailer helpers", () => {
     };
     const changes = mergeCustomerChanges(existing, incoming, "14/12/2026");
     expect(changes.email).toBe("dana@example.com");
+    expect(changes.role).toBe("מנהלת תרבות");
     expect(changes.city).toBe("רעננה");
     expect(changes.region).toBe("שרון והסביבה");
     expect(changes.status).toBeUndefined();
@@ -145,6 +148,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
 
   beforeAll(async () => {
     store = await CrmStore.connect(MYSQL_URL!, "Asia/Jerusalem");
+    await store.pool.query("DELETE FROM customer_activities");
     await store.pool.query("DELETE FROM message_log");
     await store.pool.query("DELETE FROM notifications");
     await store.pool.query("DELETE FROM leads");
@@ -326,9 +330,10 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
 
     const logRes = await app.request(`/api/leads/${created.id}/log`);
     expect(logRes.status).toBe(200);
-    const log = (await logRes.json()) as Array<{ customer_id: number }>;
-    expect(log).toHaveLength(2);
+    const log = (await logRes.json()) as Array<{ customer_id: number; channel: string }>;
+    expect(log).toHaveLength(1);
     expect(log[0]!.customer_id).toBe(created.id);
+    expect(log[0]!.channel).toBe("email");
 
     expect((await app.request(`/api/leads/${created.id}`, { method: "DELETE" })).status).toBe(200);
   });
@@ -730,6 +735,89 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     } finally {
       await client.close();
     }
+  });
+
+  it("persists role, logs automatic status/date changes, and supports manual activity CRUD on the timeline", async () => {
+    const createRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "תמר אברהמי",
+        role: "מנהלת תרבות",
+        organization: "מתנ״ס כפר סבא",
+        phone: "050-5551234",
+        email: "tamar@example.com",
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as Customer;
+    expect(created.role).toBe("מנהלת תרבות");
+
+    // Status change creates a system audit entry
+    const statusRes = await app.request(`/api/customers/${created.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "hot" }),
+    });
+    expect(statusRes.status).toBe(200);
+
+    // Add quote activity + atomic next_contact_date update
+    const actRes = await app.request(`/api/customers/${created.id}/activities`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "quote",
+        content: "הצעת מחיר למופע יום האישה",
+        amount_ils: 4200,
+        next_contact_date: "2027-02-01",
+      }),
+    });
+    expect(actRes.status).toBe(201);
+    const actBody = (await actRes.json()) as {
+      activity: { id: number; kind: string; amount_ils: number | null };
+      customer: Customer;
+    };
+    expect(actBody.activity.kind).toBe("quote");
+    expect(actBody.activity.amount_ils).toBe(4200);
+    expect(actBody.customer.next_contact_date).toBe("2027-02-01");
+
+    // Edit manual activity
+    const editRes = await app.request(`/api/customers/${created.id}/activities/${actBody.activity.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "הצעת מחיר מעודכנת כולל הגברה", amount_ils: 4800 }),
+    });
+    expect(editRes.status).toBe(200);
+
+    // Timeline includes manual quote + status_change + next_contact_change + last_contact_at
+    const tlRes = await app.request(`/api/customers/${created.id}/timeline`);
+    expect(tlRes.status).toBe(200);
+    const tl = (await tlRes.json()) as {
+      last_contact_at: string | null;
+      items: Array<{ item_type: string; activity?: { id: number; kind: string; amount_ils: number | null } }>;
+    };
+    expect(tl.last_contact_at).toBeTruthy();
+    const kinds = tl.items.filter((i) => i.item_type === "activity").map((i) => i.activity!.kind);
+    expect(kinds).toContain("quote");
+    expect(kinds).toContain("status_change");
+    expect(kinds).toContain("next_contact_change");
+
+    // Attempting to delete system audit entry fails with 400
+    const sysItem = tl.items.find((i) => i.item_type === "activity" && i.activity!.kind === "status_change");
+    const badDel = await app.request(`/api/customers/${created.id}/activities/${sysItem!.activity!.id}`, {
+      method: "DELETE",
+    });
+    expect(badDel.status).toBe(400);
+
+    // Deleting manual activity succeeds
+    const okDel = await app.request(`/api/customers/${created.id}/activities/${actBody.activity.id}`, {
+      method: "DELETE",
+    });
+    expect(okDel.status).toBe(200);
+
+    // Cleanup customer
+    const delCust = await app.request(`/api/customers/${created.id}`, { method: "DELETE" });
+    expect(delCust.status).toBe(200);
   });
 });
 

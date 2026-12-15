@@ -1195,7 +1195,6 @@ export function buildCard(
 
   const notesVals = vals("notes");
   const notes: string[] = [];
-  if (role) notes.push(`תפקיד: ${role}`);
   for (const [h, v] of notesVals) {
     notes.push(isNotesHeader(h) ? v : `${h}: ${v}`);
   }
@@ -1218,6 +1217,7 @@ export function buildCard(
     {
       row: rowNo,
       full_name: name,
+      role,
       organization: org,
       phone: phones[0] ?? "",
       email: emails[0] ?? "",

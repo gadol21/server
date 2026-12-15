@@ -6,8 +6,12 @@ import { App } from "../src/client/App.js";
 import type {
   AppStateResponse,
   Customer,
+  CustomerActivity,
+  CustomerTimelineItem,
+  CustomerTimelineResponse,
   ImportCommitResponse,
   ImportStartResponse,
+  ManualActivityKind,
   MessageLogEntry,
   ProductConfig,
   SettingsResponse,
@@ -23,6 +27,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function makeCustomer(overrides: Partial<Customer> & { id: number; full_name: string }): Customer {
   return {
+    role: "",
     id_number: "",
     phone: "",
     email: "",
@@ -49,6 +54,7 @@ function makeInitialState(): AppStateResponse {
       makeCustomer({
         id: 1,
         full_name: "דנה כהן",
+        role: "מנהלת תרבות",
         phone: "052-7654321",
         email: "dana@example.com",
         city: "ירושלים",
@@ -137,10 +143,39 @@ function makeSettingsResponse(): SettingsResponse {
 
 describe("React CRM client", () => {
   let state: AppStateResponse;
+  let activities: CustomerActivity[];
+  let messages: MessageLogEntry[];
+  let nextActivityId: number;
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     state = makeInitialState();
+    nextActivityId = 200;
+    activities = [
+      {
+        id: 101,
+        customer_id: 1,
+        kind: "status_change",
+        content: 'סטטוס שונה מ-"חדש" ל-"לקוח חם"',
+        amount_ils: null,
+        metadata: { from: "new", to: "hot" },
+        created_at: "2026-12-11T10:00:00",
+        updated_at: null,
+      },
+    ];
+    messages = [
+      {
+        id: 501,
+        customer_id: 1,
+        channel: "email",
+        subject: "הצעה לשירה בציבור",
+        body: "שלום דנה, מצורפים פרטים מלאים על המופע.",
+        mode: "sent",
+        error: "",
+        sent_at: "2026-12-10T12:00:00",
+      },
+    ];
+
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
@@ -164,6 +199,7 @@ describe("React CRM client", () => {
         const created = makeCustomer({
           id: 99,
           full_name: body.full_name ?? "ללא שם",
+          role: body.role ?? "",
           phone: body.phone ?? "",
           email: body.email ?? "",
           status: body.status ?? "new",
@@ -173,7 +209,88 @@ describe("React CRM client", () => {
         state = { ...state, customers: [...state.customers, created] };
         return jsonResponse(created, 201);
       }
-      if (method === "PUT" && url.startsWith("/api/customers/")) {
+      if (method === "GET" && /^\/api\/customers\/\d+\/timeline$/.test(url)) {
+        const id = Number(url.split("/")[3]);
+        const items: CustomerTimelineItem[] = [
+          ...activities
+            .filter((a) => a.customer_id === id)
+            .map((activity): CustomerTimelineItem => ({
+              item_type: "activity",
+              timestamp: activity.created_at,
+              activity,
+            })),
+          ...messages
+            .filter((m) => m.customer_id === id)
+            .map((message): CustomerTimelineItem => ({
+              item_type: "message",
+              timestamp: message.sent_at,
+              message,
+            })),
+        ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+        const resp: CustomerTimelineResponse = {
+          customer_id: id,
+          last_contact_at: "2026-12-10T12:00:00",
+          items,
+        };
+        return jsonResponse(resp);
+      }
+      if (method === "POST" && /^\/api\/customers\/\d+\/activities$/.test(url)) {
+        const id = Number(url.split("/")[3]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          kind?: ManualActivityKind;
+          content: string;
+          amount_ils?: number | null;
+          next_contact_date?: string | null;
+        };
+        const createdAct: CustomerActivity = {
+          id: nextActivityId++,
+          customer_id: id,
+          kind: body.kind ?? "note",
+          content: body.content,
+          amount_ils: body.kind === "quote" ? (body.amount_ils ?? null) : null,
+          metadata: {},
+          created_at: "2026-12-15T12:00:00",
+          updated_at: null,
+        };
+        activities = [createdAct, ...activities];
+        let updatedCustomer = state.customers.find((c) => c.id === id)!;
+        if (body.next_contact_date !== undefined) {
+          updatedCustomer = { ...updatedCustomer, next_contact_date: body.next_contact_date || null };
+          state = {
+            ...state,
+            customers: state.customers.map((c) => (c.id === id ? updatedCustomer : c)),
+          };
+        }
+        return jsonResponse({ activity: createdAct, customer: updatedCustomer }, 201);
+      }
+      if (method === "PUT" && /^\/api\/customers\/\d+\/activities\/\d+$/.test(url)) {
+        const parts = url.split("/");
+        const actId = Number(parts[5]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          kind?: ManualActivityKind;
+          content?: string;
+          amount_ils?: number | null;
+        };
+        let updatedAct: CustomerActivity | undefined;
+        activities = activities.map((a) => {
+          if (a.id !== actId) return a;
+          updatedAct = {
+            ...a,
+            kind: body.kind ?? a.kind,
+            content: body.content ?? a.content,
+            amount_ils: body.amount_ils !== undefined ? body.amount_ils : a.amount_ils,
+            updated_at: "2026-12-15T12:05:00",
+          };
+          return updatedAct;
+        });
+        return jsonResponse(updatedAct ?? {});
+      }
+      if (method === "DELETE" && /^\/api\/customers\/\d+\/activities\/\d+$/.test(url)) {
+        const actId = Number(url.split("/")[5]);
+        activities = activities.filter((a) => a.id !== actId);
+        return jsonResponse({ ok: true });
+      }
+      if (method === "PUT" && /^\/api\/customers\/\d+$/.test(url)) {
         const id = Number(url.split("/").pop());
         const body = JSON.parse(String(init?.body ?? "{}")) as Partial<Customer>;
         let updated: Customer | undefined;
@@ -188,19 +305,7 @@ describe("React CRM client", () => {
         return jsonResponse(updated ?? {});
       }
       if (method === "GET" && url.endsWith("/log")) {
-        const entries: MessageLogEntry[] = [
-          {
-            id: 501,
-            customer_id: 1,
-            channel: "email",
-            subject: "הצעה",
-            body: "שלום",
-            mode: "sent",
-            error: "",
-            sent_at: "2026-12-10T12:00:00.000Z",
-          },
-        ];
-        return jsonResponse(entries);
+        return jsonResponse(messages);
       }
       if (method === "POST" && url === "/api/settings/products") {
         const body = JSON.parse(String(init?.body ?? "{}")) as { title: string };
@@ -280,6 +385,7 @@ describe("React CRM client", () => {
                 {
                   row: 2,
                   full_name: "נועה ישראלי",
+                  role: "",
                   organization: "",
                   phone: "+972501234567",
                   email: "",
@@ -356,8 +462,9 @@ describe("React CRM client", () => {
     expect(nameHeader?.getAttribute("aria-sort")).toBe("descending");
   });
 
-  it("creates a customer with inline product addition and opens edit modal with message log", async () => {
+  it("creates a customer with role and inline product, then opens CustomerDrawer with timeline, quote composer, and hybrid save", async () => {
     const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
@@ -366,13 +473,15 @@ describe("React CRM client", () => {
     const editDlg = document.getElementById("editDlg")!;
     expect(editDlg.hasAttribute("open")).toBe(true);
 
-    // Fill name & add inline product
+    // Fill name, role & add inline product
     const nameInput = within(editDlg).getByLabelText("שם מלא *");
     await user.type(nameInput, "רוני שחר");
+    const roleInput = within(editDlg).getByLabelText("תפקיד");
+    await user.type(roleInput, "רכזת קהילה");
 
-    const inlineProdInput = document.getElementById("newProductInline") as HTMLInputElement;
+    const inlineProdInput = within(editDlg).getByPlaceholderText("הוסף מוצר / מופע חדש…");
     await user.type(inlineProdInput, "סדנת קצב");
-    await user.click(document.getElementById("addProductInlineBtn")!);
+    await user.click(within(editDlg).getByRole("button", { name: "הוסף" }));
 
     expect(await within(editDlg).findByText("סדנת קצב")).toBeTruthy();
 
@@ -382,10 +491,56 @@ describe("React CRM client", () => {
       expect(screen.getByText("3 לקוחות")).toBeTruthy();
     });
 
-    // Open existing customer card and check message log
+    // Open existing customer drawer by clicking on the customer name
     const table = screen.getByRole("table");
     await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
-    expect(await within(editDlg).findByText("מייל")).toBeTruthy();
+    const drawer = document.getElementById("customerDrawer")!;
+    expect(drawer.hasAttribute("open")).toBe(true);
+    expect(within(drawer).getByText("מנהלת תרבות · מתנ״ס גילה")).toBeTruthy();
+
+    // Unified timeline shows email (with expandable body) and system status change
+    expect(await within(drawer).findByText("הצעה לשירה בציבור")).toBeTruthy();
+    expect(within(drawer).getByText('סטטוס שונה מ-"חדש" ל-"לקוח חם"')).toBeTruthy();
+    await user.click(within(drawer).getByRole("button", { name: "הצג תוכן מלא" }));
+    expect(within(drawer).getByRole("button", { name: "הסתר תוכן" })).toBeTruthy();
+
+    // Add a quote activity with ILS amount + next contact date
+    await user.click(within(drawer).getByRole("button", { name: "הצעת מחיר" }));
+    await user.type(within(drawer).getByLabelText("תוכן הפעילות"), "הצעה למופע פורים");
+    await user.type(within(drawer).getByPlaceholderText("למשל 3500"), "4500");
+    await user.click(within(drawer).getByRole("button", { name: "הוסף לציר הזמן" }));
+
+    expect(await within(drawer).findByText("הצעה למופע פורים")).toBeTruthy();
+    expect(within(drawer).getByText("₪4,500")).toBeTruthy();
+
+    // Filter timeline by quotes
+    await user.click(within(drawer).getByRole("button", { name: /הצעות מחיר/ }));
+    expect(within(drawer).getByText("הצעה למופע פורים")).toBeTruthy();
+    expect(within(drawer).queryByText("הצעה לשירה בציבור")).toBeNull();
+
+    // Edit manual activity inline
+    await user.click(within(drawer).getByRole("button", { name: "ערוך פעילות" }));
+    const editArea = within(drawer).getByLabelText("עריכת תוכן פעילות");
+    await user.clear(editArea);
+    await user.type(editArea, "הצעה מעודכנת לפורים");
+    await user.click(within(drawer).getByRole("button", { name: "שמור" }));
+    expect(await within(drawer).findByText("הצעה מעודכנת לפורים")).toBeTruthy();
+
+    // Delete manual activity
+    await user.click(within(drawer).getByRole("button", { name: "מחק פעילות" }));
+    await waitFor(() => {
+      expect(within(drawer).queryByText("הצעה מעודכנת לפורים")).toBeNull();
+    });
+
+    // Hybrid save bar appears when editing profile details in the drawer
+    const cityInput = within(drawer).getByLabelText("יישוב");
+    await user.clear(cityInput);
+    await user.type(cityInput, "תל אביב");
+    expect(within(drawer).getByText("יש שינויים שלא נשמרו")).toBeTruthy();
+    await user.click(within(drawer).getByRole("button", { name: "שמור שינויים" }));
+    await waitFor(() => {
+      expect(within(drawer).queryByText("יש שינויים שלא נשמרו")).toBeNull();
+    });
   });
 
   it("opens settings dialog, switches tabs via keyboard, and saves general settings", async () => {

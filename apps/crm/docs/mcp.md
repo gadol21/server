@@ -17,8 +17,16 @@ The CRM exposes a remote **Model Context Protocol (MCP)** server over **Streamab
 | `update_customer` | Partially modify an existing customer by `id`. Pass `null` or `""` for `next_contact_date` / `followup_due_at` to clear them. |
 | `delete_customer` | Permanently delete a customer and their message log by `id`. |
 | `get_customer_messages` | List communication history (WhatsApp, offer emails, follow-ups) for a customer. |
-| `prepare_whatsapp_message` | Render the WhatsApp template + `wa.me` link for a customer and log it. |
+| `prepare_whatsapp_message` | Render the WhatsApp template + `wa.me` link for a customer (read-only; does not log as sent). |
 | `send_customer_email` | Send the configured offer email (real SMTP or simulated), log it, and start the follow-up timer. |
+
+### Customer Timeline & Activities
+| Tool | Description |
+|---|---|
+| `get_customer_timeline` | Retrieve unified chronological timeline (manual notes/calls/meetings/quotes, automatic status/date audit entries, and messages) plus `last_contact_at`. |
+| `add_customer_activity` | Log a manual activity (`note`, `call`, `meeting`, or `quote` with optional `amount_ils`) and optionally update `next_contact_date` atomically. |
+| `update_customer_activity` | Edit a manual activity on a customer's timeline (system audit entries are read-only). |
+| `delete_customer_activity` | Delete a manual activity from a customer's timeline (system audit entries are read-only). |
 
 ### Configuration (Statuses, Products, Settings)
 | Tool | Description |

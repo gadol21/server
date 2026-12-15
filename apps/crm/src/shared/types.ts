@@ -24,6 +24,7 @@ export type ImportField = keyof typeof FIELD_LABELS;
 export interface Customer {
   id: number;
   full_name: string;
+  role: string;
   id_number: string;
   phone: string;
   email: string;
@@ -42,6 +43,26 @@ export interface Customer {
   source: string;
 }
 
+export const MANUAL_ACTIVITY_KINDS = ["note", "call", "meeting", "quote"] as const;
+export type ManualActivityKind = (typeof MANUAL_ACTIVITY_KINDS)[number];
+export type SystemActivityKind = "status_change" | "next_contact_change";
+export type ActivityKind = ManualActivityKind | SystemActivityKind;
+
+export function isManualActivityKind(kind: string): kind is ManualActivityKind {
+  return (MANUAL_ACTIVITY_KINDS as readonly string[]).includes(kind);
+}
+
+export interface CustomerActivity {
+  id: number;
+  customer_id: number;
+  kind: ActivityKind;
+  content: string;
+  amount_ils: number | null;
+  metadata: Record<string, string | null>;
+  created_at: string;
+  updated_at: string | null;
+}
+
 export type MessageChannel = "whatsapp" | "email" | "followup";
 export type MessageMode = "sent" | "simulated" | "failed" | "opened";
 
@@ -54,6 +75,24 @@ export interface MessageLogEntry {
   mode: MessageMode;
   error: string;
   sent_at: string;
+}
+
+export type CustomerTimelineItem =
+  | {
+      item_type: "activity";
+      timestamp: string;
+      activity: CustomerActivity;
+    }
+  | {
+      item_type: "message";
+      timestamp: string;
+      message: MessageLogEntry;
+    };
+
+export interface CustomerTimelineResponse {
+  customer_id: number;
+  last_contact_at: string | null;
+  items: CustomerTimelineItem[];
 }
 
 export type NotificationKind = "followup_sent" | "followup_manual" | "error";
@@ -128,6 +167,7 @@ export interface ImportColumnDetail {
 export interface ImportCard {
   row: number;
   full_name: string;
+  role: string;
   organization: string;
   phone: string;
   email: string;

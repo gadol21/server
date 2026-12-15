@@ -9,6 +9,9 @@ import type {
   AppStateResponse,
   BusinessSettings,
   Customer,
+  CustomerActivity,
+  CustomerTimelineItem,
+  CustomerTimelineResponse,
   MessageLogEntry,
   NotificationItem,
   ProductConfig,
@@ -16,7 +19,14 @@ import type {
   StatusConfig,
 } from "../shared/types.js";
 import type { SmtpConfig } from "./config.js";
-import { ApiError, type CrmStore, type CustomerCreateData, type CustomerUpdateData } from "./db.js";
+import {
+  ApiError,
+  type ActivityCreateData,
+  type ActivityUpdateData,
+  type CrmStore,
+  type CustomerCreateData,
+  type CustomerUpdateData,
+} from "./db.js";
 import { offerEmail, sendMail, whatsappMessage } from "./mailer.js";
 import { KEY_RE } from "./schemas.js";
 import { addDaysIso, todayIso } from "./time.js";
@@ -39,10 +49,34 @@ export type CrmStorePort = Pick<
   | "createCustomer"
   | "updateCustomer"
   | "deleteCustomer"
+  | "listActivities"
+  | "createActivity"
+  | "updateActivity"
+  | "deleteActivity"
   | "logMessage"
   | "getMessageLog"
   | "markNotificationRead"
 >;
+
+const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
+
+export function computeLastContactAt(
+  activities: readonly CustomerActivity[],
+  messages: readonly MessageLogEntry[],
+): string | null {
+  let latest: string | null = null;
+  for (const a of activities) {
+    if (CONTACT_ACTIVITY_KINDS.has(a.kind)) {
+      if (!latest || a.created_at > latest) latest = a.created_at;
+    }
+  }
+  for (const m of messages) {
+    if (m.mode !== "failed" && m.mode !== "opened") {
+      if (!latest || m.sent_at > latest) latest = m.sent_at;
+    }
+  }
+  return latest;
+}
 
 export interface FollowupRunner {
   runNow(): Promise<void>;
@@ -192,17 +226,80 @@ export class CrmService {
     return this.store.getMessageLog(id);
   }
 
-  async prepareWhatsappMessage(id: number): Promise<{ url: string; text: string; customer: Customer }> {
-    const cfg = await this.store.loadRuntimeConfig();
-    return this.store.withTransaction(async (conn) => {
-      const customer = await this.store.getCustomer(id, conn);
-      if (!customer.phone.trim()) {
-        throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
+  async getCustomerTimeline(id: number): Promise<CustomerTimelineResponse> {
+    await this.store.getCustomer(id);
+    const [activities, messages] = await Promise.all([
+      this.store.listActivities(id),
+      this.store.getMessageLog(id),
+    ]);
+
+    // Exclude legacy "whatsapp opened" entries (wa.me links may not have been sent).
+    const verifiedMessages = messages.filter(
+      (m) => !(m.channel === "whatsapp" && m.mode === "opened"),
+    );
+
+    const items: CustomerTimelineItem[] = [
+      ...activities.map(
+        (activity): CustomerTimelineItem => ({
+          item_type: "activity",
+          timestamp: activity.created_at,
+          activity,
+        }),
+      ),
+      ...verifiedMessages.map(
+        (message): CustomerTimelineItem => ({
+          item_type: "message",
+          timestamp: message.sent_at,
+          message,
+        }),
+      ),
+    ];
+
+    items.sort((a, b) => {
+      if (a.timestamp !== b.timestamp) {
+        return b.timestamp.localeCompare(a.timestamp);
       }
-      const { text, url } = whatsappMessage(customer, cfg);
-      await this.store.logMessage(id, "whatsapp", "", text, "opened", "", conn);
-      return { url, text, customer: await this.store.getCustomer(id, conn) };
+      const idA = a.item_type === "activity" ? a.activity.id : a.message.id;
+      const idB = b.item_type === "activity" ? b.activity.id : b.message.id;
+      return idB - idA;
     });
+
+    return {
+      customer_id: id,
+      last_contact_at: computeLastContactAt(activities, verifiedMessages),
+      items,
+    };
+  }
+
+  async addCustomerActivity(
+    id: number,
+    data: ActivityCreateData,
+  ): Promise<{ activity: CustomerActivity; customer: Customer }> {
+    return this.store.createActivity(id, data);
+  }
+
+  async updateCustomerActivity(
+    customerId: number,
+    activityId: number,
+    data: ActivityUpdateData,
+  ): Promise<CustomerActivity> {
+    return this.store.updateActivity(customerId, activityId, data);
+  }
+
+  async deleteCustomerActivity(customerId: number, activityId: number): Promise<void> {
+    await this.store.deleteActivity(customerId, activityId);
+  }
+
+  async prepareWhatsappMessage(id: number): Promise<{ url: string; text: string; customer: Customer }> {
+    const [cfg, customer] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getCustomer(id),
+    ]);
+    if (!customer.phone.trim()) {
+      throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
+    }
+    const { text, url } = whatsappMessage(customer, cfg);
+    return { url, text, customer };
   }
 
   async sendOfferEmail(

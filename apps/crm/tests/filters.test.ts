@@ -27,6 +27,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 function makeCustomer(overrides: Partial<Customer> & { id: number; full_name: string }): Customer {
   return {
+    role: "",
     id_number: "",
     phone: "",
     email: "",
@@ -64,6 +65,7 @@ const SAMPLE_CUSTOMERS: Customer[] = [
   makeCustomer({
     id: 2,
     full_name: "דנה כהן",
+    role: "מנהלת תרבות",
     id_number: "034829104",
     phone: "0527654321",
     email: "DANA@Example.co.il",
@@ -208,6 +210,18 @@ describe("Table filtering and sorting", () => {
         WEEK_END,
       ).map((c) => c.id),
     ).toEqual([4]);
+
+    // Also searches contact role (תפקיד)
+    expect(
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
+        { ...EMPTY_FILTERS, name: "מנהלת תרבות" },
+        { key: "next_contact_date", dir: "asc" },
+        STATUS_LABELS,
+        TODAY,
+        WEEK_END,
+      ).map((c) => c.id),
+    ).toEqual([2]);
   });
 
   it("filters by next_contact_date presets accurately", () => {

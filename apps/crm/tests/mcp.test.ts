@@ -6,6 +6,8 @@ import { createApp } from "../src/server/app.js";
 import type { SmtpConfig } from "../src/server/config.js";
 import {
   ApiError,
+  type ActivityCreateData,
+  type ActivityUpdateData,
   type CrmStore,
   type CustomerCreateData,
   type CustomerUpdateData,
@@ -17,16 +19,19 @@ import { runTool } from "../src/server/mcp/helpers.js";
 import type { FollowupScheduler } from "../src/server/scheduler.js";
 import { CrmService, type CrmStorePort } from "../src/server/service.js";
 import { addDaysIso, nowIso } from "../src/server/time.js";
-import type {
-  BusinessSettings,
-  Customer,
-  MessageChannel,
-  MessageLogEntry,
-  MessageMode,
-  NotificationItem,
-  ProductConfig,
-  RuntimeConfig,
-  StatusConfig,
+import {
+  isManualActivityKind,
+  type BusinessSettings,
+  type Customer,
+  type CustomerActivity,
+  type CustomerTimelineResponse,
+  type MessageChannel,
+  type MessageLogEntry,
+  type MessageMode,
+  type NotificationItem,
+  type ProductConfig,
+  type RuntimeConfig,
+  type StatusConfig,
 } from "../src/shared/types.js";
 
 const SIMULATED_SMTP: SmtpConfig = {
@@ -42,6 +47,7 @@ const SIMULATED_SMTP: SmtpConfig = {
 class InMemoryCrmStore implements CrmStorePort {
   readonly tz = "Asia/Jerusalem";
   private nextCustomerId = 1;
+  private nextActivityId = 1;
   private nextMsgId = 1;
   private nextNotifId = 1;
 
@@ -51,6 +57,7 @@ class InMemoryCrmStore implements CrmStorePort {
     DEFAULT_PRODUCTS.map((p) => [p.key, { ...p, videos: [...p.videos] }]),
   );
   customers: Map<number, Customer> = new Map();
+  activities: CustomerActivity[] = [];
   messages: MessageLogEntry[] = [];
   notifications: NotificationItem[] = [];
 
@@ -168,6 +175,7 @@ class InMemoryCrmStore implements CrmStorePort {
     const customer: Customer = {
       id,
       full_name: data.full_name,
+      role: data.role ?? "",
       id_number: data.id_number ?? "",
       phone: data.phone ?? "",
       email: data.email ?? "",
@@ -192,6 +200,9 @@ class InMemoryCrmStore implements CrmStorePort {
   async updateCustomer(customerId: number, data: CustomerUpdateData, cfg: RuntimeConfig): Promise<Customer> {
     const customer = this.customers.get(customerId);
     if (!customer) throw new ApiError("הלקוח לא נמצא", 404);
+    const prevStatus = customer.status;
+    const prevNextContact = customer.next_contact_date;
+
     if (data.products !== undefined) {
       customer.products = this.validateProducts(data.products, cfg);
     }
@@ -199,6 +210,7 @@ class InMemoryCrmStore implements CrmStorePort {
       customer.status = this.validateStatus(data.status, cfg);
     }
     if (data.full_name !== undefined) customer.full_name = data.full_name;
+    if (data.role !== undefined) customer.role = data.role;
     if (data.id_number !== undefined) customer.id_number = data.id_number;
     if (data.phone !== undefined) customer.phone = data.phone;
     if (data.email !== undefined) customer.email = data.email;
@@ -214,6 +226,36 @@ class InMemoryCrmStore implements CrmStorePort {
     if ("followup_due_at" in data && data.followup_due_at !== undefined) {
       customer.followup_due_at = data.followup_due_at === "" ? null : data.followup_due_at;
     }
+
+    if (customer.status !== prevStatus) {
+      const fromLabel = cfg.statuses[prevStatus]?.label ?? prevStatus;
+      const toLabel = cfg.statuses[customer.status]?.label ?? customer.status;
+      this.activities.push({
+        id: this.nextActivityId++,
+        customer_id: customerId,
+        kind: "status_change",
+        content: `סטטוס שונה מ-"${fromLabel}" ל-"${toLabel}"`,
+        amount_ils: null,
+        metadata: { from: prevStatus, to: customer.status, from_label: fromLabel, to_label: toLabel },
+        created_at: nowIso(this.tz),
+        updated_at: null,
+      });
+    }
+    if (customer.next_contact_date !== prevNextContact) {
+      this.activities.push({
+        id: this.nextActivityId++,
+        customer_id: customerId,
+        kind: "next_contact_change",
+        content: customer.next_contact_date
+          ? `תאריך קשר הבא עודכן ל-${customer.next_contact_date}`
+          : "תאריך קשר הבא נוקה",
+        amount_ils: null,
+        metadata: { from: prevNextContact, to: customer.next_contact_date },
+        created_at: nowIso(this.tz),
+        updated_at: null,
+      });
+    }
+
     return { ...customer, products: [...customer.products] };
   }
 
@@ -221,6 +263,89 @@ class InMemoryCrmStore implements CrmStorePort {
     if (!this.customers.has(customerId)) throw new ApiError("הלקוח לא נמצא", 404);
     this.customers.delete(customerId);
     this.messages = this.messages.filter((m) => m.customer_id !== customerId);
+    this.activities = this.activities.filter((a) => a.customer_id !== customerId);
+  }
+
+  async listActivities(customerId: number): Promise<CustomerActivity[]> {
+    return this.activities
+      .filter((a) => a.customer_id === customerId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)
+      .map((a) => ({ ...a, metadata: { ...a.metadata } }));
+  }
+
+  async createActivity(
+    customerId: number,
+    data: ActivityCreateData,
+  ): Promise<{ activity: CustomerActivity; customer: Customer }> {
+    const customer = this.customers.get(customerId);
+    if (!customer) throw new ApiError("הלקוח לא נמצא", 404);
+    const kind = data.kind ?? "note";
+    const activity: CustomerActivity = {
+      id: this.nextActivityId++,
+      customer_id: customerId,
+      kind,
+      content: data.content,
+      amount_ils: kind === "quote" && data.amount_ils !== undefined ? data.amount_ils : null,
+      metadata: {},
+      created_at: nowIso(this.tz),
+      updated_at: null,
+    };
+    this.activities.push(activity);
+
+    if (data.next_contact_date !== undefined) {
+      const nextDate = data.next_contact_date === "" ? null : data.next_contact_date;
+      if (nextDate !== customer.next_contact_date) {
+        const prev = customer.next_contact_date;
+        customer.next_contact_date = nextDate;
+        this.activities.push({
+          id: this.nextActivityId++,
+          customer_id: customerId,
+          kind: "next_contact_change",
+          content: nextDate ? `תאריך קשר הבא עודכן ל-${nextDate}` : "תאריך קשר הבא נוקה",
+          amount_ils: null,
+          metadata: { from: prev, to: nextDate },
+          created_at: nowIso(this.tz),
+          updated_at: null,
+        });
+      }
+    }
+
+    return {
+      activity: { ...activity, metadata: { ...activity.metadata } },
+      customer: { ...customer, products: [...customer.products] },
+    };
+  }
+
+  async updateActivity(
+    customerId: number,
+    activityId: number,
+    data: ActivityUpdateData,
+  ): Promise<CustomerActivity> {
+    const existing = this.activities.find((a) => a.id === activityId && a.customer_id === customerId);
+    if (!existing) throw new ApiError("הפעילות לא נמצא", 404);
+    if (!isManualActivityKind(existing.kind)) {
+      throw new ApiError("לא ניתן לערוך רישום מערכת אוטומטי", 400);
+    }
+    const nextKind = data.kind ?? existing.kind;
+    existing.kind = nextKind;
+    if (data.content !== undefined) existing.content = data.content;
+    existing.amount_ils =
+      nextKind !== "quote"
+        ? null
+        : data.amount_ils !== undefined
+          ? data.amount_ils
+          : existing.amount_ils;
+    existing.updated_at = nowIso(this.tz);
+    return { ...existing, metadata: { ...existing.metadata } };
+  }
+
+  async deleteActivity(customerId: number, activityId: number): Promise<void> {
+    const idx = this.activities.findIndex((a) => a.id === activityId && a.customer_id === customerId);
+    if (idx === -1) throw new ApiError("הפעילות לא נמצאה", 404);
+    if (!isManualActivityKind(this.activities[idx]!.kind)) {
+      throw new ApiError("לא ניתן למחוק רישום מערכת אוטומטי", 400);
+    }
+    this.activities.splice(idx, 1);
   }
 
   async logMessage(
@@ -329,15 +454,18 @@ describe("CRM MCP server", () => {
       const { tools } = await client.listTools();
       const toolNames = tools.map((t) => t.name).sort();
       expect(toolNames).toEqual([
+        "add_customer_activity",
         "create_customer",
         "create_product",
         "create_status",
         "delete_customer",
+        "delete_customer_activity",
         "delete_product",
         "delete_status",
         "get_crm_config",
         "get_customer",
         "get_customer_messages",
+        "get_customer_timeline",
         "list_customers",
         "list_notifications",
         "mark_notifications_read",
@@ -345,6 +473,7 @@ describe("CRM MCP server", () => {
         "run_followups",
         "send_customer_email",
         "update_customer",
+        "update_customer_activity",
         "update_settings",
         "update_status",
         "upsert_product",
@@ -474,13 +603,14 @@ describe("CRM MCP server", () => {
       expect(email.customer.followup_due_at).toBeTruthy();
 
       // Retrieve messages via both get_customer(include_messages) and get_customer_messages
+      // (prepare_whatsapp_message is read-only and does not record an unverified "opened" message)
       const withMsgs = parseToolJson<{ customer: Customer; messages: MessageLogEntry[] }>(
         await client.callTool({
           name: "get_customer",
           arguments: { id: created1.customer.id, include_messages: true },
         }),
       );
-      expect(withMsgs.messages).toHaveLength(2);
+      expect(withMsgs.messages).toHaveLength(1);
       expect(withMsgs.messages[0]!.customer_id).toBe(created1.customer.id);
 
       const msgLog = parseToolJson<{ customer_id: number; messages: MessageLogEntry[] }>(
@@ -489,7 +619,7 @@ describe("CRM MCP server", () => {
           arguments: { id: created1.customer.id },
         }),
       );
-      expect(msgLog.messages.map((m) => m.channel)).toEqual(["email", "whatsapp"]);
+      expect(msgLog.messages.map((m) => m.channel)).toEqual(["email"]);
 
       // Read crm://customers resource reflects live state
       const customersRes = await client.readResource({ uri: "crm://customers" });
@@ -687,6 +817,126 @@ describe("CRM MCP server", () => {
       expect(initRes.status).toBe(200);
       const rawText = await initRes.text();
       expect(rawText).toContain("crm-mcp-server");
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("supports customer timeline, activity CRUD, atomic next_contact_date updates, and read-only system logs via MCP", async () => {
+    const harness = createTestHarness();
+    const client = await harness.connectClient();
+    try {
+      const { customer } = parseToolJson<{ customer: Customer }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: {
+            full_name: "שרה ברק",
+            role: "רכזת גיל שלישי",
+            organization: "דיור מוגן אחוזת ראשונים",
+            phone: "050-3334455",
+            email: "sara@example.com",
+          },
+        }),
+      );
+      expect(customer.role).toBe("רכזת גיל שלישי");
+
+      // Internal note + legacy "whatsapp opened" log do not count as verified contact or appear in timeline
+      await harness.store.logMessage(customer.id, "whatsapp", "", "טקסט שנפתח בלבד", "opened");
+      const noteRes = parseToolJson<{ activity: CustomerActivity; customer: Customer }>(
+        await client.callTool({
+          name: "add_customer_activity",
+          arguments: {
+            id: customer.id,
+            kind: "note",
+            content: "אוהבים שירים עבריים קלאסיים",
+          },
+        }),
+      );
+      expect(noteRes.activity.kind).toBe("note");
+
+      let timeline = parseToolJson<CustomerTimelineResponse>(
+        await client.callTool({ name: "get_customer_timeline", arguments: { id: customer.id } }),
+      );
+      expect(timeline.last_contact_at).toBeNull();
+      expect(timeline.items.length).toBe(1);
+      expect(timeline.items.some((i) => i.item_type === "message" && i.message.mode === "opened")).toBe(false);
+
+      // Update status -> logs automatic status_change
+      await client.callTool({
+        name: "update_customer",
+        arguments: { id: customer.id, status: "hot" },
+      });
+
+      // Log quote with amount + atomic next_contact_date update -> sets last_contact_at & logs next_contact_change
+      const quoteRes = parseToolJson<{ activity: CustomerActivity; customer: Customer }>(
+        await client.callTool({
+          name: "add_customer_activity",
+          arguments: {
+            id: customer.id,
+            kind: "quote",
+            content: "הצעת מחיר לשירה בציבור",
+            amount_ils: 3800,
+            next_contact_date: "2027-01-15",
+          },
+        }),
+      );
+      expect(quoteRes.activity.amount_ils).toBe(3800);
+      expect(quoteRes.customer.next_contact_date).toBe("2027-01-15");
+
+      // Edit the quote activity
+      const edited = parseToolJson<{ activity: CustomerActivity }>(
+        await client.callTool({
+          name: "update_customer_activity",
+          arguments: {
+            customer_id: customer.id,
+            activity_id: quoteRes.activity.id,
+            content: "הצעת מחיר מעודכנת כולל הגברה",
+            amount_ils: 4100,
+          },
+        }),
+      );
+      expect(edited.activity.amount_ils).toBe(4100);
+      expect(edited.activity.updated_at).toBeTruthy();
+
+      // Send email -> also appears in unified timeline
+      await client.callTool({ name: "send_customer_email", arguments: { id: customer.id } });
+
+      timeline = parseToolJson<CustomerTimelineResponse>(
+        await client.callTool({ name: "get_customer_timeline", arguments: { id: customer.id } }),
+      );
+      expect(timeline.last_contact_at).toBeTruthy();
+      expect(timeline.items.some((i) => i.item_type === "message" && i.message.channel === "email")).toBe(true);
+      expect(
+        timeline.items.some((i) => i.item_type === "activity" && i.activity.kind === "status_change"),
+      ).toBe(true);
+      expect(
+        timeline.items.some((i) => i.item_type === "activity" && i.activity.kind === "next_contact_change"),
+      ).toBe(true);
+
+      // System audit log cannot be edited or deleted
+      const sysEntry = timeline.items.find(
+        (i) => i.item_type === "activity" && i.activity.kind === "status_change",
+      );
+      expect(sysEntry?.item_type).toBe("activity");
+      const badEdit = await client.callTool({
+        name: "update_customer_activity",
+        arguments: {
+          customer_id: customer.id,
+          activity_id: sysEntry!.item_type === "activity" ? sysEntry!.activity.id : 0,
+          content: "ניסיון עריכה",
+        },
+      });
+      expect(badEdit.isError).toBe(true);
+
+      // Manual note can be deleted
+      const delRes = parseToolJson<{ ok: boolean; deleted_activity_id: number }>(
+        await client.callTool({
+          name: "delete_customer_activity",
+          arguments: { customer_id: customer.id, activity_id: noteRes.activity.id },
+        }),
+      );
+      expect(delRes.ok).toBe(true);
     } finally {
       await client.close();
       await harness.mcpHandler.close();

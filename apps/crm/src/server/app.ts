@@ -18,12 +18,14 @@ import * as ingest from "./ingest.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
 import type { FollowupScheduler } from "./scheduler.js";
 import {
+  createActivitySchema,
   createCustomerSchema,
   parsePositiveId,
   productSchema,
   quickProductSchema,
   settingsSchema,
   statusSchema,
+  updateActivitySchema,
   updateCustomerSchema,
 } from "./schemas.js";
 import { CrmService } from "./service.js";
@@ -207,6 +209,37 @@ export function createApp({
     return c.json(await service.getCustomerMessages(customerId));
   };
 
+  const handleGetCustomerTimeline = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.getCustomerTimeline(customerId));
+  };
+
+  const handleCreateActivity = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const data = createActivitySchema.parse(body);
+    return c.json(await service.addCustomerActivity(customerId, data), 201);
+  };
+
+  const handleUpdateActivity = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    const activityId = parsePositiveId(c.req.param("activityId") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const data = updateActivitySchema.parse(body);
+    return c.json(await service.updateCustomerActivity(customerId, activityId, data));
+  };
+
+  const handleDeleteActivity = async (c: Context) => {
+    const customerId = parsePositiveId(c.req.param("id") ?? "");
+    const activityId = parsePositiveId(c.req.param("activityId") ?? "");
+    await service.deleteCustomerActivity(customerId, activityId);
+    return c.json({ ok: true });
+  };
+
   app.post("/api/customers", handleCreateCustomer);
   app.put("/api/customers/:id", handleUpdateCustomer);
   app.delete("/api/customers/:id", handleDeleteCustomer);
@@ -224,6 +257,10 @@ export function createApp({
   });
 
   app.get("/api/customers/:id/log", handleGetCustomerLog);
+  app.get("/api/customers/:id/timeline", handleGetCustomerTimeline);
+  app.post("/api/customers/:id/activities", handleCreateActivity);
+  app.put("/api/customers/:id/activities/:activityId", handleUpdateActivity);
+  app.delete("/api/customers/:id/activities/:activityId", handleDeleteActivity);
 
   // Backwards-compatible legacy aliases for cached clients / existing integrations
   app.post("/api/leads", handleCreateCustomer);
@@ -243,6 +280,10 @@ export function createApp({
   });
 
   app.get("/api/leads/:id/log", handleGetCustomerLog);
+  app.get("/api/leads/:id/timeline", handleGetCustomerTimeline);
+  app.post("/api/leads/:id/activities", handleCreateActivity);
+  app.put("/api/leads/:id/activities/:activityId", handleUpdateActivity);
+  app.delete("/api/leads/:id/activities/:activityId", handleDeleteActivity);
 
   // ----------------------------------------------------------- notifications
   app.post("/api/notifications/read", async (c) => {

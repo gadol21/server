@@ -198,8 +198,18 @@ export function CustomerTable({
                 </td>
               </tr>
             ) : (
-              customers.map((c) => (
-                <tr key={c.id}>
+              customers.map((c) => {
+                const subMeta = [c.role, c.organization].filter(Boolean).join(" · ");
+                return (
+                <tr
+                  key={c.id}
+                  className="clickable-row"
+                  onClick={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest("button, a, select, input, label")) return;
+                    onEditCustomer(c);
+                  }}
+                >
                   <td className="col-name">
                     <button
                       type="button"
@@ -208,7 +218,7 @@ export function CustomerTable({
                     >
                       {c.full_name}
                     </button>
-                    {c.organization && <div className="sub-meta">{c.organization}</div>}
+                    {subMeta && <div className="sub-meta">{subMeta}</div>}
                   </td>
                   <td dir="ltr">{c.id_number || <span className="muted">—</span>}</td>
                   <td dir="ltr">{c.phone || <span className="muted">—</span>}</td>
@@ -277,7 +287,8 @@ export function CustomerTable({
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
@@ -291,6 +302,7 @@ export function CustomerTable({
             const urgency = nextContactUrgency(c.next_contact_date, todayIso);
             const location = [c.city, c.address].filter(Boolean).join(" · ");
             const phoneHref = c.phone.replace(/[^\d+]/g, "");
+            const subMeta = [c.role, c.organization].filter(Boolean).join(" · ");
 
             return (
               <article key={c.id} className={urgency ? `m-card ${urgency}` : "m-card"}>
@@ -303,7 +315,7 @@ export function CustomerTable({
                     >
                       {c.full_name}
                     </button>
-                    {c.organization && <div className="sub-meta">{c.organization}</div>}
+                    {subMeta && <div className="sub-meta">{subMeta}</div>}
                   </div>
                   <div className="m-card-date">
                     {c.next_contact_date && (

@@ -1,11 +1,15 @@
 import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
 import {
+  isManualActivityKind,
+  type ActivityKind,
   type BusinessSettings,
   type Customer,
+  type CustomerActivity,
   type CustomerStatus,
   type ImportCard,
   type ImportCommitResponse,
   type ImportSkippedRow,
+  type ManualActivityKind,
   type MessageChannel,
   type MessageLogEntry,
   type MessageMode,
@@ -35,6 +39,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS leads (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     full_name VARCHAR(255) NOT NULL,
+    role VARCHAR(120) NOT NULL DEFAULT '',
     id_number VARCHAR(64) NOT NULL DEFAULT '',
     phone VARCHAR(100) NOT NULL DEFAULT '',
     email VARCHAR(255) NOT NULL DEFAULT '',
@@ -53,6 +58,17 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     source VARCHAR(255) NOT NULL DEFAULT '',
     INDEX idx_leads_followup (followup_sent_at, followup_due_at),
     INDEX idx_leads_next_contact (next_contact_date)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS customer_activities (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    lead_id BIGINT NOT NULL,
+    kind VARCHAR(32) NOT NULL,
+    content TEXT NOT NULL,
+    amount_ils DECIMAL(12, 2) NULL,
+    metadata_json TEXT NOT NULL,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NULL,
+    INDEX idx_activities_lead_created (lead_id, created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS statuses (
     status_key VARCHAR(64) PRIMARY KEY,
@@ -103,6 +119,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
 interface CustomerRow extends RowDataPacket {
   id: number;
   full_name: string;
+  role?: string;
   id_number?: string;
   phone: string;
   email: string;
@@ -119,6 +136,17 @@ interface CustomerRow extends RowDataPacket {
   created_at: string;
   tags: string;
   source: string;
+}
+
+interface ActivityRow extends RowDataPacket {
+  id: number;
+  lead_id: number;
+  kind: ActivityKind;
+  content: string;
+  amount_ils: string | number | null;
+  metadata_json: string;
+  created_at: string;
+  updated_at: string | null;
 }
 
 interface StatusRow extends RowDataPacket {
@@ -180,6 +208,29 @@ function parseProductsJson(raw: string | undefined | null): string[] {
   return [];
 }
 
+function parseMetadataJson(raw: string | undefined | null): Record<string, string | null> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const out: Record<string, string | null> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        out[k] = v === null || v === undefined ? null : String(v);
+      }
+      return out;
+    }
+  } catch {
+    // ignore malformed JSON
+  }
+  return {};
+}
+
+function formatIsoDateDisplay(iso: string | null): string {
+  if (!iso) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+}
+
 /** Replaces legacy combined `band_duo` product key with separate `band` and `duo` keys (deduplicated). */
 export function splitLegacyBandDuoProducts(products: readonly string[]): string[] {
   return Array.from(new Set(products.flatMap((key) => (key === "band_duo" ? ["band", "duo"] : [key]))));
@@ -189,6 +240,7 @@ function rowToCustomer(row: CustomerRow): Customer {
   return {
     id: Number(row.id),
     full_name: row.full_name,
+    role: row.role ?? "",
     id_number: row.id_number ?? "",
     phone: row.phone,
     email: row.email,
@@ -205,6 +257,23 @@ function rowToCustomer(row: CustomerRow): Customer {
     created_at: row.created_at,
     tags: row.tags,
     source: row.source,
+  };
+}
+
+function rowToActivity(row: ActivityRow): CustomerActivity {
+  const amount =
+    row.amount_ils === null || row.amount_ils === undefined || row.amount_ils === ""
+      ? null
+      : Number(row.amount_ils);
+  return {
+    id: Number(row.id),
+    customer_id: Number(row.lead_id),
+    kind: row.kind,
+    content: row.content,
+    amount_ils: Number.isFinite(amount) ? amount : null,
+    metadata: parseMetadataJson(row.metadata_json),
+    created_at: row.created_at,
+    updated_at: row.updated_at ?? null,
   };
 }
 
@@ -271,7 +340,7 @@ function splitTags(text: string): string[] {
 
 export function mergeCustomerChanges(customer: Customer, card: ImportCard, stamp: string): Partial<Customer> {
   const changes: Partial<Customer> = {};
-  for (const field of ["email", "phone", "organization", "city", "region"] as const) {
+  for (const field of ["email", "phone", "role", "organization", "city", "region"] as const) {
     if (card[field] && !(customer[field] || "").trim()) {
       changes[field] = card[field];
     }
@@ -315,6 +384,7 @@ export function mergeCustomerChanges(customer: Customer, card: ImportCard, stamp
 
 export interface CustomerCreateData {
   full_name: string;
+  role?: string;
   id_number?: string;
   phone?: string;
   email?: string;
@@ -331,6 +401,7 @@ export interface CustomerCreateData {
 
 export interface CustomerUpdateData {
   full_name?: string;
+  role?: string;
   id_number?: string;
   phone?: string;
   email?: string;
@@ -344,6 +415,19 @@ export interface CustomerUpdateData {
   notes?: string;
   followup_due_at?: string | null;
   tags?: string;
+}
+
+export interface ActivityCreateData {
+  kind?: ManualActivityKind;
+  content: string;
+  amount_ils?: number | null;
+  next_contact_date?: string | null;
+}
+
+export interface ActivityUpdateData {
+  kind?: ManualActivityKind;
+  content?: string;
+  amount_ils?: number | null;
 }
 
 function defaultStatusKey(cfg: RuntimeConfig): string {
@@ -407,6 +491,7 @@ export class CrmStore {
     const existing = new Set(cols.map((c) => c.COLUMN_NAME.toLowerCase()));
 
     const additions: Array<[string, string]> = [
+      ["role", "ALTER TABLE leads ADD COLUMN role VARCHAR(120) NOT NULL DEFAULT '' AFTER full_name"],
       ["id_number", "ALTER TABLE leads ADD COLUMN id_number VARCHAR(64) NOT NULL DEFAULT '' AFTER full_name"],
       ["address", "ALTER TABLE leads ADD COLUMN address VARCHAR(255) NOT NULL DEFAULT '' AFTER email"],
       ["next_contact_date", "ALTER TABLE leads ADD COLUMN next_contact_date VARCHAR(20) NULL"],
@@ -812,12 +897,13 @@ export class CrmStore {
     return this.withTransaction(async (conn) => {
       const [res] = await conn.execute<ResultSetHeader>(
         `INSERT INTO leads
-          (full_name, id_number, phone, email, address, city, region, organization,
+          (full_name, role, id_number, phone, email, address, city, region, organization,
            status, products_json, next_contact_date,
            notes, tags, source, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
         [
           data.full_name,
+          data.role ?? "",
           data.id_number ?? "",
           data.phone ?? "",
           data.email ?? "",
@@ -838,6 +924,53 @@ export class CrmStore {
     });
   }
 
+  private async insertActivityRow(
+    customerId: number,
+    kind: ActivityKind,
+    content: string,
+    amountIls: number | null,
+    metadata: Record<string, string | null>,
+    conn: PoolConnection,
+  ): Promise<CustomerActivity> {
+    const createdAt = nowIso(this.tz);
+    const [res] = await conn.execute<ResultSetHeader>(
+      `INSERT INTO customer_activities
+        (lead_id, kind, content, amount_ils, metadata_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+      [customerId, kind, content, amountIls, JSON.stringify(metadata), createdAt],
+    );
+    return {
+      id: Number(res.insertId),
+      customer_id: customerId,
+      kind,
+      content,
+      amount_ils: amountIls,
+      metadata,
+      created_at: createdAt,
+      updated_at: null,
+    };
+  }
+
+  private async logNextContactChangeIfChanged(
+    customerId: number,
+    prevDate: string | null,
+    nextDate: string | null,
+    conn: PoolConnection,
+  ): Promise<void> {
+    if (prevDate === nextDate) return;
+    const content = nextDate
+      ? `תאריך קשר הבא עודכן ל-${formatIsoDateDisplay(nextDate)}`
+      : "תאריך קשר הבא נוקה";
+    await this.insertActivityRow(
+      customerId,
+      "next_contact_change",
+      content,
+      null,
+      { from: prevDate, to: nextDate },
+      conn,
+    );
+  }
+
   async updateCustomer(customerId: number, data: CustomerUpdateData, cfg: RuntimeConfig): Promise<Customer> {
     let validatedProducts: string[] | undefined;
     if (data.products !== undefined) {
@@ -849,12 +982,13 @@ export class CrmStore {
     }
 
     return this.withTransaction(async (conn) => {
-      await this.getCustomer(customerId, conn);
+      const previous = await this.getCustomer(customerId, conn);
 
       const updates: string[] = [];
       const values: Array<string | number | null> = [];
       const columnMap: Array<keyof Omit<CustomerUpdateData, "products" | "status">> = [
         "full_name",
+        "role",
         "id_number",
         "phone",
         "email",
@@ -867,13 +1001,17 @@ export class CrmStore {
         "followup_due_at",
         "tags",
       ];
+      let normalizedNextContact: string | null | undefined;
       for (const col of columnMap) {
         if (col in data && data[col] !== undefined) {
           updates.push(`${col} = ?`);
           const val = data[col] ?? null;
-          values.push(
-            (col === "followup_due_at" || col === "next_contact_date") && val === "" ? null : val,
-          );
+          const normalized =
+            (col === "followup_due_at" || col === "next_contact_date") && val === "" ? null : val;
+          values.push(normalized);
+          if (col === "next_contact_date") {
+            normalizedNextContact = normalized === null ? null : String(normalized);
+          }
         }
       }
       if (validatedProducts !== undefined) {
@@ -887,6 +1025,28 @@ export class CrmStore {
       if (updates.length > 0) {
         await conn.execute(`UPDATE leads SET ${updates.join(", ")} WHERE id = ?`, [...values, customerId]);
       }
+
+      if (validatedStatus !== undefined && validatedStatus !== previous.status) {
+        const fromLabel = cfg.statuses[previous.status]?.label ?? previous.status;
+        const toLabel = cfg.statuses[validatedStatus]?.label ?? validatedStatus;
+        await this.insertActivityRow(
+          customerId,
+          "status_change",
+          `סטטוס שונה מ-"${fromLabel}" ל-"${toLabel}"`,
+          null,
+          { from: previous.status, to: validatedStatus, from_label: fromLabel, to_label: toLabel },
+          conn,
+        );
+      }
+      if (normalizedNextContact !== undefined) {
+        await this.logNextContactChangeIfChanged(
+          customerId,
+          previous.next_contact_date,
+          normalizedNextContact,
+          conn,
+        );
+      }
+
       return this.getCustomer(customerId, conn);
     });
   }
@@ -896,6 +1056,110 @@ export class CrmStore {
       await this.getCustomer(customerId, conn);
       await conn.execute("DELETE FROM leads WHERE id = ?", [customerId]);
       await conn.execute("DELETE FROM message_log WHERE lead_id = ?", [customerId]);
+      await conn.execute("DELETE FROM customer_activities WHERE lead_id = ?", [customerId]);
+    });
+  }
+
+  // -------------------------------------------------------------- activities
+  async listActivities(customerId: number): Promise<CustomerActivity[]> {
+    const [rows] = await this.pool.query<ActivityRow[]>(
+      "SELECT * FROM customer_activities WHERE lead_id = ? ORDER BY created_at DESC, id DESC",
+      [customerId],
+    );
+    return rows.map(rowToActivity);
+  }
+
+  async getActivity(
+    customerId: number,
+    activityId: number,
+    conn?: PoolConnection,
+  ): Promise<CustomerActivity> {
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<ActivityRow[]>(
+      "SELECT * FROM customer_activities WHERE id = ? AND lead_id = ?",
+      [activityId, customerId],
+    );
+    const row = rows[0];
+    if (!row) throw new ApiError("הפעילות לא נמצאה", 404);
+    return rowToActivity(row);
+  }
+
+  async createActivity(
+    customerId: number,
+    data: ActivityCreateData,
+  ): Promise<{ activity: CustomerActivity; customer: Customer }> {
+    const kind: ManualActivityKind = data.kind ?? "note";
+    const amountIls = kind === "quote" && data.amount_ils !== undefined ? data.amount_ils : null;
+
+    return this.withTransaction(async (conn) => {
+      const previous = await this.getCustomer(customerId, conn);
+      const activity = await this.insertActivityRow(
+        customerId,
+        kind,
+        data.content,
+        amountIls,
+        {},
+        conn,
+      );
+
+      if (data.next_contact_date !== undefined) {
+        const nextDate = data.next_contact_date === "" ? null : data.next_contact_date;
+        if (nextDate !== previous.next_contact_date) {
+          await conn.execute("UPDATE leads SET next_contact_date = ? WHERE id = ?", [nextDate, customerId]);
+          await this.logNextContactChangeIfChanged(
+            customerId,
+            previous.next_contact_date,
+            nextDate,
+            conn,
+          );
+        }
+      }
+
+      return { activity, customer: await this.getCustomer(customerId, conn) };
+    });
+  }
+
+  async updateActivity(
+    customerId: number,
+    activityId: number,
+    data: ActivityUpdateData,
+  ): Promise<CustomerActivity> {
+    return this.withTransaction(async (conn) => {
+      const existing = await this.getActivity(customerId, activityId, conn);
+      if (!isManualActivityKind(existing.kind)) {
+        throw new ApiError("לא ניתן לערוך רישום מערכת אוטומטי", 400);
+      }
+
+      const nextKind = data.kind ?? existing.kind;
+      const nextContent = data.content ?? existing.content;
+      const nextAmount =
+        nextKind !== "quote"
+          ? null
+          : data.amount_ils !== undefined
+            ? data.amount_ils
+            : existing.amount_ils;
+      const updatedAt = nowIso(this.tz);
+
+      await conn.execute(
+        `UPDATE customer_activities
+         SET kind = ?, content = ?, amount_ils = ?, updated_at = ?
+         WHERE id = ? AND lead_id = ?`,
+        [nextKind, nextContent, nextAmount, updatedAt, activityId, customerId],
+      );
+      return this.getActivity(customerId, activityId, conn);
+    });
+  }
+
+  async deleteActivity(customerId: number, activityId: number): Promise<void> {
+    await this.withTransaction(async (conn) => {
+      const existing = await this.getActivity(customerId, activityId, conn);
+      if (!isManualActivityKind(existing.kind)) {
+        throw new ApiError("לא ניתן למחוק רישום מערכת אוטומטי", 400);
+      }
+      await conn.execute("DELETE FROM customer_activities WHERE id = ? AND lead_id = ?", [
+        activityId,
+        customerId,
+      ]);
     });
   }
 
@@ -1045,11 +1309,12 @@ export class CrmStore {
         const tags = [`יובא מקובץ ${stamp}`, ...(card.needs_review ? ["דרוש סיווג ידני"] : [])];
         const [ins] = await conn.execute<ResultSetHeader>(
           `INSERT INTO leads
-            (full_name, id_number, phone, email, address, city, region, organization,
+            (full_name, role, id_number, phone, email, address, city, region, organization,
              status, products_json, notes, tags, source, created_at)
-           VALUES (?, '', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, '', ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             card.full_name,
+            card.role,
             card.phone,
             card.email,
             card.city,

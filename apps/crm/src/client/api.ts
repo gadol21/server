@@ -1,41 +1,14 @@
-import { renderIcon } from "./icons.js";
-
-export function qs<T extends HTMLElement = HTMLElement>(selector: string): T {
-  const el = document.querySelector<T>(selector);
-  if (!el) throw new Error(`Missing element: ${selector}`);
-  return el;
-}
-
-export function esc(s: unknown): string {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => {
-    switch (c) {
-      case "&":
-        return "&amp;";
-      case "<":
-        return "&lt;";
-      case ">":
-        return "&gt;";
-      case '"':
-        return "&quot;";
-      case "'":
-        return "&#39;";
-      default:
-        return c;
-    }
-  });
-}
+import type { ImportStartResponse } from "../shared/types.js";
 
 export function serverDown(): never {
   throw new Error("אין חיבור לשרת. בדוק את חיבור האינטרנט ונסה לרענן את הדף");
 }
 
-export async function api<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method,
-    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  }).catch(serverDown);
+export function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
+async function parseJsonResponse<T>(res: Response): Promise<T> {
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
     if (res.status === 401 || res.status === 403 || res.redirected) {
@@ -51,18 +24,22 @@ export async function api<T>(method: string, url: string, body?: unknown): Promi
   return data;
 }
 
-export type ToastVariant = "default" | "success";
+export async function api<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  }).catch(serverDown);
 
-let toastTimer: number | undefined;
-export function toast(msg: string, variant?: ToastVariant): void {
-  const t = qs("#toast");
-  const isSuccess = variant === "success" || (variant === undefined && msg.includes("✓"));
-  const cleanMsg = isSuccess ? msg.replace(/\s*✓\s*/g, " ").replace(/\s{2,}/g, " ").trim() : msg;
-  t.classList.toggle("toast-success", isSuccess);
-  t.innerHTML = isSuccess
-    ? `${renderIcon("check-circle", { size: 16, className: "toast-icon" })}<span>${esc(cleanMsg)}</span>`
-    : `<span>${esc(cleanMsg)}</span>`;
-  t.classList.add("show");
-  window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => t.classList.remove("show"), 3200);
+  return parseJsonResponse<T>(res);
+}
+
+export async function uploadImportFile(file: File): Promise<ImportStartResponse> {
+  const res = await fetch("/api/import/file", {
+    method: "POST",
+    headers: { "X-Filename": encodeURIComponent(file.name) },
+    body: file,
+  }).catch(serverDown);
+
+  return parseJsonResponse<ImportStartResponse>(res);
 }

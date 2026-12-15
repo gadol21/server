@@ -119,7 +119,8 @@ th { background: color-mix(in srgb, var(--card) 60%, var(--bg)); font-size: 12.5
 
 /* ---------- כרטיס לקוח ---------- */
 dialog { border: 1px solid var(--line); border-radius: 14px; padding: 20px; width: min(720px, 95vw); max-height: 92vh; overflow: auto; background: var(--card); color: var(--ink); }
-dialog::backdrop { background: rgba(0,0,0,.45); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { background: rgba(0,0,0,.45); overflow: hidden; overscroll-behavior: contain; }
 dialog h2 { margin: 0 0 14px; font-size: 18px; }
 .dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .dlg-head h2 { margin: 0; }
@@ -200,6 +201,8 @@ table.prev td, table.prev th { padding: 6px 8px; white-space: normal; }
 .status-list { display: grid; gap: 8px; }
 .status-row { display: flex; gap: 8px; align-items: center; }
 .status-row input { flex: 1; }
+.settings-hint-top { margin-top: 0; }
+.status-add-row { margin-bottom: 14px; }
 .settings-footer { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }
 
 /* ---------- תצוגת מובייל ---------- */

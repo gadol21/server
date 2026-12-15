@@ -93,6 +93,7 @@ function CrmWorkspace() {
   const [perfView, setPerfView] = useState<PerformanceViewMode>(
     () => initialUrl.perfView ?? "calendar",
   );
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState<string | null>(null);
 
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
     () => initialUrl.tab ?? (hasExplicitInitialTabOrFilter ? "all" : "today"),
@@ -578,13 +579,19 @@ function CrmWorkspace() {
         emailMode={config.email_mode}
         section={section}
         upcomingPerformancesCount={upcomingPerformances.length}
+        selectedPerformanceDate={
+          section === "performances" && perfView === "calendar" ? selectedCalendarDay : null
+        }
         onSelectSection={setSection}
         onNewCustomer={() => setCreateDialogOpen(true)}
         onNewPerformance={() =>
           setPerformanceDialog({
             open: true,
             performance: null,
-            initialDate: todayIso,
+            initialDate:
+              (section === "performances" && perfView === "calendar"
+                ? selectedCalendarDay
+                : null) ?? todayIso,
           })
         }
         onOpenImport={() => setImportOpen(true)}
@@ -603,6 +610,8 @@ function CrmWorkspace() {
               todayIso={todayIso}
               monthIso={calendarMonth}
               viewMode={perfView}
+              selectedDayIso={selectedCalendarDay}
+              onSelectDayIso={setSelectedCalendarDay}
               loading={initialLoading}
               loadError={loadError}
               onRetryLoad={() => {

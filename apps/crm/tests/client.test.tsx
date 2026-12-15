@@ -150,6 +150,8 @@ describe("React CRM client", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    window.history.replaceState(null, "", "/");
+    window.sessionStorage.clear();
     state = makeInitialState();
     nextActivityId = 200;
     activities = [
@@ -507,6 +509,15 @@ describe("React CRM client", () => {
     expect(screen.getByText("2 לקוחות")).toBeTruthy();
     expect(screen.getByText("יש להתקשר לדנה כהן")).toBeTruthy();
 
+    const table = screen.getByRole("table");
+    const headers = within(table).getAllByRole("columnheader").map((th) => th.textContent?.trim());
+    expect(headers).toHaveLength(8);
+    expect(headers).not.toContain('ת"ז/ח"פ');
+    expect(headers).not.toContain("פרטי כתובת");
+    expect(within(table).getByLabelText("סטטוס עבור דנה כהן").classList.contains("tone-hot")).toBe(
+      true,
+    );
+
     // Dismiss alert
     await user.click(screen.getByRole("button", { name: "הבנתי" }));
     await waitFor(() => {
@@ -851,6 +862,183 @@ describe("React CRM client", () => {
     expect(within(firstMobileCard as HTMLElement).getByText("שירה בציבור")).toBeTruthy();
     expect(within(firstMobileCard as HTMLElement).getByText("הופעת להקה")).toBeTruthy();
     expect(within(firstMobileCard as HTMLElement).getByText("הופעת דואו")).toBeTruthy();
+  });
+
+  it("syncs workspace filters and drawer customer to URL and restores them on reload", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    const searchInput = screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…");
+    await user.type(searchInput, "דנה");
+    const table = screen.getByRole("table");
+    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+
+    expect(window.location.search).toContain("customer=1");
+    expect(window.location.search).toContain("q=");
+    unmount();
+
+    // Reload from saved URL params
+    window.history.replaceState(null, "", "/?q=%D7%93%D7%A0%D7%94&status=hot&customer=1");
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    expect((screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…") as HTMLInputElement).value).toBe(
+      "דנה",
+    );
+    const drawer = document.getElementById("customerDrawer")!;
+    await waitFor(() => {
+      expect(drawer.hasAttribute("open")).toBe(true);
+    });
+    expect(within(drawer).getByRole("heading", { name: "דנה כהן" })).toBeTruthy();
+  });
+
+  it("persists timeline composer drafts in sessionStorage and supports clearing restored drafts", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    const table = screen.getByRole("table");
+    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    const composerInput = within(drawer).getByLabelText("תוכן הפעילות");
+    await user.type(composerInput, "טיוטה שנשמרת אוטומטית");
+
+    expect(window.sessionStorage.getItem("crm:timeline-draft:1")).toContain(
+      "טיוטה שנשמרת אוטומטית",
+    );
+    unmount();
+
+    // Reload with drawer open -> restored banner + text present
+    window.history.replaceState(null, "", "/?customer=1");
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+    const reopenedDrawer = document.getElementById("customerDrawer")!;
+    expect(await within(reopenedDrawer).findByText("שוחזרה טיוטה שמורה")).toBeTruthy();
+    expect(
+      (within(reopenedDrawer).getByLabelText("תוכן הפעילות") as HTMLTextAreaElement).value,
+    ).toBe("טיוטה שנשמרת אוטומטית");
+
+    await user.click(within(reopenedDrawer).getByRole("button", { name: "נקה טיוטה" }));
+    expect(within(reopenedDrawer).queryByText("שוחזרה טיוטה שמורה")).toBeNull();
+    expect(window.sessionStorage.getItem("crm:timeline-draft:1")).toBeNull();
+  });
+
+  it("navigates Next and Previous customers inside CustomerDrawer with dirty-change guard", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    const table = screen.getByRole("table");
+    await user.click(within(table).getByRole("button", { name: "דנה כהן" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    expect(within(drawer).getByText("1 / 2")).toBeTruthy();
+
+    await user.click(within(drawer).getByRole("button", { name: "לקוח הבא" }));
+    await waitFor(() => {
+      expect(within(drawer).getByRole("heading", { name: "אורי לוי" })).toBeTruthy();
+    });
+    expect(within(drawer).getByText("2 / 2")).toBeTruthy();
+
+    // Make dirty change then try navigating back
+    const cityInput = within(drawer).getByLabelText("יישוב");
+    await user.clear(cityInput);
+    await user.type(cityInput, "חיפה");
+    await user.click(within(drawer).getByRole("button", { name: "לקוח קודם" }));
+
+    const confirmDlg = document.getElementById("confirmDlg")!;
+    expect(confirmDlg.hasAttribute("open")).toBe(true);
+    await user.click(within(confirmDlg).getByRole("button", { name: "המשך בלי לשמור" }));
+
+    await waitFor(() => {
+      expect(within(drawer).getByRole("heading", { name: "דנה כהן" })).toBeTruthy();
+    });
+  });
+
+  it("shows 3-step Import stepper + needs-review filter CTA and live template previews in Settings", async () => {
+    const user = userEvent.setup();
+    const baseFetch = fetchMock;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "POST" && url === "/api/import/commit") {
+          const resp: ImportCommitResponse = {
+            created: 1,
+            updated: 0,
+            unchanged: 0,
+            needs_review: 1,
+            skipped: [],
+            warnings: 0,
+            by_product: { sing_along: 1 },
+          };
+          return jsonResponse(resp);
+        }
+        return baseFetch(input, init);
+      }),
+    );
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Settings live previews
+    await user.click(document.getElementById("settingsBtn")!);
+    const settingsDlg = document.getElementById("settingsDlg")!;
+    const waBox = await within(settingsDlg).findByLabelText("תבנית הודעת וואטסאפ");
+    await waitFor(() => {
+      expect((waBox as HTMLTextAreaElement).value).toBe("היי {first_name}");
+    });
+    await user.clear(waBox);
+    await user.type(waBox, "שלום שלום ");
+    await user.click(within(settingsDlg).getAllByRole("button", { name: "+ שם פרטי" })[0]!);
+    const waPreview = within(settingsDlg).getByLabelText("תצוגה מקדימה להודעת וואטסאפ");
+    expect(waPreview.textContent).toContain("שלום שלום דנה");
+
+    await user.click(within(settingsDlg).getByRole("tab", { name: "מוצרים וקישורים" }));
+    await user.selectOptions(within(settingsDlg).getByLabelText("בחר מוצר לעריכה"), "sing_along");
+    const offerBody = within(settingsDlg).getByLabelText("תוכן מייל הצעה");
+    await user.clear(offerBody);
+    await user.type(offerBody, "הצעה למופע: ");
+    await user.click(within(settingsDlg).getAllByRole("button", { name: "+ שם מלא" })[0]!);
+    await user.type(offerBody, " - ");
+    await user.click(within(settingsDlg).getAllByRole("button", { name: "+ שם המוצר" })[0]!);
+    const offerPreview = within(settingsDlg).getByLabelText("תצוגה מקדימה למייל הצעה");
+    expect(offerPreview.textContent).toContain("דנה כהן");
+    expect(offerPreview.textContent).toContain("שירה בציבור");
+
+    await user.click(within(settingsDlg).getByRole("button", { name: "סגור" }));
+    const confirmDlg = document.getElementById("confirmDlg")!;
+    if (confirmDlg.hasAttribute("open")) {
+      await user.click(within(confirmDlg).getByRole("button", { name: "צא בלי לשמור" }));
+    }
+
+    // Import 3-step stepper + needs-review filter CTA
+    await user.click(document.getElementById("importBtn")!);
+    const importDlg = document.getElementById("importDlg")!;
+    const stepper = within(importDlg).getByLabelText("שלבי הייבוא");
+    expect(within(stepper).getByText("בחירת קובץ").closest("li")?.getAttribute("aria-current")).toBe(
+      "step",
+    );
+
+    await user.type(
+      within(importDlg).getByPlaceholderText("https://docs.google.com/spreadsheets/d/…"),
+      "https://docs.google.com/spreadsheets/d/abc/edit",
+    );
+    await user.click(within(importDlg).getByRole("button", { name: "טען" }));
+    expect(await within(importDlg).findByText("נועה ישראלי")).toBeTruthy();
+    expect(within(stepper).getByText("בדיקה והתאמה").closest("li")?.getAttribute("aria-current")).toBe(
+      "step",
+    );
+
+    await user.click(within(importDlg).getByRole("button", { name: "המר וצור 1 כרטיסי לקוח" }));
+    expect(await within(importDlg).findByText("שירה בציבור: 1")).toBeTruthy();
+    await user.click(within(importDlg).getByRole("button", { name: "הצג לקוחות שדורשים סיווג" }));
+
+    expect(importDlg.hasAttribute("open")).toBe(false);
+    expect((screen.getByPlaceholderText("חיפוש שם, טלפון, מייל, יישוב…") as HTMLInputElement).value).toBe(
+      "דרוש סיווג ידני",
+    );
   });
 
   it("renders the custom website icon image in the header instead of an inline SVG", async () => {

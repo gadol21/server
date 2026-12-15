@@ -25,6 +25,7 @@ import {
   type SortKey,
   type TableFilters,
 } from "./filters.js";
+import { buildWorkspaceUrlSearch, readWorkspaceUrlState } from "./urlState.js";
 
 const EMPTY_FILTERS: TableFilters = {
   name: "",
@@ -67,17 +68,23 @@ function CrmWorkspace() {
   const toast = useToast();
   const confirm = useConfirm();
 
+  const [initialUrl] = useState(() =>
+    readWorkspaceUrlState(typeof window !== "undefined" ? window.location.search : ""),
+  );
+
   const [appState, setAppState] = useState<AppStateResponse | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [filters, setFilters] = useState<TableFilters>(EMPTY_FILTERS);
-  const [sortKey, setSortKey] = useState<SortKey>("next_contact_date");
-  const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const [filters, setFilters] = useState<TableFilters>(initialUrl.filters);
+  const [sortKey, setSortKey] = useState<SortKey>(initialUrl.sortKey);
+  const [sortDir, setSortDir] = useState<SortDir>(initialUrl.sortDir);
   const [runningFollowups, setRunningFollowups] = useState(false);
   const [sendingWhatsappId, setSendingWhatsappId] = useState<number | null>(null);
 
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [drawerCustomerId, setDrawerCustomerId] = useState<number | null>(null);
+  const [drawerCustomerId, setDrawerCustomerId] = useState<number | null>(
+    initialUrl.drawerCustomerId,
+  );
   const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
@@ -85,6 +92,20 @@ function CrmWorkspace() {
     open: false,
     tab: "general",
   });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const nextSearch = buildWorkspaceUrlSearch({
+      filters,
+      sortKey,
+      sortDir,
+      drawerCustomerId,
+    });
+    if (window.location.search !== nextSearch) {
+      const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [filters, sortKey, sortDir, drawerCustomerId]);
 
   const load = useCallback(async () => {
     try {
@@ -101,6 +122,9 @@ function CrmWorkspace() {
         if (nextStatus === prev.status && nextProduct === prev.product) return prev;
         return { ...prev, status: nextStatus, product: nextProduct };
       });
+      setDrawerCustomerId((prev) =>
+        prev !== null && !data.customers.some((c) => c.id === prev) ? null : prev,
+      );
     } catch (err) {
       const msg = getErrorMessage(err);
       setLoadError(msg);
@@ -181,6 +205,33 @@ function CrmWorkspace() {
     if (drawerCustomerId === null) return null;
     return customers.find((c) => c.id === drawerCustomerId) ?? null;
   }, [customers, drawerCustomerId]);
+
+  const drawerIndex = useMemo(() => {
+    if (drawerCustomerId === null) return -1;
+    return visibleCustomers.findIndex((c) => c.id === drawerCustomerId);
+  }, [visibleCustomers, drawerCustomerId]);
+
+  const drawerPosition =
+    drawerIndex >= 0 && visibleCustomers.length > 1
+      ? { index: drawerIndex, total: visibleCustomers.length }
+      : null;
+
+  const handleDrawerPrev = useCallback(() => {
+    if (drawerIndex <= 0) return;
+    const prevCustomer = visibleCustomers[drawerIndex - 1];
+    if (prevCustomer) setDrawerCustomerId(prevCustomer.id);
+  }, [drawerIndex, visibleCustomers]);
+
+  const handleDrawerNext = useCallback(() => {
+    if (drawerIndex < 0 || drawerIndex >= visibleCustomers.length - 1) return;
+    const nextCustomer = visibleCustomers[drawerIndex + 1];
+    if (nextCustomer) setDrawerCustomerId(nextCustomer.id);
+  }, [drawerIndex, visibleCustomers]);
+
+  const handleFilterNeedsReview = useCallback(() => {
+    setFilters({ ...EMPTY_FILTERS, name: "דרוש סיווג ידני" });
+    setImportOpen(false);
+  }, []);
 
   const handleToggleSort = useCallback(
     (nextKey: SortKey) => {
@@ -431,7 +482,10 @@ function CrmWorkspace() {
         todayIso={todayIso}
         timelineRefreshKey={timelineRefreshKey}
         sendingWhatsapp={drawerCustomerId !== null && sendingWhatsappId === drawerCustomerId}
+        drawerPosition={drawerPosition}
         onClose={closeCustomerDrawer}
+        onNavigatePrev={handleDrawerPrev}
+        onNavigateNext={handleDrawerNext}
         onSaved={load}
         onProductAdded={handleProductAdded}
         onManageStatuses={() => setSettingsModal({ open: true, tab: "statuses" })}
@@ -448,8 +502,10 @@ function CrmWorkspace() {
 
       <ImportDialog
         open={importOpen}
+        products={products}
         onClose={() => setImportOpen(false)}
         onCommitted={load}
+        onFilterNeedsReview={handleFilterNeedsReview}
       />
 
       <SettingsDialog

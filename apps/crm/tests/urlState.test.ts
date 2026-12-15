@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import { statusToneClass } from "../src/client/statusTone.js";
+import { buildWorkspaceUrlSearch, readWorkspaceUrlState } from "../src/client/urlState.js";
+
+describe("urlState helper", () => {
+  it("parses defaults safely and ignores invalid query parameters", () => {
+    const parsed = readWorkspaceUrlState("?when=bogus&sort=unknown&dir=sideways&customer=abc");
+    expect(parsed).toEqual({
+      filters: {
+        name: "",
+        phone: "",
+        email: "",
+        nextContact: "",
+        status: "",
+        product: "",
+      },
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+    });
+  });
+
+  it("round-trips filters, sort, and drawerCustomerId while omitting defaults", () => {
+    const search = buildWorkspaceUrlSearch({
+      filters: {
+        name: "דנה",
+        phone: "",
+        email: "",
+        nextContact: "overdue_today",
+        status: "hot",
+        product: "sing_along",
+      },
+      sortKey: "full_name",
+      sortDir: "desc",
+      drawerCustomerId: 12,
+    });
+    expect(search).toBe("?q=%D7%93%D7%A0%D7%94&when=overdue_today&status=hot&product=sing_along&sort=full_name&dir=desc&customer=12");
+
+    const parsed = readWorkspaceUrlState(search);
+    expect(parsed.filters.name).toBe("דנה");
+    expect(parsed.filters.nextContact).toBe("overdue_today");
+    expect(parsed.filters.status).toBe("hot");
+    expect(parsed.filters.product).toBe("sing_along");
+    expect(parsed.sortKey).toBe("full_name");
+    expect(parsed.sortDir).toBe("desc");
+    expect(parsed.drawerCustomerId).toBe(12);
+
+    const empty = buildWorkspaceUrlSearch({
+      filters: {
+        name: "",
+        phone: "",
+        email: "",
+        nextContact: "",
+        status: "",
+        product: "",
+      },
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+    });
+    expect(empty).toBe("");
+  });
+});
+
+describe("statusTone helper", () => {
+  it("maps canonical keys and custom Hebrew labels to semantic tone classes", () => {
+    expect(statusToneClass("hot", "לקוח חם")).toBe("tone-hot");
+    expect(statusToneClass("active", "לקוח פעיל")).toBe("tone-active");
+    expect(statusToneClass("interested", "מתעניין")).toBe("tone-interested");
+    expect(statusToneClass("new", "חדש")).toBe("tone-new");
+    expect(statusToneClass("irrelevant", "לא רלוונטי")).toBe("tone-muted");
+    expect(statusToneClass("st_custom", "נשלחה הצעה")).toBe("tone-interested");
+    expect(statusToneClass("st_other", "אחר")).toBe("");
+  });
+});

@@ -8,6 +8,8 @@ import type {
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtDateFull, fmtRelativeDays } from "../dateUtils.js";
+import { statusToneClass } from "../statusTone.js";
+import { clearTimelineDraft } from "../timelineDraft.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { CustomerActivityTimeline } from "./CustomerActivityTimeline.js";
 import {
@@ -26,7 +28,10 @@ export interface CustomerDrawerProps {
   todayIso: string;
   timelineRefreshKey: number;
   sendingWhatsapp?: boolean;
+  drawerPosition?: { index: number; total: number } | null;
   onClose: () => void;
+  onNavigatePrev?: () => void;
+  onNavigateNext?: () => void;
   onSaved: () => Promise<void>;
   onProductAdded: (product: ProductConfig) => void;
   onManageStatuses: () => void;
@@ -50,7 +55,10 @@ export function CustomerDrawer({
   todayIso,
   timelineRefreshKey,
   sendingWhatsapp = false,
+  drawerPosition = null,
   onClose,
+  onNavigatePrev,
+  onNavigateNext,
   onSaved,
   onProductAdded,
   onManageStatuses,
@@ -174,27 +182,56 @@ export function CustomerDrawer({
     void fetchTimeline(customer.id);
   }, [customer, timelineRefreshKey, fetchTimeline]);
 
+  const confirmDiscardIfDirty = useCallback(
+    async (actionLabel: string): Promise<boolean> => {
+      if (saving || deleting) return false;
+      if (isDirty || timelineHasDraft) {
+        const details =
+          isDirty && timelineHasDraft
+            ? "יש שינויים שלא נשמרו בפרטי הלקוח וגם טיוטה פתוחה בציר הזמן."
+            : timelineHasDraft
+              ? "יש טיוטת פעילות פתוחה בציר הזמן שעדיין לא נוספה."
+              : "יש שינויים בפרטי הלקוח שעדיין לא נשמרו.";
+        const ok = await confirm({
+          title: "שינויים שלא נשמרו",
+          message: `${actionLabel} בלי לשמור?`,
+          details,
+          confirmLabel: "המשך בלי לשמור",
+          cancelLabel: "חזור לכרטיס",
+          tone: "danger",
+        });
+        if (!ok) return false;
+        if (customer && timelineHasDraft) {
+          clearTimelineDraft(customer.id);
+        }
+      }
+      return true;
+    },
+    [confirm, customer, deleting, isDirty, saving, timelineHasDraft],
+  );
+
   const requestClose = useCallback(async () => {
-    if (saving || deleting) return;
-    if (isDirty || timelineHasDraft) {
-      const details =
-        isDirty && timelineHasDraft
-          ? "יש שינויים שלא נשמרו בפרטי הלקוח וגם טיוטה פתוחה בציר הזמן."
-          : timelineHasDraft
-            ? "יש טיוטת פעילות פתוחה בציר הזמן שעדיין לא נוספה."
-            : "יש שינויים בפרטי הלקוח שעדיין לא נשמרו.";
-      const ok = await confirm({
-        title: "שינויים שלא נשמרו",
-        message: "לצאת מכרטיס הלקוח בלי לשמור?",
-        details,
-        confirmLabel: "צא בלי לשמור",
-        cancelLabel: "חזור לכרטיס",
-        tone: "danger",
-      });
-      if (!ok) return;
-    }
+    if (!(await confirmDiscardIfDirty("לצאת מכרטיס הלקוח"))) return;
     onClose();
-  }, [confirm, deleting, isDirty, onClose, saving, timelineHasDraft]);
+  }, [confirmDiscardIfDirty, onClose]);
+
+  const handleNavigate = useCallback(
+    async (direction: "prev" | "next") => {
+      if (direction === "prev" && (!onNavigatePrev || !drawerPosition || drawerPosition.index <= 0)) {
+        return;
+      }
+      if (
+        direction === "next" &&
+        (!onNavigateNext || !drawerPosition || drawerPosition.index >= drawerPosition.total - 1)
+      ) {
+        return;
+      }
+      if (!(await confirmDiscardIfDirty("לעבור ללקוח אחר"))) return;
+      if (direction === "prev") onNavigatePrev?.();
+      else onNavigateNext?.();
+    },
+    [confirmDiscardIfDirty, drawerPosition, onNavigateNext, onNavigatePrev],
+  );
 
   const updateField = <K extends keyof CustomerFormState>(
     key: K,
@@ -343,6 +380,9 @@ export function CustomerDrawer({
   const subtitle = customer ? [customer.role, customer.organization].filter(Boolean).join(" · ") : "";
   const hasUnknownStatus =
     Boolean(customer?.status) && !statuses.some((s) => s.key === customer?.status);
+  const currentStatusLabel =
+    statuses.find((s) => s.key === customer?.status)?.label ?? customer?.status ?? "";
+  const drawerStatusTone = customer ? statusToneClass(customer.status, currentStatusLabel) : "";
   const timelineItems = timelineState.data?.items ?? [];
   const lastContactAt = timelineState.data?.last_contact_at ?? null;
 
@@ -390,20 +430,49 @@ export function CustomerDrawer({
                 <h2 id={titleId}>{customer.full_name}</h2>
                 {subtitle && <div className="drawer-subtitle">{subtitle}</div>}
               </div>
-              <button
-                type="button"
-                className="icon-close"
-                aria-label="סגור כרטיס לקוח"
-                onClick={() => void requestClose()}
-              >
-                <Icon name="x" size={18} />
-              </button>
+              <div className="drawer-head-controls">
+                {drawerPosition && (
+                  <div className="drawer-nav-group" role="group" aria-label="מעבר בין לקוחות">
+                    <button
+                      type="button"
+                      className="drawer-nav-btn"
+                      aria-label="לקוח קודם"
+                      title="לקוח קודם ברשימה"
+                      disabled={drawerPosition.index <= 0 || saving || deleting}
+                      onClick={() => void handleNavigate("prev")}
+                    >
+                      <Icon name="chevron-right" size={16} />
+                    </button>
+                    <span className="drawer-nav-pos" dir="ltr">
+                      {drawerPosition.index + 1} / {drawerPosition.total}
+                    </span>
+                    <button
+                      type="button"
+                      className="drawer-nav-btn"
+                      aria-label="לקוח הבא"
+                      title="לקוח הבא ברשימה"
+                      disabled={drawerPosition.index >= drawerPosition.total - 1 || saving || deleting}
+                      onClick={() => void handleNavigate("next")}
+                    >
+                      <Icon name="chevron-left" size={16} />
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="icon-close"
+                  aria-label="סגור כרטיס לקוח"
+                  onClick={() => void requestClose()}
+                >
+                  <Icon name="x" size={18} />
+                </button>
+              </div>
             </div>
 
             <div className="drawer-action-bar">
               <div className="drawer-status-wrap">
                 <select
-                  className="status-inline drawer-status-select"
+                  className={`status-inline drawer-status-select${drawerStatusTone ? ` ${drawerStatusTone}` : ""}`}
                   aria-label={`סטטוס עבור ${customer.full_name}`}
                   disabled={changingStatus}
                   value={customer.status}

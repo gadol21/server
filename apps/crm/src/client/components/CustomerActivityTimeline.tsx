@@ -14,6 +14,7 @@ import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDateTime, fmtDateWithWeekday } from "../dateUtils.js";
 import { applyDatePreset } from "../filters.js";
 import type { IconName } from "../icons.js";
+import { clearTimelineDraft, loadTimelineDraft, saveTimelineDraft } from "../timelineDraft.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { useToast } from "./Toast.js";
@@ -129,6 +130,8 @@ export function CustomerActivityTimeline({
   const [nextContactDate, setNextContactDate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
+  const [restoredDraft, setRestoredDraft] = useState(false);
+  const hydratedCustomerIdRef = useRef<number | null>(null);
 
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const [expandedMessages, setExpandedMessages] = useState<Set<number>>(() => new Set());
@@ -141,20 +144,37 @@ export function CustomerActivityTimeline({
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
-  // Reset composer and local UI state when switching to a different customer
+  // Reset or restore saved composer draft when switching to a different customer
   useEffect(() => {
-    setKind("note");
-    setContent("");
-    setAmountIls("");
+    const saved = loadTimelineDraft(customerId);
+    if (saved) {
+      setKind(saved.kind);
+      setContent(saved.content);
+      setAmountIls(saved.amountIls);
+      setNextContactDate(saved.nextContactDate);
+      setShowDatePicker(Boolean(saved.nextContactDate));
+      setRestoredDraft(Boolean(saved.content.trim()));
+    } else {
+      setKind("note");
+      setContent("");
+      setAmountIls("");
+      setNextContactDate("");
+      setShowDatePicker(false);
+      setRestoredDraft(false);
+    }
     setAmountError(null);
-    setShowDatePicker(false);
-    setNextContactDate("");
     setMobileComposerOpen(false);
     setFilter("all");
     setExpandedMessages(new Set());
     setEditingActivityId(null);
     setEditAmountError(null);
+    hydratedCustomerIdRef.current = customerId;
   }, [customerId]);
+
+  useEffect(() => {
+    if (hydratedCustomerIdRef.current !== customerId) return;
+    saveTimelineDraft(customerId, { kind, content, amountIls, nextContactDate });
+  }, [customerId, kind, content, amountIls, nextContactDate]);
 
   useEffect(() => {
     onDraftChange?.(Boolean(content.trim() || editingActivityId !== null));
@@ -199,6 +219,16 @@ export function CustomerActivityTimeline({
     [items, filter],
   );
 
+  const handleClearDraft = () => {
+    setContent("");
+    setAmountIls("");
+    setAmountError(null);
+    setNextContactDate("");
+    setShowDatePicker(false);
+    setRestoredDraft(false);
+    clearTimelineDraft(customerId);
+  };
+
   const handleSubmit = async (e?: FormEvent) => {
     e?.preventDefault();
     const trimmed = content.trim();
@@ -236,6 +266,8 @@ export function CustomerActivityTimeline({
       setNextContactDate("");
       setShowDatePicker(false);
       setMobileComposerOpen(false);
+      setRestoredDraft(false);
+      clearTimelineDraft(customerId);
       onCustomerUpdated(res.customer);
       toast(
         nextContactDate
@@ -345,7 +377,7 @@ export function CustomerActivityTimeline({
           }}
         >
           <Icon name="plus" size={16} />
-          <span>הוסף הערה / שיחה / הצעה</span>
+          <span>{content.trim() ? "המשך טיוטה שמורה" : "הוסף הערה / שיחה / הצעה"}</span>
         </button>
       )}
 
@@ -353,6 +385,15 @@ export function CustomerActivityTimeline({
         className={`activity-composer${mobileComposerOpen ? " mobile-open" : ""}`}
         onSubmit={(e) => void handleSubmit(e)}
       >
+        {restoredDraft && content.trim() && (
+          <div className="composer-draft-banner">
+            <span>שוחזרה טיוטה שמורה</span>
+            <button type="button" className="link-inline" onClick={handleClearDraft}>
+              נקה טיוטה
+            </button>
+          </div>
+        )}
+
         <div className="composer-kinds" role="group" aria-label="סוג פעילות">
           {MANUAL_ACTIVITY_KINDS.map((k) => {
             const meta = MANUAL_KIND_META[k];
@@ -450,14 +491,19 @@ export function CustomerActivityTimeline({
             )}
           </div>
 
-          <button
-            type="submit"
-            className="primary composer-submit"
-            disabled={!content.trim() || submitting}
-          >
-            <Icon name="send" size={14} />
-            <span>{submitting ? "שומר…" : "הוסף לציר הזמן"}</span>
-          </button>
+          <div className="composer-submit-group">
+            <span className="composer-shortcut-hint" dir="ltr" aria-hidden="true">
+              <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+            </span>
+            <button
+              type="submit"
+              className="primary composer-submit"
+              disabled={!content.trim() || submitting}
+            >
+              <Icon name="send" size={14} />
+              <span>{submitting ? "שומר…" : "הוסף לציר הזמן"}</span>
+            </button>
+          </div>
         </div>
 
         {showDatePicker && (

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { StatusConfig } from "../../shared/types.js";
 import type { NextContactFilter, SortDir, SortKey, TableFilters } from "../filters.js";
 import { Icon } from "./Icon.js";
@@ -50,6 +50,42 @@ export function FilterToolbar({
   totalCount,
 }: FilterToolbarProps) {
   const [extraOpen, setExtraOpen] = useState(false);
+  const quickDatesRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const scroller = quickDatesRef.current;
+    if (!scroller || typeof IntersectionObserver === "undefined") return;
+    if (
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("animation-timeline", "scroll()")
+    ) {
+      return;
+    }
+
+    const first = scroller.firstElementChild;
+    const last = scroller.lastElementChild;
+    if (!first || !last) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const { target, intersectionRatio } of entries) {
+          scroller.classList.toggle(
+            target === first ? "more-start" : "more-end",
+            intersectionRatio < 1,
+          );
+        }
+      },
+      { root: scroller, threshold: 1, rootMargin: "1px" },
+    );
+
+    observer.observe(first);
+    observer.observe(last);
+    return () => {
+      observer.disconnect();
+      scroller.classList.remove("more-start", "more-end");
+    };
+  }, [dueCount]);
 
   const secondaryCount = [filters.status, filters.product].filter(Boolean).length;
 
@@ -131,6 +167,7 @@ export function FilterToolbar({
       </div>
 
       <div
+        ref={quickDatesRef}
         id="mobileQuickDates"
         className="mobile-quick-dates mobile-only"
         role="group"

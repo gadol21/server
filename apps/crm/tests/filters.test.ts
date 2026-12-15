@@ -37,8 +37,6 @@ function makeLead(overrides: Partial<Lead> & { id: number; full_name: string }):
     status: "new",
     products: [],
     next_contact_date: null,
-    contact_date: "2026-12-01",
-    event_date: null,
     notes: "",
     followup_due_at: null,
     followup_sent_at: null,
@@ -60,7 +58,7 @@ const SAMPLE_LEADS: Lead[] = [
     city: "רעננה",
     organization: "אגודת בוגרים",
     status: "hot",
-    products: ["sing_along", "band_duo"],
+    products: ["sing_along", "band", "duo"],
     next_contact_date: "2026-12-12", // overdue
   }),
   makeLead({

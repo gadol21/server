@@ -39,8 +39,6 @@ const createLeadSchema = z.object({
   status: trimmedString.optional(),
   products: z.array(trimmedString).optional(),
   next_contact_date: trimmedString.nullable().optional(),
-  contact_date: trimmedString.nullable().optional(),
-  event_date: trimmedString.nullable().optional(),
   notes: trimmedString.optional(),
   tags: trimmedString.optional(),
 });
@@ -57,8 +55,6 @@ const updateLeadSchema = z.object({
   status: trimmedString.optional(),
   products: z.array(trimmedString).optional(),
   next_contact_date: trimmedString.nullable().optional(),
-  contact_date: trimmedString.nullable().optional(),
-  event_date: trimmedString.nullable().optional(),
   notes: trimmedString.optional(),
   followup_due_at: trimmedString.nullable().optional(),
   tags: trimmedString.optional(),

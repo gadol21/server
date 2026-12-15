@@ -45,6 +45,9 @@ export type IconName =
   | "history"
   | "trash"
   | "chevron-down"
+  | "chevron-left"
+  | "chevron-right"
+  | "panel-open"
   | "send";
 
 export type SvgPrimitive =
@@ -327,6 +330,29 @@ export const ICONS: Record<IconName, IconSpec> = {
     mode: "stroke",
     shapes: [
       { tag: "path", d: "m6 9 6 6 6-6" },
+    ],
+  },
+  "chevron-left": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "m15 18-6-6 6-6" },
+    ],
+  },
+  "chevron-right": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "m9 18 6-6-6-6" },
+    ],
+  },
+  "panel-open": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "rect", width: 18, height: 18, x: 3, y: 3, rx: 2 },
+      { tag: "path", d: "M9 3v18" },
+      { tag: "path", d: "m16 15-3-3 3-3" },
     ],
   },
   send: {

@@ -1,6 +1,7 @@
 import type { Customer, StatusConfig } from "../../shared/types.js";
 import { fmtDateFull, nextContactUrgency } from "../dateUtils.js";
 import type { SortDir, SortKey } from "../filters.js";
+import { statusToneClass } from "../statusTone.js";
 import { Icon } from "./Icon.js";
 
 export interface CustomerTableProps {
@@ -195,9 +196,11 @@ export function CustomerTable({
     );
   }
 
+  const statusLabelMap = Object.fromEntries(statuses.map((s) => [s.key, s.label]));
+
   return (
     <main id="tableWrap">
-      <div className="table-card">
+      <div className="table-card" tabIndex={0} role="region" aria-label="טבלת לקוחות">
         <table>
           <thead>
             <tr>
@@ -208,10 +211,8 @@ export function CustomerTable({
                 sortDir={sortDir}
                 onToggleSort={onToggleSort}
               />
-              <th scope="col">ת&quot;ז/ח&quot;פ</th>
               <th scope="col">טלפון</th>
               <th scope="col">כתובת מייל</th>
-              <th scope="col">פרטי כתובת</th>
               <th scope="col">יישוב</th>
               <SortableHeader
                 columnKey="next_contact_date"
@@ -234,7 +235,7 @@ export function CustomerTable({
           <tbody>
             {customers.length === 0 ? (
               <tr>
-                <td colSpan={10} className="no-results">
+                <td colSpan={8} className="no-results">
                   <div className="no-results-box">
                     <span>לא נמצאו לקוחות התואמים לסינון</span>
                     {hasActiveFilters && onClearFilters && (
@@ -249,6 +250,7 @@ export function CustomerTable({
               customers.map((c) => {
                 const subMeta = [c.role, c.organization].filter(Boolean).join(" · ");
                 const waDisabled = !c.phone || sendingWhatsappId === c.id;
+                const toneClass = statusToneClass(c.status, statusLabelMap[c.status] ?? c.status);
                 return (
                 <tr
                   key={c.id}
@@ -276,19 +278,15 @@ export function CustomerTable({
                       )}
                     </div>
                   </td>
-                  <td dir="ltr">{c.id_number || <span className="muted">—</span>}</td>
                   <td dir="ltr">{c.phone || <span className="muted">—</span>}</td>
                   <td dir="ltr">
                     {c.email ? (
-                      <a className="email-link" href={`mailto:${c.email}`}>
+                      <a className="email-link" href={`mailto:${c.email}`} title={c.email}>
                         {c.email}
                       </a>
                     ) : (
                       <span className="muted">—</span>
                     )}
-                  </td>
-                  <td className="col-addr" title={c.address || undefined}>
-                    {c.address || <span className="muted">—</span>}
                   </td>
                   <td>{c.city || <span className="muted">—</span>}</td>
                   <td>
@@ -296,7 +294,7 @@ export function CustomerTable({
                   </td>
                   <td>
                     <select
-                      className="status-inline"
+                      className={`status-inline${toneClass ? ` ${toneClass}` : ""}`}
                       aria-label={`סטטוס עבור ${c.full_name}`}
                       value={c.status}
                       onChange={(e) => onStatusChange(c.id, e.target.value)}
@@ -341,7 +339,7 @@ export function CustomerTable({
                         aria-label={`פתח כרטיס לקוח של ${c.full_name}`}
                         onClick={() => onEditCustomer(c)}
                       >
-                        <Icon name="pencil" size={15} />
+                        <Icon name="panel-open" size={15} />
                       </button>
                     </div>
                   </td>
@@ -372,6 +370,7 @@ export function CustomerTable({
             const phoneHref = c.phone.replace(/[^\d+]/g, "");
             const subMeta = [c.role, c.organization].filter(Boolean).join(" · ");
             const waDisabled = !c.phone || sendingWhatsappId === c.id;
+            const toneClass = statusToneClass(c.status, statusLabelMap[c.status] ?? c.status);
 
             return (
               <article key={c.id} className={urgency ? `m-card ${urgency}` : "m-card"}>
@@ -395,7 +394,7 @@ export function CustomerTable({
 
                 <div className="m-card-meta">
                   <select
-                    className="status-inline"
+                    className={`status-inline${toneClass ? ` ${toneClass}` : ""}`}
                     aria-label={`סטטוס עבור ${c.full_name}`}
                     value={c.status}
                     onChange={(e) => onStatusChange(c.id, e.target.value)}
@@ -471,7 +470,7 @@ export function CustomerTable({
                     aria-label={`פתח כרטיס לקוח של ${c.full_name}`}
                     onClick={() => onEditCustomer(c)}
                   >
-                    <Icon name="pencil" size={15} />
+                    <Icon name="panel-open" size={15} />
                     <span>כרטיס</span>
                   </button>
                 </div>

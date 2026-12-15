@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseBindAddr, type SmtpConfig } from "../src/server/config.js";
-import { CrmStore, mergeLeadChanges } from "../src/server/db.js";
+import { CrmStore, mergeLeadChanges, splitLegacyBandDuoProducts } from "../src/server/db.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import { followupEmail, normalizePhoneForWa, offerEmail, renderTemplate, sendMail, whatsappMessage } from "../src/server/mailer.js";
 import { createApp } from "../src/server/app.js";
@@ -44,9 +44,9 @@ describe("Config and mailer helpers", () => {
     expect(text).toContain("מופע שירה בציבור");
     expect(url).toMatch(/^https:\/\/wa\.me\/972501234567\?text=/);
 
-    const multiLead = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along", "band_duo"] };
+    const multiLead = { full_name: "דנה כהן", phone: "050-1234567", products: ["sing_along", "band", "duo"] };
     const multiText = whatsappMessage(multiLead, SAMPLE_CFG).text;
-    expect(multiText).toContain("מופע שירה בציבור, הופעת להקה / דואו");
+    expect(multiText).toContain("מופע שירה בציבור, הופעת להקה, הופעת דואו");
 
     const emptyLead = { full_name: "דנה כהן", phone: "050-1234567", products: [] };
     expect(offerEmail(emptyLead, SAMPLE_CFG).body).toContain("היי דנה");
@@ -76,6 +76,18 @@ describe("Config and mailer helpers", () => {
     ]);
   });
 
+  it("defines band and duo as separate default products and splits legacy band_duo lists cleanly", () => {
+    const byKey = Object.fromEntries(DEFAULT_PRODUCTS.map((p) => [p.key, p.title]));
+    expect(byKey.band).toBe("הופעת להקה");
+    expect(byKey.duo).toBe("הופעת דואו");
+    expect(byKey.band_duo).toBeUndefined();
+
+    expect(splitLegacyBandDuoProducts(["sing_along", "band_duo"])).toEqual(["sing_along", "band", "duo"]);
+    expect(splitLegacyBandDuoProducts(["band", "band_duo", "duo"])).toEqual(["band", "duo"]);
+    expect(splitLegacyBandDuoProducts(["sing_along"])).toEqual(["sing_along"]);
+    expect(splitLegacyBandDuoProducts([])).toEqual([]);
+  });
+
   it("merges duplicate import cards without overwriting existing status or fields", () => {
     const existing: Lead = {
       id: 1,
@@ -88,8 +100,6 @@ describe("Config and mailer helpers", () => {
       status: "hot",
       products: ["adult_workshop"],
       next_contact_date: "2026-01-10",
-      contact_date: "2026-01-01",
-      event_date: null,
       notes: "שיחה קודמת",
       followup_due_at: "2026-01-05T10:00:00",
       followup_sent_at: null,
@@ -158,6 +168,9 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     };
     expect(state.config.email_mode).toBe("simulated");
     expect(state.config.products.sing_along?.title).toBe("מופע שירה בציבור");
+    expect(state.config.products.band?.title).toBe("הופעת להקה");
+    expect(state.config.products.duo?.title).toBe("הופעת דואו");
+    expect(state.config.products.band_duo).toBeUndefined();
     expect(state.config.statuses.map((s) => s.label)).toEqual([
       "לקוח פעיל",
       "לא רלוונטי",
@@ -493,18 +506,118 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
           id_number: "123456789",
           address: "דיזנגוף 10",
           next_contact_date: "2026-12-25",
-          products: ["sing_along"],
+          products: ["sing_along", "band", "duo"],
         },
         cfg,
       );
       expect(created.id_number).toBe("123456789");
       expect(created.address).toBe("דיזנגוף 10");
       expect(created.next_contact_date).toBe("2026-12-25");
-      expect(created.products).toEqual(["sing_along"]);
+      expect(created.products).toEqual(["sing_along", "band", "duo"]);
     } finally {
       await upgradedStore.close();
       const cleanup = await mysql.createConnection({ uri: baseUrl.toString() });
       await cleanup.query("DROP DATABASE IF EXISTS crm_legacy_upgrade_test");
+      await cleanup.end();
+    }
+  });
+
+  it("idempotently splits legacy band_duo product into band and duo and migrates existing leads", async () => {
+    const legacyUrl = new URL(MYSQL_URL!);
+    legacyUrl.pathname = "/crm_band_duo_migration_test";
+    const baseUrl = new URL(MYSQL_URL!);
+    baseUrl.pathname = "/";
+
+    const mysql = await import("mysql2/promise");
+    const admin = await mysql.createConnection({ uri: baseUrl.toString() });
+    try {
+      await admin.query("DROP DATABASE IF EXISTS crm_band_duo_migration_test");
+      await admin.query(
+        "CREATE DATABASE crm_band_duo_migration_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+      );
+      await admin.query("USE crm_band_duo_migration_test");
+      await admin.query(`CREATE TABLE products (
+        product_key VARCHAR(64) PRIMARY KEY,
+        title VARCHAR(255) NOT NULL,
+        summary TEXT NOT NULL,
+        videos_json TEXT NOT NULL,
+        pdf VARCHAR(1000) NOT NULL DEFAULT '',
+        email_subject VARCHAR(500) NOT NULL,
+        email_body TEXT NOT NULL,
+        sort_order INT NOT NULL DEFAULT 0
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+      await admin.query(`CREATE TABLE leads (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        full_name VARCHAR(255) NOT NULL,
+        id_number VARCHAR(64) NOT NULL DEFAULT '',
+        phone VARCHAR(100) NOT NULL DEFAULT '',
+        email VARCHAR(255) NOT NULL DEFAULT '',
+        address VARCHAR(255) NOT NULL DEFAULT '',
+        city VARCHAR(120) NOT NULL DEFAULT '',
+        region VARCHAR(120) NOT NULL DEFAULT '',
+        organization VARCHAR(255) NOT NULL DEFAULT '',
+        status VARCHAR(64) NOT NULL DEFAULT 'new',
+        products_json TEXT NOT NULL,
+        next_contact_date VARCHAR(20) NULL,
+        contact_date VARCHAR(20) NULL,
+        event_date VARCHAR(20) NULL,
+        notes TEXT NOT NULL,
+        followup_due_at VARCHAR(32) NULL,
+        followup_sent_at VARCHAR(32) NULL,
+        created_at VARCHAR(32) NOT NULL,
+        tags VARCHAR(500) NOT NULL DEFAULT '',
+        source VARCHAR(255) NOT NULL DEFAULT ''
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+      await admin.execute(
+        `INSERT INTO products (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order)
+         VALUES
+           ('sing_along', 'מופע שירה בציבור', 'תקציר', '[]', '', 'נושא', 'תוכן', 0),
+           ('band_duo', 'הופעת להקה / דואו', 'תקציר ישן', '["https://youtube.com/watch?v=custom"]', 'https://drive.google.com/custom.pdf', 'הופעת להקה / דואו', 'תוכן', 1),
+           ('general', 'כללי', 'תקציר', '[]', '', 'נושא', 'תוכן', 2)`,
+      );
+      await admin.execute(
+        `INSERT INTO leads (full_name, status, products_json, contact_date, event_date, notes, created_at)
+         VALUES ('לקוח עם להקה ודואו', 'interested', '["sing_along","band_duo"]', '2026-01-01', '2026-06-01', '', '2026-01-01T10:00:00')`,
+      );
+    } finally {
+      await admin.end();
+    }
+
+    let store1: CrmStore | undefined;
+    let store2: CrmStore | undefined;
+    try {
+      store1 = await CrmStore.connect(legacyUrl.toString(), "Asia/Jerusalem");
+      const cfg1 = await store1.loadRuntimeConfig();
+      expect(cfg1.products.band_duo).toBeUndefined();
+      expect(cfg1.products.band?.title).toBe("הופעת להקה");
+      expect(cfg1.products.duo?.title).toBe("הופעת דואו");
+      expect(cfg1.products.band?.videos).toEqual(["https://youtube.com/watch?v=custom"]);
+      expect(cfg1.products.band?.pdf).toBe("https://drive.google.com/custom.pdf");
+      expect(cfg1.products.duo?.videos).toEqual(["https://youtube.com/watch?v=custom"]);
+      expect(cfg1.products.duo?.pdf).toBe("https://drive.google.com/custom.pdf");
+      expect(cfg1.productOrder).toEqual(["sing_along", "band", "duo", "general"]);
+
+      const leads = await store1.listLeads();
+      expect(leads).toHaveLength(1);
+      expect(leads[0]!.products).toEqual(["sing_along", "band", "duo"]);
+
+      // Reconnecting is idempotent and does not re-create deleted products
+      await store1.updateLead(leads[0]!.id, { products: ["sing_along", "band"] }, cfg1);
+      await store1.deleteProduct("duo");
+      await store1.close();
+      store1 = undefined;
+
+      store2 = await CrmStore.connect(legacyUrl.toString(), "Asia/Jerusalem");
+      const cfg2 = await store2.loadRuntimeConfig();
+      expect(cfg2.products.band_duo).toBeUndefined();
+      expect(cfg2.products.band?.title).toBe("הופעת להקה");
+      expect(cfg2.products.duo).toBeUndefined();
+    } finally {
+      if (store1) await store1.close();
+      if (store2) await store2.close();
+      const cleanup = await mysql.createConnection({ uri: baseUrl.toString() });
+      await cleanup.query("DROP DATABASE IF EXISTS crm_band_duo_migration_test");
       await cleanup.end();
     }
   });

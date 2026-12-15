@@ -33,15 +33,26 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     sort_order: 0,
   },
   {
-    key: "band_duo",
-    title: "הופעת להקה / דואו",
-    summary: "הופעה חיה בהרכב דואו או להקה מלאה, ברפרטואר שמותאם לאירוע ולקהל.",
+    key: "band",
+    title: "הופעת להקה",
+    summary: "הופעה חיה בהרכב להקה מלאה, ברפרטואר שמותאם לאירוע ולקהל.",
     videos: ["https://example.com/video-band"],
-    pdf: "https://example.com/band-duo.pdf",
-    email_subject: "הופעת להקה / דואו – חומרים והצעה",
+    pdf: "https://example.com/band.pdf",
+    email_subject: "הופעת להקה – חומרים והצעה",
     email_body:
-      "היי {first_name},\n\nשמח לשלוח לך את החומרים על ההופעה:\n{summary}\n\n{links}\n\nכדי להכין הצעת מחיר אצטרך תאריך, מיקום וגודל קהל משוער.\n\nבברכה,\n{business_name}",
+      "היי {first_name},\n\nשמח לשלוח לך את החומרים על הופעת הלהקה:\n{summary}\n\n{links}\n\nכדי להכין הצעת מחיר אצטרך תאריך, מיקום וגודל קהל משוער.\n\nבברכה,\n{business_name}",
     sort_order: 1,
+  },
+  {
+    key: "duo",
+    title: "הופעת דואו",
+    summary: "הופעה חיה בהרכב דואו אינטימי ומגוון, ברפרטואר שמותאם לאירוע ולקהל.",
+    videos: ["https://example.com/video-duo"],
+    pdf: "https://example.com/duo.pdf",
+    email_subject: "הופעת דואו – חומרים והצעה",
+    email_body:
+      "היי {first_name},\n\nשמח לשלוח לך את החומרים על הופעת הדואו:\n{summary}\n\n{links}\n\nכדי להכין הצעת מחיר אצטרך תאריך, מיקום וגודל קהל משוער.\n\nבברכה,\n{business_name}",
+    sort_order: 2,
   },
   {
     key: "early_childhood",
@@ -53,7 +64,7 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_subject: "סדנת מוזיקה לגיל הרך – פרטים ומחיר",
     email_body:
       "היי {first_name},\n\nתודה על העניין בסדנת הגיל הרך!\n{summary}\n\n{links}\n\nאשמח לספר עוד ולתאם מועד מתאים.\n\nבברכה,\n{business_name}",
-    sort_order: 2,
+    sort_order: 3,
   },
   {
     key: "adult_workshop",
@@ -65,7 +76,7 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_subject: "סדנת נגינה למבוגרים – פרטים והרשמה",
     email_body:
       "היי {first_name},\n\nמצורפים הפרטים על סדנת הנגינה למבוגרים:\n{summary}\n\n{links}\n\nנשמח לראות אותך – אפשר לחזור אליי עם כל שאלה.\n\nבברכה,\n{business_name}",
-    sort_order: 3,
+    sort_order: 4,
   },
   {
     key: "private_event",
@@ -76,7 +87,7 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_subject: "הופעה לאירוע פרטי – הצעה אישית",
     email_body:
       "היי {first_name},\n\nתודה שפנית! הנה הפרטים על הופעה לאירוע פרטי:\n{summary}\n\n{links}\n\nכדי לדייק את ההצעה – מה התאריך ומספר האורחים המשוער?\n\nבברכה,\n{business_name}",
-    sort_order: 4,
+    sort_order: 5,
   },
   {
     key: "general",
@@ -87,6 +98,6 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_subject: "היכרות והצעה – {business_name}",
     email_body:
       "היי {first_name},\n\nשמי {sender_name} ואשמח להכיר ולספר על הפעילות שלי:\n{summary}\n\n{links}\n\nאשמח לשמוע מה מתאים לכם ולהתאים הצעה.\n\nבברכה,\n{business_name}",
-    sort_order: 5,
+    sort_order: 6,
   },
 ];

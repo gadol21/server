@@ -34,8 +34,6 @@ export interface Lead {
   status: LeadStatus;
   products: string[];
   next_contact_date: string | null;
-  contact_date: string | null;
-  event_date: string | null;
   notes: string;
   followup_due_at: string | null;
   followup_sent_at: string | null;

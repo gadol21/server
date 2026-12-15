@@ -431,7 +431,6 @@ function openCreate(): void {
   const f = qs<HTMLFormElement>("#editForm");
   f.reset();
   (f.elements.namedItem("status") as HTMLSelectElement).value = defaultStatusKey();
-  (f.elements.namedItem("contact_date") as HTMLInputElement).value = localTodayIso();
   renderProductChips([]);
   qs<HTMLInputElement>("#newProductInline").value = "";
   qs("#editTitle").textContent = "יצירת לקוח/ה";
@@ -459,8 +458,6 @@ async function openEdit(id: number): Promise<void> {
     "organization",
     "status",
     "next_contact_date",
-    "contact_date",
-    "event_date",
     "notes",
     "tags",
   ];
@@ -684,8 +681,6 @@ qs<HTMLFormElement>("#editForm").addEventListener("submit", async (e) => {
     status: String(fd.get("status") ?? ""),
     products: getSelectedProducts(),
     next_contact_date: String(fd.get("next_contact_date") ?? "") || null,
-    contact_date: String(fd.get("contact_date") ?? "") || null,
-    event_date: String(fd.get("event_date") ?? "") || null,
     tags: String(fd.get("tags") ?? ""),
     notes: String(fd.get("notes") ?? ""),
   };

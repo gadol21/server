@@ -17,7 +17,7 @@ import {
 } from "../shared/types.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "./defaults.js";
 import * as ingest from "./ingest.js";
-import { addDaysIso, nowIso, todayIso, todayStamp } from "./time.js";
+import { addDaysIso, nowIso, todayStamp } from "./time.js";
 
 export class ApiError extends Error {
   readonly code: number;
@@ -43,8 +43,6 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     status VARCHAR(64) NOT NULL DEFAULT 'new',
     products_json TEXT NOT NULL,
     next_contact_date VARCHAR(20) NULL,
-    contact_date VARCHAR(20) NULL,
-    event_date VARCHAR(20) NULL,
     notes TEXT NOT NULL,
     followup_due_at VARCHAR(32) NULL,
     followup_sent_at VARCHAR(32) NULL,
@@ -113,8 +111,6 @@ interface LeadRow extends RowDataPacket {
   status: LeadStatus;
   products_json?: string;
   next_contact_date?: string | null;
-  contact_date: string | null;
-  event_date: string | null;
   notes: string;
   followup_due_at: string | null;
   followup_sent_at: string | null;
@@ -182,6 +178,11 @@ function parseProductsJson(raw: string | undefined | null): string[] {
   return [];
 }
 
+/** Replaces legacy combined `band_duo` product key with separate `band` and `duo` keys (deduplicated). */
+export function splitLegacyBandDuoProducts(products: readonly string[]): string[] {
+  return Array.from(new Set(products.flatMap((key) => (key === "band_duo" ? ["band", "duo"] : [key]))));
+}
+
 function rowToLead(row: LeadRow): Lead {
   return {
     id: Number(row.id),
@@ -196,8 +197,6 @@ function rowToLead(row: LeadRow): Lead {
     status: row.status,
     products: parseProductsJson(row.products_json),
     next_contact_date: row.next_contact_date ?? null,
-    contact_date: row.contact_date,
-    event_date: row.event_date,
     notes: row.notes,
     followup_due_at: row.followup_due_at,
     followup_sent_at: row.followup_sent_at,
@@ -324,8 +323,6 @@ export interface LeadCreateData {
   status?: LeadStatus;
   products?: string[];
   next_contact_date?: string | null;
-  contact_date?: string | null;
-  event_date?: string | null;
   notes?: string;
   tags?: string;
 }
@@ -342,8 +339,6 @@ export interface LeadUpdateData {
   status?: LeadStatus;
   products?: string[];
   next_contact_date?: string | null;
-  contact_date?: string | null;
-  event_date?: string | null;
   notes?: string;
   followup_due_at?: string | null;
   tags?: string;
@@ -412,7 +407,7 @@ export class CrmStore {
     const additions: Array<[string, string]> = [
       ["id_number", "ALTER TABLE leads ADD COLUMN id_number VARCHAR(64) NOT NULL DEFAULT '' AFTER full_name"],
       ["address", "ALTER TABLE leads ADD COLUMN address VARCHAR(255) NOT NULL DEFAULT '' AFTER email"],
-      ["next_contact_date", "ALTER TABLE leads ADD COLUMN next_contact_date VARCHAR(20) NULL AFTER contact_date"],
+      ["next_contact_date", "ALTER TABLE leads ADD COLUMN next_contact_date VARCHAR(20) NULL"],
     ];
     for (const [col, sql] of additions) {
       if (!existing.has(col)) {
@@ -428,6 +423,107 @@ export class CrmStore {
       await this.pool.query("ALTER TABLE leads MODIFY COLUMN product VARCHAR(64) NOT NULL DEFAULT ''");
     }
     await this.pool.query("ALTER TABLE leads MODIFY COLUMN status VARCHAR(64) NOT NULL DEFAULT 'new'");
+  }
+
+  /**
+   * Idempotently splits the legacy combined `band_duo` product into separate `band`
+   * ("הופעת להקה") and `duo` ("הופעת דואו") products and migrates any lead assignments.
+   */
+  private async migrateSplitBandDuoProduct(): Promise<void> {
+    const [probe] = await this.pool.query<Array<RowDataPacket & { product_key: string }>>(
+      "SELECT product_key FROM products WHERE product_key = 'band_duo'",
+    );
+    if (probe.length === 0) return;
+
+    const bandDefault = DEFAULT_PRODUCTS.find((p) => p.key === "band");
+    const duoDefault = DEFAULT_PRODUCTS.find((p) => p.key === "duo");
+    if (!bandDefault || !duoDefault) return;
+
+    const updatedLeads = await this.withTransaction(async (conn) => {
+      const [rows] = await conn.query<ProductRow[]>(
+        `SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order
+         FROM products
+         WHERE product_key = 'band_duo'
+         FOR UPDATE`,
+      );
+      const legacyRow = rows[0];
+      if (!legacyRow) return 0;
+
+      const legacy = rowToProduct(legacyRow);
+      const [existingNew] = await conn.query<Array<RowDataPacket & { product_key: string }>>(
+        "SELECT product_key FROM products WHERE product_key IN ('band', 'duo')",
+      );
+      const existingKeys = new Set(existingNew.map((r) => r.product_key));
+
+      if (!existingKeys.has("duo")) {
+        await conn.execute(
+          "UPDATE products SET sort_order = sort_order + 1 WHERE sort_order > ? AND product_key NOT IN ('band', 'duo')",
+          [legacy.sort_order],
+        );
+      }
+
+      const hasDefaultVideos =
+        legacy.videos.length === 1 && legacy.videos[0] === "https://example.com/video-band";
+      const hasDefaultPdf = legacy.pdf === "https://example.com/band-duo.pdf";
+
+      const toInsert: ProductConfig[] = [];
+      if (!existingKeys.has("band")) {
+        toInsert.push({
+          ...bandDefault,
+          videos: hasDefaultVideos ? bandDefault.videos : legacy.videos,
+          pdf: hasDefaultPdf ? bandDefault.pdf : legacy.pdf,
+          sort_order: legacy.sort_order,
+        });
+      }
+      if (!existingKeys.has("duo")) {
+        toInsert.push({
+          ...duoDefault,
+          videos: hasDefaultVideos ? duoDefault.videos : legacy.videos,
+          pdf: hasDefaultPdf ? duoDefault.pdf : legacy.pdf,
+          sort_order: legacy.sort_order + 1,
+        });
+      }
+
+      for (const p of toInsert) {
+        await conn.execute(
+          `INSERT INTO products
+            (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            p.key,
+            p.title,
+            p.summary,
+            JSON.stringify(p.videos),
+            p.pdf,
+            p.email_subject,
+            p.email_body,
+            p.sort_order,
+          ],
+        );
+      }
+
+      const [leadRows] = await conn.query<Array<RowDataPacket & { id: number; products_json: string }>>(
+        "SELECT id, products_json FROM leads WHERE products_json LIKE '%band_duo%'",
+      );
+      let migratedCount = 0;
+      for (const row of leadRows) {
+        const current = parseProductsJson(row.products_json);
+        if (!current.includes("band_duo")) continue;
+        const migrated = splitLegacyBandDuoProducts(current);
+        await conn.execute("UPDATE leads SET products_json = ? WHERE id = ?", [
+          JSON.stringify(migrated),
+          row.id,
+        ]);
+        migratedCount += 1;
+      }
+
+      await conn.execute("DELETE FROM products WHERE product_key = 'band_duo'");
+      return migratedCount;
+    });
+
+    console.log(
+      `[db] split legacy product band_duo into band and duo (migrated ${updatedLeads} lead${updatedLeads === 1 ? "" : "s"})`,
+    );
   }
 
   private async initSchema(): Promise<void> {
@@ -491,6 +587,8 @@ export class CrmStore {
           ],
         );
       }
+    } else {
+      await this.migrateSplitBandDuoProduct();
     }
   }
 
@@ -708,15 +806,14 @@ export class CrmStore {
   async createLead(data: LeadCreateData, cfg: RuntimeConfig): Promise<Lead> {
     const products = this.validateProducts(data.products, cfg);
     const status = this.validateStatus(data.status, cfg);
-    const contactDate = data.contact_date || todayIso(this.tz);
 
     return this.withTransaction(async (conn) => {
       const [res] = await conn.execute<ResultSetHeader>(
         `INSERT INTO leads
           (full_name, id_number, phone, email, address, city, region, organization,
-           status, products_json, next_contact_date, contact_date, event_date,
+           status, products_json, next_contact_date,
            notes, tags, source, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
         [
           data.full_name,
           data.id_number ?? "",
@@ -729,8 +826,6 @@ export class CrmStore {
           status,
           JSON.stringify(products),
           data.next_contact_date || null,
-          contactDate,
-          data.event_date || null,
           data.notes ?? "",
           data.tags ?? "",
           nowIso(this.tz),
@@ -766,8 +861,6 @@ export class CrmStore {
         "region",
         "organization",
         "next_contact_date",
-        "contact_date",
-        "event_date",
         "notes",
         "followup_due_at",
         "tags",
@@ -777,13 +870,7 @@ export class CrmStore {
           updates.push(`${col} = ?`);
           const val = data[col] ?? null;
           values.push(
-            (col === "followup_due_at" ||
-              col === "event_date" ||
-              col === "contact_date" ||
-              col === "next_contact_date") &&
-              val === ""
-              ? null
-              : val,
+            (col === "followup_due_at" || col === "next_contact_date") && val === "" ? null : val,
           );
         }
       }

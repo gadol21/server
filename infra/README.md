@@ -18,15 +18,17 @@ Configure once in **Settings → Secrets and variables → Actions**:
 ### Variables
 | Name | Value |
 |---|---|
-| `ORACLE_HOST` | VM public IP (or Tailscale hostname after Phase 4). Keep as a **Repository** variable so job-level `if:` checks work. |
+| `ORACLE_HOST` | VM public IP, or Cloudflare Tunnel SSH hostname (e.g. `ssh.yourdomain.com`). Keep as a **Repository** variable so job-level `if:` checks work. |
 | `ORACLE_USER` | Optional, default `ubuntu`. |
 | `BUILD_RUNNER` | Optional, default `ubuntu-24.04-arm`. |
 
 ### Secrets
 | Name | Required keys | Notes |
 |---|---|---|
-| `ORACLE_SSH_KEY` | Private SSH deploy key | Removed once switched to Tailscale SSH. |
-| `ORACLE_KNOWN_HOSTS` | Optional `ssh-keyscan -H <host>` output | Removed once switched to Tailscale SSH. |
+| `ORACLE_SSH_KEY` | Private SSH deploy key | Used for both direct SSH and Cloudflare Tunnel SSH. |
+| `ORACLE_KNOWN_HOSTS` | Host public key entry | Optional for direct SSH; **required** for Cloudflare Tunnel SSH (`ssh-keyscan -t ed25519 localhost \| sed 's/^localhost/ssh.yourdomain.com/'` on the VM). |
+| `CF_ACCESS_CLIENT_ID` | Cloudflare Access Service Token Client ID | Optional; set together with `CF_ACCESS_CLIENT_SECRET` to tunnel SSH through `cloudflared` (requires a **Service Auth** policy on the Access app). |
+| `CF_ACCESS_CLIENT_SECRET` | Cloudflare Access Service Token Client Secret | Optional; enables Cloudflare Tunnel SSH when set alongside `CF_ACCESS_CLIENT_ID`. |
 | `CRM_ENV` | `MYSQL_URL` (+ optional `TZ`, `SMTP_*`) | Only required while `apps/crm.yaml` is active in `compose.yaml`. |
 | `BUDGET_ENV` | `MYSQL_URL` (+ optional Google/Paamonim/email keys) | Only required while `apps/budget-tracking.yaml` is active. |
 | `LEADS_ENV` | `META_APP_SECRET`, `META_VERIFY_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Only required while `apps/meta-leads.yaml` is active. |

@@ -1,0 +1,32 @@
+{
+  "name": "CRM הופעות וסדנאות",
+  "short_name": "CRM",
+  "description": "מערכת ניהול לקוחות ומעקבים להופעות וסדנאות מוזיקליות",
+  "lang": "he",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#dff4ef",
+  "theme_color": "#3558e6",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

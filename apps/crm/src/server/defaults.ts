@@ -1,0 +1,103 @@
+import type { BusinessSettings, ProductConfig, StatusConfig } from "../shared/types.js";
+
+export const DEFAULT_STATUSES: StatusConfig[] = [
+  { key: "active", label: "לקוח פעיל", sort_order: 0 },
+  { key: "irrelevant", label: "לא רלוונטי", sort_order: 1 },
+  { key: "interested", label: "מתעניין", sort_order: 2 },
+  { key: "hot", label: "לקוח חם", sort_order: 3 },
+  { key: "new", label: "חדש", sort_order: 4 },
+];
+
+export const DEFAULT_SETTINGS: BusinessSettings = {
+  business_name: "נורית אגמי- מוזיקה חיה לאירועים",
+  sender_name: "נורית אגמי",
+  followup_days: 4,
+  whatsapp_template:
+    "היי {first_name}! 👋\nכאן {business_name}.\nתודה על הפנייה! הנה כמה מילים על *{product_title}*:\n{summary}\n\n{links}\n\nאשמח לדבר ולכוון אותך להצעה מדויקת 🎶",
+  followup_subject: "רק בודק/ת שהכול התקבל – {product_title}",
+  followup_body:
+    "היי {first_name},\n\nרציתי לבדוק אם יצא לך להציץ בחומרים ששלחתי בנושא {product_title}.\nאשמח לענות על כל שאלה, ולהתאים הצעה לתאריך ולקהל שלך.\n\n{links}\n\nבברכה,\n{business_name}",
+};
+
+export const DEFAULT_PRODUCTS: ProductConfig[] = [
+  {
+    key: "sing_along",
+    title: "מופע שירה בציבור",
+    summary:
+      "ערב שירה משותפת עם גיטרה וקהל שלם שרוצה לשיר – שירים מוכרים, אווירה חמה, ללא צורך בידע מוזיקלי.",
+    videos: ["https://example.com/video-sing-along"],
+    pdf: "https://example.com/sing-along.pdf",
+    email_subject: "מופע שירה בציבור – חומרים והצעה",
+    email_body:
+      "היי {first_name},\n\nתודה על הפנייה! מצורפים הפרטים על מופע השירה בציבור:\n{summary}\n\n{links}\n\nאשמח לתאם שיחה קצרה ולהכין הצעת מחיר מותאמת.\n\nבברכה,\n{business_name}",
+    sort_order: 0,
+  },
+  {
+    key: "band",
+    title: "הופעת להקה",
+    summary: "הופעה חיה בהרכב להקה מלאה, ברפרטואר שמותאם לאירוע ולקהל.",
+    videos: ["https://example.com/video-band"],
+    pdf: "https://example.com/band.pdf",
+    email_subject: "הופעת להקה – חומרים והצעה",
+    email_body:
+      "היי {first_name},\n\nשמח לשלוח לך את החומרים על הופעת הלהקה:\n{summary}\n\n{links}\n\nכדי להכין הצעת מחיר אצטרך תאריך, מיקום וגודל קהל משוער.\n\nבברכה,\n{business_name}",
+    sort_order: 1,
+  },
+  {
+    key: "duo",
+    title: "הופעת דואו",
+    summary: "הופעה חיה בהרכב דואו אינטימי ומגוון, ברפרטואר שמותאם לאירוע ולקהל.",
+    videos: ["https://example.com/video-duo"],
+    pdf: "https://example.com/duo.pdf",
+    email_subject: "הופעת דואו – חומרים והצעה",
+    email_body:
+      "היי {first_name},\n\nשמח לשלוח לך את החומרים על הופעת הדואו:\n{summary}\n\n{links}\n\nכדי להכין הצעת מחיר אצטרך תאריך, מיקום וגודל קהל משוער.\n\nבברכה,\n{business_name}",
+    sort_order: 2,
+  },
+  {
+    key: "early_childhood",
+    title: "סדנת מוזיקה לגיל הרך",
+    summary:
+      "סדנה חווייתית לגיל הרך: שירים, קצב, תנועה וכלי נגינה – בליווי ההורים או הצוות החינוכי.",
+    videos: ["https://example.com/video-kids"],
+    pdf: "https://example.com/early-childhood.pdf",
+    email_subject: "סדנת מוזיקה לגיל הרך – פרטים ומחיר",
+    email_body:
+      "היי {first_name},\n\nתודה על העניין בסדנת הגיל הרך!\n{summary}\n\n{links}\n\nאשמח לספר עוד ולתאם מועד מתאים.\n\nבברכה,\n{business_name}",
+    sort_order: 3,
+  },
+  {
+    key: "adult_workshop",
+    title: "סדנת נגינה למבוגרים",
+    summary:
+      "סדנת נגינה מעשית למתחילים ולממשיכים – קבוצה קטנה, אווירה נעימה, ומנגנים כבר מהמפגש הראשון.",
+    videos: ["https://example.com/video-adults"],
+    pdf: "https://example.com/adult-workshop.pdf",
+    email_subject: "סדנת נגינה למבוגרים – פרטים והרשמה",
+    email_body:
+      "היי {first_name},\n\nמצורפים הפרטים על סדנת הנגינה למבוגרים:\n{summary}\n\n{links}\n\nנשמח לראות אותך – אפשר לחזור אליי עם כל שאלה.\n\nבברכה,\n{business_name}",
+    sort_order: 4,
+  },
+  {
+    key: "private_event",
+    title: "הופעה לאירוע פרטי",
+    summary: "הופעה אישית לחתונה, יום הולדת או אירוע משפחתי – מותאמת לך ולאורחים שלך.",
+    videos: ["https://example.com/video-private"],
+    pdf: "https://example.com/private-event.pdf",
+    email_subject: "הופעה לאירוע פרטי – הצעה אישית",
+    email_body:
+      "היי {first_name},\n\nתודה שפנית! הנה הפרטים על הופעה לאירוע פרטי:\n{summary}\n\n{links}\n\nכדי לדייק את ההצעה – מה התאריך ומספר האורחים המשוער?\n\nבברכה,\n{business_name}",
+    sort_order: 5,
+  },
+  {
+    key: "general",
+    title: "כללי – נדרש סיווג ידני",
+    summary: "מופעים, שירה בציבור וסדנאות מוזיקליות לכל סוגי האירועים והקהלים.",
+    videos: [],
+    pdf: "",
+    email_subject: "היכרות והצעה – {business_name}",
+    email_body:
+      "היי {first_name},\n\nשמי {sender_name} ואשמח להכיר ולספר על הפעילות שלי:\n{summary}\n\n{links}\n\nאשמח לשמוע מה מתאים לכם ולהתאים הצעה.\n\nבברכה,\n{business_name}",
+    sort_order: 6,
+  },
+];

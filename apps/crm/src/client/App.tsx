@@ -1,0 +1,826 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  AppConfigSummary,
+  AppStateResponse,
+  Customer,
+  NotificationItem,
+  Performance,
+  ProductConfig,
+} from "../shared/types.js";
+import { api, getErrorMessage } from "./api.js";
+import { AlertsBar } from "./components/AlertsBar.js";
+import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog.js";
+import { CustomerDrawer } from "./components/CustomerDrawer.js";
+import { CustomerEditDialog } from "./components/CustomerEditDialog.js";
+import { CustomerTable } from "./components/CustomerTable.js";
+import { EmailPreviewDialog } from "./components/EmailPreviewDialog.js";
+import { FilterToolbar } from "./components/FilterToolbar.js";
+import { Header } from "./components/Header.js";
+import { HelpDialog } from "./components/HelpDialog.js";
+import { ImportDialog } from "./components/ImportDialog.js";
+import { PerformanceDialog } from "./components/PerformanceDialog.js";
+import { PerformancesView } from "./components/PerformancesView.js";
+import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog.js";
+import { ToastProvider, useToast } from "./components/Toast.js";
+import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
+import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
+import { addLocalDaysIso, currentMonthIso, localTodayIso } from "./dateUtils.js";
+import {
+  EMPTY_FILTERS,
+  filterAndSortCustomers,
+  type SortDir,
+  type SortKey,
+  type TableFilters,
+} from "./filters.js";
+import {
+  buildWorkspaceUrlSearch,
+  readWorkspaceUrlState,
+  type AppSection,
+  type PerformanceViewMode,
+  type WorkspaceTab,
+} from "./urlState.js";
+
+const DEFAULT_CONFIG: AppConfigSummary = {
+  statuses: [],
+  products: {},
+  followup_days: 4,
+  email_mode: "simulated",
+  business_name: "CRM לקוחות",
+};
+
+const POLL_INTERVAL_MS = 30_000;
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function CrmWorkspace() {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const initialUrlRef = useRef<ReturnType<typeof readWorkspaceUrlState> | null>(null);
+  if (initialUrlRef.current === null) {
+    initialUrlRef.current =
+      typeof window !== "undefined"
+        ? readWorkspaceUrlState(window.location.search)
+        : readWorkspaceUrlState("");
+  }
+  const initialUrl = initialUrlRef.current;
+  const hasExplicitInitialTabOrFilter = Boolean(
+    initialUrl.tab ||
+      initialUrl.filters.name ||
+      initialUrl.filters.status ||
+      initialUrl.filters.product ||
+      initialUrl.filters.nextContact,
+  );
+  const tabAutoSelectedRef = useRef(hasExplicitInitialTabOrFilter);
+
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [performances, setPerformances] = useState<Performance[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [config, setConfig] = useState<AppConfigSummary>(DEFAULT_CONFIG);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [todayIso, setTodayIso] = useState<string>(() => localTodayIso());
+
+  const [section, setSection] = useState<AppSection>(() => initialUrl.section ?? "customers");
+  const [calendarMonth, setCalendarMonth] = useState<string>(
+    () => initialUrl.month ?? currentMonthIso(localTodayIso()),
+  );
+  const [perfView, setPerfView] = useState<PerformanceViewMode>(
+    () => initialUrl.perfView ?? "calendar",
+  );
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState<string | null>(null);
+
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
+    () => initialUrl.tab ?? (hasExplicitInitialTabOrFilter ? "all" : "today"),
+  );
+  const [filters, setFilters] = useState<TableFilters>(() => initialUrl.filters);
+  const [sortKey, setSortKey] = useState<SortKey>(() => initialUrl.sortKey);
+  const [sortDir, setSortDir] = useState<SortDir>(() => initialUrl.sortDir);
+
+  const [drawerCustomerId, setDrawerCustomerId] = useState<number | null>(
+    () => initialUrl.drawerCustomerId,
+  );
+  const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
+  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [performanceDialog, setPerformanceDialog] = useState<{
+    open: boolean;
+    performance: Performance | null;
+    initialDate?: string | null;
+    initialCustomerId?: number | null;
+  }>({ open: false, performance: null });
+  const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
+  const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [settingsState, setSettingsState] = useState<{ open: boolean; tab: SettingsTab }>({
+    open: false,
+    tab: "general",
+  });
+  const [runningFollowups, setRunningFollowups] = useState(false);
+  const [updatingStatusId, setUpdatingStatusId] = useState<number | null>(null);
+  const [snoozingId, setSnoozingId] = useState<number | null>(null);
+
+  const load = useCallback(async (isInitial = false) => {
+    try {
+      const data = await api<AppStateResponse>("GET", "/api/state");
+      setCustomers(data.customers);
+      setPerformances(data.performances ?? []);
+      setNotifications(data.notifications);
+      setConfig(data.config);
+      const today = localTodayIso();
+      setTodayIso(today);
+      setLoadError(null);
+
+      // Default to "today" when urgent/today items exist, otherwise fall back to "all"
+      if (!tabAutoSelectedRef.current) {
+        tabAutoSelectedRef.current = true;
+        const hasDue = data.customers.some(
+          (c) =>
+            c.status !== "irrelevant" &&
+            Boolean(c.next_contact_date) &&
+            c.next_contact_date! <= today,
+        );
+        setWorkspaceTab(hasDue ? "today" : "all");
+      }
+    } catch (err) {
+      if (isInitial) {
+        const msg = getErrorMessage(err);
+        setLoadError(msg);
+        toast(msg, "error");
+      } else {
+        throw err;
+      }
+    } finally {
+      if (isInitial) {
+        setInitialLoading(false);
+      }
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    void load(true);
+  }, [load]);
+
+  // Dynamic browser tab title anchored to business name & active section
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const biz = config.business_name.trim();
+    if (section === "performances") {
+      document.title = biz && biz !== "CRM לקוחות" ? `${biz} – לוח הופעות` : "לוח הופעות";
+    } else {
+      document.title = biz && biz !== "CRM לקוחות" ? `${biz} – יומן לקוחות ומופעים` : "CRM לקוחות";
+    }
+  }, [config.business_name, section]);
+
+  // Keep workspace section, tab, calendar state, filters, sort, and open drawer ID synced to URL query string
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const nextSearch = buildWorkspaceUrlSearch({
+      section,
+      month: calendarMonth !== currentMonthIso(todayIso) ? calendarMonth : undefined,
+      perfView,
+      tab: workspaceTab,
+      filters,
+      sortKey,
+      sortDir,
+      drawerCustomerId,
+    });
+    if (window.location.search !== nextSearch) {
+      const nextUrl = `${window.location.pathname}${nextSearch}${window.location.hash}`;
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [
+    section,
+    calendarMonth,
+    todayIso,
+    perfView,
+    workspaceTab,
+    filters,
+    sortKey,
+    sortDir,
+    drawerCustomerId,
+  ]);
+
+  // Clear stale deep-linked customer ID if it does not exist after initial load
+  useEffect(() => {
+    if (initialLoading || loadError || drawerCustomerId === null) return;
+    if (!customers.some((c) => c.id === drawerCustomerId)) {
+      setDrawerCustomerId(null);
+    }
+  }, [customers, drawerCustomerId, initialLoading, loadError]);
+
+  const anyModalOpen =
+    drawerCustomerId !== null ||
+    createDialogOpen ||
+    performanceDialog.open ||
+    emailPreviewCustomerId !== null ||
+    whatsappPreviewCustomerId !== null ||
+    importOpen ||
+    helpOpen ||
+    settingsState.open;
+
+  // Background polling every 30s when no modal/drawer is open
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (anyModalOpen) return;
+      void load().catch(() => {});
+    }, POLL_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [anyModalOpen, load]);
+
+  // Quiet global keyboard shortcuts: `/` search, `n` new customer/performance
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (anyModalOpen) return;
+      if (isEditableElement(e.target)) return;
+
+      if (e.key === "/" && section === "customers") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === "n" || e.key === "N") {
+        e.preventDefault();
+        if (section === "performances") {
+          setPerformanceDialog({ open: true, performance: null, initialDate: todayIso });
+        } else {
+          setCreateDialogOpen(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [anyModalOpen, section, todayIso]);
+
+  const upcomingEndIso = useMemo(() => addLocalDaysIso(14), [todayIso]);
+
+  const upcomingPerformances = useMemo(
+    () =>
+      performances
+        .filter(
+          (p) =>
+            p.status === "scheduled" &&
+            p.event_date >= todayIso &&
+            p.event_date <= upcomingEndIso,
+        )
+        .sort((a, b) => a.event_date.localeCompare(b.event_date)),
+    [performances, todayIso, upcomingEndIso],
+  );
+
+  const drawerPerformances = useMemo(
+    () =>
+      drawerCustomerId !== null
+        ? performances.filter((p) => p.customer_id === drawerCustomerId)
+        : [],
+    [drawerCustomerId, performances],
+  );
+
+  // Partition customers into Today (due/overdue active), Active (non-irrelevant), and Archive (irrelevant)
+  const { dueCustomers, activeCustomers, archivedCustomers } = useMemo(() => {
+    const active: Customer[] = [];
+    const archived: Customer[] = [];
+    const due: Customer[] = [];
+    for (const c of customers) {
+      if (c.status === "irrelevant") {
+        archived.push(c);
+      } else {
+        active.push(c);
+        if (c.next_contact_date && c.next_contact_date <= todayIso) {
+          due.push(c);
+        }
+      }
+    }
+    return { dueCustomers: due, activeCustomers: active, archivedCustomers: archived };
+  }, [customers, todayIso]);
+
+  const tabCohort = useMemo(() => {
+    if (workspaceTab === "today") return dueCustomers;
+    if (workspaceTab === "archive") return archivedCustomers;
+    return activeCustomers;
+  }, [workspaceTab, dueCustomers, activeCustomers, archivedCustomers]);
+
+  const statusLabels = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of config.statuses) {
+      map[s.key] = s.label;
+    }
+    return map;
+  }, [config.statuses]);
+
+  const weekEndIso = useMemo(() => addLocalDaysIso(6), [todayIso]);
+
+  const visibleCustomers = useMemo(() => {
+    // Inside Today/Archive tabs, status/nextContact sub-filters don't hide items unexpectedly
+    const effectiveFilters: TableFilters =
+      workspaceTab === "all"
+        ? filters
+        : { ...EMPTY_FILTERS, name: filters.name };
+    return filterAndSortCustomers(
+      tabCohort,
+      effectiveFilters,
+      { key: sortKey, dir: sortDir },
+      statusLabels,
+      todayIso,
+      weekEndIso,
+    );
+  }, [tabCohort, workspaceTab, filters, sortKey, sortDir, statusLabels, todayIso, weekEndIso]);
+
+  const drawerCustomer = useMemo(
+    () =>
+      drawerCustomerId !== null
+        ? customers.find((c) => c.id === drawerCustomerId) ?? null
+        : null,
+    [customers, drawerCustomerId],
+  );
+
+  const drawerIndex = useMemo(
+    () =>
+      drawerCustomerId !== null
+        ? visibleCustomers.findIndex((c) => c.id === drawerCustomerId)
+        : -1,
+    [drawerCustomerId, visibleCustomers],
+  );
+
+  const drawerPosition = useMemo(
+    () =>
+      drawerIndex >= 0 && visibleCustomers.length > 1
+        ? { index: drawerIndex, total: visibleCustomers.length }
+        : null,
+    [drawerIndex, visibleCustomers.length],
+  );
+
+  const handleNavigatePrev = useCallback(() => {
+    if (drawerIndex > 0) {
+      const prev = visibleCustomers[drawerIndex - 1];
+      if (prev) setDrawerCustomerId(prev.id);
+    }
+  }, [drawerIndex, visibleCustomers]);
+
+  const handleNavigateNext = useCallback(() => {
+    if (drawerIndex >= 0 && drawerIndex < visibleCustomers.length - 1) {
+      const next = visibleCustomers[drawerIndex + 1];
+      if (next) setDrawerCustomerId(next.id);
+    }
+  }, [drawerIndex, visibleCustomers]);
+
+  const statusUsageCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of customers) {
+      counts[c.status] = (counts[c.status] ?? 0) + 1;
+    }
+    return counts;
+  }, [customers]);
+
+  const productUsageCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of customers) {
+      for (const p of c.products) {
+        counts[p] = (counts[p] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [customers]);
+
+  const handleSelectWorkspaceTab = (nextTab: WorkspaceTab) => {
+    setWorkspaceTab(nextTab);
+    if (nextTab !== "all") {
+      setFilters((prev) => ({ ...prev, status: "", product: "", nextContact: "" }));
+    }
+  };
+
+  const handleClearFilters = () => {
+    setFilters(EMPTY_FILTERS);
+    if (workspaceTab !== "all") {
+      setWorkspaceTab("all");
+    }
+  };
+
+  const handleDismissNotification = async (id: number) => {
+    try {
+      await api("POST", "/api/notifications/read", { id });
+      setNotifications((prev) => prev.filter((n) => n.id !== id));
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
+  };
+
+  const handleRunFollowups = async () => {
+    if (runningFollowups) return;
+    const nowIso = new Date().toISOString();
+    const dueEmailCount = customers.filter(
+      (c) => Boolean(c.followup_due_at) && c.followup_due_at! <= nowIso,
+    ).length;
+    const isReal = config.email_mode === "real";
+    const ok = await confirm({
+      title: "בדיקת מיילי מעקב אוטומטיים",
+      message:
+        dueEmailCount > 0
+          ? isReal
+            ? `לשלוח עכשיו מיילי מעקב ל-${dueEmailCount} לקוחות שהגיע מועדם?`
+            : `להריץ בדיקת מעקבים עבור ${dueEmailCount} לקוחות (מצב תרגול)?`
+          : "להריץ בדיקה עכשיו אם יש מיילי מעקב שהגיע זמנם?",
+      details: isReal
+        ? "מיילים אמיתיים יישלחו ללקוחות שהגיע מועד המעקב שלהם."
+        : "מצב תרגול פעיל – מיילים יירשמו בהיסטוריה ולא יישלחו בפועל.",
+      confirmLabel: isReal ? "בדוק ושלח מעקבים" : "הרץ בדיקה (תרגול)",
+    });
+    if (!ok) return;
+
+    setRunningFollowups(true);
+    try {
+      await api<{ ok: boolean }>("POST", "/api/run-followups");
+      toast(
+        isReal
+          ? "בדיקת מיילי המעקב הושלמה"
+          : "בדיקת מיילי המעקב הושלמה (מצב תרגול)",
+        "success",
+      );
+      await load();
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setRunningFollowups(false);
+    }
+  };
+
+  const handleOpenWhatsappPreview = async (id: number) => {
+    const target = customers.find((c) => c.id === id);
+    if (!target?.phone) {
+      toast("ללקוח הזה אין מספר טלפון – הוסיפי בעריכה", "error");
+      return;
+    }
+    setWhatsappPreviewCustomerId(id);
+  };
+
+  const handleWhatsappOpened = async (customerId: number) => {
+    try {
+      await load();
+      if (drawerCustomerId === customerId) {
+        setTimelineRefreshKey((k) => k + 1);
+      }
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
+  };
+
+  const handleOpenEmailPreview = async (id: number) => {
+    const target = customers.find((c) => c.id === id);
+    if (!target?.email) {
+      toast("ללקוח הזה אין כתובת מייל – הוסיפי בעריכה", "error");
+      return;
+    }
+    setEmailPreviewCustomerId(id);
+  };
+
+  const handleEmailSent = async (customerId: number) => {
+    await load();
+    if (drawerCustomerId === customerId) {
+      setTimelineRefreshKey((k) => k + 1);
+    }
+  };
+
+  const handleStatusChange = async (id: number, nextStatus: string) => {
+    const target = customers.find((c) => c.id === id);
+    const prevStatus = target?.status;
+    setUpdatingStatusId(id);
+    try {
+      await api("PUT", `/api/customers/${id}`, { status: nextStatus });
+      await load();
+      if (drawerCustomerId === id) {
+        setTimelineRefreshKey((k) => k + 1);
+      }
+      const nextLabel = config.statuses.find((s) => s.key === nextStatus)?.label ?? nextStatus;
+      toast(
+        target
+          ? `הסטטוס של ${target.full_name} עודכן ל"${nextLabel}"`
+          : "הסטטוס עודכן",
+        "success",
+        prevStatus && prevStatus !== nextStatus
+          ? {
+              label: "בטל",
+              onClick: async () => {
+                await api("PUT", `/api/customers/${id}`, { status: prevStatus });
+                await load();
+                if (drawerCustomerId === id) {
+                  setTimelineRefreshKey((k) => k + 1);
+                }
+                toast("השינוי בסטטוס בוטל");
+              },
+            }
+          : undefined,
+      );
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+      await load().catch(() => {});
+    } finally {
+      setUpdatingStatusId(null);
+    }
+  };
+
+  const handleSnoozeCustomer = async (id: number, days: number) => {
+    const target = customers.find((c) => c.id === id);
+    if (!target) return;
+    const prevDate = target.next_contact_date;
+    const nextDate = addLocalDaysIso(days);
+    setSnoozingId(id);
+    try {
+      await api("PUT", `/api/customers/${id}`, { next_contact_date: nextDate });
+      await load();
+      if (drawerCustomerId === id) {
+        setTimelineRefreshKey((k) => k + 1);
+      }
+      const label = days === 7 ? "שבוע" : `${days} ימים`;
+      toast(`התזכורת ל${target.full_name} נדחתה ב-${label}`, "success", {
+        label: "בטל",
+        onClick: async () => {
+          await api("PUT", `/api/customers/${id}`, { next_contact_date: prevDate });
+          await load();
+          if (drawerCustomerId === id) {
+            setTimelineRefreshKey((k) => k + 1);
+          }
+          toast("התזכורת שוחזרה לתאריך הקודם");
+        },
+      });
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSnoozingId(null);
+    }
+  };
+
+  const handleProductAdded = (product: ProductConfig) => {
+    setConfig((prev) => ({
+      ...prev,
+      products: { ...prev.products, [product.key]: { title: product.title } },
+    }));
+  };
+
+  const handleFilterNeedsReview = () => {
+    setImportOpen(false);
+    setWorkspaceTab("all");
+    setFilters({ ...EMPTY_FILTERS, name: "דרוש סיווג ידני" });
+  };
+
+  const handlePerformanceSaved = async (affectedCustomerId: number) => {
+    await load();
+    if (drawerCustomerId === affectedCustomerId) {
+      setTimelineRefreshKey((k) => k + 1);
+    }
+  };
+
+  const handleReturnHome = () => {
+    setSection("customers");
+    setDrawerCustomerId(null);
+    setFilters(EMPTY_FILTERS);
+    setWorkspaceTab(dueCustomers.length > 0 ? "today" : "all");
+  };
+
+  return (
+    <>
+      <Header
+        businessName={config.business_name}
+        emailMode={config.email_mode}
+        section={section}
+        upcomingPerformancesCount={upcomingPerformances.length}
+        selectedPerformanceDate={
+          section === "performances" && perfView === "calendar" ? selectedCalendarDay : null
+        }
+        onSelectSection={setSection}
+        onGoHome={handleReturnHome}
+        onNewCustomer={() => setCreateDialogOpen(true)}
+        onNewPerformance={() =>
+          setPerformanceDialog({
+            open: true,
+            performance: null,
+            initialDate:
+              (section === "performances" && perfView === "calendar"
+                ? selectedCalendarDay
+                : null) ?? todayIso,
+          })
+        }
+        onOpenImport={() => setImportOpen(true)}
+        onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
+        onOpenHelp={() => setHelpOpen(true)}
+      />
+
+      <div className="workspace-container">
+        <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
+
+        {section === "performances" ? (
+          <main id="tableWrap">
+            <PerformancesView
+              performances={performances}
+              products={config.products}
+              todayIso={todayIso}
+              monthIso={calendarMonth}
+              viewMode={perfView}
+              selectedDayIso={selectedCalendarDay}
+              onSelectDayIso={setSelectedCalendarDay}
+              loading={initialLoading}
+              loadError={loadError}
+              onRetryLoad={() => {
+                setInitialLoading(true);
+                setLoadError(null);
+                void load(true);
+              }}
+              onChangeMonth={setCalendarMonth}
+              onChangeViewMode={setPerfView}
+              onCreatePerformance={(defaultDate) =>
+                setPerformanceDialog({
+                  open: true,
+                  performance: null,
+                  initialDate: defaultDate ?? todayIso,
+                })
+              }
+              onEditPerformance={(perf) =>
+                setPerformanceDialog({ open: true, performance: perf })
+              }
+              onOpenCustomer={(id) => setDrawerCustomerId(id)}
+            />
+          </main>
+        ) : (
+          <>
+            <FilterToolbar
+              workspaceTab={workspaceTab}
+              dueCount={dueCustomers.length}
+              activeCount={activeCustomers.length}
+              archivedCount={archivedCustomers.length}
+              filters={filters}
+              statuses={config.statuses}
+              products={config.products}
+              sortKey={sortKey}
+              sortDir={sortDir}
+              shownCount={visibleCustomers.length}
+              totalInTab={tabCohort.length}
+              searchInputRef={searchInputRef}
+              onSelectWorkspaceTab={handleSelectWorkspaceTab}
+              onChangeFilters={setFilters}
+              onClearFilters={handleClearFilters}
+              onChangeSort={(key, dir) => {
+                setSortKey(key);
+                setSortDir(dir);
+              }}
+            />
+
+            {workspaceTab === "today" && upcomingPerformances.length > 0 && (
+              <UpcomingPerformancesStrip
+                performances={upcomingPerformances}
+                products={config.products}
+                todayIso={todayIso}
+                onEditPerformance={(perf) =>
+                  setPerformanceDialog({ open: true, performance: perf })
+                }
+                onOpenCalendar={() => setSection("performances")}
+              />
+            )}
+
+            <main id="tableWrap">
+              <CustomerTable
+                customers={visibleCustomers}
+                totalCount={customers.length}
+                activeCount={activeCustomers.length}
+                workspaceTab={workspaceTab}
+                hasFilters={Boolean(
+                  filters.name.trim() ||
+                    (workspaceTab === "all" &&
+                      (filters.nextContact || filters.status || filters.product)),
+                )}
+                statuses={config.statuses}
+                products={config.products}
+                todayIso={todayIso}
+                loading={initialLoading}
+                loadError={loadError}
+                updatingStatusId={updatingStatusId}
+                snoozingId={snoozingId}
+                onRetryLoad={() => {
+                  setInitialLoading(true);
+                  setLoadError(null);
+                  void load(true);
+                }}
+                onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                onStatusChange={(id, status) => void handleStatusChange(id, status)}
+                onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
+                onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
+                onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
+                onCreateCustomer={() => setCreateDialogOpen(true)}
+                onOpenImport={() => setImportOpen(true)}
+                onClearFilters={handleClearFilters}
+                onSelectWorkspaceTab={handleSelectWorkspaceTab}
+              />
+            </main>
+          </>
+        )}
+      </div>
+
+      <CustomerDrawer
+        customer={drawerCustomer}
+        performances={drawerPerformances}
+        statuses={config.statuses}
+        products={config.products}
+        todayIso={todayIso}
+        timelineRefreshKey={timelineRefreshKey}
+        snoozing={drawerCustomer !== null && snoozingId === drawerCustomer.id}
+        drawerPosition={drawerPosition}
+        onClose={() => setDrawerCustomerId(null)}
+        onNavigatePrev={handleNavigatePrev}
+        onNavigateNext={handleNavigateNext}
+        onSaved={load}
+        onProductAdded={handleProductAdded}
+        onManageStatuses={() => setSettingsState({ open: true, tab: "statuses" })}
+        onStatusChange={handleStatusChange}
+        onSnoozeCustomer={handleSnoozeCustomer}
+        onSendWhatsapp={handleOpenWhatsappPreview}
+        onSendEmail={handleOpenEmailPreview}
+        onSchedulePerformance={(customerId) =>
+          setPerformanceDialog({
+            open: true,
+            performance: null,
+            initialDate: todayIso,
+            initialCustomerId: customerId,
+          })
+        }
+        onEditPerformance={(perf) =>
+          setPerformanceDialog({ open: true, performance: perf })
+        }
+      />
+
+      <PerformanceDialog
+        open={performanceDialog.open}
+        performance={performanceDialog.performance}
+        initialDate={performanceDialog.initialDate}
+        initialCustomerId={performanceDialog.initialCustomerId}
+        customers={customers}
+        products={config.products}
+        onClose={() => setPerformanceDialog({ open: false, performance: null })}
+        onSaved={handlePerformanceSaved}
+        onCustomerQuickCreated={load}
+        onOpenCustomerDrawer={(id) => setDrawerCustomerId(id)}
+      />
+
+      <CustomerEditDialog
+        open={createDialogOpen}
+        customer={null}
+        existingCustomers={customers}
+        statuses={config.statuses}
+        products={config.products}
+        onClose={() => setCreateDialogOpen(false)}
+        onSaved={load}
+        onProductAdded={handleProductAdded}
+        onManageStatuses={() => setSettingsState({ open: true, tab: "statuses" })}
+        onOpenExistingCustomer={(id) => setDrawerCustomerId(id)}
+      />
+
+      <WhatsappPreviewDialog
+        customerId={whatsappPreviewCustomerId}
+        onClose={() => setWhatsappPreviewCustomerId(null)}
+        onOpened={handleWhatsappOpened}
+      />
+
+      <EmailPreviewDialog
+        customerId={emailPreviewCustomerId}
+        onClose={() => setEmailPreviewCustomerId(null)}
+        onSent={handleEmailSent}
+      />
+
+      <ImportDialog
+        open={importOpen}
+        products={config.products}
+        onClose={() => setImportOpen(false)}
+        onCommitted={load}
+        onFilterNeedsReview={handleFilterNeedsReview}
+      />
+
+      <SettingsDialog
+        open={settingsState.open}
+        initialTab={settingsState.tab}
+        statusUsageCounts={statusUsageCounts}
+        productUsageCounts={productUsageCounts}
+        runningFollowups={runningFollowups}
+        onRunFollowups={() => void handleRunFollowups()}
+        onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
+        onChanged={load}
+      />
+
+      <HelpDialog
+        open={helpOpen}
+        emailMode={config.email_mode}
+        onClose={() => setHelpOpen(false)}
+        onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
+      />
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <ConfirmProvider>
+        <CrmWorkspace />
+      </ConfirmProvider>
+    </ToastProvider>
+  );
+}

@@ -1,0 +1,419 @@
+import type { Customer, StatusConfig } from "../../shared/types.js";
+import { fmtDateFull, fmtDayMonth, nextContactUrgency } from "../dateUtils.js";
+import { statusToneClass } from "../statusTone.js";
+import type { WorkspaceTab } from "../urlState.js";
+import { Icon } from "./Icon.js";
+
+export interface CustomerTableProps {
+  customers: readonly Customer[];
+  totalCount: number;
+  activeCount: number;
+  workspaceTab: WorkspaceTab;
+  hasFilters?: boolean;
+  statuses: readonly StatusConfig[];
+  products: Record<string, { title: string }>;
+  todayIso: string;
+  loading?: boolean;
+  loadError?: string | null;
+  updatingStatusId?: number | null;
+  snoozingId?: number | null;
+  onRetryLoad?: () => void;
+  onOpenCustomer: (id: number) => void;
+  onStatusChange: (id: number, status: string) => void;
+  onSnoozeCustomer: (id: number, days: number) => void;
+  onOpenWhatsappPreview: (id: number) => void;
+  onOpenEmailPreview: (id: number) => void;
+  onCreateCustomer: () => void;
+  onOpenImport: () => void;
+  onClearFilters: () => void;
+  onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
+}
+
+function formatSubtitle(c: Customer): string {
+  const parts = [c.role, c.organization, c.city]
+    .map((p) => p.trim())
+    .filter(Boolean);
+  // Deduplicate identical adjacent tokens (e.g. role & organization both equal "ועד עובדים")
+  const unique: string[] = [];
+  for (const part of parts) {
+    if (!unique.some((existing) => existing === part)) {
+      unique.push(part);
+    }
+  }
+  return unique.join(" · ");
+}
+
+function formatAutoEmailDate(iso: string | null): string {
+  if (!iso) return "";
+  return fmtDayMonth(iso);
+}
+
+export function CustomerTable({
+  customers,
+  totalCount,
+  activeCount,
+  workspaceTab,
+  hasFilters = false,
+  statuses,
+  products,
+  todayIso,
+  loading = false,
+  loadError = null,
+  updatingStatusId = null,
+  snoozingId = null,
+  onRetryLoad,
+  onOpenCustomer,
+  onStatusChange,
+  onSnoozeCustomer,
+  onOpenWhatsappPreview,
+  onOpenEmailPreview,
+  onCreateCustomer,
+  onOpenImport,
+  onClearFilters,
+  onSelectWorkspaceTab,
+}: CustomerTableProps) {
+  if (loading) {
+    return (
+      <div className="agenda-skeleton" aria-busy="true" aria-label="טוען לקוחות">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="agenda-skeleton-row">
+            <div className="skeleton-block sk-line-lg" />
+            <div className="skeleton-block sk-line-md" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="load-error-card" role="alert">
+        <Icon name="alert-triangle" size={24} />
+        <div className="empty-title">לא ניתן לטעון את רשימת הלקוחות</div>
+        <p className="empty-sub">{loadError}</p>
+        {onRetryLoad && (
+          <button type="button" className="primary" onClick={onRetryLoad}>
+            נסה שוב
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (totalCount === 0) {
+    return (
+      <div className="empty-state-card">
+        <div className="empty-icon">
+          <Icon name="user-plus" size={28} />
+        </div>
+        <div className="empty-title">עדיין אין לקוחות במערכת</div>
+        <p className="empty-sub">
+          הוסיפי לקוח ראשון בלחיצה או ייבאי רשימה קיימת מאקסל, קובץ CSV או Google Sheets.
+        </p>
+        <div className="empty-actions">
+          <button type="button" className="primary" onClick={onCreateCustomer}>
+            <Icon name="plus" size={16} />
+            <span>לקוח חדש</span>
+          </button>
+          <button type="button" className="ghost" onClick={onOpenImport}>
+            <Icon name="file-up" size={16} />
+            <span>ייבוא לקוחות</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (customers.length === 0) {
+    if (workspaceTab === "today" && !hasFilters) {
+      return (
+        <div className="empty-state-card celebrated" role="status" aria-live="polite">
+          <div className="empty-icon empty-icon-ok">
+            <Icon name="check-circle" size={28} />
+          </div>
+          <div className="empty-title">היום טופל במלואו!</div>
+          <p className="empty-sub">
+            אין כרגע שיחות באיחור או תזכורות פתוחות להיום. אפשר לעבור לכל הלקוחות או להוסיף פנייה חדשה.
+          </p>
+          <div className="empty-actions">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => onSelectWorkspaceTab("all")}
+            >
+              לכל הלקוחות ({activeCount})
+            </button>
+            <button type="button" className="primary" onClick={onCreateCustomer}>
+              <Icon name="plus" size={16} />
+              <span>לקוח חדש</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="no-results-box" role="status" aria-live="polite">
+        <div className="empty-title">
+          {workspaceTab === "archive"
+            ? "הארכיון ריק"
+            : "לא נמצאו לקוחות התואמים לסינון"}
+        </div>
+        <p className="empty-sub">
+          {workspaceTab === "archive"
+            ? "לקוחות שתסמני כ\"לא רלוונטי\" יופיעו כאן כדי לשמור על רשימת העבודה נקייה."
+            : "נסי לנקות את החיפוש או לעבור לכל הלקוחות."}
+        </p>
+        <div className="empty-actions">
+          <button type="button" className="ghost" onClick={onClearFilters}>
+            הצג את כל הלקוחות
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const statusMap = new Map(statuses.map((s) => [s.key, s.label]));
+
+  return (
+    <div className="agenda-card" role="region" aria-label="רשימת לקוחות">
+      <div className="agenda-list">
+        {customers.map((c) => {
+          const urgency = nextContactUrgency(c.next_contact_date, todayIso);
+          const isDue = urgency === "is-overdue" || urgency === "is-today";
+          const subtitle = formatSubtitle(c);
+          const statusLabel = statusMap.get(c.status) ?? c.status;
+          const toneCls = statusToneClass(c.status, statusLabel);
+          const hasOnlyGeneral =
+            c.products.length === 1 && c.products[0] === "general";
+          const displayShows = c.products
+            .filter((k) => k !== "general")
+            .map((k) => products[k]?.title ?? k);
+          const autoEmailDate = formatAutoEmailDate(c.followup_due_at);
+          const isUpdatingStatus = updatingStatusId === c.id;
+          const isSnoozing = snoozingId === c.id;
+
+          const dueBadgeText =
+            urgency === "is-overdue"
+              ? `באיחור · ${fmtDayMonth(c.next_contact_date)}`
+              : urgency === "is-today"
+                ? `היום · ${fmtDayMonth(c.next_contact_date)}`
+                : c.next_contact_date
+                  ? fmtDateFull(c.next_contact_date)
+                  : "ללא תאריך";
+
+          return (
+            <article
+              key={c.id}
+              data-customer-id={c.id}
+              className={`agenda-row ${urgency}`}
+              onClick={() => onOpenCustomer(c.id)}
+            >
+              {/* Right column: Identity, status, pre-call note & shows */}
+              <div className="agenda-main">
+                <div className="agenda-title-line">
+                  <button
+                    type="button"
+                    className="name-link"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCustomer(c.id);
+                    }}
+                  >
+                    {c.full_name}
+                  </button>
+                  {subtitle && <span className="agenda-subtitle">{subtitle}</span>}
+                  {workspaceTab === "today" ? (
+                    <span className={`status-pill ${toneCls}`}>{statusLabel}</span>
+                  ) : (
+                    <select
+                      className={`status-inline ${toneCls}`}
+                      aria-label={`סטטוס של ${c.full_name}`}
+                      value={c.status}
+                      disabled={isUpdatingStatus}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => onStatusChange(c.id, e.target.value)}
+                    >
+                      {statuses.map((s) => (
+                        <option key={s.key} value={s.key}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                {c.notes ? (
+                  <p className="agenda-note" title={c.notes}>
+                    {c.notes}
+                  </p>
+                ) : (
+                  <p className="agenda-note agenda-note-empty">
+                    {c.phone ? `טלפון: ${c.phone}` : "אין הערה נעוצה עדיין — לחצי לפתיחת הכרטיס"}
+                  </p>
+                )}
+
+                <div className="agenda-tags">
+                  {hasOnlyGeneral ? (
+                    <span className="show-pill show-pill-warn">דרוש סיווג מופע</span>
+                  ) : (
+                    displayShows.slice(0, 3).map((title) => (
+                      <span key={title} className="show-pill">
+                        {title}
+                      </span>
+                    ))
+                  )}
+                  {displayShows.length > 3 && (
+                    <span className="show-pill tabular-nums">+{displayShows.length - 3}</span>
+                  )}
+                  {autoEmailDate && (
+                    <span className="show-pill show-pill-mail tabular-nums">
+                      <Icon name="mail" size={12} />
+                      <span>מייל מעקב: {autoEmailDate}</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Left column: Due date + Quick Snooze + Aligned Action Buttons */}
+              <div className="agenda-side" onClick={(e) => e.stopPropagation()}>
+                <div className="agenda-due-col">
+                  <span
+                    className={`due-pill tabular-nums ${
+                      urgency === "is-overdue"
+                        ? "due-overdue"
+                        : urgency === "is-today"
+                          ? "due-today"
+                          : "due-muted"
+                    }`}
+                  >
+                    <Icon name={urgency === "is-overdue" ? "calendar-clock" : "calendar"} size={13} />
+                    <span>{dueBadgeText}</span>
+                  </span>
+                  {isDue && (
+                    <div className="snooze-group" role="group" aria-label={`דחיית תזכורת ל${c.full_name}`}>
+                      <button
+                        type="button"
+                        className="snooze-btn"
+                        disabled={isSnoozing}
+                        onClick={() => onSnoozeCustomer(c.id, 3)}
+                      >
+                        +3 ימים
+                      </button>
+                      <button
+                        type="button"
+                        className="snooze-btn"
+                        disabled={isSnoozing}
+                        onClick={() => onSnoozeCustomer(c.id, 7)}
+                      >
+                        +שבוע
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="agenda-actions-desktop">
+                  <button
+                    type="button"
+                    className="btn-wa-row"
+                    disabled={!c.phone}
+                    title={
+                      c.phone
+                        ? `תצוגה מקדימה ושליחת וואטסאפ ל${c.full_name}`
+                        : "אין מספר טלפון ללקוח"
+                    }
+                    onClick={() => onOpenWhatsappPreview(c.id)}
+                  >
+                    <Icon name="whatsapp" size={15} />
+                    <span>וואטסאפ</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn-icon-row"
+                    disabled={!c.email}
+                    aria-label={
+                      c.email
+                        ? `תצוגה מקדימה ושליחת מייל ל${c.full_name}`
+                        : `אין כתובת מייל ל${c.full_name}`
+                    }
+                    title={c.email ? `תצוגה מקדימה למייל (${c.email})` : "אין כתובת מייל ללקוח"}
+                    onClick={() => onOpenEmailPreview(c.id)}
+                  >
+                    <Icon name="mail" size={16} />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn-card-row"
+                    aria-label={`פתח כרטיס לקוח של ${c.full_name}`}
+                    onClick={() => onOpenCustomer(c.id)}
+                  >
+                    כרטיס
+                  </button>
+                </div>
+
+                {/* Mobile 44px thumb-friendly 3-action grid */}
+                <div className="agenda-actions-mobile">
+                  {c.phone ? (
+                    <a
+                      href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}
+                      className="m-act-btn m-act-ghost"
+                      aria-label={`התקשר אל ${c.full_name}`}
+                    >
+                      <Icon name="phone" size={16} />
+                      <span>התקשר</span>
+                    </a>
+                  ) : (
+                    <button type="button" className="m-act-btn m-act-ghost" disabled>
+                      <Icon name="phone" size={16} />
+                      <span>אין טלפון</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="m-act-btn m-act-wa"
+                    disabled={!c.phone}
+                    onClick={() => onOpenWhatsappPreview(c.id)}
+                  >
+                    <Icon name="whatsapp" size={16} />
+                    <span>וואטסאפ</span>
+                  </button>
+
+                  {isDue ? (
+                    <button
+                      type="button"
+                      className="m-act-btn m-act-soft"
+                      disabled={isSnoozing}
+                      onClick={() => onSnoozeCustomer(c.id, 3)}
+                    >
+                      <span>+3 ימים</span>
+                    </button>
+                  ) : c.email ? (
+                    <button
+                      type="button"
+                      className="m-act-btn m-act-ghost"
+                      onClick={() => onOpenEmailPreview(c.id)}
+                    >
+                      <Icon name="mail" size={16} />
+                      <span>מייל</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="m-act-btn m-act-soft"
+                      onClick={() => onOpenCustomer(c.id)}
+                    >
+                      <span>כרטיס</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

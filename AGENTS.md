@@ -1,0 +1,83 @@
+# AGENTS.md — `gadol21/server` Monorepo
+
+This repository is a **multi-project monorepo** of independent web applications that all run together on the **same Oracle Cloud Always Free ARM64 VM** (`VM.Standard.A1.Flex`), managed declaratively with Docker Compose under `infra/` and deployed via path-aware GitHub Actions workflows.
+
+When asked to work on a specific project (e.g., *"implement feature X in budget tracker"*), scope your work to that app's folder under `apps/<name>/` and read its local docs first.
+
+---
+
+## 1. Projects in This Monorepo
+
+Each app is self-contained with its own dependencies, lockfile, `Dockerfile`, and (where needed) local dev `docker-compose.yml`. Apps do **not** share application code libraries.
+
+| App (aliases) | Path | Stack | Prod Port (`127.0.0.1`) | Production Storage & Env | Read First |
+|---|---|---|---|---|---|
+| **Budget Tracker** (`budget`, `budget-tracking`) | `apps/budget-tracking` | Rust (axum) + Vite/TS PWA (embedded in binary) | `8082` | Oracle HeatWave MySQL (`BUDGET_ENV` → `~/infra/env/budget-tracking.env`) | `apps/budget-tracking/README.md`, `apps/budget-tracking/deploy/EMAIL.md`, `apps/budget-tracking/deploy/MCP.md` |
+| **CRM** (`crm`) | `apps/crm` | Node 22 + TypeScript (Hono) + Vite frontend | `8086` | Oracle HeatWave MySQL (`CRM_ENV` → `~/infra/env/crm.env`) | `apps/crm/AGENTS.md`, `apps/crm/PRODUCT.md`, `apps/crm/DESIGN.md`, `apps/crm/README.md` |
+| **Meta Leads** (`leads`, `meta-leads`) | `apps/meta-leads` | Rust (axum) + Vite/TS PWA (embedded in binary) | `8084` | Docker volume `meta-leads-data:/data` (`LEADS_ENV` → `~/infra/env/meta-leads.env`) | `apps/meta-leads/README.md`, `apps/meta-leads/deploy/SETUP-GUIDE.md` |
+| **Ruti Menu** (`ruti`, `ruti-menu`, menu site) | `apps/ruti` | Express (Node 22) + React/Vite PWA (Web Push) | `8081` | Docker volume `ruti-menu-data:/data`, VM-local `~/ruti-menu.env` | `apps/ruti/package.json`, `apps/ruti/server.js` |
+
+> **Important:** `apps/*/deploy/README.md` files were imported with git history from before the monorepo migration. For anything about **production deployment, Compose, CI, or VM operations**, treat `infra/` and `.github/workflows/` as the source of truth.
+
+---
+
+## 2. How to Work on a Feature in One App
+
+1. **Read the app's local instructions first** (especially `apps/crm/AGENTS.md`, `PRODUCT.md`, `DESIGN.md`, or `README.md` in the target app directory).
+2. **Keep edits strictly scoped to `apps/<app>/`** unless the task genuinely requires an infra or cross-app change.
+   - CI and Docker builds are **path-filtered**: editing files outside `apps/<app>/` (for example in `infra/` or another app) triggers extra CI runs, ARM64 Docker rebuilds, or production VM redeploys.
+3. **Keep production changes backwards-compatible:**
+   - **Databases (`budget-tracking`, `crm`):** Production uses persistent MySQL databases with live data. Schema changes must be additive and idempotent on startup.
+   - **Env vars:** If you introduce a new required env var, provide a safe default/fallback when possible, document it in `apps/<app>/.env.example`, and explicitly tell the user to add it to the corresponding GitHub Secret (`BUDGET_ENV`, `CRM_ENV`, `LEADS_ENV`) or `~/ruti-menu.env` on the VM before merging. If it's strictly required to boot, also add it to the validation check in `.github/workflows/deploy.yml`.
+   - **Dockerfiles:** Every app's `Dockerfile` builds with `context: apps/<app>`. Keep `Dockerfile` self-contained inside `apps/<app>/` and listening on container port `3000`.
+4. **Run the app's local checks** (matching `.github/workflows/_ci-<app>.yml`) before opening a PR:
+   - **`apps/crm`:** `npm ci`, `npm run typecheck`, `npm run build`, `npm test` (needs MySQL via `MYSQL_URL`)
+   - **`apps/budget-tracking`:** in `frontend/`: `npm ci && npm run build && npm run lint && npm test`; in `apps/budget-tracking`: `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (needs MySQL / `mariadbd`)
+   - **`apps/meta-leads`:** in `frontend/`: `npm ci && npm run build && npm test`; in `apps/meta-leads`: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+   - **`apps/ruti`:** `npm ci && npm run build`
+   - **`infra/`:** `bash -n infra/deploy.sh infra/teardown-app.sh infra/setup-vm.sh` and `docker compose -f infra/compose.yaml config --quiet` (with dummy env files)
+
+---
+
+## 3. Shared Server & Deployment Architecture
+
+All active apps run on **one Oracle Cloud ARM64 VM** using Docker Compose (`infra/compose.yaml`, project name `prod`):
+
+- **Networking & Ingress:**
+  - Every container listens on port `3000` internally and binds to a **unique loopback port** (`127.0.0.1:808x:3000`) on the VM—never directly to `0.0.0.0`.
+  - A host-level `cloudflared` systemd service forwards public hostnames to those `127.0.0.1:808x` ports (with Cloudflare Access protecting private apps).
+- **Persistent State Invariants:**
+  - `meta-leads` (`meta-leads-data`) and `ruti-menu` (`ruti-menu-data`) are declared `external: true` in `infra/apps/*.yaml` so Docker Compose mounts the existing unprefixed volumes. **Never remove `external: true` or rename those volumes**, or live data / push subscriptions will be lost.
+  - `ruti-menu` uses `~/ruti-menu.env` stored directly on the VM (not in GitHub Secrets) so VAPID web-push keys are never rotated on redeploy.
+- **CI (`.github/workflows/ci.yml`):**
+  - Uses `dorny/paths-filter` to run **only** the reusable `.github/workflows/_ci-<app>.yml` (and `infra` validation) for paths that changed in the PR/push.
+  - Finishes with a single `ci-gate` job (`if: always()`), which is the required status check for Branch Protection on `main`.
+- **Build & Deploy (`.github/workflows/deploy.yml`):**
+  - **PRs:** Builds ARM64 Docker images (`ubuntu-24.04-arm`) **only** for changed apps (no push, no deploy) and reports `build-gate`. BuildKit GHA caches are scoped per app (`scope=<app>`).
+  - **Push to `main`:** Builds & pushes changed images to `ghcr.io/gadol21/server/<app>:<sha>` and `:latest`, syncs `infra/` to `~/infra/` on the VM, writes `.env` files to `~/infra/env/<app>.env` **only for active services** in `infra/compose.yaml`, and runs `~/infra/deploy.sh`.
+  - **`infra/deploy.sh`** runs `docker compose pull` and `docker compose up -d --remove-orphans`, verifies every active container stays `running` with `RestartCount == 0` (plus `/api/health` for `crm`), and prunes dangling images.
+  - **Infra-only changes** (e.g., editing `infra/compose.yaml`) run **0 Docker builds** and reconcile Compose directly.
+
+---
+
+## 4. Infrastructure Lifecycle Operations
+
+### Retiring / Taking Down an Unused App
+1. Comment out or remove its `- apps/<name>.yaml` entry in `infra/compose.yaml`.
+2. Merge to `main`. `deploy.yml` runs 0 Docker builds, skips writing its `.env`, and `docker compose up -d --remove-orphans` stops and removes the container on the VM while preserving its volumes/DB data.
+3. Remind the user to remove its public hostname in Cloudflare Zero Trust (and optionally run `~/infra/teardown-app.sh <name> [--delete-volume]` on the VM).
+
+### Adding a New App to the Server
+1. Place the app under `apps/<name>/` with a self-contained `Dockerfile` listening on port `3000`.
+2. Add `.github/workflows/_ci-<name>.yml` and wire it into `.github/workflows/ci.yml` (`changes`, job, and `ci-gate`).
+3. Create `infra/apps/<name>.yaml` using an unused `127.0.0.1:808x` loopback port (check `infra/compose.yaml` port map) and include it in `infra/compose.yaml`.
+4. Wire `<name>` into `.github/workflows/deploy.yml` (`workflow_dispatch` options, `paths-filter`, Python `apps` list, and `.env` secret mapping if needed) and `.github/dependabot.yml`.
+5. Update the tables in `README.md`, `infra/README.md`, and this `AGENTS.md`.
+6. Remind the user to configure any new GitHub Secret and add the Cloudflare Tunnel public hostname (+ Cloudflare Access policy if needed).
+
+---
+
+## 5. Git & PR Workflow
+
+- Always work on a feature branch off `main` and open a PR—do not push directly to `main`.
+- Ensure `ci-gate` (and `build-gate` when touching an app or `Dockerfile`) passes before merging.

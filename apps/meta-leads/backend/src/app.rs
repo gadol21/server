@@ -324,7 +324,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/config", get(api_config))
         .route("/api/subscriptions", post(subscribe).delete(unsubscribe))
         .route("/api/leads", get(list_leads))
-        .route("/api/leads/:id", get(get_lead))
+        .route("/api/leads/{id}", get(get_lead))
         .route("/api/sync", post(sync))
         .fallback(assets::static_handler)
         .with_state(state)

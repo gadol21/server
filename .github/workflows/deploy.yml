@@ -267,6 +267,6 @@ jobs:
           ssh="ssh -i $HOME/.ssh/id_deploy -o BatchMode=yes $TARGET"
           printf '%s' "$TOKEN" | $ssh docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           status=0
-          $ssh bash ~/infra/deploy.sh || status=$?
+          $ssh 'bash ~/infra/deploy.sh' || status=$?
           $ssh docker logout ghcr.io
           exit $status

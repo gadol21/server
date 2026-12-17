@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use meta_leads_backend::{
     app::{router, AppState, SubscribeOutcome},
     config::{Config, PageConfig},
@@ -89,8 +89,8 @@ async fn fake_graph(calls: Arc<Mutex<Vec<String>>>) -> String {
     }
 
     let app = Router::new()
-        .route("/:v/:id/subscribed_apps", post(subscribe))
-        .route("/:v/:id", get(node))
+        .route("/{v}/{id}/subscribed_apps", post(subscribe))
+        .route("/{v}/{id}", get(node))
         .with_state(calls);
     format!("http://{}", serve(app).await)
 }
@@ -396,7 +396,7 @@ async fn fake_push_service(hits: Hits) -> String {
             StatusCode::CREATED
         }
     }
-    let app = Router::new().route("/*p", post(handle)).with_state(hits);
+    let app = Router::new().route("/{*p}", post(handle)).with_state(hits);
     format!("http://{}", serve(app).await)
 }
 
@@ -667,9 +667,9 @@ async fn fake_meta(meta: Arc<Mutex<FakeMeta>>) -> String {
         }
     }
     let app = Router::new()
-        .route("/:v/:id/leadgen_forms", get(forms))
-        .route("/:v/:id/leads", get(leads))
-        .route("/:v/:id", get(node))
+        .route("/{v}/{id}/leadgen_forms", get(forms))
+        .route("/{v}/{id}/leads", get(leads))
+        .route("/{v}/{id}", get(node))
         .with_state(meta);
     format!("http://{}", serve(app).await)
 }
@@ -1025,10 +1025,10 @@ async fn multi_page_subscribes_routes_tokens_notifies_and_isolates_sync() {
             }
         }
         Router::new()
-            .route("/:v/:id/subscribed_apps", post(subscribe))
-            .route("/:v/:id/leadgen_forms", get(forms))
-            .route("/:v/:id/leads", get(form_leads))
-            .route("/:v/:id", get(node))
+            .route("/{v}/{id}/subscribed_apps", post(subscribe))
+            .route("/{v}/{id}/leadgen_forms", get(forms))
+            .route("/{v}/{id}/leads", get(form_leads))
+            .route("/{v}/{id}", get(node))
             .with_state(calls.clone())
     };
     let graph_root = format!("http://{}", serve(graph_app).await);

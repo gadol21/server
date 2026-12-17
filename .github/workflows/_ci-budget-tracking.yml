@@ -1,0 +1,73 @@
+name: CI — budget-tracking
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/budget-tracking
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: budget
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pbudget"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/budget-tracking -> target"
+          prefix-key: budget-tracking
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/budget-tracking/frontend/package-lock.json
+            apps/budget-tracking/frontend/lint/package-lock.json
+
+      - name: System packages (OpenSSL for the MySQL TLS connection)
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+
+      # The frontend is embedded into the binary, and build.rs only warns when it
+      # fails, so build (and type-check) it explicitly here to fail the job.
+      - name: Build frontend
+        working-directory: apps/budget-tracking/frontend
+        run: npm ci && npm run build
+
+      - name: Frontend lint
+        working-directory: apps/budget-tracking/frontend
+        run: npm run lint
+
+      - name: Frontend tests
+        working-directory: apps/budget-tracking/frontend
+        run: npm test
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        env:
+          MYSQL_URL: mysql://root:budget@127.0.0.1:3306/budget
+        run: cargo test

@@ -1,0 +1,272 @@
+# Smart monorepo build & deploy pipeline:
+# - Pull requests: builds Docker images ONLY for apps whose files changed (no push, no deploy).
+# - Push to main: builds & pushes ONLY changed apps to ghcr.io/gadol21/server/<app>, then
+#   reconciles the Oracle Cloud VM with `docker compose up -d --remove-orphans`.
+# - Editing only infra/** (e.g. retiring an app in infra/compose.yaml): runs 0 Docker builds
+#   and goes straight to Compose reconciliation.
+# - Deploy is skipped until the ORACLE_HOST repository variable is set.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to build and deploy
+        type: choice
+        default: all
+        options:
+          - all
+          - infra-only
+          - ruti
+          - budget-tracking
+          - meta-leads
+          - crm
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      has_builds: ${{ steps.matrix.outputs.has_builds }}
+      should_deploy: ${{ steps.matrix.outputs.should_deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          filters: |
+            ruti:
+              - 'apps/ruti/**'
+            budget-tracking:
+              - 'apps/budget-tracking/**'
+            meta-leads:
+              - 'apps/meta-leads/**'
+            crm:
+              - 'apps/crm/**'
+            infra:
+              - 'infra/**'
+              - '.github/workflows/deploy.yml'
+
+      - name: Compute build matrix
+        id: matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TARGET: ${{ inputs.target }}
+          CHG_RUTI: ${{ steps.filter.outputs.ruti || 'false' }}
+          CHG_BUDGET: ${{ steps.filter.outputs.budget-tracking || 'false' }}
+          CHG_LEADS: ${{ steps.filter.outputs.meta-leads || 'false' }}
+          CHG_CRM: ${{ steps.filter.outputs.crm || 'false' }}
+          CHG_INFRA: ${{ steps.filter.outputs.infra || 'false' }}
+        run: |
+          python3 - << 'PY'
+          import json, os
+
+          apps = [
+              {"app": "ruti", "build_args": ""},
+              {"app": "budget-tracking", "build_args": "VITE_ENABLE_ANALYTICS=true"},
+              {"app": "meta-leads", "build_args": ""},
+              {"app": "crm", "build_args": ""},
+          ]
+          changed_map = {
+              "ruti": os.environ["CHG_RUTI"] == "true",
+              "budget-tracking": os.environ["CHG_BUDGET"] == "true",
+              "meta-leads": os.environ["CHG_LEADS"] == "true",
+              "crm": os.environ["CHG_CRM"] == "true",
+          }
+
+          event = os.environ["EVENT_NAME"]
+          if event == "workflow_dispatch":
+              target = os.environ["DISPATCH_TARGET"] or "all"
+              if target == "all":
+                  selected = apps
+              elif target == "infra-only":
+                  selected = []
+              else:
+                  selected = [a for a in apps if a["app"] == target]
+              should_deploy = True
+          else:
+              selected = [a for a in apps if changed_map[a["app"]]]
+              should_deploy = bool(selected) or (os.environ["CHG_INFRA"] == "true")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"matrix={json.dumps(selected)}\n")
+              fh.write(f"has_builds={'true' if selected else 'false'}\n")
+              fh.write(f"should_deploy={'true' if should_deploy else 'false'}\n")
+          print("Selected build matrix:", json.dumps(selected))
+          print("should_deploy:", should_deploy)
+          PY
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.has_builds == 'true'
+    # Native arm64 runner for the arm64 Oracle VM (free for public repos).
+    # Set BUILD_RUNNER=ubuntu-24.04 for an AMD VM.
+    runs-on: ${{ vars.BUILD_RUNNER || 'ubuntu-24.04-arm' }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.changes.outputs.matrix) }}
+    steps:
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.app }}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/${{ matrix.app }}
+          file: apps/${{ matrix.app }}/Dockerfile
+          build-args: ${{ matrix.build_args }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          # Scope BuildKit cache per app so apps never overwrite each other's cache.
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}
+
+  # Optional stable status check if you want PR Docker builds required in Branch Protection.
+  build-gate:
+    needs: [changes, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          for job_result in "changes:${{ needs.changes.result }}" "build:${{ needs.build.result }}"; do
+            name="${job_result%%:*}"
+            res="${job_result#*:}"
+            echo "$name: $res"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::Job '$name' did not pass (result: $res)"
+              exit 1
+            fi
+          done
+
+  deploy:
+    needs: [changes, build]
+    # Note: keep ORACLE_HOST as a Repository variable (not an Environment variable)
+    # because job-level `if:` is evaluated before any Environment is entered.
+    if: >-
+      always() &&
+      github.event_name != 'pull_request' &&
+      vars.ORACLE_HOST != '' &&
+      needs.changes.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      needs.changes.outputs.should_deploy == 'true'
+    # Phase 4 hardening: uncomment once the `production` Environment (main-only) is configured.
+    # environment: production
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TARGET: ${{ vars.ORACLE_USER || 'ubuntu' }}@${{ vars.ORACLE_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            ssh-keyscan -H "${{ vars.ORACLE_HOST }}" > ~/.ssh/known_hosts
+          fi
+
+      - name: Sync infra/ to VM
+        run: |
+          ssh="ssh -i $HOME/.ssh/id_deploy -o BatchMode=yes $TARGET"
+          # Preserve ~/infra/env while replacing compose files and scripts cleanly.
+          tar -C infra -cf - compose.yaml apps deploy.sh teardown-app.sh \
+            | $ssh 'mkdir -p ~/infra/env && rm -rf ~/infra/apps && tar -C ~/infra -xf - && chmod +x ~/infra/deploy.sh ~/infra/teardown-app.sh'
+
+      - name: Write .env files for active apps on the VM
+        env:
+          CRM_ENV: ${{ secrets.CRM_ENV }}
+          BUDGET_ENV: ${{ secrets.BUDGET_ENV }}
+          LEADS_ENV: ${{ secrets.LEADS_ENV }}
+        run: |
+          ssh="ssh -i $HOME/.ssh/id_deploy -o BatchMode=yes $TARGET"
+
+          # Parse active `apps/<name>.yaml` entries from infra/compose.yaml (ignoring commented lines).
+          active_apps=$(grep -E '^[[:space:]]*-[[:space:]]*apps/[a-z0-9-]+\.yaml' infra/compose.yaml \
+            | sed -E 's|.*apps/([a-z0-9-]+)\.yaml.*|\1|')
+          echo "Active apps in infra/compose.yaml:"
+          printf '  - %s\n' $active_apps
+
+          write_env() {
+            local app="$1"
+            local secret_name="$2"
+            local content="$3"
+            shift 3
+            if [ -z "$content" ]; then
+              echo "::error::$app is active in infra/compose.yaml but secret $secret_name is not set"
+              exit 1
+            fi
+            for key in "$@"; do
+              if ! printf '%s\n' "$content" | grep -q "^${key}=."; then
+                echo "::error::$secret_name has no ${key}= line"
+                exit 1
+              fi
+            done
+            # Sent over ssh stdin (never on a command line); replaced atomically with 0600 permissions.
+            printf '%s\n' "$content" \
+              | $ssh "umask 077 && mkdir -p ~/infra/env && cat > ~/infra/env/${app}.env.new && mv ~/infra/env/${app}.env.new ~/infra/env/${app}.env"
+          }
+
+          for app in $active_apps; do
+            case "$app" in
+              crm)
+                write_env crm CRM_ENV "$CRM_ENV" MYSQL_URL
+                ;;
+              budget-tracking)
+                write_env budget-tracking BUDGET_ENV "$BUDGET_ENV" MYSQL_URL
+                ;;
+              meta-leads)
+                write_env meta-leads LEADS_ENV "$LEADS_ENV" \
+                  META_APP_SECRET META_VERIFY_TOKEN VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY
+                ;;
+              ruti)
+                echo "ruti uses VM-local ~/ruti-menu.env (managed on the VM to preserve VAPID keys)"
+                ;;
+              *)
+                echo "No .env secret mapping configured for $app"
+                ;;
+            esac
+          done
+
+      - name: Reconcile Docker Compose stack on VM
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ssh="ssh -i $HOME/.ssh/id_deploy -o BatchMode=yes $TARGET"
+          printf '%s' "$TOKEN" | $ssh docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          status=0
+          $ssh bash ~/infra/deploy.sh || status=$?
+          $ssh docker logout ghcr.io
+          exit $status

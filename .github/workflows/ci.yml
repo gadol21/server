@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      crm: ${{ steps.filter.outputs.crm }}
+      budget-tracking: ${{ steps.filter.outputs.budget-tracking }}
+      meta-leads: ${{ steps.filter.outputs.meta-leads }}
+      ruti: ${{ steps.filter.outputs.ruti }}
+      infra: ${{ steps.filter.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            crm:
+              - 'apps/crm/**'
+              - '.github/workflows/_ci-crm.yml'
+            budget-tracking:
+              - 'apps/budget-tracking/**'
+              - '.github/workflows/_ci-budget-tracking.yml'
+            meta-leads:
+              - 'apps/meta-leads/**'
+              - '.github/workflows/_ci-meta-leads.yml'
+            ruti:
+              - 'apps/ruti/**'
+              - '.github/workflows/_ci-ruti.yml'
+            infra:
+              - 'infra/**'
+              - '.github/workflows/deploy.yml'
+
+  crm:
+    needs: changes
+    if: needs.changes.outputs.crm == 'true'
+    uses: ./.github/workflows/_ci-crm.yml
+
+  budget-tracking:
+    needs: changes
+    if: needs.changes.outputs.budget-tracking == 'true'
+    uses: ./.github/workflows/_ci-budget-tracking.yml
+
+  meta-leads:
+    needs: changes
+    if: needs.changes.outputs.meta-leads == 'true'
+    uses: ./.github/workflows/_ci-meta-leads.yml
+
+  ruti:
+    needs: changes
+    if: needs.changes.outputs.ruti == 'true'
+    uses: ./.github/workflows/_ci-ruti.yml
+
+  infra:
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint shell scripts
+        run: |
+          bash -n infra/deploy.sh
+          bash -n infra/teardown-app.sh
+          bash -n infra/setup-vm.sh
+      - name: Validate Docker Compose configuration
+        run: |
+          mkdir -p infra/env
+          touch "$HOME/ruti-menu.env"
+          grep -rhoE '\.\./env/[a-z0-9-]+\.env' infra/apps/ | sed 's|\.\./|infra/|' | xargs -r touch
+          docker compose -f infra/compose.yaml config --quiet
+
+  # Single stable required check for GitHub Branch Protection on `main`.
+  # Succeeds when every triggered job passes and unchanged jobs are skipped.
+  ci-gate:
+    needs: [changes, crm, budget-tracking, meta-leads, ruti, infra]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check results of all triggered CI jobs
+        run: |
+          for job_result in \
+            "changes:${{ needs.changes.result }}" \
+            "crm:${{ needs.crm.result }}" \
+            "budget-tracking:${{ needs.budget-tracking.result }}" \
+            "meta-leads:${{ needs.meta-leads.result }}" \
+            "ruti:${{ needs.ruti.result }}" \
+            "infra:${{ needs.infra.result }}"; do
+            name="${job_result%%:*}"
+            res="${job_result#*:}"
+            echo "$name: $res"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::Job '$name' did not pass (result: $res)"
+              exit 1
+            fi
+          done

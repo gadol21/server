@@ -1,0 +1,23 @@
+# Active production services on the Oracle Cloud ARM64 VM.
+#
+# All containers bind to 127.0.0.1:<port> only; the VM's cloudflared systemd service
+# forwards public hostnames to those loopback ports.
+#
+# To retire / take down an app (keeping its volumes & DB data):
+#   1. Remove or comment out its `apps/<name>.yaml` line below.
+#   2. Merge to main. `deploy.yml` runs 0 Docker builds and `docker compose up -d --remove-orphans`
+#      automatically stops and removes the container on the VM.
+#
+# Port map:
+#   8081 -> ruti-menu       (apps/ruti)
+#   8082 -> budget-tracking (apps/budget-tracking)
+#   8084 -> meta-leads      (apps/meta-leads)
+#   8086 -> crm             (apps/crm)
+
+name: prod
+
+include:
+  - apps/ruti.yaml
+  - apps/budget-tracking.yaml
+  - apps/meta-leads.yaml
+  - apps/crm.yaml

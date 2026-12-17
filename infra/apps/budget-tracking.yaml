@@ -1,0 +1,14 @@
+services:
+  budget-tracking:
+    image: ghcr.io/gadol21/server/budget-tracking:latest
+    container_name: budget-tracking
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8082:3000"
+    env_file:
+      - ../env/budget-tracking.env
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

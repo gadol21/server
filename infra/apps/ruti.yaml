@@ -1,0 +1,24 @@
+services:
+  ruti-menu:
+    image: ghcr.io/gadol21/server/ruti:latest
+    container_name: ruti-menu
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:3000"
+    # Kept on the VM outside GitHub Secrets so existing VAPID web-push keys are never
+    # rotated unintentionally. infra/deploy.sh auto-creates this file on first run if missing.
+    env_file:
+      - ${HOME}/ruti-menu.env
+    volumes:
+      - ruti-menu-data:/data
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # External so Compose mounts the existing pre-monorepo volume without prefixing its name.
+  ruti-menu-data:
+    name: ruti-menu-data
+    external: true

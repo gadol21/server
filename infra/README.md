@@ -1,0 +1,54 @@
+# Production Infrastructure (`infra/`)
+
+Declarative Docker Compose configuration for the Oracle Cloud Always Free ARM64 VM (`VM.Standard.A1.Flex`). All containers bind to `127.0.0.1:<port>` only and are exposed externally via the VM's `cloudflared` systemd service + Cloudflare Access.
+
+## Active Services & Port Map
+
+| Service | App folder | Loopback port | Persistent state | Env source |
+|---|---|---|---|---|
+| `ruti-menu` | `apps/ruti` | `127.0.0.1:8081` | Volume `ruti-menu-data:/data` | VM-local `~/ruti-menu.env` |
+| `budget-tracking` | `apps/budget-tracking` | `127.0.0.1:8082` | Oracle HeatWave MySQL | GitHub Secret `BUDGET_ENV` |
+| `meta-leads` | `apps/meta-leads` | `127.0.0.1:8084` | Volume `meta-leads-data:/data` | GitHub Secret `LEADS_ENV` |
+| `crm` | `apps/crm` | `127.0.0.1:8086` | Oracle HeatWave MySQL | GitHub Secret `CRM_ENV` |
+
+## GitHub Actions Configuration
+
+Configure once in **Settings → Secrets and variables → Actions**:
+
+### Variables
+| Name | Value |
+|---|---|
+| `ORACLE_HOST` | VM public IP (or Tailscale hostname after Phase 4). Keep as a **Repository** variable so job-level `if:` checks work. |
+| `ORACLE_USER` | Optional, default `ubuntu`. |
+| `BUILD_RUNNER` | Optional, default `ubuntu-24.04-arm`. |
+
+### Secrets
+| Name | Required keys | Notes |
+|---|---|---|
+| `ORACLE_SSH_KEY` | Private SSH deploy key | Removed once switched to Tailscale SSH. |
+| `ORACLE_KNOWN_HOSTS` | Optional `ssh-keyscan -H <host>` output | Removed once switched to Tailscale SSH. |
+| `CRM_ENV` | `MYSQL_URL` (+ optional `TZ`, `SMTP_*`) | Only required while `apps/crm.yaml` is active in `compose.yaml`. |
+| `BUDGET_ENV` | `MYSQL_URL` (+ optional Google/Paamonim/email keys) | Only required while `apps/budget-tracking.yaml` is active. |
+| `LEADS_ENV` | `META_APP_SECRET`, `META_VERIFY_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Only required while `apps/meta-leads.yaml` is active. |
+
+*(Note: `ruti-menu` keeps its VAPID keys in `~/ruti-menu.env` on the VM so existing push subscriptions aren't rotated.)*
+
+## Common Operations
+
+### Retiring / Taking Down an Unused App
+1. Remove or comment out its `- apps/<name>.yaml` entry in `infra/compose.yaml`.
+2. Merge to `main`. `deploy.yml` runs **0 Docker builds** and `docker compose up -d --remove-orphans` stops and removes the container on the VM while preserving its data/volumes.
+3. *(Optional)* SSH to the VM and run `~/infra/teardown-app.sh <name> [--delete-volume]`, then remove its public hostname in Cloudflare Zero Trust.
+
+### Adding a New App
+1. Add the app under `apps/<name>/` with a self-contained `Dockerfile`.
+2. Add `.github/workflows/_ci-<name>.yml` and wire it into `.github/workflows/ci.yml`.
+3. Add `infra/apps/<name>.yaml` (picking an unused `127.0.0.1:808x` port) and include it in `infra/compose.yaml`.
+4. Add `<name>` to the filter/matrix in `.github/workflows/deploy.yml` (and its `<NAME>_ENV` secret if needed).
+
+### Useful VM Commands
+```bash
+docker compose -f ~/infra/compose.yaml ps
+docker compose -f ~/infra/compose.yaml logs -f crm
+journalctl -u cloudflared -f
+```

@@ -1,0 +1,22 @@
+services:
+  meta-leads:
+    image: ghcr.io/gadol21/server/meta-leads:latest
+    container_name: meta-leads
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8084:3000"
+    env_file:
+      - ../env/meta-leads.env
+    volumes:
+      - meta-leads-data:/data
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # External so Compose mounts the existing pre-monorepo volume without prefixing its name.
+  meta-leads-data:
+    name: meta-leads-data
+    external: true

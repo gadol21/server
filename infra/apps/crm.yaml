@@ -1,0 +1,14 @@
+services:
+  crm:
+    image: ghcr.io/gadol21/server/crm:latest
+    container_name: crm
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8086:3000"
+    env_file:
+      - ../env/crm.env
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

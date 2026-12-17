@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { App } from "../src/client/App.js";
 import type {
   AppStateResponse,
@@ -151,7 +151,7 @@ describe("React CRM client", () => {
   let messages: MessageLogEntry[];
   let nextActivityId: number;
   let nextPerformanceId: number;
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: Mock<typeof fetch>;
 
   beforeEach(() => {
     window.history.replaceState(null, "", "/");

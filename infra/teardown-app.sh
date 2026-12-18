@@ -31,6 +31,14 @@ if [ "$app" = "ruti" ] && [ -f "$HOME/ruti-menu.env" ]; then
   echo "Note: $HOME/ruti-menu.env was preserved (delete manually if you really want to wipe VAPID keys)."
 fi
 
+if [ "$app" = "beszel" ]; then
+  for f in "$HOME/beszel-agent.env" "$HOME/beszel.env"; do
+    if [ -f "$f" ]; then
+      echo "Note: $f was preserved (delete manually if you really want to wipe Beszel config)."
+    fi
+  done
+fi
+
 if [ "$delete_volume" -eq 1 ]; then
   case "$app" in
     meta-leads)
@@ -38,6 +46,13 @@ if [ "$delete_volume" -eq 1 ]; then
       ;;
     ruti)
       docker volume rm ruti-menu-data && echo "Removed volume ruti-menu-data"
+      ;;
+    beszel)
+      for vol in beszel-data prod_beszel-agent-data prod_beszel-socket beszel-agent-data beszel-socket; do
+        if docker volume inspect "$vol" >/dev/null 2>&1; then
+          docker volume rm "$vol" && echo "Removed volume $vol"
+        fi
+      done
       ;;
     *)
       echo "No Docker volume configured for $app (database lives in Oracle HeatWave MySQL)."

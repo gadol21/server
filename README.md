@@ -11,6 +11,10 @@ Monorepo for web applications deployed to my Oracle Cloud Always Free ARM64 VM, 
 | **Meta Leads** | [`apps/meta-leads`](apps/meta-leads) | Rust + TypeScript PWA | `127.0.0.1:8084` |
 | **CRM** | [`apps/crm`](apps/crm) | Node / Hono / TypeScript + Vite + MySQL | `127.0.0.1:8086` |
 
+## Monitoring
+
+- **Beszel:** [`infra/apps/beszel.yaml`](infra/apps/beszel.yaml) — third-party `henrygd/beszel` + `henrygd/beszel-agent` tracking host CPU, memory, disk, network, and per-container Docker history, exposed on `127.0.0.1:8087`.
+
 ## Infrastructure & Deployment
 
 - **Compose & VM scripts:** [`infra/`](infra/README.md)

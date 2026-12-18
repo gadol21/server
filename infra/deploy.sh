@@ -46,6 +46,9 @@ for svc in "${services[@]}"; do
     meta-leads)
       docker volume inspect meta-leads-data >/dev/null 2>&1 || docker volume create meta-leads-data >/dev/null
       ;;
+    beszel)
+      docker volume inspect beszel-data >/dev/null 2>&1 || docker volume create beszel-data >/dev/null
+      ;;
     wordpress)
       docker volume inspect wordpress-data >/dev/null 2>&1 || docker volume create wordpress-data >/dev/null
       ;;
@@ -68,6 +71,65 @@ for svc in "${services[@]}"; do
     ( umask 077
       printf '%s\nVAPID_SUBJECT=mailto:admin@example.com\nPUSH_ADMIN_TOKEN=%s\n' "$keys" "$token" > "$HOME/ruti-menu.env.tmp"
       mv "$HOME/ruti-menu.env.tmp" "$HOME/ruti-menu.env" )
+  fi
+done
+
+# If beszel-agent is enabled and ~/beszel-agent.env doesn't exist yet (fresh VM),
+# bootstrap KEY from the Beszel hub's SSH key in beszel-data BEFORE `docker compose up -d`,
+# since beszel-agent exits immediately if KEY is empty.
+for svc in "${services[@]}"; do
+  if [ "$svc" = "beszel-agent" ] && [ ! -s "$HOME/beszel-agent.env" ]; then
+    echo "creating $HOME/beszel-agent.env from Beszel hub SSH key"
+    (
+      set -euo pipefail
+      umask 077
+      tmp_dir=$(mktemp -d)
+      tmp_cid=""
+      cleanup() {
+        rm -rf "$tmp_dir"
+        if [ -n "$tmp_cid" ]; then
+          docker stop -t 5 "$tmp_cid" >/dev/null 2>&1 || true
+          docker rm -f "$tmp_cid" >/dev/null 2>&1 || true
+        fi
+      }
+      trap cleanup EXIT
+
+      pub_key=""
+      if docker inspect beszel >/dev/null 2>&1 \
+        && docker cp beszel:/beszel_data/id_ed25519 "$tmp_dir/id_ed25519" >/dev/null 2>&1 \
+        && chmod 600 "$tmp_dir/id_ed25519"; then
+        pub_key=$(ssh-keygen -y -f "$tmp_dir/id_ed25519" 2>/dev/null || true)
+      fi
+
+      if [ -z "$pub_key" ]; then
+        beszel_image="henrygd/beszel:latest"
+        docker pull "$beszel_image"
+        tmp_cid=$(docker run -d -v beszel-data:/beszel_data "$beszel_image")
+        for _ in $(seq 1 30); do
+          if docker cp "$tmp_cid:/beszel_data/id_ed25519" "$tmp_dir/id_ed25519" >/dev/null 2>&1 \
+            && chmod 600 "$tmp_dir/id_ed25519" \
+            && pub_key=$(ssh-keygen -y -f "$tmp_dir/id_ed25519" 2>/dev/null) \
+            && [ -n "$pub_key" ]; then
+            break
+          fi
+          sleep 0.5
+        done
+        docker stop -t 5 "$tmp_cid" >/dev/null 2>&1 || true
+        docker rm -f "$tmp_cid" >/dev/null 2>&1 || true
+        tmp_cid=""
+      fi
+
+      case "$pub_key" in
+        "ssh-ed25519 "*) ;;
+        *)
+          echo "ERROR: failed to extract Beszel hub SSH public key from beszel-data" >&2
+          exit 1
+          ;;
+      esac
+
+      printf 'KEY=%s\n' "$pub_key" > "$HOME/beszel-agent.env.tmp"
+      mv "$HOME/beszel-agent.env.tmp" "$HOME/beszel-agent.env"
+    )
   fi
 done
 
@@ -102,8 +164,16 @@ for svc in "${services[@]}"; do
       continue
     fi
   fi
+  if [ "$svc" = "beszel" ]; then
+    if ! curl -fsS "http://127.0.0.1:8087/api/health" >/dev/null 2>&1; then
+      echo "ERROR: beszel /api/health check failed:" >&2
+      docker logs --tail 50 "$cid" >&2
+      failed=1
+      continue
+    fi
+  fi
   if [ "$svc" = "wordpress" ]; then
-    wp_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --retry 3 --retry-delay 2 --retry-connrefused "http://127.0.0.1:8087/" || echo "000")
+    wp_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --retry 3 --retry-delay 2 --retry-connrefused "http://127.0.0.1:8088/" || echo "000")
     if [ "$wp_code" = "000" ] || [ "$wp_code" = "500" ]; then
       echo "ERROR: wordpress HTTP check failed (status $wp_code):" >&2
       docker logs --tail 50 "$cid" >&2

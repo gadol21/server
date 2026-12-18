@@ -8,7 +8,7 @@ services:
       wordpress-db:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8087:80"
+      - "127.0.0.1:8088:80"
     # Kept on the VM outside GitHub Secrets so DB credentials stay in sync with the
     # initialized MariaDB volume. infra/deploy.sh auto-creates this file on first run.
     env_file:

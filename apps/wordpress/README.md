@@ -4,7 +4,7 @@ WordPress (`wordpress:7.2-php8.3-apache`) backed by a dedicated MariaDB LTS (`ma
 
 ## Architecture & Persistence
 
-- **Web container (`wordpress`):** Listens on container port `80`, published strictly on `127.0.0.1:8087` in production.
+- **Web container (`wordpress`):** Listens on container port `80`, published strictly on `127.0.0.1:8088` in production.
 - **Database container (`wordpress-db`):** Dedicated `mariadb:12.3` instance on an isolated bridge network (`wordpress-net`, no host ports exposed) with `--max-allowed-packet=256M` and `MARIADB_AUTO_UPGRADE=1`.
 - **Persistent volumes:**
   - `wordpress-data:/var/www/html` — WordPress core, `wp-config.php`, `wp-content/uploads`, themes, and plugins.
@@ -29,7 +29,7 @@ WordPress (`wordpress:7.2-php8.3-apache`) backed by a dedicated MariaDB LTS (`ma
 1. Deploy by merging to `main` (this builds `ghcr.io/gadol21/server/wordpress:latest`, creates `~/wordpress.env`, initializes `wordpress-data` and `wordpress-db-data`, and starts `wordpress-db` + `wordpress`).
 2. In **Cloudflare Zero Trust → Networks → Tunnels**, add a **Public Hostname** for your domain:
    - **Service Type:** `HTTP`
-   - **URL:** `localhost:8087`
+   - **URL:** `localhost:8088`
    *(The official WordPress Docker `wp-config-docker.php` already inspects `HTTP_X_FORWARDED_PROTO` to handle HTTPS behind `cloudflared` without redirect loops.)*
 3. Complete the initial WordPress setup or restore your backup (see below).
 
@@ -53,9 +53,9 @@ Use one of these three approaches to import a ~1 GB archive:
    Then restore it directly from **Backups** inside `wp-admin`. *(Adjust the destination directory if using a different backup plugin.)*
 3. **Temporary SSH port-forward (bypasses Cloudflare for single-request uploads):**
    ```bash
-   ssh -L 8087:127.0.0.1:8087 ubuntu@<vm-ip>
+   ssh -L 8088:127.0.0.1:8088 ubuntu@<vm-ip>
    ```
-   Then upload directly via `http://localhost:8087` (using Apache's ~2 GiB / PHP's 1.5 GiB limits).
+   Then upload directly via `http://localhost:8088` (using Apache's ~2 GiB / PHP's 1.5 GiB limits).
 
 > [!NOTE]
 > If a manual migration overwrites `/var/www/html/wp-config.php`, make sure it keeps the `getenv_docker('WORDPRESS_DB_*', ...)` database config and the `HTTP_X_FORWARDED_PROTO` HTTPS detection block from the official Docker image's `wp-config-docker.php`.
@@ -65,7 +65,7 @@ Use one of these three approaches to import a ~1 GB archive:
 ### Local Development
 ```bash
 docker compose up --build
-# Open http://localhost:8087
+# Open http://localhost:8088
 ```
 
 ### Logs & Status on the VM

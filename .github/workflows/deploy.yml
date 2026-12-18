@@ -260,6 +260,9 @@ jobs:
               ruti)
                 echo "ruti uses VM-local ~/ruti-menu.env (managed on the VM to preserve VAPID keys)"
                 ;;
+              beszel)
+                echo "beszel uses VM-local ~/beszel-agent.env (auto-bootstrapped from hub SSH key) and optional ~/beszel.env"
+                ;;
               wordpress)
                 echo "wordpress uses VM-local ~/wordpress.env (auto-generated on the VM on first deploy)"
                 ;;

@@ -1,4 +1,4 @@
-# Local development stack for testing the WordPress image on http://localhost:8087
+# Local development stack for testing the WordPress image on http://localhost:8088
 services:
   wordpress:
     build: .
@@ -6,7 +6,7 @@ services:
       wordpress-db:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8087:80"
+      - "127.0.0.1:8088:80"
     environment:
       WORDPRESS_DB_HOST: wordpress-db:3306
       WORDPRESS_DB_NAME: wordpress

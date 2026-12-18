@@ -1,5 +1,5 @@
 import express from 'express';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -315,6 +315,6 @@ app.get('/sw.js', (_req, res) => {
   res.type('application/javascript').sendFile(path.join(dist, 'sw.js'));
 });
 app.use(express.static(dist));
-app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+app.get('/{*splat}', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 
 app.listen(PORT, () => log(`http://localhost:${PORT}`));

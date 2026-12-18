@@ -22,3 +22,6 @@ jobs:
 
       - name: Build frontend
         run: npm run build
+
+      - name: Test server
+        run: npm test

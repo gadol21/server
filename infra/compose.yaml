@@ -15,6 +15,7 @@
 #   8086 -> crm             (apps/crm)
 #   8087 -> beszel          (server monitoring; third-party image)
 #   8088 -> wordpress       (apps/wordpress)
+#   8089 -> mirotalk        (apps/mirotalk; paired with host-network coturn on 3478 + UDP 49152-49252)
 
 name: prod
 
@@ -25,3 +26,4 @@ include:
   - apps/crm.yaml
   - apps/beszel.yaml
   - apps/wordpress.yaml
+  - apps/mirotalk.yaml

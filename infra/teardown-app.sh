@@ -43,6 +43,14 @@ if [ "$app" = "beszel" ]; then
   done
 fi
 
+if [ "$app" = "mirotalk" ]; then
+  for f in "$HOME/mirotalk.env" "$HOME/coturn.conf"; do
+    if [ -f "$f" ]; then
+      echo "Note: $f was preserved (delete manually if you really want to wipe MiroTalk/Coturn config)."
+    fi
+  done
+fi
+
 if [ "$delete_volume" -eq 1 ]; then
   case "$app" in
     meta-leads)

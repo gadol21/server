@@ -1,0 +1,48 @@
+services:
+  mirotalk:
+    image: ghcr.io/gadol21/server/mirotalk:latest
+    container_name: mirotalk
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    ports:
+      - "127.0.0.1:8089:3000"
+    # Kept on the VM outside GitHub Secrets so JWT_KEY and TURN credentials stay in sync
+    # with ~/coturn.conf. infra/deploy.sh auto-creates this file on first run.
+    env_file:
+      - ${HOME}/mirotalk.env
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-http-header-size=65536"
+      PORT: "3000"
+      TRUST_PROXY: "true"
+      TZ: Asia/Jerusalem
+      CUSTOM_NOISE_SUPPRESSION_ENABLED: "false"
+      CUSTOM_NOISE_SUPPRESSION_DEFAULT: "false"
+      DESKTOP_OPUS_DTX: "false"
+      MOBILE_OPUS_DTX: "false"
+      SURVEY_ENABLED: "false"
+      STATS_ENABLED: "false"
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  coturn:
+    image: coturn/coturn:4.19-alpine
+    container_name: coturn
+    init: true
+    restart: unless-stopped
+    # Host networking avoids Docker NAT overhead for UDP media relay ports (49152-49252)
+    # and binds directly to the VM's VNIC for STUN/TURN on port 3478.
+    network_mode: host
+    command:
+      - "--log-file=stdout"
+      - "-c"
+      - "/etc/coturn/turnserver.conf"
+    volumes:
+      - ${HOME}/coturn.conf:/etc/coturn/turnserver.conf:ro
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

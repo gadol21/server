@@ -25,6 +25,7 @@ on:
           - meta-leads
           - crm
           - wordpress
+          - mirotalk
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -57,6 +58,8 @@ jobs:
               - 'apps/crm/**'
             wordpress:
               - 'apps/wordpress/**'
+            mirotalk:
+              - 'apps/mirotalk/**'
             infra:
               - 'infra/**'
               - '.github/workflows/deploy.yml'
@@ -71,6 +74,7 @@ jobs:
           CHG_LEADS: ${{ steps.filter.outputs.meta-leads || 'false' }}
           CHG_CRM: ${{ steps.filter.outputs.crm || 'false' }}
           CHG_WORDPRESS: ${{ steps.filter.outputs.wordpress || 'false' }}
+          CHG_MIROTALK: ${{ steps.filter.outputs.mirotalk || 'false' }}
           CHG_INFRA: ${{ steps.filter.outputs.infra || 'false' }}
         run: |
           python3 - << 'PY'
@@ -82,6 +86,7 @@ jobs:
               {"app": "meta-leads", "build_args": ""},
               {"app": "crm", "build_args": ""},
               {"app": "wordpress", "build_args": ""},
+              {"app": "mirotalk", "build_args": ""},
           ]
           changed_map = {
               "ruti": os.environ["CHG_RUTI"] == "true",
@@ -89,6 +94,7 @@ jobs:
               "meta-leads": os.environ["CHG_LEADS"] == "true",
               "crm": os.environ["CHG_CRM"] == "true",
               "wordpress": os.environ["CHG_WORDPRESS"] == "true",
+              "mirotalk": os.environ["CHG_MIROTALK"] == "true",
           }
 
           event = os.environ["EVENT_NAME"]
@@ -265,6 +271,9 @@ jobs:
                 ;;
               wordpress)
                 echo "wordpress uses VM-local ~/wordpress.env (auto-generated on the VM on first deploy)"
+                ;;
+              mirotalk)
+                echo "mirotalk uses VM-local ~/mirotalk.env and ~/coturn.conf (auto-generated on the VM on first deploy)"
                 ;;
               *)
                 echo "No .env secret mapping configured for $app"

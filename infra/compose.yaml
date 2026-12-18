@@ -13,6 +13,7 @@
 #   8082 -> budget-tracking (apps/budget-tracking)
 #   8084 -> meta-leads      (apps/meta-leads)
 #   8086 -> crm             (apps/crm)
+#   8087 -> beszel          (server monitoring; third-party image)
 
 name: prod
 
@@ -21,3 +22,4 @@ include:
   - apps/budget-tracking.yaml
   - apps/meta-leads.yaml
   - apps/crm.yaml
+  - apps/beszel.yaml

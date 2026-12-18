@@ -1,0 +1,54 @@
+services:
+  beszel:
+    image: henrygd/beszel:latest
+    container_name: beszel
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8087:8090"
+    # Optional VM-local overrides (e.g. APP_URL, TRUSTED_AUTH_HEADER).
+    env_file:
+      - path: ${HOME}/beszel.env
+        required: false
+    volumes:
+      - beszel-data:/beszel_data
+      - beszel-socket:/beszel_socket
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  beszel-agent:
+    image: henrygd/beszel-agent:latest
+    container_name: beszel-agent
+    init: true
+    restart: unless-stopped
+    network_mode: host
+    # Kept on the VM outside GitHub Secrets. infra/deploy.sh auto-bootstraps KEY from
+    # the hub's SSH key on first run; optional overrides (e.g. FILESYSTEM) can live here too.
+    env_file:
+      - path: ${HOME}/beszel-agent.env
+        required: false
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      # Avoid hourly outbound registry checks against private/rate-limited images.
+      DOCKER_IMAGE_CHECK: "false"
+    volumes:
+      - beszel-agent-data:/var/lib/beszel-agent
+      - beszel-socket:/beszel_socket
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # External so infra/deploy.sh can bootstrap the hub SSH key into beszel-data before first
+  # start and so historical metrics are never wiped by `docker compose down -v`.
+  beszel-data:
+    name: beszel-data
+    external: true
+  beszel-agent-data:
+    name: beszel-agent-data
+  beszel-socket:
+    name: beszel-socket

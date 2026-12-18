@@ -1,0 +1,41 @@
+# Local development stack for testing the WordPress image on http://localhost:8087
+services:
+  wordpress:
+    build: .
+    depends_on:
+      wordpress-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8087:80"
+    environment:
+      WORDPRESS_DB_HOST: wordpress-db:3306
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: wordpress-dev-password
+      TZ: Asia/Jerusalem
+    volumes:
+      - wordpress-dev-data:/var/www/html
+
+  wordpress-db:
+    image: mariadb:12.3
+    command:
+      - "--max-allowed-packet=256M"
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_AUTO_UPGRADE: "1"
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: wordpress-dev-password
+      TZ: Asia/Jerusalem
+    volumes:
+      - wordpress-dev-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  wordpress-dev-data:
+  wordpress-dev-db:

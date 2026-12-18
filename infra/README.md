@@ -10,6 +10,8 @@ Declarative Docker Compose configuration for the Oracle Cloud Always Free ARM64 
 | `budget-tracking` | `apps/budget-tracking` | `127.0.0.1:8082` | Oracle HeatWave MySQL | GitHub Secret `BUDGET_ENV` |
 | `meta-leads` | `apps/meta-leads` | `127.0.0.1:8084` | Volume `meta-leads-data:/data` | GitHub Secret `LEADS_ENV` |
 | `crm` | `apps/crm` | `127.0.0.1:8086` | Oracle HeatWave MySQL | GitHub Secret `CRM_ENV` |
+| `wordpress` | `apps/wordpress` | `127.0.0.1:8087` | Volume `wordpress-data:/var/www/html` | VM-local `~/wordpress.env` |
+| `wordpress-db` | `apps/wordpress` | *(internal only on `wordpress-net`)* | Volume `wordpress-db-data:/var/lib/mysql` | VM-local `~/wordpress.env` |
 
 ## GitHub Actions Configuration
 
@@ -31,7 +33,7 @@ Configure once in **Settings → Secrets and variables → Actions**:
 | `BUDGET_ENV` | `MYSQL_URL` (+ optional Google/Paamonim/email keys) | Only required while `apps/budget-tracking.yaml` is active. |
 | `LEADS_ENV` | `META_APP_SECRET`, `META_VERIFY_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Only required while `apps/meta-leads.yaml` is active. |
 
-*(Note: `ruti-menu` keeps its VAPID keys in `~/ruti-menu.env` on the VM so existing push subscriptions aren't rotated.)*
+*(Note: `ruti-menu` keeps its VAPID keys in `~/ruti-menu.env` and `wordpress` / `wordpress-db` keep auto-generated database credentials in `~/wordpress.env` on the VM so existing keys and database passwords are never rotated on redeploy.)*
 
 ## Common Operations
 

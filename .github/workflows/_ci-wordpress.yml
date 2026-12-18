@@ -1,0 +1,51 @@
+name: CI — wordpress
+
+on:
+  workflow_call:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate local docker-compose.yml
+        run: docker compose -f apps/wordpress/docker-compose.yml config --quiet
+
+      - name: Build WordPress image
+        run: docker build -t wordpress-ci apps/wordpress
+
+      - name: Verify Apache and PHP limits
+        run: |
+          docker run --rm --entrypoint apache2ctl wordpress-ci -t
+          docker run --rm --entrypoint grep wordpress-ci -q 'LimitRequestBody 2147483647' /etc/apache2/conf-enabled/uploads-limit.conf
+          docker run --rm --entrypoint php wordpress-ci -r '
+            $runtime = [
+              "upload_max_filesize" => "1536M",
+              "post_max_size" => "1600M",
+              "memory_limit" => "512M",
+              "max_input_vars" => "5000",
+            ];
+            foreach ($runtime as $k => $expected) {
+              $actual = ini_get($k);
+              if ($actual !== $expected) {
+                fwrite(STDERR, "FAIL runtime $k: expected=$expected actual=" . var_export($actual, true) . "\n");
+                exit(1);
+              }
+            }
+            $iniPath = "/usr/local/etc/php/conf.d/uploads.ini";
+            $scanned = array_map("trim", explode(",", (string) php_ini_scanned_files()));
+            if (!in_array($iniPath, $scanned, true)) {
+              fwrite(STDERR, "FAIL $iniPath not in php_ini_scanned_files()\n");
+              exit(1);
+            }
+            $parsed = parse_ini_file($iniPath, false, INI_SCANNER_RAW);
+            foreach (["max_execution_time" => "600", "max_input_time" => "600"] as $k => $expected) {
+              $actual = $parsed[$k] ?? null;
+              if ($actual !== $expected) {
+                fwrite(STDERR, "FAIL ini $k: expected=$expected actual=" . var_export($actual, true) . "\n");
+                exit(1);
+              }
+            }
+            echo "PHP limits OK\n";
+          '

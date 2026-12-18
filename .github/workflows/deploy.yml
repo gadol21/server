@@ -24,6 +24,7 @@ on:
           - budget-tracking
           - meta-leads
           - crm
+          - wordpress
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -54,6 +55,8 @@ jobs:
               - 'apps/meta-leads/**'
             crm:
               - 'apps/crm/**'
+            wordpress:
+              - 'apps/wordpress/**'
             infra:
               - 'infra/**'
               - '.github/workflows/deploy.yml'
@@ -67,6 +70,7 @@ jobs:
           CHG_BUDGET: ${{ steps.filter.outputs.budget-tracking || 'false' }}
           CHG_LEADS: ${{ steps.filter.outputs.meta-leads || 'false' }}
           CHG_CRM: ${{ steps.filter.outputs.crm || 'false' }}
+          CHG_WORDPRESS: ${{ steps.filter.outputs.wordpress || 'false' }}
           CHG_INFRA: ${{ steps.filter.outputs.infra || 'false' }}
         run: |
           python3 - << 'PY'
@@ -77,12 +81,14 @@ jobs:
               {"app": "budget-tracking", "build_args": "VITE_ENABLE_ANALYTICS=true"},
               {"app": "meta-leads", "build_args": ""},
               {"app": "crm", "build_args": ""},
+              {"app": "wordpress", "build_args": ""},
           ]
           changed_map = {
               "ruti": os.environ["CHG_RUTI"] == "true",
               "budget-tracking": os.environ["CHG_BUDGET"] == "true",
               "meta-leads": os.environ["CHG_LEADS"] == "true",
               "crm": os.environ["CHG_CRM"] == "true",
+              "wordpress": os.environ["CHG_WORDPRESS"] == "true",
           }
 
           event = os.environ["EVENT_NAME"]
@@ -253,6 +259,9 @@ jobs:
                 ;;
               ruti)
                 echo "ruti uses VM-local ~/ruti-menu.env (managed on the VM to preserve VAPID keys)"
+                ;;
+              wordpress)
+                echo "wordpress uses VM-local ~/wordpress.env (auto-generated on the VM on first deploy)"
                 ;;
               *)
                 echo "No .env secret mapping configured for $app"

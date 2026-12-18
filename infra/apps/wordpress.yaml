@@ -1,0 +1,68 @@
+services:
+  wordpress:
+    image: ghcr.io/gadol21/server/wordpress:latest
+    container_name: wordpress
+    init: true
+    restart: unless-stopped
+    depends_on:
+      wordpress-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8087:80"
+    # Kept on the VM outside GitHub Secrets so DB credentials stay in sync with the
+    # initialized MariaDB volume. infra/deploy.sh auto-creates this file on first run.
+    env_file:
+      - ${HOME}/wordpress.env
+    environment:
+      TZ: Asia/Jerusalem
+    volumes:
+      - wordpress-data:/var/www/html
+    networks:
+      - wordpress-net
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  wordpress-db:
+    image: mariadb:12.3
+    container_name: wordpress-db
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    command:
+      - "--max-allowed-packet=256M"
+    env_file:
+      - ${HOME}/wordpress.env
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_AUTO_UPGRADE: "1"
+      TZ: Asia/Jerusalem
+    volumes:
+      - wordpress-db-data:/var/lib/mysql
+    networks:
+      - wordpress-net
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  wordpress-net:
+    name: wordpress-net
+
+volumes:
+  # External so Compose mounts the named volumes without prefixing their names.
+  # infra/deploy.sh creates them on first deploy if they do not exist yet.
+  wordpress-data:
+    name: wordpress-data
+    external: true
+  wordpress-db-data:
+    name: wordpress-db-data
+    external: true

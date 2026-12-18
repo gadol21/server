@@ -77,6 +77,7 @@ updates:
       - /apps/meta-leads
       - /apps/crm
       - /apps/ruti
+      - /apps/wordpress
     schedule:
       interval: weekly
       day: monday

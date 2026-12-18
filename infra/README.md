@@ -12,6 +12,8 @@ Declarative Docker Compose configuration for the Oracle Cloud Always Free ARM64 
 | `crm` | `apps/crm` | `127.0.0.1:8086` | Oracle HeatWave MySQL | GitHub Secret `CRM_ENV` |
 | `beszel` | `infra/apps/beszel.yaml` (`henrygd/beszel`) | `127.0.0.1:8087` | Volume `beszel-data:/beszel_data` | Optional VM-local `~/beszel.env` |
 | `beszel-agent` | `infra/apps/beszel.yaml` (`henrygd/beszel-agent`) | Host network / shared Unix socket | Volumes `beszel-agent-data`, `beszel-socket` | VM-local `~/beszel-agent.env` (auto-bootstrapped) |
+| `wordpress` | `apps/wordpress` | `127.0.0.1:8088` | Volume `wordpress-data:/var/www/html` | VM-local `~/wordpress.env` |
+| `wordpress-db` | `apps/wordpress` | *(internal only on `wordpress-net`)* | Volume `wordpress-db-data:/var/lib/mysql` | VM-local `~/wordpress.env` |
 
 ## GitHub Actions Configuration
 
@@ -33,7 +35,7 @@ Configure once in **Settings → Secrets and variables → Actions**:
 | `BUDGET_ENV` | `MYSQL_URL` (+ optional Google/Paamonim/email keys) | Only required while `apps/budget-tracking.yaml` is active. |
 | `LEADS_ENV` | `META_APP_SECRET`, `META_VERIFY_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Only required while `apps/meta-leads.yaml` is active. |
 
-*(Note: `ruti-menu` keeps its VAPID keys in `~/ruti-menu.env` on the VM so existing push subscriptions aren't rotated. `beszel-agent` stores its hub SSH public key in `~/beszel-agent.env`, auto-bootstrapped from `beszel-data` on first deploy.)*
+*(Note: `ruti-menu` keeps its VAPID keys in `~/ruti-menu.env`, `beszel-agent` stores its hub SSH public key in `~/beszel-agent.env` auto-bootstrapped from `beszel-data`, and `wordpress` / `wordpress-db` keep auto-generated database credentials in `~/wordpress.env` on the VM so existing keys and database passwords are never rotated on redeploy.)*
 
 ## Common Operations
 

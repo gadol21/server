@@ -13,6 +13,26 @@ if [ ! -f "$compose_file" ]; then
   exit 1
 fi
 
+# If wordpress is enabled and ~/wordpress.env doesn't exist yet (first deploy),
+# generate random DB credentials BEFORE calling `docker compose config`, since
+# wordpress.yaml requires ~/wordpress.env to exist.
+if grep -qE '^[[:space:]]*-[[:space:]]*apps/wordpress\.yaml' "$compose_file" \
+  && [ ! -f "$HOME/wordpress.env" ]; then
+  echo "creating $HOME/wordpress.env with generated database credentials"
+  wp_db_password=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  ( umask 077
+    cat > "$HOME/wordpress.env.tmp" <<EOF
+MARIADB_DATABASE=wordpress
+MARIADB_USER=wordpress
+MARIADB_PASSWORD=${wp_db_password}
+WORDPRESS_DB_HOST=wordpress-db:3306
+WORDPRESS_DB_NAME=wordpress
+WORDPRESS_DB_USER=wordpress
+WORDPRESS_DB_PASSWORD=${wp_db_password}
+EOF
+    mv "$HOME/wordpress.env.tmp" "$HOME/wordpress.env" )
+fi
+
 # Collect currently enabled services from compose.yaml
 mapfile -t services < <(docker compose -f "$compose_file" config --services)
 
@@ -28,6 +48,12 @@ for svc in "${services[@]}"; do
       ;;
     beszel)
       docker volume inspect beszel-data >/dev/null 2>&1 || docker volume create beszel-data >/dev/null
+      ;;
+    wordpress)
+      docker volume inspect wordpress-data >/dev/null 2>&1 || docker volume create wordpress-data >/dev/null
+      ;;
+    wordpress-db)
+      docker volume inspect wordpress-db-data >/dev/null 2>&1 || docker volume create wordpress-db-data >/dev/null
       ;;
   esac
 done
@@ -141,6 +167,15 @@ for svc in "${services[@]}"; do
   if [ "$svc" = "beszel" ]; then
     if ! curl -fsS "http://127.0.0.1:8087/api/health" >/dev/null 2>&1; then
       echo "ERROR: beszel /api/health check failed:" >&2
+      docker logs --tail 50 "$cid" >&2
+      failed=1
+      continue
+    fi
+  fi
+  if [ "$svc" = "wordpress" ]; then
+    wp_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --retry 3 --retry-delay 2 --retry-connrefused "http://127.0.0.1:8088/" || echo "000")
+    if [ "$wp_code" = "000" ] || [ "$wp_code" = "500" ]; then
+      echo "ERROR: wordpress HTTP check failed (status $wp_code):" >&2
       docker logs --tail 50 "$cid" >&2
       failed=1
       continue

@@ -31,6 +31,10 @@ if [ "$app" = "ruti" ] && [ -f "$HOME/ruti-menu.env" ]; then
   echo "Note: $HOME/ruti-menu.env was preserved (delete manually if you really want to wipe VAPID keys)."
 fi
 
+if [ "$app" = "wordpress" ] && [ -f "$HOME/wordpress.env" ]; then
+  echo "Note: $HOME/wordpress.env was preserved (delete manually if you really want to wipe DB credentials)."
+fi
+
 if [ "$app" = "beszel" ]; then
   for f in "$HOME/beszel-agent.env" "$HOME/beszel.env"; do
     if [ -f "$f" ]; then
@@ -46,6 +50,10 @@ if [ "$delete_volume" -eq 1 ]; then
       ;;
     ruti)
       docker volume rm ruti-menu-data && echo "Removed volume ruti-menu-data"
+      ;;
+    wordpress)
+      docker volume rm wordpress-data && echo "Removed volume wordpress-data"
+      docker volume rm wordpress-db-data && echo "Removed volume wordpress-db-data"
       ;;
     beszel)
       for vol in beszel-data prod_beszel-agent-data prod_beszel-socket beszel-agent-data beszel-socket; do

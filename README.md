@@ -10,6 +10,7 @@ Monorepo for web applications deployed to my Oracle Cloud Always Free ARM64 VM, 
 | **Budget Tracking** | [`apps/budget-tracking`](apps/budget-tracking) | Rust + Vite PWA + MySQL | `127.0.0.1:8082` |
 | **Meta Leads** | [`apps/meta-leads`](apps/meta-leads) | Rust + TypeScript PWA | `127.0.0.1:8084` |
 | **CRM** | [`apps/crm`](apps/crm) | Node / Hono / TypeScript + Vite + MySQL | `127.0.0.1:8086` |
+| **WordPress** | [`apps/wordpress`](apps/wordpress) | WordPress (Apache + PHP 8.3) + MariaDB | `127.0.0.1:8088` |
 
 ## Monitoring
 

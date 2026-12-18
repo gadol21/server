@@ -17,6 +17,7 @@ jobs:
       budget-tracking: ${{ steps.filter.outputs.budget-tracking }}
       meta-leads: ${{ steps.filter.outputs.meta-leads }}
       ruti: ${{ steps.filter.outputs.ruti }}
+      wordpress: ${{ steps.filter.outputs.wordpress }}
       infra: ${{ steps.filter.outputs.infra }}
     steps:
       - uses: actions/checkout@v7
@@ -38,6 +39,9 @@ jobs:
             ruti:
               - 'apps/ruti/**'
               - '.github/workflows/_ci-ruti.yml'
+            wordpress:
+              - 'apps/wordpress/**'
+              - '.github/workflows/_ci-wordpress.yml'
             infra:
               - 'infra/**'
               - '.github/workflows/deploy.yml'
@@ -62,6 +66,11 @@ jobs:
     if: needs.changes.outputs.ruti == 'true'
     uses: ./.github/workflows/_ci-ruti.yml
 
+  wordpress:
+    needs: changes
+    if: needs.changes.outputs.wordpress == 'true'
+    uses: ./.github/workflows/_ci-wordpress.yml
+
   infra:
     needs: changes
     if: needs.changes.outputs.infra == 'true'
@@ -76,14 +85,14 @@ jobs:
       - name: Validate Docker Compose configuration
         run: |
           mkdir -p infra/env
-          touch "$HOME/ruti-menu.env"
+          touch "$HOME/ruti-menu.env" "$HOME/wordpress.env"
           grep -rhoE '\.\./env/[a-z0-9-]+\.env' infra/apps/ | sed 's|\.\./|infra/|' | xargs -r touch
           docker compose -f infra/compose.yaml config --quiet
 
   # Single stable required check for GitHub Branch Protection on `main`.
   # Succeeds when every triggered job passes and unchanged jobs are skipped.
   ci-gate:
-    needs: [changes, crm, budget-tracking, meta-leads, ruti, infra]
+    needs: [changes, crm, budget-tracking, meta-leads, ruti, wordpress, infra]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -95,6 +104,7 @@ jobs:
             "budget-tracking:${{ needs.budget-tracking.result }}" \
             "meta-leads:${{ needs.meta-leads.result }}" \
             "ruti:${{ needs.ruti.result }}" \
+            "wordpress:${{ needs.wordpress.result }}" \
             "infra:${{ needs.infra.result }}"; do
             name="${job_result%%:*}"
             res="${job_result#*:}"

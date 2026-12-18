@@ -1,0 +1,16 @@
+name: CI — wordpress
+
+on:
+  workflow_call:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate local docker-compose.yml
+        run: docker compose -f apps/wordpress/docker-compose.yml config --quiet
+
+      - name: Build WordPress image
+        run: docker build apps/wordpress

@@ -246,7 +246,7 @@ export function TransactionRow({ t }: { t: Transaction }) {
             const label = note.text ? `${catPath(t.category_id)} — ${note.text}` : catPath(t.category_id);
             const ok = await confirmDialog({
               title: "מחיקת תנועה",
-              body: `למחוק את "${label}" (${amountLabel}, ${fmtDate(t.date)})?`,
+              body: `למחוק את "${label}" בסך ${amountLabel} מתאריך ${fmtDate(t.date)}?`,
               confirmLabel: "מחיקה",
               danger: true,
             });

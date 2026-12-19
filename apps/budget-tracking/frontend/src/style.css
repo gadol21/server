@@ -536,7 +536,7 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
   min-width: 36px; min-height: 36px; border: 0; border-radius: 50%; background: transparent;
   color: var(--muted); font-size: 1.3rem; line-height: 1; cursor: pointer; display: grid; place-items: center;
 }
-.confirm-dialog { display: flex; flex-direction: column; gap: 12px; min-width: min(320px, calc(100vw - 48px)); }
+.confirm-dialog { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .dialog-title { margin: 0; font-size: 1.1rem; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text); }
 .confirm-body { margin: 0; font-size: .95rem; color: var(--text); white-space: pre-line; line-height: 1.45; }
 .btn.danger { background: #c81e1e; color: #fff; padding: 12px 22px; font-size: 1rem; }
@@ -547,9 +547,9 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 }
 .sync-btn.sync-error { background: color-mix(in srgb, var(--expense) 12%, transparent); }
 .undo-toast {
-  position: fixed; bottom: calc(var(--nav-h) + 20px + var(--nav-inset)); inset-inline: 12px; margin-inline: auto;
+  position: fixed; bottom: calc(var(--nav-h) + 84px + var(--nav-inset)); inset-inline: 12px; margin-inline: auto;
   width: fit-content; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 10px;
-  background: var(--text); color: var(--surface); border-radius: 999px; padding: 8px 16px;
+  background: var(--text); color: var(--surface); border-radius: 999px; padding: 10px 16px;
   font-size: .92rem; box-shadow: 0 6px 20px rgba(0, 0, 0, .24); z-index: 46;
 }
 .toast-action {

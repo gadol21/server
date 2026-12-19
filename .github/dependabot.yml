@@ -78,6 +78,7 @@ updates:
       - /apps/crm
       - /apps/ruti
       - /apps/wordpress
+      - /apps/mirotalk
     schedule:
       interval: weekly
       day: monday

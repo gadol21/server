@@ -14,6 +14,8 @@ Declarative Docker Compose configuration for the Oracle Cloud Always Free ARM64 
 | `beszel-agent` | `infra/apps/beszel.yaml` (`henrygd/beszel-agent`) | Host network / shared Unix socket | Volumes `beszel-agent-data`, `beszel-socket` | VM-local `~/beszel-agent.env` (auto-bootstrapped) |
 | `wordpress` | `apps/wordpress` | `127.0.0.1:8088` | Volume `wordpress-data:/var/www/html` | VM-local `~/wordpress.env` |
 | `wordpress-db` | `apps/wordpress` | *(internal only on `wordpress-net`)* | Volume `wordpress-db-data:/var/lib/mysql` | VM-local `~/wordpress.env` |
+| `mirotalk` | `apps/mirotalk` | `127.0.0.1:8089` | *(stateless)* | VM-local `~/mirotalk.env` (auto-generated) |
+| `coturn` | `apps/mirotalk` (`coturn/coturn:4.19-alpine`) | Host network (`3478/udp+tcp`, `49152-49252/udp`) | *(stateless)* | VM-local `~/coturn.conf` (auto-generated) |
 
 ## GitHub Actions Configuration
 
@@ -35,7 +37,7 @@ Configure once in **Settings → Secrets and variables → Actions**:
 | `BUDGET_ENV` | `MYSQL_URL` (+ optional Google/Paamonim/email keys) | Only required while `apps/budget-tracking.yaml` is active. |
 | `LEADS_ENV` | `META_APP_SECRET`, `META_VERIFY_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Only required while `apps/meta-leads.yaml` is active. |
 
-*(Note: `ruti-menu` keeps its VAPID keys in `~/ruti-menu.env`, `beszel-agent` stores its hub SSH public key in `~/beszel-agent.env` auto-bootstrapped from `beszel-data`, and `wordpress` / `wordpress-db` keep auto-generated database credentials in `~/wordpress.env` on the VM so existing keys and database passwords are never rotated on redeploy.)*
+*(Note: `ruti-menu` keeps its VAPID keys in `~/ruti-menu.env`, `beszel-agent` stores its hub SSH public key in `~/beszel-agent.env` auto-bootstrapped from `beszel-data`, `wordpress` / `wordpress-db` keep auto-generated database credentials in `~/wordpress.env`, and `mirotalk` / `coturn` keep auto-generated `JWT_KEY` and shared TURN credentials in `~/mirotalk.env` and `~/coturn.conf` on the VM so existing keys and passwords are never rotated on redeploy.)*
 
 ## Common Operations
 

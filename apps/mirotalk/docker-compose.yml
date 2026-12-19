@@ -1,0 +1,19 @@
+services:
+  mirotalk:
+    build: .
+    ports:
+      - "127.0.0.1:8089:3000"
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      JWT_KEY: local-dev-only-jwt-key-change-me-0123456789abcdef
+      API_KEY_SECRET: local-dev-only-api-key-secret
+      STUN_SERVER_ENABLED: "true"
+      STUN_SERVER_URL: stun:stun.l.google.com:19302
+      TURN_SERVER_ENABLED: "false"
+      CUSTOM_NOISE_SUPPRESSION_ENABLED: "false"
+      CUSTOM_NOISE_SUPPRESSION_DEFAULT: "false"
+      DESKTOP_OPUS_DTX: "false"
+      MOBILE_OPUS_DTX: "false"
+      SURVEY_ENABLED: "false"
+      STATS_ENABLED: "false"

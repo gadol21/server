@@ -33,10 +33,10 @@ The image starts with an empty `.env` (skipping upstream `.env.template` demo de
 4. **Open the same ports in the VM OS firewall:**
    Oracle Ubuntu images ship with strict `iptables` rules (or `ufw` if enabled). On the VM:
    ```bash
-   # If using iptables (default Oracle Ubuntu image):
-   sudo iptables -I INPUT 6 -p udp --dport 3478 -j ACCEPT
-   sudo iptables -I INPUT 6 -p tcp --dport 3478 -j ACCEPT
-   sudo iptables -I INPUT 6 -p udp --dport 49152:49252 -j ACCEPT
+   # If using iptables (default Oracle Ubuntu image — insert at line 1 so rules sit above REJECT):
+   sudo iptables -I INPUT 1 -p udp --dport 3478 -j ACCEPT
+   sudo iptables -I INPUT 1 -p tcp --dport 3478 -j ACCEPT
+   sudo iptables -I INPUT 1 -p udp --dport 49152:49252 -j ACCEPT
    sudo netfilter-persistent save
 
    # Or if using ufw:

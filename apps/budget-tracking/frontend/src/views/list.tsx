@@ -199,7 +199,7 @@ export function TransactionRow({ t }: { t: Transaction }) {
   const fx = fxOf(t);
   const note = splitSumitNote(t.note);
   const isLocalQueued = t.sync_state === "queued" || t.sync_state === "queue_error";
-  const amountLabel = fx?.rate === 0 ? formatMinor(Math.abs(fx.orig_minor), fx.currency) : `${formatShekels(Math.abs(t.amount_agorot))} ₪`;
+  const amountLabel = fx?.rate === 0 ? formatMinor(Math.abs(fx.orig_minor), fx.currency) : formatShekels(Math.abs(t.amount_agorot));
   return (
     <div className={t.upcoming ? "row upcoming" : "row"}>
       <div className="grow">

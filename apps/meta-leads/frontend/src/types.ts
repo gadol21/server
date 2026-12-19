@@ -10,6 +10,7 @@ export interface Stage {
   id: string;
   name: string;
   color: StageColor;
+  description?: string | null;
 }
 
 export type CapiSyncStatus = "pending" | "sent" | "failed";

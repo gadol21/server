@@ -673,6 +673,8 @@ struct StageInput {
     name: String,
     #[serde(default)]
     color: String,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -722,6 +724,19 @@ async fn put_stages(State(st): State<Arc<AppState>>, Json(req): Json<StagesReque
         if name.chars().count() > 64 {
             return fail(StatusCode::BAD_REQUEST, "שם השלב ארוך מדי (עד 64 תווים)");
         }
+        let description = item
+            .description
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+        if description
+            .as_ref()
+            .is_some_and(|d| d.chars().count() > 160)
+        {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "תיאור השלב ארוך מדי (עד 160 תווים)",
+            );
+        }
         let raw_id = item.id.trim();
         let base_id = if is_valid_stage_id(raw_id) {
             raw_id.to_string()
@@ -743,7 +758,12 @@ async fn put_stages(State(st): State<Arc<AppState>>, Json(req): Json<StagesReque
         } else {
             "blue".to_string()
         };
-        normalized.push(Stage { id, name, color });
+        normalized.push(Stage {
+            id,
+            name,
+            color,
+            description,
+        });
     }
     match st.store.set_stages(normalized.clone()).await {
         Ok(reassigned) => Json(StagesUpdateResponse {

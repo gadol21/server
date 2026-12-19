@@ -24,6 +24,8 @@ pub struct Stage {
     pub name: String,
     #[serde(default = "default_stage_color")]
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 pub fn default_stages() -> Vec<Stage> {
@@ -32,26 +34,31 @@ pub fn default_stages() -> Vec<Stage> {
             id: "intake".into(),
             name: "Intake".into(),
             color: "blue".into(),
+            description: Some("ליד חדש שהתקבל וטרם טופל".into()),
         },
         Stage {
             id: "qualified".into(),
             name: "Qualified".into(),
             color: "amber".into(),
+            description: Some("ליד רלוונטי ומתאים להמשך טיפול".into()),
         },
         Stage {
             id: "converted".into(),
             name: "Converted".into(),
             color: "green".into(),
+            description: Some("נסגרה עסקה והפך ללקוח".into()),
         },
         Stage {
             id: "lost".into(),
             name: "Lost".into(),
             color: "slate".into(),
+            description: Some("ליד מתאים שלא נסגר לבסוף".into()),
         },
         Stage {
             id: "not_qualified".into(),
             name: "Not Qualified".into(),
             color: "rose".into(),
+            description: Some("ליד לא רלוונטי או לא מתאים".into()),
         },
     ]
 }

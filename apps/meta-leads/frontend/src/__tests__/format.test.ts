@@ -123,8 +123,8 @@ describe("views", () => {
 
   it("renders dynamic stage filter strip with counts, filtered empty state, and sibling stage button", () => {
     const stages = [
-      { id: "intake", name: "Intake", color: "blue" as const },
-      { id: "custom_call", name: "שיחת היכרות", color: "teal" as const },
+      { id: "intake", name: "Intake", color: "blue" as const, description: "ליד חדש שהתקבל" },
+      { id: "custom_call", name: "שיחת היכרות", color: "teal" as const, description: "נקבעה שיחה ראשונה" },
     ];
     const leadA: Lead = { ...lead, id: "a", stage_id: "intake" };
     const leadB: Lead = { ...lead, id: "b", stage_id: "custom_call" };
@@ -135,6 +135,9 @@ describe("views", () => {
     );
     expect(html).toContain("stage-filter-strip");
     expect(html).toContain('data-stage-filter="custom_call"');
+    expect(html).toContain('title="ליד חדש שהתקבל"');
+    expect(html).toContain('title="נקבעה שיחה ראשונה"');
+    expect(html).not.toContain("stage-filter-desc");
     expect(html).toContain('<span class="stage-count">2</span>');
     expect(html).toContain('<span class="stage-count">1</span>');
     // Stage button must be a sibling of the row anchor, never nested inside <a>.
@@ -142,18 +145,27 @@ describe("views", () => {
     expect(anchorMatch?.[0]).not.toContain("data-stage-btn");
     expect(html).toContain('data-stage-btn data-lead-id="a" data-stage-id="intake"');
 
+    const filteredHtml = listView(
+      [leadB],
+      { metaConfigured: true, pushEnabled: false, vapidPublicKey: null, pages: [], stages },
+      { activeTab: "all", stageFilter: "custom_call", allStageLeads: [leadA, leadB] },
+    );
+    expect(filteredHtml).toContain("stage-filter-desc");
+    expect(filteredHtml).toContain("נקבעה שיחה ראשונה");
+
     const emptyFiltered = listView(
       [],
       { metaConfigured: true, pushEnabled: false, vapidPublicKey: null, pages: [], stages },
       { activeTab: "all", stageFilter: "custom_call", allStageLeads: [leadA] },
     );
     expect(emptyFiltered).toContain("אין לידים בשלב הזה.");
+    expect(emptyFiltered).toContain("stage-filter-desc");
     expect(emptyFiltered).toContain('data-stage-filter="all"');
   });
 
   it("renders detail stage pills, CAPI statuses, delete button, and Leads Center asset_id link", () => {
     const stages = [
-      { id: "intake", name: "Intake", color: "blue" as const },
+      { id: "intake", name: "Intake", color: "blue" as const, description: "ליד חדש שטרם טופל" },
       { id: "qualified", name: "Qualified", color: "amber" as const },
     ];
     const pages: PageInfo[] = [{ id: "12345", name: "Clinic", capiEnabled: true }];
@@ -167,6 +179,8 @@ describe("views", () => {
     );
     expect(pendingHtml).toContain('data-detail-stage="qualified" aria-pressed="true"');
     expect(pendingHtml).toContain('data-detail-stage="intake" aria-pressed="false"');
+    expect(pendingHtml).toContain('<span class="stage-option-desc"><bdi>ליד חדש שטרם טופל</bdi></span>');
+    expect((pendingHtml.match(/stage-option-desc/g) ?? []).length).toBe(1);
     expect(pendingHtml).toContain("capi-status pending");
     expect(pendingHtml).toContain('id="delete-lead-btn"');
     expect(pendingHtml).toContain("https://business.facebook.com/latest/leads_center?asset_id=12345");

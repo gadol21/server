@@ -1208,6 +1208,21 @@ async fn stages_can_be_updated_and_deleted_stage_reassigns_leads() {
         .await
         .unwrap();
 
+    // Default stages include non-empty Hebrew descriptions.
+    let initial = json_of(
+        h.app
+            .clone()
+            .oneshot(Request::get("/api/stages").body(Body::empty()).unwrap())
+            .await
+            .unwrap(),
+    )
+    .await;
+    let initial_stages = initial["stages"].as_array().unwrap();
+    assert_eq!(initial_stages.len(), 5);
+    assert!(initial_stages
+        .iter()
+        .all(|s| s["description"].as_str().is_some_and(|d| !d.is_empty())));
+
     // Reject empty list.
     let bad = h
         .app
@@ -1217,6 +1232,22 @@ async fn stages_can_be_updated_and_deleted_stage_reassigns_leads() {
         .unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
+    // Reject descriptions longer than 160 characters.
+    let too_long_desc = "א".repeat(161);
+    let bad_desc = h
+        .app
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/stages",
+            json!({"stages": [
+                {"id": "new_lead", "name": "New Lead", "color": "teal", "description": too_long_desc},
+            ]}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_desc.status(), StatusCode::BAD_REQUEST);
+
     // Replace stages, dropping "qualified" and adding a Hebrew stage without an explicit id.
     let res = h
         .app
@@ -1225,8 +1256,8 @@ async fn stages_can_be_updated_and_deleted_stage_reassigns_leads() {
             "PUT",
             "/api/stages",
             json!({"stages": [
-                {"id": "new_lead", "name": "New Lead", "color": "teal"},
-                {"id": "", "name": "בטיפול", "color": "unknown-color"},
+                {"id": "new_lead", "name": "New Lead", "color": "teal", "description": "  ליד טרי  "},
+                {"id": "", "name": "בטיפול", "color": "unknown-color", "description": "   "},
                 {"id": "won", "name": "Won", "color": "green"},
             ]}),
         ))
@@ -1236,9 +1267,12 @@ async fn stages_can_be_updated_and_deleted_stage_reassigns_leads() {
     let body = json_of(res).await;
     assert_eq!(body["reassigned"], 1);
     assert_eq!(body["stages"][0]["id"], "new_lead");
+    assert_eq!(body["stages"][0]["description"], "ליד טרי");
     assert_eq!(body["stages"][1]["id"], "stage_2");
     assert_eq!(body["stages"][1]["color"], "blue");
+    assert!(body["stages"][1].get("description").is_none());
     assert_eq!(body["stages"][2]["id"], "won");
+    assert!(body["stages"][2].get("description").is_none());
 
     // Lead that was in "qualified" was reassigned to the first remaining stage.
     let lead = h.state.store.get_lead("L1").await.unwrap();
@@ -1253,6 +1287,7 @@ async fn stages_can_be_updated_and_deleted_stage_reassigns_leads() {
     )
     .await;
     assert_eq!(cfg["stages"].as_array().unwrap().len(), 3);
+    assert_eq!(cfg["stages"][0]["description"], "ליד טרי");
 }
 
 type CapiHits = Arc<Mutex<Vec<(String, Value)>>>;

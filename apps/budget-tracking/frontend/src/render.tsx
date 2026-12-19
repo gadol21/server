@@ -20,8 +20,9 @@ import { dataTransferView, settingsView } from "./views/settings";
 import { subscriptionsView } from "./views/subscriptions";
 import { sumitView } from "./views/sumit";
 import { reauthenticate } from "./api";
-import { ensureHistory, neededFrom } from "./sync";
+import { ensureHistory, neededFrom, retryFailedQueue } from "./sync";
 import { openTransactionDialog } from "./dialogs/transaction";
+import { clearToast } from "./toast";
 
 /** Tab icons: Lucide (ISC licence), drawn with currentColor so a theme can colour and size them. */
 const ICONS: Record<string, string[]> = {
@@ -102,10 +103,12 @@ function Nav() {
   );
 }
 
+const visibleTxs = () => (state.pendingDeleteIds.size ? state.txs.filter((t) => !state.pendingDeleteIds.has(t.id)) : state.txs);
+
 /** What the dashboards (and the summary's category breakdown) need from the app. */
 export function insightsCtx(): Ctx {
   return {
-    txs: state.txs,
+    txs: visibleTxs(),
     cats: state.cats,
     period: state.period,
     ins: state.insights,
@@ -124,7 +127,7 @@ export function insightsCtx(): Ctx {
 
 function businessScreen() {
   return businessDashboard({
-    txs: state.txs,
+    txs: visibleTxs(),
     cats: state.cats,
     products: state.products,
     period: state.period,
@@ -161,6 +164,9 @@ function App() {
         ? "חודשים ישנים זמינים לאחר התחברות מחדש. כאן מוצגים רק 3 החודשים האחרונים."
         : "חודשים ישנים זמינים רק עם חיבור לשרת. כאן מוצגים רק 3 החודשים האחרונים."
       : null;
+  const failedCount = state.queueErrors.size;
+  const screenError = state.screenError;
+  const toast = state.toast;
   return (
     <>
       <div className="shell">
@@ -176,10 +182,80 @@ function App() {
           )}
           {banner && <div className="banner" role="status">{banner}</div>}
           {gap && <div className="banner" role="status">{gap}</div>}
+          {failedCount > 0 && (
+            <div className="banner queue-error" role="alert">
+              <span>
+                {failedCount === 1
+                  ? "תנועה אחת שנשמרה במכשיר נדחתה ע״י השרת ושמורה בתור לטיפולך."
+                  : `${failedCount} תנועות שנשמרו במכשיר נדחו ע״י השרת ושמורות בתור לטיפולך.`}
+              </span>
+              <div className="banner-actions">
+                {state.view !== "list" && (
+                  <button type="button" className="btn" onClick={() => go("list")}>
+                    לרשימת התנועות
+                  </button>
+                )}
+                <button type="button" className="banner-action" onClick={() => void retryFailedQueue().catch(() => {})}>
+                  ניסיון שליחה מחדש
+                </button>
+              </div>
+            </div>
+          )}
+          {screenError && (
+            <div className="banner screen-error" role="alert">
+              <span>{screenError.message}</span>
+              <div className="banner-actions">
+                {screenError.auth ? (
+                  <button type="button" className="banner-action" onClick={reauthenticate}>
+                    התחברות מחדש
+                  </button>
+                ) : (
+                  screenError.retry && (
+                    <button
+                      type="button"
+                      className="banner-action"
+                      onClick={() => {
+                        const fn = screenError.retry;
+                        state.screenError = null;
+                        render();
+                        fn?.();
+                      }}
+                    >
+                      ניסיון חוזר
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  className="banner-dismiss"
+                  aria-label="סגירת הודעה"
+                  onClick={() => {
+                    state.screenError = null;
+                    render();
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
           <Fragment key={screenKey()}>{screens[state.view]()}</Fragment>
         </main>
       </div>
       <button className="fab" title="הוספת תנועה" onClick={() => openTransactionDialog()}>+</button>
+      {toast && (
+        <div className="undo-toast" role="status" aria-live="polite">
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button type="button" className="toast-action" onClick={toast.onAction}>
+              {toast.actionLabel}
+            </button>
+          )}
+          <button type="button" className="toast-dismiss" aria-label="סגירה" onClick={clearToast}>
+            ×
+          </button>
+        </div>
+      )}
       {/* A floating label, not part of the page: nothing moves when it appears or goes. */}
       {state.loadingOlder && <div className="loading-toast" role="status">טוען חודשים קודמים…</div>}
     </>

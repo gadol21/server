@@ -1,28 +1,178 @@
-import { type ReactElement } from "react";
+import { type ReactElement, useState } from "react";
 import { api, formatMinor, formatRate, type Transaction } from "../api";
 import { productName, productOf } from "../business";
 import { splitSumitNote } from "../sumitNote";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { Icon } from "../components/Icon";
 import { Money } from "../components/Money";
+import { openReactDialog } from "../components/openReactDialog";
 import { openTransactionDialog } from "../dialogs/transaction";
+import { formatShekels } from "../format";
 import { goBack } from "../nav";
 import { dequeue } from "../offline";
 import { render } from "../render";
 import { catName, catPath, dayTitle, fxOf, inFilter, inPeriod } from "../selectors";
 import { state } from "../state";
 import { isIncomeTx } from "../categories";
-import { IN_FLIGHT, load } from "../sync";
+import { IN_FLIGHT, load, retryQueuedItem } from "../sync";
+import { scheduleTransactionDelete } from "../toast";
 import { fmtDate } from "../ui";
 import { ConnectedMonthBar } from "./month";
 
-/** Saving / saved / failed marker of a line in Paamonim; nothing when mirroring is off. */
+function SyncStatusDialog({ t, close }: { t: Transaction; close: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const runAction = (work: () => Promise<void>) => async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      await work();
+      close();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+  let title = "מצב סנכרון";
+  let body = "";
+  let primary: { label: string; onClick: () => void } | null = null;
+  let secondary: { label: string; danger?: boolean; onClick: () => void } | null = null;
+
+  if (t.sync_state === "queue_error") {
+    const reason = state.queueErrors.get(t.id) ?? "שגיאה לא ידועה";
+    title = "השליחה מהתור נכשלה";
+    body = `השרת דחה את התנועה הזו, אבל היא עדיין שמורה במכשיר שלך כדי שלא תאבד.\nסיבה: ${reason}`;
+    primary = {
+      label: "ניסיון שליחה מחדש",
+      onClick: runAction(async () => {
+        await retryQueuedItem(-t.id);
+      }),
+    };
+    secondary = {
+      label: "מחיקה מהתור",
+      danger: true,
+      onClick: async () => {
+        const ok = await confirmDialog({
+          title: "מחיקה מהתור",
+          body: `למחוק לצמיתות את "${catPath(t.category_id)}" מהתור המקומי?`,
+          confirmLabel: "מחיקה",
+          danger: true,
+        });
+        if (!ok) return;
+        await runAction(async () => {
+          await dequeue(-t.id);
+          await load();
+        })();
+      },
+    };
+  } else if (t.sync_state === "queued") {
+    title = "ממתינה לחיבור לשרת";
+    body = "התנועה שמורה במכשיר ותישלח אוטומטית ברגע שהחיבור לשרת יחזור.";
+    primary = {
+      label: "ניסיון שליחה עכשיו",
+      onClick: runAction(async () => {
+        await load();
+      }),
+    };
+  } else if (t.sync_state === "error") {
+    title = "התנועה לא נשמרה בפעמונים";
+    body = "אירעה שגיאה בעת השיקוף לפעמונים. לאחר בדיקה שהשורה לא מופיעה כבר בפעמונים, אפשר לשלוח אותה שוב.";
+    primary = {
+      label: "ניסיון שליחה מחדש",
+      onClick: runAction(async () => {
+        await api.retryMirror(t.id);
+        await api.mirrorPaamonim().catch(() => {});
+        await load();
+      }),
+    };
+  } else if (t.sync_state === "skipped") {
+    title = "לא נשלחת לפעמונים";
+    body = "תנועה בקטגוריה ראשית שנוצרה כאן ללא קישור לפעמונים, בסכום אפס, או זיכוי בסעיף הוצאה — אינה משוקפת לפעמונים. אפשר לערוך את התנועה כדי לשייך אותה לקטגוריה מקושרת.";
+    primary = {
+      label: "עריכת תנועה",
+      onClick: () => {
+        close();
+        openTransactionDialog(t);
+      },
+    };
+  } else if (IN_FLIGHT.has(t.sync_state)) {
+    title = "בדרך לפעמונים";
+    body = "התנועה נמצאת בתור השיקוף לפעמונים והסטטוס מתעדכן אוטומטית. אם הסמן מסתובב זמן רב, אפשר לרענן עכשיו.";
+    primary = {
+      label: "רענון מצב",
+      onClick: runAction(async () => {
+        await load();
+      }),
+    };
+  }
+
+  return (
+    <div className="confirm-dialog">
+      <h2 className="dialog-title">{title}</h2>
+      <p className="confirm-body">{body}</p>
+      {err && <div className="error">{err}</div>}
+      <div className="actions">
+        <button type="button" className="btn" disabled={busy} onClick={close}>
+          סגירה
+        </button>
+        {secondary && (
+          <button type="button" className={secondary.danger ? "btn danger" : "btn"} disabled={busy} onClick={secondary.onClick}>
+            {secondary.label}
+          </button>
+        )}
+        {primary && (
+          <button type="button" className="btn primary" disabled={busy} onClick={primary.onClick}>
+            {primary.label}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function openSyncStatusDialog(t: Transaction) {
+  openReactDialog((close) => <SyncStatusDialog t={t} close={close} />, "confirm");
+}
+
+/** Saving / saved / failed marker of a line in Paamonim or offline queue; interactive so touch users can inspect and retry. */
 function SyncMark({ t }: { t: Transaction }) {
-  if (t.sync_state === "queued") return <span className="sync" title="ממתין לחיבור כדי להישלח">📴</span>;
+  if (t.sync_state === "queue_error") {
+    return (
+      <button type="button" className="sync-btn sync-error" title="השליחה מהתור נכשלה — לחצו לפרטים וניסיון חוזר" aria-label="השליחה מהתור נכשלה — פרטים וניסיון חוזר" onClick={() => openSyncStatusDialog(t)}>
+        ⚠️
+      </button>
+    );
+  }
+  if (t.sync_state === "queued") {
+    return (
+      <button type="button" className="sync-btn" title="ממתין לחיבור כדי להישלח" aria-label="ממתין לחיבור לשרת — פרטים" onClick={() => openSyncStatusDialog(t)}>
+        📴
+      </button>
+    );
+  }
   if (!state.mirror || t.upcoming) return null;
-  if (IN_FLIGHT.has(t.sync_state)) return <span className="sync-ring" title="שומר בפעמונים…" role="status" aria-label="שומר בפעמונים" />;
-  if (t.sync_state === "error") return <span className="sync" title="לא נשמר בפעמונים">⚠️</span>;
+  if (IN_FLIGHT.has(t.sync_state)) {
+    return (
+      <button type="button" className="sync-btn" title="שומר בפעמונים…" aria-label="שומר בפעמונים — מצב ורענון" onClick={() => openSyncStatusDialog(t)}>
+        <span className="sync-ring" role="status" aria-hidden="true" />
+      </button>
+    );
+  }
+  if (t.sync_state === "error") {
+    return (
+      <button type="button" className="sync-btn sync-error" title="לא נשמר בפעמונים — לחצו לניסיון חוזר" aria-label="לא נשמר בפעמונים — פרטים וניסיון חוזר" onClick={() => openSyncStatusDialog(t)}>
+        ⚠️
+      </button>
+    );
+  }
   // Can't go to Paamonim as it is (a top-level category made here, a zero amount, a refund on an expense item).
-  if (t.sync_state === "skipped") return <span className="sync" title="לא נשלח לפעמונים: אין לו מקום שם">⚠️</span>;
+  if (t.sync_state === "skipped") {
+    return (
+      <button type="button" className="sync-btn" title="לא נשלח לפעמונים — לחצו להסבר" aria-label="לא נשלח לפעמונים — הסבר" onClick={() => openSyncStatusDialog(t)}>
+        ⚠️
+      </button>
+    );
+  }
   // The time decides whether the ✅ moment is over; trackSync renders again when it ends.
   // eslint-disable-next-line react-hooks/purity
   if ((state.justSynced.get(t.id) ?? 0) > Date.now()) return <span className="sync" title="נשמר בפעמונים">✅</span>;
@@ -48,6 +198,8 @@ export function TransactionRow({ t }: { t: Transaction }) {
   const own = t.id > 0 && state.products.tx.has(t.id);
   const fx = fxOf(t);
   const note = splitSumitNote(t.note);
+  const isLocalQueued = t.sync_state === "queued" || t.sync_state === "queue_error";
+  const amountLabel = fx?.rate === 0 ? formatMinor(Math.abs(fx.orig_minor), fx.currency) : formatShekels(Math.abs(t.amount_agorot));
   return (
     <div className={t.upcoming ? "row upcoming" : "row"}>
       <div className="grow">
@@ -72,6 +224,7 @@ export function TransactionRow({ t }: { t: Transaction }) {
         ))}
         <FxLine t={t} />
         {note.text ? <div className="muted">{note.text}</div> : null}
+        {t.sync_state === "queue_error" && <div className="error small">{`שליחה נכשלה: ${state.queueErrors.get(t.id) ?? "שגיאת שרת"}`}</div>}
       </div>
       <SyncMark t={t} />
       {fx?.rate === 0 ? (
@@ -79,7 +232,7 @@ export function TransactionRow({ t }: { t: Transaction }) {
       ) : (
         <Money agorot={t.amount_agorot} cls={isIncomeTx(state.cats, t) ? "income" : "expense"} />
       )}
-      {t.sync_state === "queued" ? null : (
+      {isLocalQueued ? null : (
         <button className="del txact" title="עריכה" onClick={() => openTransactionDialog(t)}>
           <Icon name="hoverPen" size={20} />
         </button>
@@ -90,10 +243,19 @@ export function TransactionRow({ t }: { t: Transaction }) {
           className="del txact"
           title="מחיקה"
           onClick={async () => {
-            if (!confirm("למחוק את התנועה?")) return;
-            if (t.sync_state === "queued") await dequeue(-t.id);
-            else await api.deleteTransaction(t.id);
-            await load();
+            const label = note.text ? `${catPath(t.category_id)} — ${note.text}` : catPath(t.category_id);
+            const ok = await confirmDialog({
+              title: "מחיקת תנועה",
+              body: `למחוק את "${label}" בסך ${amountLabel} מתאריך ${fmtDate(t.date)}?`,
+              confirmLabel: "מחיקה",
+              danger: true,
+            });
+            if (!ok) return;
+            scheduleTransactionDelete(t.id, `התנועה "${label}" נמחקה`, async () => {
+              if (isLocalQueued) await dequeue(-t.id);
+              else await api.deleteTransaction(t.id);
+              await load();
+            });
           }}
         >
           <Icon name="hoverTrash" size={20} />

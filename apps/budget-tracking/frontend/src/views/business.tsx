@@ -13,6 +13,7 @@ import {
   scoped,
 } from "../business";
 import { ProductChips } from "../components/ProductChips";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { DialogForm } from "../components/DialogForm";
 import { Money } from "../components/Money";
 import { clickableProps } from "../components/clickable";
@@ -151,6 +152,7 @@ function Overview({ ctx }: { ctx: BusinessCtx }) {
     .sort((a, b) => b.profit - a.profit);
   const positive = rows.filter((r) => r.profit > 0);
   const positiveTotal = positive.reduce((sum, r) => sum + r.profit, 0);
+  const hasLosses = rows.some((r) => r.profit < 0);
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.profit)));
   return (
     <>
@@ -162,7 +164,7 @@ function Overview({ ctx }: { ctx: BusinessCtx }) {
       {scope === "all" ? (
         rows.length > 0 && (
           <div className="catsgrid dash dash-cats">
-            {positive.length > 0 && <DonutCard items={positive.map((r) => ({ name: r.b.is_general ? `${r.b.name} (משותף)` : r.b.name, value: r.profit, color: r.color }))} total={positiveTotal} title="רווח" />}
+            {positive.length > 0 && <DonutCard items={positive.map((r) => ({ name: r.b.is_general ? `${r.b.name} (משותף)` : r.b.name, value: r.profit, color: r.color }))} total={positiveTotal} title={hasLosses ? "רווחיים בלבד" : "רווח"} />}
             <h2>רווח לפי מוצר</h2>
             <div className="card rows">
               {rows.map((r) => (
@@ -170,7 +172,7 @@ function Overview({ ctx }: { ctx: BusinessCtx }) {
                   <div className="grow">
                     <div className="name">{r.b.is_general ? `${r.b.name} (משותף)` : r.b.name}</div>
                     <div className="bar">
-                      <span style={{ width: `${Math.max(3, (Math.abs(r.profit) / max) * 100)}%`, background: r.profit < 0 ? "var(--expense)" : r.color }} />
+                      <span style={{ width: `${r.profit === 0 ? 0 : Math.max(3, (Math.abs(r.profit) / max) * 100)}%`, background: r.profit < 0 ? "var(--expense)" : r.color }} />
                     </div>
                   </div>
                   <div className="amt">
@@ -515,7 +517,13 @@ function Products({ ctx }: { ctx: ManageCtx }) {
                   title="מחיקה"
                   aria-label="מחיקה"
                   onClick={async () => {
-                    if (!confirm(`למחוק את "${b.name}"? התנועות נשארות, רק הסימון שלהן למוצר יוסר.`)) return;
+                    const ok = await confirmDialog({
+                      title: `מחיקת "${b.name}"`,
+                      body: "התנועות נשארות בסיכום משק הבית, ורק הסימון שלהן למוצר יוסר.",
+                      confirmLabel: "מחיקה",
+                      danger: true,
+                    });
+                    if (!ok) return;
                     await api.deleteProduct(b.id);
                     await ctx.reload();
                   }}

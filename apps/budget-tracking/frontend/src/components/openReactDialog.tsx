@@ -11,8 +11,16 @@ export function openReactDialog(render: (close: () => void) => ReactNode, classN
   const dlg = document.createElement("dialog");
   if (className) dlg.className = className;
   const root = createRoot(dlg);
+  const close = () => {
+    if (typeof dlg.close === "function" && dlg.open) {
+      dlg.close();
+    } else if (dlg.hasAttribute("open")) {
+      dlg.removeAttribute("open");
+      dlg.dispatchEvent(new Event("close"));
+    }
+  };
   // Rendered before it opens, so the dialog is complete when it appears.
-  flushSync(() => root.render(render(() => dlg.close())));
+  flushSync(() => root.render(render(close)));
   dlg.addEventListener("close", () => {
     dlg.remove();
     setTimeout(() => root.unmount());
@@ -24,7 +32,8 @@ export function openReactDialog(render: (close: () => void) => ReactNode, classN
   dlg.setAttribute("autofocus", "");
   // The browser puts the focus on the first field as the dialog opens; a drop-down must not open from that.
   dlg.dataset.opening = "";
-  dlg.showModal();
+  if (typeof dlg.showModal === "function") dlg.showModal();
+  else dlg.setAttribute("open", "");
   if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
   setTimeout(() => delete dlg.dataset.opening);
 }

@@ -11,6 +11,8 @@ vi.mock("../sync", () => ({
   }),
   loadHistory: async () => {},
   fetchInbox: vi.fn(async () => []),
+  retryFailedQueue: vi.fn(async () => {}),
+  retryQueuedItem: vi.fn(async () => {}),
   IN_FLIGHT: new Set<string>(),
 }));
 vi.mock("../api", async (orig) => ({
@@ -22,6 +24,9 @@ vi.mock("../api", async (orig) => ({
     rejectSuggestion: vi.fn(async () => {}),
     deleteEmailRule: vi.fn(async () => {}),
     discardSuggestion: vi.fn(async () => {}),
+    deleteTransaction: vi.fn(async () => {}),
+    retryMirror: vi.fn(async () => {}),
+    mirrorPaamonim: vi.fn(async () => ({})),
     sumit: vi.fn(async () => ({ configured: false, last_poll_at: null, last_error: null, next_poll_at: null, calls_this_month: 0, monthly_limit: 0, products: [], notices: [], held: [], push_public_key: null })),
   },
 }));
@@ -192,7 +197,7 @@ describe("the email inbox", () => {
     expect(screen.getByText(/לא נמצאה תנועה/)).toBeTruthy();
   });
 
-  it("shows a transaction that was added by itself, and the standing rules", async () => {
+  it("shows a transaction that was added by itself, and confirms before removing a standing rule", async () => {
     const { api } = await import("../api");
     state.suggestions = [{ ...suggestion, id: 12, status: "auto", category_id: null, transaction_id: 3 }];
     state.emailRules = [{ subject: "Gym receipt", category_id: 1, business_id: null }];
@@ -201,6 +206,10 @@ describe("the email inbox", () => {
     expect(await screen.findByText(/נוספה מדוא״ל לתנועות/)).toBeTruthy();
     expect(screen.getByText("Gym receipt")).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "הסרה" })[0]);
+    const dlg = document.querySelector("dialog.confirm") as HTMLElement;
+    expect(dlg).toBeTruthy();
+    expect(dlg.textContent).toContain("Gym receipt");
+    fireEvent.click(within(dlg).getByRole("button", { name: "הסרה" }));
     await waitFor(() => expect(api.deleteEmailRule).toHaveBeenCalledWith("Gym receipt"));
   });
 
@@ -265,5 +274,58 @@ describe("the transactions list divider", () => {
     expect(anchor.textContent).toContain("n3");
     expect(anchor.textContent).not.toContain("n2");
     vi.useRealTimers();
+  });
+});
+
+describe("data safety and error recovery flows", () => {
+  it("opens an interactive sync dialog for Paamonim error badges and retries on click (F7)", async () => {
+    const { api } = await import("../api");
+    Element.prototype.scrollIntoView = () => {};
+    state.mirror = true;
+    state.period = { kind: "month", month: "2026-12" };
+    state.filter = undefined;
+    state.txs = [{ id: 77, date: "2026-12-15", amount_agorot: -7400, category_id: null, payment_method_id: null, note: "Cloudflare", sync_state: "error" }];
+    state.view = "list";
+    app.render();
+    const badge = await screen.findByRole("button", { name: /לא נשמר בפעמונים/ });
+    fireEvent.click(badge);
+    const dlg = document.querySelector("dialog.confirm") as HTMLElement;
+    expect(dlg).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole("button", { name: "ניסיון שליחה מחדש" }));
+    await waitFor(() => expect(api.retryMirror).toHaveBeenCalledWith(77));
+    await waitFor(() => expect(document.querySelector("dialog.confirm")).toBeNull());
+    await new Promise((r) => setTimeout(r, 20));
+    state.mirror = false;
+  });
+
+  it("confirms transaction deletion by name and supports Undo before calling the API (F10)", async () => {
+    const { api } = await import("../api");
+    vi.mocked(api.deleteTransaction).mockClear();
+    Element.prototype.scrollIntoView = () => {};
+    state.period = { kind: "month", month: "2026-12" };
+    state.filter = undefined;
+    state.txs = [{ id: 88, date: "2026-12-17", amount_agorot: -8900, category_id: null, payment_method_id: null, note: "קפה ומאפה", sync_state: "synced" }];
+    state.view = "list";
+    app.render();
+    fireEvent.click(await screen.findByTitle("מחיקה"));
+    const dlg = document.querySelector("dialog.confirm") as HTMLElement;
+    expect(dlg.textContent).toContain("קפה ומאפה");
+    fireEvent.click(within(dlg).getByRole("button", { name: "מחיקה" }));
+    await waitFor(() => expect(screen.queryByText("קפה ומאפה")).toBeNull());
+    const undoBtn = await screen.findByRole("button", { name: "ביטול" });
+    fireEvent.click(undoBtn);
+    expect(await screen.findByText("קפה ומאפה")).toBeTruthy();
+    expect(api.deleteTransaction).not.toHaveBeenCalled();
+  });
+
+  it("renders inline screenError banner with retry instead of native alert (F6)", async () => {
+    const { reportLoadError } = await import("../views/settings");
+    const retry = vi.fn();
+    state.view = "settings";
+    reportLoadError(new Error("boom"), "טעינת ההיסטוריה נכשלה.", retry);
+    expect(await screen.findByText("טעינת ההיסטוריה נכשלה.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "ניסיון חוזר" }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(screen.queryByText("טעינת ההיסטוריה נכשלה.")).toBeNull();
   });
 });

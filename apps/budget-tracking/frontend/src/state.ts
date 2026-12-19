@@ -69,6 +69,14 @@ export const state = {
   offline: false,
   /** The auth proxy's session (e.g. Cloudflare Access) expired: the last saved data is shown until the user signs in again. */
   authRequired: false,
+  /** Server errors on queued offline items, keyed by negative queue id (-qid), so failed sends stay visible until retried or discarded. */
+  queueErrors: new Map<number, string>(),
+  /** Inline error banner for the current screen (replaces blocking alert() dialogs). */
+  screenError: null as { message: string; auth?: boolean; retry?: () => void } | null,
+  /** Transaction ids temporarily hidden while their Undo delete window is open. */
+  pendingDeleteIds: new Set<number>(),
+  /** Active floating status/undo toast, if any. */
+  toast: null as { message: string; actionLabel?: string; onAction?: () => void } | null,
 };
 
 /** Browser history: every screen is a history entry, so the phone's back button/gesture goes to the previous screen (and closes a dialog first) instead of leaving the app. */

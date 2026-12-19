@@ -1,6 +1,7 @@
 import { type ReactElement, useEffect, useState } from "react";
 import { api, formatMinor, type EmailRule, type EmailSuggestion } from "../api";
 import { BackButton } from "../components/BackButton";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { openReactDialog } from "../components/openReactDialog";
 import { Money } from "../components/Money";
 import { openTransactionDialog } from "../dialogs/transaction";
@@ -277,25 +278,42 @@ function AutoCard({ s }: { s: EmailSuggestion }) {
 
 function RuleRow({ r }: { r: EmailRule }) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   return (
-    <div className="head" style={{ marginTop: 8 }}>
-      <div className="grow small" dir="auto">
-        <b>{r.subject}</b>
-        <div className="muted">
-          {categoryPath(r.category_id)}
-          {r.business_id != null ? ` · ${productName(state.products, r.business_id)}` : ""}
+    <div style={{ marginTop: 8 }}>
+      <div className="head">
+        <div className="grow small" dir="auto">
+          <b>{r.subject}</b>
+          <div className="muted">
+            {categoryPath(r.category_id)}
+            {r.business_id != null ? ` · ${productName(state.products, r.business_id)}` : ""}
+          </div>
         </div>
+        <Btn
+          busy={busy}
+          onClick={async () => {
+            const ok = await confirmDialog({
+              title: "הסרת כלל קבוע",
+              body: `להסיר את הכלל עבור "${r.subject}"? מיילים עתידיים בנושא זה ימתינו שוב לאישור ידני.`,
+              confirmLabel: "הסרה",
+              danger: true,
+            });
+            if (!ok) return;
+            setBusy(true);
+            setErr("");
+            try {
+              await api.deleteEmailRule(r.subject);
+              await refresh();
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+              setBusy(false);
+            }
+          }}
+        >
+          הסרה
+        </Btn>
       </div>
-      <Btn
-        busy={busy}
-        onClick={async () => {
-          setBusy(true);
-          await api.deleteEmailRule(r.subject).catch(() => {});
-          await refresh();
-        }}
-      >
-        הסרה
-      </Btn>
+      {err && <div className="error small">{err}</div>}
     </div>
   );
 }
@@ -364,6 +382,7 @@ function SuggestionCard({ s }: { s: EmailSuggestion }) {
 
 function FailedCard({ s }: { s: EmailSuggestion }) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   // The server says which attachments it could not read: "attachment not read by the AI: a.jpg, b.png".
   const attachments = s.error.startsWith(UNREAD_PREFIX) ? s.error.slice(UNREAD_PREFIX.length) : "";
   return (
@@ -384,14 +403,28 @@ function FailedCard({ s }: { s: EmailSuggestion }) {
           </>
         )
       )}
+      {err && <div className="error small">{err}</div>}
       <div className="actions" style={{ justifyContent: "flex-start" }}>
         <ViewButton s={s} />
         <Btn
           busy={busy}
           onClick={async () => {
+            const ok = await confirmDialog({
+              title: "הסרת הודעה",
+              body: `להסיר את "${s.subject || s.sender}" מהתיבה?`,
+              confirmLabel: "הסרה",
+              danger: true,
+            });
+            if (!ok) return;
             setBusy(true);
-            await api.discardSuggestion(s.id).catch(() => {});
-            await refresh();
+            setErr("");
+            try {
+              await api.discardSuggestion(s.id);
+              await refresh();
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+              setBusy(false);
+            }
           }}
         >
           הסרה

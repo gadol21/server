@@ -1,4 +1,4 @@
-import { dequeue, isNetworkError, loadSnapshot, queuedList, requestPersistence, saveSnapshot, type Queued, type Snapshot } from "./offline";
+import { clearAllQueueErrors, clearQueueError, dequeue, isNetworkError, loadSnapshot, markQueueError, queuedList, requestPersistence, saveSnapshot, type Queued, type Snapshot } from "./offline";
 import { toProductsData } from "./business";
 import { loadEnabledCurrencies } from "./currencies";
 import { api, AuthRequiredError, type Fx, type LogEntry, type Transaction } from "./api";
@@ -12,18 +12,32 @@ export const IN_FLIGHT = new Set(["pending", "modified", "verifying"]);
 
 export const SYNCED_SHOWN_MS = 2500;
 
-/** Send lines saved while offline, oldest first. Stops at the first one the server can't be reached for. */
+/** Send lines saved while offline, oldest first. Stops on network/auth failure; keeps server-rejected lines with their error instead of dropping them. */
 export async function flushQueue() {
   for (const q of await queuedList()) {
+    // Items that already failed with a server rejection stay on the device until the user explicitly retries or discards them.
+    if (q.error) continue;
     try {
       const id = await api.addTransaction(q.tx);
       if (q.business != null) await api.tagTransactions([id], q.business).catch(() => {});
+      await dequeue(q.qid);
     } catch (e) {
       if (isNetworkError(e)) return;
-      // The server refused this line (it would be refused again): drop it rather than block the rest.
+      await markQueueError(q.qid, e instanceof Error ? e.message : String(e));
     }
-    await dequeue(q.qid);
   }
+}
+
+/** Clear a single queued item's error and attempt to flush it immediately. */
+export async function retryQueuedItem(qid: number) {
+  await clearQueueError(qid);
+  await load();
+}
+
+/** Clear all failed queued item errors and attempt to flush them immediately. */
+export async function retryFailedQueue() {
+  await clearAllQueueErrors();
+  await load();
 }
 
 export type ServerData = Pick<Snapshot, "cats" | "txs" | "recurring" | "occurrences" | "mirror" | "fx" | "biz">;
@@ -110,13 +124,14 @@ async function apply(data: ServerData & { log?: LogEntry[] }) {
   if (data.biz) state.products = toProductsData(data.biz);
   if (data.fx) state.fx = new Map(data.fx.map((f) => [f.transaction_id, f]));
   const queued = await queuedList();
+  state.queueErrors = new Map(queued.filter((q) => q.error).map((q) => [-q.qid, q.error!]));
   // A queued foreign line has no shekel amount yet: the server converts it when it is sent.
   const queuedFx = new Map<number, Fx>();
   const txs: Transaction[] = [
     ...data.txs,
     ...queued.map((q: Queued) => {
       if (q.tx.currency && q.tx.orig_minor != null) queuedFx.set(-q.qid, { transaction_id: -q.qid, currency: q.tx.currency, orig_minor: q.tx.orig_minor, rate: 0, rate_date: q.tx.date, estimated: true });
-      return { id: -q.qid, ...q.tx, amount_agorot: q.tx.amount_agorot ?? 0, sync_state: "queued" };
+      return { id: -q.qid, ...q.tx, amount_agorot: q.tx.amount_agorot ?? 0, sync_state: q.error ? "queue_error" : "queued" };
     }),
   ];
   for (const [id, f] of queuedFx) state.fx.set(id, f);

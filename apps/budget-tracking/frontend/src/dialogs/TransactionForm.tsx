@@ -4,6 +4,7 @@ import { productName, productRequired, categoryProduct } from "../business";
 import { ProductChips } from "../components/ProductChips";
 import { type CategoryChoice, CategoryPicker } from "../components/CategoryPicker";
 import { Combo } from "../components/Combo";
+import { confirmDialog } from "../components/ConfirmDialog";
 import { DateField } from "../components/DateField";
 import { Field } from "../components/Field";
 import { MenuButton } from "../components/MenuButton";
@@ -266,14 +267,26 @@ export function TransactionForm({ existing, startAsIncome, prefill, startRepeati
   });
   // Stop the series: this occurrence and later disappear, earlier ones stay.
   const stopFromHere = attempt(async () => {
-    if (!confirm("לבטל את החיוב החוזר מכאן והלאה? חיובים קודמים לא ישתנו.")) return;
+    const ok = await confirmDialog({
+      title: "ביטול חיוב חוזר",
+      body: "לבטל את החיוב החוזר מכאן והלאה? חיובים קודמים לא ישתנו.",
+      confirmLabel: "ביטול חיוב",
+      danger: true,
+    });
+    if (!ok) return;
     await api.cancelRecurring(seriesId!, month);
     close();
     await load();
   });
   // Skip only this occurrence; the series carries on around it.
   const skipOnce = attempt(async () => {
-    if (!confirm(frequency === "annual" ? "לדלג על החיוב השנתי הזה בלבד?" : "לדלג על החיוב של חודש זה בלבד?")) return;
+    const ok = await confirmDialog({
+      title: frequency === "annual" ? "דילוג על חיוב שנתי" : "דילוג על חודש אחד",
+      body: frequency === "annual" ? "לדלג על החיוב השנתי הזה בלבד? החיובים הבאים יימשכו כרגיל." : "לדלג על החיוב של חודש זה בלבד? החודשים הבאים יימשכו כרגיל.",
+      confirmLabel: "דילוג",
+      danger: true,
+    });
+    if (!ok) return;
     await api.skipRecurringMonth(seriesId!, month);
     close();
     await load();

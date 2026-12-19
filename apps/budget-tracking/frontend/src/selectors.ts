@@ -28,7 +28,7 @@ export function showPeriodFor(date: string) {
   if (!contains(state.period, date)) state.period = monthOf(date);
 }
 
-export const inPeriod = () => state.txs.filter((t) => contains(state.period, t.date));
+export const inPeriod = () => state.txs.filter((t) => !state.pendingDeleteIds.has(t.id) && contains(state.period, t.date));
 
 export function inFilter(t: Transaction): boolean {
   if (!state.filter) return true;

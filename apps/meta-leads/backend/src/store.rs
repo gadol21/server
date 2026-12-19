@@ -2,12 +2,76 @@
 //! which is plenty for a single instance with a few thousand leads.
 //! Swap this module for a real database if you run more than one instance.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+
+pub const ALLOWED_STAGE_COLORS: &[&str] =
+    &["blue", "amber", "green", "slate", "rose", "violet", "teal"];
+
+const TOMBSTONE_RETENTION_DAYS: i64 = 120;
+
+fn default_stage_color() -> String {
+    "blue".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Stage {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_stage_color")]
+    pub color: String,
+}
+
+pub fn default_stages() -> Vec<Stage> {
+    vec![
+        Stage {
+            id: "intake".into(),
+            name: "Intake".into(),
+            color: "blue".into(),
+        },
+        Stage {
+            id: "qualified".into(),
+            name: "Qualified".into(),
+            color: "amber".into(),
+        },
+        Stage {
+            id: "converted".into(),
+            name: "Converted".into(),
+            color: "green".into(),
+        },
+        Stage {
+            id: "lost".into(),
+            name: "Lost".into(),
+            color: "slate".into(),
+        },
+        Stage {
+            id: "not_qualified".into(),
+            name: "Not Qualified".into(),
+            color: "rose".into(),
+        },
+    ]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CapiSyncStatus {
+    Pending,
+    Sent,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapiSyncState {
+    pub status: CapiSyncStatus,
+    pub event_name: String,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Field {
@@ -29,7 +93,7 @@ pub struct Disclaimer {
 pub enum LeadSource {
     #[default]
     Webhook,
-    /// Read-only import of existing leads from the page's forms.
+    /// Import of existing leads from the page's forms.
     Sync,
 }
 
@@ -69,6 +133,12 @@ pub struct Lead {
     /// Set when the Graph API lookup failed and only webhook data is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_updated_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capi_sync: Option<CapiSyncState>,
     pub source: LeadSource,
     pub received_at: DateTime<Utc>,
 }
@@ -95,6 +165,9 @@ impl Lead {
             partner_name: None,
             disclaimers: Vec::new(),
             fetch_error: None,
+            stage_id: None,
+            stage_updated_at: None,
+            capi_sync: None,
             source,
             received_at: Utc::now(),
         }
@@ -118,6 +191,10 @@ struct Data {
     leads: BTreeMap<String, Lead>,
     #[serde(default)]
     subscriptions: BTreeMap<String, Subscription>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stages: Vec<Stage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    deleted_leads: BTreeMap<String, DateTime<Utc>>,
 }
 
 pub struct Store {
@@ -127,20 +204,25 @@ pub struct Store {
 
 impl Store {
     pub async fn open(file: &str) -> anyhow::Result<Store> {
-        if file.is_empty() {
-            return Ok(Store {
-                file: None,
-                data: Mutex::new(Data::default()),
-            });
-        }
-        let path = PathBuf::from(file);
-        let data = match tokio::fs::read(&path).await {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::default(),
-            Err(e) => return Err(e.into()),
+        let mut data: Data = if file.is_empty() {
+            Data::default()
+        } else {
+            let path = PathBuf::from(file);
+            match tokio::fs::read(&path).await {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Data::default(),
+                Err(e) => return Err(e.into()),
+            }
         };
+        if data.stages.is_empty() {
+            data.stages = default_stages();
+        }
         Ok(Store {
-            file: Some(path),
+            file: if file.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(file))
+            },
             data: Mutex::new(data),
         })
     }
@@ -156,6 +238,41 @@ impl Store {
         tokio::fs::write(&tmp, serde_json::to_vec_pretty(data)?).await?;
         tokio::fs::rename(&tmp, path).await?;
         Ok(())
+    }
+
+    pub async fn list_stages(&self) -> Vec<Stage> {
+        self.data.lock().await.stages.clone()
+    }
+
+    pub async fn default_stage_id(&self) -> String {
+        self.data
+            .lock()
+            .await
+            .stages
+            .first()
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| "intake".to_string())
+    }
+
+    /// Replaces the configured stages and reassigns any leads whose stage was removed to the
+    /// first remaining stage. Returns the number of leads reassigned.
+    pub async fn set_stages(&self, stages: Vec<Stage>) -> anyhow::Result<usize> {
+        anyhow::ensure!(!stages.is_empty(), "at least one stage is required");
+        let mut d = self.data.lock().await;
+        let fallback = stages[0].id.clone();
+        let valid: HashSet<String> = stages.iter().map(|s| s.id.clone()).collect();
+        d.stages = stages;
+        let mut reassigned = 0;
+        for lead in d.leads.values_mut() {
+            if let Some(ref current) = lead.stage_id {
+                if !valid.contains(current) {
+                    lead.stage_id = Some(fallback.clone());
+                    reassigned += 1;
+                }
+            }
+        }
+        self.persist(&d).await?;
+        Ok(reassigned)
     }
 
     /// Newest first.
@@ -174,10 +291,53 @@ impl Store {
         self.data.lock().await.leads.contains_key(id)
     }
 
+    pub async fn is_deleted(&self, id: &str) -> bool {
+        self.data.lock().await.deleted_leads.contains_key(id)
+    }
+
     pub async fn save_lead(&self, lead: Lead) -> anyhow::Result<()> {
         let mut d = self.data.lock().await;
         d.leads.insert(lead.id.clone(), lead);
         self.persist(&d).await
+    }
+
+    pub async fn update_lead_stage(
+        &self,
+        id: &str,
+        stage_id: String,
+        updated_at: DateTime<Utc>,
+        capi_sync: Option<CapiSyncState>,
+    ) -> anyhow::Result<Option<Lead>> {
+        let mut d = self.data.lock().await;
+        let Some(lead) = d.leads.get_mut(id) else {
+            return Ok(None);
+        };
+        lead.stage_id = Some(stage_id);
+        lead.stage_updated_at = Some(updated_at);
+        lead.capi_sync = capi_sync;
+        let cloned = lead.clone();
+        self.persist(&d).await?;
+        Ok(Some(cloned))
+    }
+
+    /// Records a CAPI send result only if the lead is still in `expected_stage_id`, so a stale
+    /// background task never overwrites a newer stage change.
+    pub async fn set_lead_capi_sync_if_stage(
+        &self,
+        id: &str,
+        expected_stage_id: &str,
+        sync: CapiSyncState,
+    ) -> anyhow::Result<bool> {
+        let mut d = self.data.lock().await;
+        let Some(lead) = d.leads.get_mut(id) else {
+            return Ok(false);
+        };
+        if lead.stage_id.as_deref() != Some(expected_stage_id) {
+            return Ok(false);
+        }
+        lead.capi_sync = Some(sync);
+        self.persist(&d).await?;
+        Ok(true)
     }
 
     pub async fn remove_lead(&self, id: &str) -> anyhow::Result<()> {
@@ -186,6 +346,19 @@ impl Store {
             self.persist(&d).await?;
         }
         Ok(())
+    }
+
+    /// Deletes a lead locally and records a tombstone so sync/webhook retries do not re-import it.
+    pub async fn delete_lead(&self, id: &str, now: DateTime<Utc>) -> anyhow::Result<bool> {
+        let mut d = self.data.lock().await;
+        if d.leads.remove(id).is_none() {
+            return Ok(false);
+        }
+        d.deleted_leads.insert(id.to_string(), now);
+        let cutoff = now - Duration::days(TOMBSTONE_RETENTION_DAYS);
+        d.deleted_leads.retain(|_, at| *at > cutoff);
+        self.persist(&d).await?;
+        Ok(true)
     }
 
     pub async fn list_subscriptions(&self) -> Vec<Subscription> {

@@ -1,5 +1,14 @@
 import { t } from "./strings";
-import type { AppConfig, ImportReport, Lead, LeadSummary } from "./types";
+import type {
+  AppConfig,
+  DeleteLeadResponse,
+  ImportReport,
+  Lead,
+  LeadSummary,
+  Stage,
+  StageUpdateResponse,
+  StagesUpdateResponse,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
@@ -30,9 +39,19 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
 }
 
 export const getConfig = () => request<AppConfig>("/api/config");
+export const listStages = () => request<{ stages: Stage[] }>("/api/stages").then((r) => r.stages);
+export const updateStages = (stages: Stage[]) =>
+  request<StagesUpdateResponse>("/api/stages", { method: "PUT", body: { stages } });
 export const listLeads = () => request<{ leads: LeadSummary[] }>("/api/leads").then((r) => r.leads);
 export const getLead = (id: string, refresh = false) =>
   request<{ lead: Lead }>(`/api/leads/${encodeURIComponent(id)}${refresh ? "?refresh=1" : ""}`).then((r) => r.lead);
+export const updateLeadStage = (id: string, stageId: string, undo = false) =>
+  request<StageUpdateResponse>(`/api/leads/${encodeURIComponent(id)}/stage`, {
+    method: "PUT",
+    body: { stage_id: stageId, undo },
+  });
+export const deleteLead = (id: string) =>
+  request<DeleteLeadResponse>(`/api/leads/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const syncLeads = (pageId?: string) =>
   request<ImportReport>(
     pageId && pageId !== "all" ? `/api/sync?page_id=${encodeURIComponent(pageId)}` : "/api/sync",

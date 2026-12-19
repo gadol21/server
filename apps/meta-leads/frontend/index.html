@@ -26,11 +26,60 @@
 
   <div id="menu" class="menu" hidden>
     <button data-action="mark-seen" hidden>סימון הכול כנצפה</button>
+    <button data-action="manage-stages">ניהול שלבים</button>
+    <button data-action="open-leads-center">פתיחה ב-Leads Center</button>
     <button data-action="unsubscribe">כיבוי התראות במכשיר הזה</button>
   </div>
 
   <main id="view" aria-live="polite"></main>
 
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" hidden>
+    <span id="toast-text"></span>
+    <button id="toast-action" class="toast-action" type="button" hidden></button>
+  </div>
+
+  <dialog id="stage-sheet" class="dialog sheet" closedby="any" aria-labelledby="stage-sheet-title">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="dialog-header">
+      <div>
+        <h2 id="stage-sheet-title">העברת שלב</h2>
+        <p id="stage-sheet-lead" class="muted small"></p>
+      </div>
+      <button type="button" class="dialog-close" data-dialog-close aria-label="סגירה">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div id="stage-sheet-options" class="stage-sheet-options"></div>
+    <p id="stage-sheet-note" class="muted small dialog-note"></p>
+  </dialog>
+
+  <dialog id="delete-dialog" class="dialog" closedby="any" aria-labelledby="delete-dialog-title">
+    <h2 id="delete-dialog-title">מחיקת ליד?</h2>
+    <p id="delete-dialog-body" class="dialog-body"></p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" class="btn ghost" autofocus>ביטול</button>
+      <button type="submit" value="confirm" class="btn danger">מחיקה</button>
+    </form>
+  </dialog>
+
+  <dialog id="stages-dialog" class="dialog dialog-wide" closedby="any" aria-labelledby="stages-dialog-title">
+    <div class="dialog-header">
+      <h2 id="stages-dialog-title">ניהול שלבים</h2>
+      <button type="button" class="dialog-close" data-dialog-close aria-label="סגירה">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <p class="muted small dialog-note">Meta אינה מאפשרת לקרוא או לעדכן את שלבי Leads Center דרך ה-API, ולכן ניתן להתאים כאן את רשימת השלבים כך שתתאים ללוח שלכם. השלב הראשון משמש כברירת מחדל ללידים חדשים וללידים שהשלב שלהם הוסר.</p>
+    <div id="stages-list" class="stages-editor"></div>
+    <button type="button" id="stages-add-btn" class="btn ghost stages-add-btn">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      הוספת שלב
+    </button>
+    <p id="stages-error" class="error small" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-dialog-close>ביטול</button>
+      <button type="button" id="stages-save-btn" class="btn primary">שמירה</button>
+    </div>
+  </dialog>
 </body>
 </html>

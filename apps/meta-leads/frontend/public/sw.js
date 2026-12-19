@@ -1,7 +1,7 @@
 // Service worker: shows push notifications, opens the lead page on tap,
 // and caches the app shell so the PWA opens instantly (and offline).
 
-const CACHE = 'meta-leads-v5';
+const CACHE = 'meta-leads-v6';
 const SHELL = ['/', '/manifest.webmanifest', '/icons/logo-192.png'];
 
 self.addEventListener('install', (event) => {

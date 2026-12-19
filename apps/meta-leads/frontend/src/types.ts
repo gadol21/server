@@ -4,6 +4,23 @@ export interface Field {
   value: string;
 }
 
+export type StageColor = "blue" | "amber" | "green" | "slate" | "rose" | "violet" | "teal";
+
+export interface Stage {
+  id: string;
+  name: string;
+  color: StageColor;
+}
+
+export type CapiSyncStatus = "pending" | "sent" | "failed";
+
+export interface CapiSyncState {
+  status: CapiSyncStatus;
+  event_name: string;
+  updated_at: string;
+  error?: string | null;
+}
+
 export interface LeadSummary {
   id: string;
   title: string;
@@ -15,6 +32,8 @@ export interface LeadSummary {
   /** The ad's name, or its id when the name is unknown. */
   ad?: string | null;
   is_organic?: boolean | null;
+  stage_id?: string;
+  capi_sync?: CapiSyncState | null;
 }
 
 export interface Disclaimer {
@@ -35,6 +54,7 @@ export interface Lead extends LeadSummary {
   partner_name?: string;
   disclaimers?: Disclaimer[];
   fetch_error?: string;
+  stage_updated_at?: string | null;
   source: LeadSource;
   received_at: string;
 }
@@ -42,13 +62,34 @@ export interface Lead extends LeadSummary {
 export interface PageInfo {
   id: string;
   name: string;
+  capiEnabled?: boolean;
 }
 
 export interface AppConfig {
   vapidPublicKey: string | null;
   pushEnabled: boolean;
   metaConfigured: boolean;
+  capiEnabled?: boolean;
+  capiDelaySecs?: number;
   pages: PageInfo[];
+  stages?: Stage[];
+}
+
+export interface StageUpdateResponse {
+  lead: Lead;
+  capi_queued: boolean;
+  capi_delay_secs?: number;
+}
+
+export interface StagesUpdateResponse {
+  stages: Stage[];
+  reassigned: number;
+}
+
+export interface DeleteLeadResponse {
+  ok: boolean;
+  meta_deletion: "deleted" | "not_found" | "refused" | "skipped";
+  meta_error?: string | null;
 }
 
 /** Messages the service worker posts to open pages. */

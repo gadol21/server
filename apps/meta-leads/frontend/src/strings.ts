@@ -29,13 +29,71 @@ export const t = {
   },
   menu: {
     markSeen: "סימון הכול כנצפה",
+    manageStages: "ניהול שלבים",
+    openLeadsCenter: "פתיחה ב-Leads Center",
     unsubscribe: "כיבוי התראות במכשיר הזה",
   },
   list: {
     noToken: "אסימון העמוד של Meta לא הוגדר, ולכן הלידים מוצגים רק עם המזהה שלהם. ראו README.",
     empty: "אין לידים עדיין. לידים חדשים יופיעו כאן וכהתראות.",
     emptyPage: "אין לידים עדיין בעמוד הזה.",
+    emptyStage: "אין לידים בשלב הזה.",
+    showAllStages: "הצגת כל השלבים",
     markedSeen: "כל הלידים סומנו כנצפו.",
+  },
+  stages: {
+    label: "שלב",
+    all: "הכול",
+    filterAria: "סינון לפי שלב",
+    changeAria: (name: string): string => `שינוי שלב (כרגע: ${name})`,
+    sheetTitle: "העברת שלב",
+    sheetNoteLocal: "השלב נשמר מקומית ב-Meta Leads. Meta אינה מאפשרת לעדכן שלבים ב-Leads Center דרך ה-API.",
+    sheetNoteCapi: (secs: number): string =>
+      `השלב נשמר מקומית. לאחר ${secs} שניות יישלח אירוע חד-כיווני ל-Meta דרך Conversions API.`,
+    sheetNoteCapiImmediate: "השלב נשמר מקומית, ונשלח אירוע חד-כיווני ל-Meta דרך Conversions API.",
+    movedLocal: (stageName: string): string => `הועבר לשלב ${stageName}.`,
+    movedCapi: (stageName: string, secs: number): string =>
+      secs > 0
+        ? `הועבר לשלב ${stageName}. שליחה ל-Meta בעוד ${secs} ש׳.`
+        : `הועבר לשלב ${stageName} ונשלח ל-Meta.`,
+    undo: "ביטול",
+    undone: "השינוי בוטל והשליחה ל-Meta נעצרה.",
+    manageTitle: "ניהול שלבים",
+    namePlaceholder: "שם השלב",
+    colorAria: "צבע שלב",
+    moveUp: "הזזה למעלה",
+    moveDown: "הזזה למטה",
+    remove: "הסרת שלב",
+    saved: (reassigned: number): string =>
+      reassigned > 0
+        ? `השלבים נשמרו (${leads(reassigned)} הועברו לשלב הראשון).`
+        : "השלבים נשמרו.",
+    needOne: "חייב להישאר לפחות שלב אחד.",
+    emptyName: "יש להזין שם לכל שלב.",
+    maxReached: "ניתן להגדיר עד 30 שלבים.",
+    colorNames: {
+      blue: "כחול",
+      amber: "כתום",
+      green: "ירוק",
+      slate: "אפור",
+      rose: "אדום",
+      violet: "סגול",
+      teal: "טורקיז",
+    },
+  },
+  capi: {
+    pending: (eventName: string): string => `ממתין לשליחה ל-Meta (${eventName})`,
+    sent: (eventName: string): string => `נשלח ל-Meta (${eventName})`,
+    failed: (eventName: string): string => `השליחה ל-Meta נכשלה (${eventName})`,
+  },
+  del: {
+    button: "מחיקת ליד",
+    dialogTitle: "מחיקת ליד?",
+    dialogBody: (title: string): string =>
+      `למחוק את "${title}" מ-Meta Leads? לידים אמיתיים נשארים ב-Meta Leads Center (ה-API מאפשר למחוק רק לידים לבדיקה), אך הליד לא יוחזר בסנכרון אוטומטי.`,
+    deletedBoth: "הליד נמחק גם כאן וגם ב-Meta.",
+    deletedLocalOnly: "הליד הוסר מכאן ולא יוחזר בסנכרון. ב-Meta הוא נשאר ב-Leads Center.",
+    deletedNotFound: "הליד הוסר מכאן (כבר לא היה קיים ב-Meta).",
   },
   lead: {
     adDetails: "פרטי המודעה",
@@ -54,6 +112,7 @@ export const t = {
     notChecked: "לא סומן",
     retry: "ניסיון חוזר",
     whatsapp: "וואטסאפ",
+    openLeadsCenter: "פתיחה ב-Leads Center",
     gone: "הליד הזה לא קיים (ייתכן שהוסר ב-Meta).",
   },
   state: {

@@ -118,6 +118,7 @@ async fn harness_with(
         id: String::new(),
         name: None,
         access_token: "token".into(),
+        ..Default::default()
     }];
     config.data_file = String::new();
     if let Some((public, private)) = vapid {
@@ -274,7 +275,7 @@ async fn lead_is_kept_with_webhook_data_when_graph_fails() {
 }
 
 #[tokio::test]
-async fn api_serves_leads_and_is_read_only() {
+async fn api_serves_leads() {
     let graph = fake_graph(Default::default()).await;
     let h = harness(&graph, None).await;
     h.app
@@ -293,6 +294,7 @@ async fn api_serves_leads_and_is_read_only() {
     )
     .await;
     assert_eq!(list["leads"].as_array().unwrap().len(), 1);
+    assert_eq!(list["leads"][0]["stage_id"], "intake");
     // What the stats page needs: platform, an ad (name or id) and whether it was organic.
     assert_eq!(list["leads"][0]["platform"], "ig");
     assert_eq!(list["leads"][0]["is_organic"], false);
@@ -312,6 +314,7 @@ async fn api_serves_leads_and_is_read_only() {
         .find(|f| f["name"] == "email")
         .unwrap();
     assert_eq!(email["value"], "dana@example.com");
+    assert_eq!(one["lead"]["stage_id"], "intake");
     let missing = h
         .app
         .clone()
@@ -323,7 +326,6 @@ async fn api_serves_leads_and_is_read_only() {
     for (method, path) in [
         ("POST", "/api/leads/111"),
         ("PUT", "/api/leads/111"),
-        ("DELETE", "/api/leads/111"),
         ("POST", "/api/leads/111/stage"),
     ] {
         let res = h
@@ -340,7 +342,7 @@ async fn api_serves_leads_and_is_read_only() {
             .unwrap();
         assert!(
             res.status() == StatusCode::NOT_FOUND || res.status() == StatusCode::METHOD_NOT_ALLOWED,
-            "{method} {path} must not modify anything, got {}",
+            "{method} {path} must not be allowed, got {}",
             res.status()
         );
     }
@@ -586,6 +588,7 @@ async fn the_page_is_subscribed_to_leadgen_at_startup_and_failures_are_not_fatal
             id: "5".into(),
             name: None,
             access_token: "token".into(),
+            ..Default::default()
         }];
     })
     .await;
@@ -604,6 +607,7 @@ async fn the_page_is_subscribed_to_leadgen_at_startup_and_failures_are_not_fatal
             id: "5".into(),
             name: None,
             access_token: "expired".into(),
+            ..Default::default()
         }];
     })
     .await;
@@ -719,6 +723,7 @@ async fn import_harness(meta: Arc<Mutex<FakeMeta>>) -> Harness {
             id: "5".into(),
             name: None,
             access_token: "token".into(),
+            ..Default::default()
         }];
     })
     .await
@@ -1042,11 +1047,13 @@ async fn multi_page_subscribes_routes_tokens_notifies_and_isolates_sync() {
                 id: "P1".into(),
                 name: Some("Clinic".into()),
                 access_token: "tok1".into(),
+                ..Default::default()
             },
             PageConfig {
                 id: "P2".into(),
                 name: None,
                 access_token: "tok2".into(),
+                ..Default::default()
             },
         ];
     })
@@ -1075,11 +1082,12 @@ async fn multi_page_subscribes_routes_tokens_notifies_and_isolates_sync() {
     )
     .await;
     assert_eq!(cfg["metaConfigured"], true);
+    assert_eq!(cfg["capiEnabled"], false);
     assert_eq!(
         cfg["pages"],
         json!([
-            {"id": "P1", "name": "Clinic"},
-            {"id": "P2", "name": "Fetched Page Two"},
+            {"id": "P1", "name": "Clinic", "capiEnabled": false},
+            {"id": "P2", "name": "Fetched Page Two", "capiEnabled": false},
         ])
     );
 
@@ -1177,4 +1185,390 @@ async fn multi_page_subscribes_routes_tokens_notifies_and_isolates_sync() {
             .as_deref(),
         Some("P2")
     );
+}
+
+// ---------- stages, deletion, and CAPI ----------
+
+fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn stages_can_be_updated_and_deleted_stage_reassigns_leads() {
+    let h = harness("http://127.0.0.1:1", None).await;
+    store_lead(&h, "L1", 1).await;
+    h.state
+        .store
+        .update_lead_stage("L1", "qualified".into(), chrono::Utc::now(), None)
+        .await
+        .unwrap();
+
+    // Reject empty list.
+    let bad = h
+        .app
+        .clone()
+        .oneshot(json_req("PUT", "/api/stages", json!({"stages": []})))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // Replace stages, dropping "qualified" and adding a Hebrew stage without an explicit id.
+    let res = h
+        .app
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/stages",
+            json!({"stages": [
+                {"id": "new_lead", "name": "New Lead", "color": "teal"},
+                {"id": "", "name": "בטיפול", "color": "unknown-color"},
+                {"id": "won", "name": "Won", "color": "green"},
+            ]}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_of(res).await;
+    assert_eq!(body["reassigned"], 1);
+    assert_eq!(body["stages"][0]["id"], "new_lead");
+    assert_eq!(body["stages"][1]["id"], "stage_2");
+    assert_eq!(body["stages"][1]["color"], "blue");
+    assert_eq!(body["stages"][2]["id"], "won");
+
+    // Lead that was in "qualified" was reassigned to the first remaining stage.
+    let lead = h.state.store.get_lead("L1").await.unwrap();
+    assert_eq!(lead.stage_id.as_deref(), Some("new_lead"));
+
+    let cfg = json_of(
+        h.app
+            .clone()
+            .oneshot(Request::get("/api/config").body(Body::empty()).unwrap())
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(cfg["stages"].as_array().unwrap().len(), 3);
+}
+
+type CapiHits = Arc<Mutex<Vec<(String, Value)>>>;
+
+async fn fake_graph_with_capi(capi_hits: CapiHits) -> String {
+    async fn forms() -> Json<Value> {
+        Json(json!({"data": [{"id": "F1", "name": "Spring form"}]}))
+    }
+    async fn form_leads() -> Json<Value> {
+        Json(json!({"data": [
+            {
+                "id": "111",
+                "created_time": "2026-11-02T08:00:00+0000",
+                "form_id": "F1",
+                "field_data": [
+                    {"name": "full_name", "values": ["Dana Levi"]},
+                    {"name": "email", "values": ["dana@example.com"]},
+                    {"name": "phone_number", "values": ["+972501234567"]},
+                ],
+            }
+        ]}))
+    }
+    async fn capi_events(
+        State(hits): State<CapiHits>,
+        Path((_v, dataset_id)): Path<(String, String)>,
+        Query(q): Query<HashMap<String, String>>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        let token = q.get("access_token").cloned().unwrap_or_default();
+        hits.lock()
+            .unwrap()
+            .push((format!("{dataset_id}@{token}"), body));
+        Json(json!({"events_received": 1}))
+    }
+    let app = Router::new()
+        .route("/{v}/{id}/leadgen_forms", get(forms))
+        .route("/{v}/{id}/leads", get(form_leads))
+        .route("/{v}/{dataset_id}/events", post(capi_events))
+        .with_state(capi_hits);
+    format!("http://{}", serve(app).await)
+}
+
+#[tokio::test]
+async fn moving_lead_stage_persists_survives_sync_and_fires_capi_event() {
+    let capi_hits = Arc::new(Mutex::new(Vec::new()));
+    let graph_root = fake_graph_with_capi(capi_hits.clone()).await;
+    let h = harness_with(&graph_root, None, |c| {
+        c.pages = vec![PageConfig {
+            id: "5".into(),
+            name: Some("Clinic".into()),
+            access_token: "token".into(),
+            capi_dataset_id: Some("ds-55".into()),
+            capi_access_token: Some("capi-tok".into()),
+            capi_test_event_code: Some("TEST42".into()),
+        }];
+        c.capi_delay = Duration::from_millis(50);
+    })
+    .await;
+
+    // Import lead 111 via sync.
+    let (status, _) = run_import(&h).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        h.state
+            .store
+            .get_lead("111")
+            .await
+            .unwrap()
+            .stage_id
+            .as_deref(),
+        Some("intake")
+    );
+
+    // Move lead 111 to Qualified.
+    let res = h
+        .app
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/leads/111/stage",
+            json!({"stage_id": "qualified"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_of(res).await;
+    assert_eq!(body["capi_queued"], true);
+    assert_eq!(body["lead"]["stage_id"], "qualified");
+    assert_eq!(body["lead"]["capi_sync"]["status"], "pending");
+
+    // Wait for delayed CAPI event.
+    for _ in 0..50 {
+        if !capi_hits.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let hits = capi_hits.lock().unwrap().clone();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0, "ds-55@capi-tok");
+    assert_eq!(hits[0].1["test_event_code"], "TEST42");
+    assert_eq!(hits[0].1["data"][0]["event_name"], "Qualified");
+    assert_eq!(hits[0].1["data"][0]["custom_data"]["event_source"], "crm");
+    assert_eq!(hits[0].1["data"][0]["user_data"]["lead_id"], "111");
+
+    // Check status transitioned to sent.
+    let detail = json_of(
+        h.app
+            .clone()
+            .oneshot(Request::get("/api/leads/111").body(Body::empty()).unwrap())
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(detail["lead"]["capi_sync"]["status"], "sent");
+
+    // Subsequent sync refresh must preserve stage_id and capi_sync.
+    meta_leads_backend::reconcile::import(
+        &meta_leads_backend::meta::Graph::new(
+            &format!("{graph_root}/v1"),
+            "token",
+            reqwest::Client::new(),
+        ),
+        &h.state.store,
+        "5",
+        true,
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap();
+    let after_sync = h.state.store.get_lead("111").await.unwrap();
+    assert_eq!(after_sync.stage_id.as_deref(), Some("qualified"));
+    assert_eq!(
+        after_sync.capi_sync.as_ref().map(|s| s.event_name.as_str()),
+        Some("Qualified")
+    );
+}
+
+#[tokio::test]
+async fn undoing_stage_move_within_delay_cancels_capi_event() {
+    let capi_hits = Arc::new(Mutex::new(Vec::new()));
+    let graph_root = fake_graph_with_capi(capi_hits.clone()).await;
+    let h = harness_with(&graph_root, None, |c| {
+        c.pages = vec![PageConfig {
+            id: "5".into(),
+            name: None,
+            access_token: "token".into(),
+            capi_dataset_id: Some("ds-55".into()),
+            capi_access_token: Some("capi-tok".into()),
+            capi_test_event_code: None,
+        }];
+        c.capi_delay = Duration::from_millis(200);
+    })
+    .await;
+    store_lead(&h, "111", 1).await;
+    h.state
+        .store
+        .update_lead_stage("111", "intake".into(), chrono::Utc::now(), None)
+        .await
+        .unwrap();
+
+    // Move to converted, then immediately undo back to intake.
+    let res = h
+        .app
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/leads/111/stage",
+            json!({"stage_id": "converted"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let undo = h
+        .app
+        .clone()
+        .oneshot(json_req(
+            "PUT",
+            "/api/leads/111/stage",
+            json!({"stage_id": "intake", "undo": true}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(undo.status(), StatusCode::OK);
+    let undo_body = json_of(undo).await;
+    assert_eq!(undo_body["capi_queued"], false);
+    assert_eq!(undo_body["lead"]["stage_id"], "intake");
+    assert!(undo_body["lead"].get("capi_sync").is_none());
+
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(
+        capi_hits.lock().unwrap().is_empty(),
+        "undone stage move must not emit a CAPI event"
+    );
+}
+
+#[tokio::test]
+async fn deleting_lead_tombstones_against_sync_and_handles_meta_delete_outcomes() {
+    async fn forms() -> Json<Value> {
+        Json(json!({"data": [{"id": "F1", "name": "Spring form"}]}))
+    }
+    async fn form_leads() -> Json<Value> {
+        Json(json!({"data": [
+            {"id": "DEL_OK", "created_time": "2026-11-02T08:00:00+0000", "form_id": "F1",
+             "field_data": [{"name": "full_name", "values": ["Test Lead"]}]},
+            {"id": "DEL_REFUSED", "created_time": "2026-11-02T08:05:00+0000", "form_id": "F1",
+             "field_data": [{"name": "full_name", "values": ["Real Lead"]}]},
+        ]}))
+    }
+    async fn delete_node(Path((_v, id)): Path<(String, String)>) -> (StatusCode, Json<Value>) {
+        if id == "DEL_OK" {
+            (StatusCode::OK, Json(json!({"success": true})))
+        } else {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": {"message": "Unsupported delete request", "code": 100}})),
+            )
+        }
+    }
+    async fn get_node(Path((_v, id)): Path<(String, String)>) -> (StatusCode, Json<Value>) {
+        (
+            StatusCode::OK,
+            Json(json!({
+                "id": id,
+                "created_time": "2026-11-02T08:00:00+0000",
+                "form_id": "F1",
+                "field_data": [{"name": "full_name", "values": ["Still Here"]}],
+            })),
+        )
+    }
+
+    let graph_app = Router::new()
+        .route("/{v}/{id}/leadgen_forms", get(forms))
+        .route("/{v}/{id}/leads", get(form_leads))
+        .route("/{v}/{id}", get(get_node).delete(delete_node));
+    let graph_root = format!("http://{}", serve(graph_app).await);
+
+    let h = harness_with(&graph_root, None, |c| {
+        c.pages = vec![PageConfig {
+            id: "5".into(),
+            name: None,
+            access_token: "token".into(),
+            ..Default::default()
+        }];
+    })
+    .await;
+
+    let (status, _) = run_import(&h).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(h.state.store.has_lead("DEL_OK").await);
+    assert!(h.state.store.has_lead("DEL_REFUSED").await);
+
+    // 1. Test lead deletion succeeds on Meta and tombstones locally.
+    let del_ok = h
+        .app
+        .clone()
+        .oneshot(
+            Request::delete("/api/leads/DEL_OK")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_ok.status(), StatusCode::OK);
+    let body_ok = json_of(del_ok).await;
+    assert_eq!(body_ok["ok"], true);
+    assert_eq!(body_ok["meta_deletion"], "deleted");
+    assert!(!h.state.store.has_lead("DEL_OK").await);
+
+    // 2. Real lead deletion is refused by Meta, still deleted & tombstoned locally.
+    let del_refused = h
+        .app
+        .clone()
+        .oneshot(
+            Request::delete("/api/leads/DEL_REFUSED")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_refused.status(), StatusCode::OK);
+    let body_refused = json_of(del_refused).await;
+    assert_eq!(body_refused["ok"], true);
+    assert_eq!(body_refused["meta_deletion"], "refused");
+    assert!(body_refused["meta_error"]
+        .as_str()
+        .unwrap()
+        .contains("Unsupported"));
+    assert!(!h.state.store.has_lead("DEL_REFUSED").await);
+
+    // 3. Re-sync does not resurrect tombstoned leads.
+    meta_leads_backend::reconcile::import(
+        &meta_leads_backend::meta::Graph::new(
+            &format!("{graph_root}/v1"),
+            "token",
+            reqwest::Client::new(),
+        ),
+        &h.state.store,
+        "5",
+        true,
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap();
+    assert!(!h.state.store.has_lead("DEL_OK").await);
+    assert!(!h.state.store.has_lead("DEL_REFUSED").await);
+
+    // 4. Webhook retry for deleted lead is ignored.
+    h.app
+        .clone()
+        .oneshot(signed(&webhook_body_for_page("5", "DEL_REFUSED", "F1")))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!h.state.store.has_lead("DEL_REFUSED").await);
 }

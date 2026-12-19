@@ -1,5 +1,5 @@
-//! Everything that talks to Meta: webhook signature check, the Graph API lead
-//! lookup and the backfill import. Read-only: nothing here writes to Meta.
+//! Everything that talks to Meta: webhook signature check, Graph API lead lookup/sync/delete,
+//! and optional Conversions API (CAPI) for CRM stage events.
 //!
 //! Meta's JSON is parsed into typed structs at the edge, so the rest of the
 //! backend never touches untyped `serde_json::Value`s.
@@ -10,9 +10,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Deserializer};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::config::CapiCredentials;
 use crate::store::{Disclaimer, Field, Lead, LeadSource};
 
 pub const FALLBACK_TITLE: &str = "ליד חדש";
@@ -408,6 +409,67 @@ pub struct Graph {
     http: reqwest::Client,
 }
 
+/// Sends a Graph/CAPI request, retrying only rate-limit errors (at most `MAX_ATTEMPTS` tries, with
+/// capped exponential backoff, or Meta's `Retry-After` when given). Other errors fail at once.
+async fn send_json<T: serde::de::DeserializeOwned>(
+    req: reqwest::RequestBuilder,
+) -> anyhow::Result<T> {
+    let mut attempt = 1;
+    loop {
+        let this_try = req
+            .try_clone()
+            .ok_or_else(|| anyhow::anyhow!("Graph API: לא ניתן לנסות שוב את הבקשה"))?;
+        let res = this_try.send().await?;
+        let status = res.status();
+        log_usage(res.headers());
+        let retry_after = res
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let body = res.bytes().await?;
+        if status.is_success() {
+            return serde_json::from_slice(&body)
+                .map_err(|e| anyhow::anyhow!("Graph API: תגובה לא צפויה: {e}"));
+        }
+        let error = serde_json::from_slice::<GraphErrorEnvelope>(&body)
+            .ok()
+            .map(|e| e.error);
+        let code = error.as_ref().and_then(|e| e.code);
+        let subcode = error.as_ref().and_then(|e| e.error_subcode);
+        let rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || code.is_some_and(is_rate_limit_code);
+        let msg = error
+            .and_then(|e| e.message)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        if rate_limited && attempt < MAX_ATTEMPTS {
+            let delay = retry_after
+                .unwrap_or_else(|| backoff_delay(attempt))
+                .min(MAX_DELAY);
+            tracing::warn!(
+                "Graph API rate limit ({msg}); retry {attempt}/{} in {delay:?}",
+                MAX_ATTEMPTS - 1
+            );
+            tokio::time::sleep(delay).await;
+            attempt += 1;
+            continue;
+        }
+        let message = if rate_limited {
+            format!("הגעתם למגבלת הקריאות של Graph API, נסו שוב מאוחר יותר: {msg}")
+        } else {
+            format!("Graph API: {msg}")
+        };
+        return Err(GraphError {
+            message,
+            code,
+            subcode,
+            rate_limited,
+        }
+        .into());
+    }
+}
+
 impl Graph {
     pub fn new(base: &str, token: &str, http: reqwest::Client) -> Graph {
         Graph {
@@ -427,75 +489,13 @@ impl Graph {
         params: &[(&str, &str)],
     ) -> anyhow::Result<T> {
         let url = format!("{}/{}", self.base, path);
-        self.send(
+        send_json(
             self.http
                 .get(url)
                 .query(params)
                 .query(&[("access_token", &self.token)]),
         )
         .await
-    }
-
-    /// Sends the request, retrying only rate-limit errors (at most `MAX_ATTEMPTS` tries, with
-    /// capped exponential backoff, or Meta's `Retry-After` when given). Other errors fail at once.
-    async fn send<T: serde::de::DeserializeOwned>(
-        &self,
-        req: reqwest::RequestBuilder,
-    ) -> anyhow::Result<T> {
-        let mut attempt = 1;
-        loop {
-            let this_try = req
-                .try_clone()
-                .ok_or_else(|| anyhow::anyhow!("Graph API: לא ניתן לנסות שוב את הבקשה"))?;
-            let res = this_try.send().await?;
-            let status = res.status();
-            log_usage(res.headers());
-            let retry_after = res
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(Duration::from_secs);
-            let body = res.bytes().await?;
-            if status.is_success() {
-                return serde_json::from_slice(&body)
-                    .map_err(|e| anyhow::anyhow!("Graph API: תגובה לא צפויה: {e}"));
-            }
-            let error = serde_json::from_slice::<GraphErrorEnvelope>(&body)
-                .ok()
-                .map(|e| e.error);
-            let code = error.as_ref().and_then(|e| e.code);
-            let subcode = error.as_ref().and_then(|e| e.error_subcode);
-            let rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || code.is_some_and(is_rate_limit_code);
-            let msg = error
-                .and_then(|e| e.message)
-                .unwrap_or_else(|| format!("HTTP {status}"));
-            if rate_limited && attempt < MAX_ATTEMPTS {
-                let delay = retry_after
-                    .unwrap_or_else(|| backoff_delay(attempt))
-                    .min(MAX_DELAY);
-                tracing::warn!(
-                    "Graph API rate limit ({msg}); retry {attempt}/{} in {delay:?}",
-                    MAX_ATTEMPTS - 1
-                );
-                tokio::time::sleep(delay).await;
-                attempt += 1;
-                continue;
-            }
-            let message = if rate_limited {
-                format!("הגעתם למגבלת הקריאות של Graph API, נסו שוב מאוחר יותר: {msg}")
-            } else {
-                format!("Graph API: {msg}")
-            };
-            return Err(GraphError {
-                message,
-                code,
-                subcode,
-                rate_limited,
-            }
-            .into());
-        }
     }
 
     /// Subscribes the app that issued the page token to the Page's `leadgen` webhook field.
@@ -506,7 +506,7 @@ impl Graph {
             ("subscribed_fields", "leadgen"),
             ("access_token", &self.token),
         ]);
-        let res: SuccessResponse = self.send(req).await?;
+        let res: SuccessResponse = send_json(req).await?;
         anyhow::ensure!(res.success, "Graph API: החיבור של האפליקציה לעמוד נדחה");
         Ok(())
     }
@@ -514,6 +514,30 @@ impl Graph {
     /// Full lead record: every form answer plus ad/campaign context.
     pub async fn fetch_lead(&self, leadgen_id: &str) -> anyhow::Result<GraphLead> {
         self.get(leadgen_id, &[("fields", LEAD_FIELDS)]).await
+    }
+
+    /// Best-effort deletion on Meta. Succeeds for test leads owned by this app; real leads are
+    /// typically refused by Meta's Graph API and returned as `DeleteLeadOutcome::Refused`.
+    pub async fn delete_lead(&self, leadgen_id: &str) -> DeleteLeadOutcome {
+        if !self.configured() {
+            return DeleteLeadOutcome::Skipped;
+        }
+        let url = format!("{}/{leadgen_id}", self.base);
+        let req = self
+            .http
+            .delete(url)
+            .query(&[("access_token", &self.token)]);
+        match send_json::<SuccessResponse>(req).await {
+            Ok(res) if res.success => DeleteLeadOutcome::Deleted,
+            Ok(_) => DeleteLeadOutcome::Refused("Meta refused deletion".to_string()),
+            Err(e)
+                if e.downcast_ref::<GraphError>()
+                    .is_some_and(GraphError::is_object_missing) =>
+            {
+                DeleteLeadOutcome::NotFound
+            }
+            Err(e) => DeleteLeadOutcome::Refused(e.to_string()),
+        }
     }
 
     pub async fn fetch_form_name(&self, form_id: &str) -> Option<String> {
@@ -547,7 +571,7 @@ impl Graph {
             match next {
                 None => break items.len() <= limit,
                 Some(_) if items.len() >= limit => break false,
-                Some(url) => page = self.send(self.http.get(url)).await?,
+                Some(url) => page = send_json(self.http.get(url)).await?,
             }
         };
         items.truncate(limit);
@@ -628,6 +652,128 @@ impl Graph {
     }
 }
 
+/// Outcome of a best-effort `DELETE /{leadgen_id}` call against Meta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteLeadOutcome {
+    Deleted,
+    NotFound,
+    Refused(String),
+    Skipped,
+}
+
+// ---------- Conversions API (CAPI) for CRM ----------
+
+#[derive(Debug, Deserialize)]
+struct CapiEventsResponse {
+    #[allow(dead_code)]
+    events_received: Option<u64>,
+}
+
+fn sha256_hex(input: &str) -> String {
+    hex::encode(Sha256::digest(input.as_bytes()))
+}
+
+#[derive(Clone)]
+pub struct CapiClient {
+    base: String,
+    dataset_id: String,
+    access_token: String,
+    test_event_code: Option<String>,
+    event_source: String,
+    http: reqwest::Client,
+}
+
+impl CapiClient {
+    pub fn new(base: &str, creds: &CapiCredentials, http: reqwest::Client) -> Self {
+        Self {
+            base: base.to_string(),
+            dataset_id: creds.dataset_id.clone(),
+            access_token: creds.access_token.clone(),
+            test_event_code: creds.test_event_code.clone(),
+            event_source: creds.event_source.clone(),
+            http,
+        }
+    }
+
+    pub fn build_crm_event_payload(
+        &self,
+        lead: &Lead,
+        event_name: &str,
+        event_time: DateTime<Utc>,
+    ) -> serde_json::Value {
+        let mut user_data = serde_json::Map::new();
+        if !lead.id.is_empty() && lead.id.chars().all(|c| c.is_ascii_digit()) {
+            user_data.insert(
+                "lead_id".to_string(),
+                serde_json::Value::String(lead.id.clone()),
+            );
+        }
+        if let Some(email) = lead.fields.iter().find_map(|f| {
+            let trimmed = f.value.trim().to_lowercase();
+            (f.name.to_lowercase().contains("email") && trimmed.contains('@')).then_some(trimmed)
+        }) {
+            user_data.insert("em".to_string(), serde_json::json!([sha256_hex(&email)]));
+        }
+        if let Some(phone) = lead.fields.iter().find_map(|f| {
+            if !f.name.to_lowercase().contains("phone") {
+                return None;
+            }
+            let digits: String = f.value.chars().filter(|c| c.is_ascii_digit()).collect();
+            (digits.len() >= 7).then_some(digits)
+        }) {
+            user_data.insert("ph".to_string(), serde_json::json!([sha256_hex(&phone)]));
+        }
+        if user_data.is_empty() {
+            user_data.insert(
+                "lead_id".to_string(),
+                serde_json::Value::String(lead.id.clone()),
+            );
+        }
+
+        let event_ts = event_time.timestamp().max(lead.created_time.timestamp());
+        let event_id = format!(
+            "meta-leads-{}-{}-{}",
+            lead.id,
+            event_name,
+            event_time.timestamp_millis()
+        );
+        let mut body = serde_json::json!({
+            "data": [{
+                "event_name": event_name,
+                "event_time": event_ts,
+                "action_source": "system_generated",
+                "event_id": event_id,
+                "user_data": serde_json::Value::Object(user_data),
+                "custom_data": {
+                    "event_source": "crm",
+                    "lead_event_source": self.event_source,
+                }
+            }]
+        });
+        if let Some(code) = self.test_event_code.as_deref().filter(|s| !s.is_empty()) {
+            body["test_event_code"] = serde_json::Value::String(code.to_string());
+        }
+        body
+    }
+
+    pub async fn send_stage_event(
+        &self,
+        lead: &Lead,
+        event_name: &str,
+        event_time: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        let url = format!("{}/{}/events", self.base, self.dataset_id);
+        let payload = self.build_crm_event_payload(lead, event_name, event_time);
+        let req = self
+            .http
+            .post(url)
+            .query(&[("access_token", &self.access_token)])
+            .json(&payload);
+        let _res: CapiEventsResponse = send_json(req).await?;
+        Ok(())
+    }
+}
+
 /// What reading one form's leads gave.
 pub enum FormFetch {
     Read(FormLeads),
@@ -682,5 +828,64 @@ mod rate_limit_tests {
         )
         .unwrap();
         assert_eq!(max_usage_percent(&buc), 91);
+    }
+
+    #[test]
+    fn builds_crm_capi_event_payload_with_hashed_pii_and_raw_lead_id() {
+        let created = DateTime::parse_from_rfc3339("2026-11-02T08:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let event_time = DateTime::parse_from_rfc3339("2026-11-02T09:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut lead = Lead::bare("123456789012345".into(), created, LeadSource::Webhook);
+        lead.fields = vec![
+            Field {
+                name: "email".into(),
+                label: "Email".into(),
+                value: "  Dana@Example.COM ".into(),
+            },
+            Field {
+                name: "phone_number".into(),
+                label: "Phone".into(),
+                value: "+972 50-123-4567".into(),
+            },
+        ];
+
+        let creds = CapiCredentials {
+            dataset_id: "ds1".into(),
+            access_token: "tok".into(),
+            test_event_code: Some("TEST99".into()),
+            event_source: "meta-leads".into(),
+        };
+        let client = CapiClient::new(
+            "https://graph.example/v21.0",
+            &creds,
+            reqwest::Client::new(),
+        );
+        let payload = client.build_crm_event_payload(&lead, "Qualified", event_time);
+        assert_eq!(payload["test_event_code"], "TEST99");
+        let ev = &payload["data"][0];
+        assert_eq!(ev["event_name"], "Qualified");
+        assert_eq!(ev["action_source"], "system_generated");
+        assert_eq!(ev["event_time"], event_time.timestamp());
+        assert_eq!(ev["custom_data"]["event_source"], "crm");
+        assert_eq!(ev["custom_data"]["lead_event_source"], "meta-leads");
+        assert_eq!(ev["user_data"]["lead_id"], "123456789012345");
+        assert_eq!(ev["user_data"]["em"][0], sha256_hex("dana@example.com"));
+        assert_eq!(ev["user_data"]["ph"][0], sha256_hex("972501234567"));
+
+        let no_test = CapiClient::new(
+            "https://graph.example/v21.0",
+            &CapiCredentials {
+                test_event_code: None,
+                ..creds
+            },
+            reqwest::Client::new(),
+        );
+        assert!(no_test
+            .build_crm_event_payload(&lead, "Converted", event_time)
+            .get("test_event_code")
+            .is_none());
     }
 }

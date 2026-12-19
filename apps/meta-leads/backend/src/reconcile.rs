@@ -134,6 +134,10 @@ pub async fn import(
         let listed: HashSet<String> = form.leads.iter().map(|l| l.id.clone()).collect();
         listed_all.extend(listed.iter().cloned());
         for lead in form.leads {
+            if store.is_deleted(&lead.id).await {
+                tracing::info!("import: skipping lead {}: deleted locally", lead.id);
+                continue;
+            }
             let name = form.form_name.clone();
             store_lead(store, page_id, Some(&form.form_id), name, lead, &mut report).await?;
         }
@@ -258,6 +262,9 @@ async fn store_lead(
     graph_lead: GraphLead,
     report: &mut Report,
 ) -> anyhow::Result<()> {
+    if store.is_deleted(&graph_lead.id).await {
+        return Ok(());
+    }
     let mut lead = graph_lead.into_lead(LeadSource::Sync, Utc::now());
     lead.form_id = lead.form_id.or_else(|| form_id.map(str::to_string));
     lead.page_id = Some(page_id.to_string());
@@ -266,9 +273,15 @@ async fn store_lead(
         Some(old) => {
             lead.source = old.source;
             lead.received_at = old.received_at;
+            lead.stage_id = old.stage_id;
+            lead.stage_updated_at = old.stage_updated_at;
+            lead.capi_sync = old.capi_sync;
             report.refreshed += 1;
         }
-        None => report.added += 1,
+        None => {
+            lead.stage_id = Some(store.default_stage_id().await);
+            report.added += 1;
+        }
     }
     store.save_lead(lead).await
 }

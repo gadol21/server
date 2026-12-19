@@ -1,6 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
 
 use axum::{
@@ -8,20 +11,23 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::{
     assets,
     config::Config,
-    meta::{self, Graph, LeadgenEvent, WebhookPayload},
+    meta::{self, CapiClient, DeleteLeadOutcome, Graph, LeadgenEvent, WebhookPayload},
     push::{Payload, Pusher},
     reconcile,
-    store::{Lead, LeadSource, Store, Subscription},
+    store::{
+        CapiSyncState, CapiSyncStatus, Lead, LeadSource, Stage, Store, Subscription,
+        ALLOWED_STAGE_COLORS,
+    },
 };
 
 /// What happened when the app tried to subscribe itself to a Page's `leadgen` field.
@@ -38,6 +44,7 @@ struct PageRuntime {
     /// Display name from config, or fetched from Meta at startup; falls back to `id`.
     name: RwLock<Option<String>>,
     graph: Graph,
+    capi: Option<CapiClient>,
 }
 
 impl PageRuntime {
@@ -54,9 +61,13 @@ pub struct AppState {
     pub config: Config,
     pub store: Store,
     pages: Vec<PageRuntime>,
+    default_capi: Option<CapiClient>,
     pub pusher: Pusher,
     /// Lead ids being processed right now, so a Meta retry can't notify twice.
     in_flight: Mutex<HashSet<String>>,
+    /// Per-lead delayed CAPI stage events waiting out the undo window: `(seq, abort_handle)`.
+    pending_capi: Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>,
+    next_capi_seq: AtomicU64,
     /// Per-page timestamp and report of the last successful sync. Holding this lock for the whole
     /// sync serialises syncs from several devices; see `SYNC_MIN_INTERVAL`.
     last_sync: Mutex<HashMap<String, (std::time::Instant, reconcile::Report)>>,
@@ -78,8 +89,14 @@ impl AppState {
                 id: p.id.clone(),
                 name: RwLock::new(p.name.clone()),
                 graph: Graph::new(&config.graph_base, &p.access_token, http.clone()),
+                capi: config
+                    .capi_for_page(Some(p))
+                    .map(|creds| CapiClient::new(&config.graph_base, &creds, http.clone())),
             })
             .collect();
+        let default_capi = config
+            .capi_for_page(None)
+            .map(|creds| CapiClient::new(&config.graph_base, &creds, http.clone()));
         let pusher = Pusher::new(
             &config.vapid_public_key,
             &config.vapid_private_key,
@@ -90,8 +107,11 @@ impl AppState {
             config,
             store,
             pages,
+            default_capi,
             pusher,
             in_flight: Mutex::new(HashSet::new()),
+            pending_capi: Mutex::new(HashMap::new()),
+            next_capi_seq: AtomicU64::new(1),
             last_sync: Mutex::new(HashMap::new()),
         }))
     }
@@ -111,6 +131,10 @@ impl AppState {
         self.pages.iter().any(|p| p.graph.configured())
     }
 
+    fn any_capi_configured(&self) -> bool {
+        self.default_capi.is_some() || self.pages.iter().any(|p| p.capi.is_some())
+    }
+
     fn page_for_id(&self, page_id: &str) -> Option<&PageRuntime> {
         if !page_id.is_empty() {
             if let Some(p) = self.pages.iter().find(|p| p.id == page_id) {
@@ -122,6 +146,28 @@ impl AppState {
             return self.pages.first();
         }
         None
+    }
+
+    fn capi_for_page_id(&self, page_id: &str) -> Option<&CapiClient> {
+        if let Some(page) = self.page_for_id(page_id) {
+            if let Some(capi) = page.capi.as_ref() {
+                return Some(capi);
+            }
+        }
+        self.default_capi.as_ref()
+    }
+
+    async fn abort_pending_capi(&self, lead_id: &str) {
+        if let Some((_, handle)) = self.pending_capi.lock().await.remove(lead_id) {
+            handle.abort();
+        }
+    }
+
+    async fn clear_pending_capi_if_seq(&self, lead_id: &str, seq: u64) {
+        let mut pending = self.pending_capi.lock().await;
+        if pending.get(lead_id).is_some_and(|(s, _)| *s == seq) {
+            pending.remove(lead_id);
+        }
     }
 
     /// Subscribes the app to every configured Page's `leadgen` field and fetches any missing
@@ -228,6 +274,11 @@ impl AppState {
         if let Some(old) = &old {
             lead.source = old.source;
             lead.received_at = old.received_at;
+            lead.stage_id = old.stage_id.clone();
+            lead.stage_updated_at = old.stage_updated_at;
+            lead.capi_sync = old.capi_sync.clone();
+        } else {
+            lead.stage_id = Some(self.store.default_stage_id().await);
         }
         self.store.save_lead(lead.clone()).await?;
         Ok((lead, old.is_none()))
@@ -283,13 +334,17 @@ impl AppState {
         );
     }
 
-    async fn process_event(&self, ev: LeadgenEvent) {
+    async fn process_event(self: &Arc<Self>, ev: LeadgenEvent) {
         let id = ev.leadgen_id.clone();
         if self.named_page_count() > 0 && self.pages.iter().all(|p| p.id != ev.page_id) {
             tracing::warn!(
                 "lead {id} ignored: it is for Page {} which is not configured",
                 ev.page_id
             );
+            return;
+        }
+        if self.store.is_deleted(&id).await {
+            tracing::info!("lead {id} ignored: deleted locally");
             return;
         }
         // Meta retries and can deliver the same lead twice; notify only once.
@@ -307,6 +362,65 @@ impl AppState {
                         None => String::new(),
                     }
                 );
+                if Utc::now() - lead.created_time < Duration::days(7) {
+                    if let Some(capi) = self
+                        .capi_for_page_id(lead.page_id.as_deref().unwrap_or(""))
+                        .cloned()
+                    {
+                        let stages = self.store.list_stages().await;
+                        let stage_id =
+                            resolve_stage_id(lead.stage_id.as_deref(), &stages).to_string();
+                        let event_name = stages
+                            .iter()
+                            .find(|s| s.id == stage_id)
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| stage_id.clone());
+                        let store_state = self.clone();
+                        let lead_clone = lead.clone();
+                        tokio::spawn(async move {
+                            let now = Utc::now();
+                            let sync = match capi
+                                .send_stage_event(&lead_clone, &event_name, now)
+                                .await
+                            {
+                                Ok(()) => {
+                                    tracing::info!(
+                                        "CAPI initial event \"{event_name}\" sent for lead {}",
+                                        lead_clone.id
+                                    );
+                                    CapiSyncState {
+                                        status: CapiSyncStatus::Sent,
+                                        event_name,
+                                        updated_at: Utc::now(),
+                                        error: None,
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "CAPI initial event \"{event_name}\" failed for lead {}: {e}",
+                                        lead_clone.id
+                                    );
+                                    CapiSyncState {
+                                        status: CapiSyncStatus::Failed,
+                                        event_name,
+                                        updated_at: Utc::now(),
+                                        error: Some(e.to_string()),
+                                    }
+                                }
+                            };
+                            if let Err(e) = store_state
+                                .store
+                                .set_lead_capi_sync_if_stage(&lead_clone.id, &stage_id, sync)
+                                .await
+                            {
+                                tracing::warn!(
+                                    "could not persist initial CAPI sync state for lead {}: {e}",
+                                    lead_clone.id
+                                );
+                            }
+                        });
+                    }
+                }
                 self.notify_new_lead(&lead).await;
             }
             Ok(_) => {}
@@ -322,9 +436,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/webhook", get(webhook_verify).post(webhook_receive))
         // Everything below is expected to sit behind Cloudflare Access.
         .route("/api/config", get(api_config))
+        .route("/api/stages", get(list_stages).put(put_stages))
         .route("/api/subscriptions", post(subscribe).delete(unsubscribe))
         .route("/api/leads", get(list_leads))
-        .route("/api/leads/{id}", get(get_lead))
+        .route("/api/leads/{id}", get(get_lead).delete(delete_lead))
+        .route("/api/leads/{id}/stage", put(update_lead_stage))
         .route("/api/sync", post(sync))
         .fallback(assets::static_handler)
         .with_state(state)
@@ -347,10 +463,20 @@ fn server_error(e: anyhow::Error) -> Response {
     fail(StatusCode::INTERNAL_SERVER_ERROR, "שגיאה פנימית")
 }
 
+fn resolve_stage_id<'a>(raw: Option<&'a str>, stages: &'a [Stage]) -> &'a str {
+    let fallback = stages.first().map(|s| s.id.as_str()).unwrap_or("intake");
+    match raw {
+        Some(id) if stages.iter().any(|s| s.id == id) => id,
+        _ => fallback,
+    }
+}
+
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PageInfo {
     id: String,
     name: String,
+    capi_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -359,7 +485,10 @@ struct ConfigResponse {
     vapid_public_key: Option<String>,
     push_enabled: bool,
     meta_configured: bool,
+    capi_enabled: bool,
+    capi_delay_secs: u64,
     pages: Vec<PageInfo>,
+    stages: Vec<Stage>,
 }
 
 #[derive(Serialize)]
@@ -375,6 +504,9 @@ struct LeadSummary {
     /// The ad's name, or its id when the name is not known; for the stats page.
     ad: Option<String>,
     is_organic: Option<bool>,
+    stage_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capi_sync: Option<CapiSyncState>,
 }
 
 #[derive(Serialize)]
@@ -385,6 +517,33 @@ struct LeadsResponse {
 #[derive(Serialize)]
 struct LeadResponse {
     lead: Lead,
+}
+
+#[derive(Serialize)]
+struct StagesResponse {
+    stages: Vec<Stage>,
+}
+
+#[derive(Serialize)]
+struct StagesUpdateResponse {
+    stages: Vec<Stage>,
+    reassigned: usize,
+}
+
+#[derive(Serialize)]
+struct StageUpdateResponse {
+    lead: Lead,
+    capi_queued: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capi_delay_secs: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct DeleteLeadResponse {
+    ok: bool,
+    meta_deletion: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -478,7 +637,7 @@ async fn webhook_receive(
     StatusCode::OK
 }
 
-// ---------- app API (read-only) ----------
+// ---------- app API ----------
 
 async fn api_config(State(st): State<Arc<AppState>>) -> Json<ConfigResponse> {
     let mut pages = Vec::new();
@@ -486,14 +645,114 @@ async fn api_config(State(st): State<Arc<AppState>>) -> Json<ConfigResponse> {
         pages.push(PageInfo {
             id: page.id.clone(),
             name: page.display_name().await,
+            capi_enabled: page.capi.is_some() || st.default_capi.is_some(),
         });
     }
+    let stages = st.store.list_stages().await;
     Json(ConfigResponse {
         vapid_public_key: Some(st.pusher.public_key.clone()).filter(|k| !k.is_empty()),
         push_enabled: st.pusher.enabled(),
         meta_configured: st.any_graph_configured(),
+        capi_enabled: st.any_capi_configured(),
+        capi_delay_secs: st.config.capi_delay.as_secs(),
         pages,
+        stages,
     })
+}
+
+async fn list_stages(State(st): State<Arc<AppState>>) -> Json<StagesResponse> {
+    Json(StagesResponse {
+        stages: st.store.list_stages().await,
+    })
+}
+
+#[derive(Deserialize)]
+struct StageInput {
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default)]
+    color: String,
+}
+
+#[derive(Deserialize)]
+struct StagesRequest {
+    stages: Vec<StageInput>,
+}
+
+fn slugify_stage_id(name: &str, fallback_index: usize) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !out.is_empty() && !prev_sep {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        format!("stage_{fallback_index}")
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+fn is_valid_stage_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+async fn put_stages(State(st): State<Arc<AppState>>, Json(req): Json<StagesRequest>) -> Response {
+    if req.stages.is_empty() || req.stages.len() > 30 {
+        return fail(StatusCode::BAD_REQUEST, "יש להגדיר בין שלב אחד ל-30 שלבים");
+    }
+    let mut normalized = Vec::with_capacity(req.stages.len());
+    let mut seen = HashSet::new();
+    for (idx, item) in req.stages.into_iter().enumerate() {
+        let name = item.name.trim().to_string();
+        if name.is_empty() {
+            return fail(StatusCode::BAD_REQUEST, "שם השלב לא יכול להיות ריק");
+        }
+        if name.chars().count() > 64 {
+            return fail(StatusCode::BAD_REQUEST, "שם השלב ארוך מדי (עד 64 תווים)");
+        }
+        let raw_id = item.id.trim();
+        let base_id = if is_valid_stage_id(raw_id) {
+            raw_id.to_string()
+        } else {
+            slugify_stage_id(&name, idx + 1)
+        };
+        let mut id = base_id.clone();
+        let mut suffix = 2usize;
+        while !seen.insert(id.clone()) {
+            let tail = format!("_{suffix}");
+            let head_len = 64usize.saturating_sub(tail.len());
+            let head: String = base_id.chars().take(head_len).collect();
+            id = format!("{head}{tail}");
+            suffix += 1;
+        }
+        let raw_color = item.color.trim().to_ascii_lowercase();
+        let color = if ALLOWED_STAGE_COLORS.contains(&raw_color.as_str()) {
+            raw_color
+        } else {
+            "blue".to_string()
+        };
+        normalized.push(Stage { id, name, color });
+    }
+    match st.store.set_stages(normalized.clone()).await {
+        Ok(reassigned) => Json(StagesUpdateResponse {
+            stages: normalized,
+            reassigned,
+        })
+        .into_response(),
+        Err(e) => server_error(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -548,21 +807,27 @@ async fn unsubscribe(State(st): State<Arc<AppState>>, Json(b): Json<Subscription
 }
 
 async fn list_leads(State(st): State<Arc<AppState>>) -> Json<LeadsResponse> {
+    let stages = st.store.list_stages().await;
     let leads = st
         .store
         .list_leads()
         .await
         .into_iter()
-        .map(|l| LeadSummary {
-            id: l.id,
-            title: l.title,
-            created_time: l.created_time,
-            page_id: l.page_id,
-            form_name: l.form_name,
-            campaign_name: l.campaign_name,
-            platform: l.platform,
-            ad: l.ad_name.or(l.ad_id),
-            is_organic: l.is_organic,
+        .map(|l| {
+            let stage_id = resolve_stage_id(l.stage_id.as_deref(), &stages).to_string();
+            LeadSummary {
+                id: l.id,
+                title: l.title,
+                created_time: l.created_time,
+                page_id: l.page_id,
+                form_name: l.form_name,
+                campaign_name: l.campaign_name,
+                platform: l.platform,
+                ad: l.ad_name.or(l.ad_id),
+                is_organic: l.is_organic,
+                stage_id,
+                capi_sync: l.capi_sync,
+            }
         })
         .collect();
     Json(LeadsResponse { leads })
@@ -597,7 +862,168 @@ async fn get_lead(
             Err(e) => return server_error(e),
         }
     }
+    let stages = st.store.list_stages().await;
+    lead.stage_id = Some(resolve_stage_id(lead.stage_id.as_deref(), &stages).to_string());
     Json(LeadResponse { lead }).into_response()
+}
+
+#[derive(Deserialize)]
+struct StageUpdateRequest {
+    stage_id: String,
+    #[serde(default)]
+    undo: bool,
+}
+
+async fn update_lead_stage(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(req): Json<StageUpdateRequest>,
+) -> Response {
+    let Some(lead) = st.store.get_lead(&id).await else {
+        return fail(StatusCode::NOT_FOUND, "lead not found");
+    };
+    let stages = st.store.list_stages().await;
+    let Some(target) = stages.iter().find(|s| s.id == req.stage_id.trim()) else {
+        return fail(StatusCode::BAD_REQUEST, "שלב לא נמצא");
+    };
+    let current_stage_id = resolve_stage_id(lead.stage_id.as_deref(), &stages);
+    if !req.undo && current_stage_id == target.id {
+        let mut lead = lead;
+        lead.stage_id = Some(target.id.clone());
+        return Json(StageUpdateResponse {
+            lead,
+            capi_queued: false,
+            capi_delay_secs: None,
+        })
+        .into_response();
+    }
+
+    st.abort_pending_capi(&id).await;
+
+    let now = Utc::now();
+    let capi_client = if req.undo {
+        None
+    } else {
+        st.capi_for_page_id(lead.page_id.as_deref().unwrap_or(""))
+            .cloned()
+    };
+    let pending_sync = capi_client.as_ref().map(|_| CapiSyncState {
+        status: CapiSyncStatus::Pending,
+        event_name: target.name.clone(),
+        updated_at: now,
+        error: None,
+    });
+
+    let updated = match st
+        .store
+        .update_lead_stage(&id, target.id.clone(), now, pending_sync)
+        .await
+    {
+        Ok(Some(l)) => l,
+        Ok(None) => return fail(StatusCode::NOT_FOUND, "lead not found"),
+        Err(e) => return server_error(e),
+    };
+
+    let mut capi_queued = false;
+    let mut capi_delay_secs = None;
+    if let Some(capi) = capi_client {
+        let delay = st.config.capi_delay;
+        let seq = st.next_capi_seq.fetch_add(1, Ordering::Relaxed);
+        let st_clone = st.clone();
+        let lead_id = id.clone();
+        let target_id = target.id.clone();
+        let event_name = target.name.clone();
+        let mut pending = st.pending_capi.lock().await;
+        if let Some((_, prev)) = pending.remove(&lead_id) {
+            prev.abort();
+        }
+        let handle = tokio::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let Some(fresh) = st_clone.store.get_lead(&lead_id).await else {
+                st_clone.clear_pending_capi_if_seq(&lead_id, seq).await;
+                return;
+            };
+            let current_stages = st_clone.store.list_stages().await;
+            if resolve_stage_id(fresh.stage_id.as_deref(), &current_stages) != target_id {
+                st_clone.clear_pending_capi_if_seq(&lead_id, seq).await;
+                return;
+            }
+            let sync = match capi.send_stage_event(&fresh, &event_name, Utc::now()).await {
+                Ok(()) => {
+                    tracing::info!("CAPI stage event \"{event_name}\" sent for lead {lead_id}");
+                    CapiSyncState {
+                        status: CapiSyncStatus::Sent,
+                        event_name,
+                        updated_at: Utc::now(),
+                        error: None,
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "CAPI stage event \"{event_name}\" failed for lead {lead_id}: {e}"
+                    );
+                    CapiSyncState {
+                        status: CapiSyncStatus::Failed,
+                        event_name,
+                        updated_at: Utc::now(),
+                        error: Some(e.to_string()),
+                    }
+                }
+            };
+            if let Err(e) = st_clone
+                .store
+                .set_lead_capi_sync_if_stage(&lead_id, &target_id, sync)
+                .await
+            {
+                tracing::warn!("could not persist CAPI sync state for lead {lead_id}: {e}");
+            }
+            st_clone.clear_pending_capi_if_seq(&lead_id, seq).await;
+        })
+        .abort_handle();
+        pending.insert(id, (seq, handle));
+        capi_queued = true;
+        capi_delay_secs = Some(delay.as_secs());
+    }
+
+    Json(StageUpdateResponse {
+        lead: updated,
+        capi_queued,
+        capi_delay_secs,
+    })
+    .into_response()
+}
+
+async fn delete_lead(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let Some(lead) = st.store.get_lead(&id).await else {
+        return fail(StatusCode::NOT_FOUND, "lead not found");
+    };
+    st.abort_pending_capi(&id).await;
+    let graph = st
+        .page_for_id(lead.page_id.as_deref().unwrap_or(""))
+        .map(|p| &p.graph);
+    let (meta_deletion, meta_error) = match graph {
+        Some(g) => match g.delete_lead(&id).await {
+            DeleteLeadOutcome::Deleted => ("deleted", None),
+            DeleteLeadOutcome::NotFound => ("not_found", None),
+            DeleteLeadOutcome::Refused(err) => {
+                tracing::info!("Meta refused deleting lead {id}: {err}");
+                ("refused", Some(err))
+            }
+            DeleteLeadOutcome::Skipped => ("skipped", None),
+        },
+        None => ("skipped", None),
+    };
+    match st.store.delete_lead(&id, Utc::now()).await {
+        Ok(_) => Json(DeleteLeadResponse {
+            ok: true,
+            meta_deletion,
+            meta_error,
+        })
+        .into_response(),
+        Err(e) => server_error(e),
+    }
 }
 
 #[derive(Deserialize)]

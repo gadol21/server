@@ -120,6 +120,82 @@ describe("views", () => {
     expect(detailHtml).toContain("Gym");
     expect(detailHtml).toContain('href="/?page=p2"');
   });
+
+  it("renders dynamic stage filter strip with counts, filtered empty state, and sibling stage button", () => {
+    const stages = [
+      { id: "intake", name: "Intake", color: "blue" as const },
+      { id: "custom_call", name: "שיחת היכרות", color: "teal" as const },
+    ];
+    const leadA: Lead = { ...lead, id: "a", stage_id: "intake" };
+    const leadB: Lead = { ...lead, id: "b", stage_id: "custom_call" };
+    const html = listView(
+      [leadA, leadB],
+      { metaConfigured: true, pushEnabled: false, vapidPublicKey: null, pages: [], stages },
+      { activeTab: "all", stageFilter: "all", allStageLeads: [leadA, leadB] },
+    );
+    expect(html).toContain("stage-filter-strip");
+    expect(html).toContain('data-stage-filter="custom_call"');
+    expect(html).toContain('<span class="stage-count">2</span>');
+    expect(html).toContain('<span class="stage-count">1</span>');
+    // Stage button must be a sibling of the row anchor, never nested inside <a>.
+    const anchorMatch = html.match(/<a href="\/leads\/a"[\s\S]*?<\/a>/);
+    expect(anchorMatch?.[0]).not.toContain("data-stage-btn");
+    expect(html).toContain('data-stage-btn data-lead-id="a" data-stage-id="intake"');
+
+    const emptyFiltered = listView(
+      [],
+      { metaConfigured: true, pushEnabled: false, vapidPublicKey: null, pages: [], stages },
+      { activeTab: "all", stageFilter: "custom_call", allStageLeads: [leadA] },
+    );
+    expect(emptyFiltered).toContain("אין לידים בשלב הזה.");
+    expect(emptyFiltered).toContain('data-stage-filter="all"');
+  });
+
+  it("renders detail stage pills, CAPI statuses, delete button, and Leads Center asset_id link", () => {
+    const stages = [
+      { id: "intake", name: "Intake", color: "blue" as const },
+      { id: "qualified", name: "Qualified", color: "amber" as const },
+    ];
+    const pages: PageInfo[] = [{ id: "12345", name: "Clinic", capiEnabled: true }];
+    const base: Lead = { ...lead, page_id: "12345", stage_id: "qualified" };
+
+    const pendingHtml = leadView(
+      { ...base, capi_sync: { status: "pending", event_name: "Qualified", updated_at: "2026-11-02T09:00:00Z" } },
+      pages,
+      stages,
+      true,
+    );
+    expect(pendingHtml).toContain('data-detail-stage="qualified" aria-pressed="true"');
+    expect(pendingHtml).toContain('data-detail-stage="intake" aria-pressed="false"');
+    expect(pendingHtml).toContain("capi-status pending");
+    expect(pendingHtml).toContain('id="delete-lead-btn"');
+    expect(pendingHtml).toContain("https://business.facebook.com/latest/leads_center?asset_id=12345");
+
+    const sentHtml = leadView(
+      { ...base, capi_sync: { status: "sent", event_name: "Qualified", updated_at: "2026-11-02T09:00:10Z" } },
+      pages,
+      stages,
+      true,
+    );
+    expect(sentHtml).toContain("capi-status sent");
+
+    const failedHtml = leadView(
+      {
+        ...base,
+        capi_sync: {
+          status: "failed",
+          event_name: "Qualified",
+          updated_at: "2026-11-02T09:00:10Z",
+          error: "bad token",
+        },
+      },
+      pages,
+      stages,
+      true,
+    );
+    expect(failedHtml).toContain("capi-status failed");
+    expect(failedHtml).toContain('title="bad token"');
+  });
 });
 
 describe("importSummary", () => {

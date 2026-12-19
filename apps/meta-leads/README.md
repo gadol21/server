@@ -5,23 +5,31 @@ Facebook/Instagram lead forms triggers an instant push notification on every
 phone or desktop that has turned notifications on. Tapping the notification
 opens the lead's page with every form answer and the ad/campaign it came from.
 
-**This first version is read-only.** It receives and displays leads and never
-writes anything back to Meta.
+**Stages, delete, and optional CAPI for CRM:** Meta does not expose Leads Center
+stages via the public Graph API, and `DELETE /{lead-id}` only removes app-owned
+test leads. This app lets you manage a customizable stage pipeline locally
+(seeded with `Intake`, `Qualified`, `Converted`, `Lost`, and `Not Qualified`),
+filter leads by stage, move leads between stages (with undo), and delete leads
+locally with a 120-day tombstone so sync and webhook retries never resurrect
+them (while also attempting a best-effort `DELETE /{lead-id}` on Meta).
+Optionally, configuring Conversions API for CRM sends one-way stage events back
+to Meta Ads after a configurable undo delay.
 
 ## How it works
 
 ```
 Meta lead form ──webhook (leadgen)──▶ /webhook ──Graph API──▶ full lead
                                           │
-                                          ├─▶ saved to data/db.json
-                                          └─▶ Web Push to every subscribed device
-                                                   │
-                                     tap ──────────▶ /leads/<id> in the PWA
+                                          ├─▶ saved to data/db.json (stages + tombstones)
+                                          ├─▶ Web Push to every subscribed device
+                                          │        │
+                                          │  tap ──┴─▶ /leads/<id> in the PWA
+                                          └─▶ optional CAPI for CRM events (one-way)
 ```
 
-* `backend/` (Rust, axum): `app.rs` webhook + read-only API, `meta.rs` signature check and Graph API,
-  `push.rs` Web Push fan-out (expired subscriptions are removed automatically), `store.rs` JSON file store
-  (single instance; swap for a database if you scale out). The built frontend is embedded in the binary.
+* `backend/` (Rust, axum): `app.rs` webhook + REST API (leads, stages, delete), `meta.rs` signature check,
+  Graph API, and optional CAPI client, `push.rs` Web Push fan-out (expired subscriptions are removed automatically),
+  `store.rs` JSON file store (single instance; swap for a database if you scale out). The built frontend is embedded in the binary.
 * `frontend/` (TypeScript, Vite): the PWA. `public/sw.js` is the service worker (plain JS, as in budget-tracking).
 
 ## Setup
@@ -63,8 +71,8 @@ serving old leads; for a lead that came by webhook this counts from when it arri
 but more than 20 of its leads are stored, or when the check itself failed. A stored lead whose form is not on the Page
 at all, such as the made-up sample Meta's dashboard Test button sends, gets the same check by id and is removed
 when Meta says it does not exist (at most 20 at once). Meta has no webhook for deleted leads, so a deletion
-shows up at the next pull. If Meta cannot be reached the old content stays and a message says why. Nothing is
-ever written to Meta. The server log has `import:` lines saying, per form, why leads were kept or removed.
+shows up at the next pull. If Meta cannot be reached the old content stays and a message says why. Sync itself never
+writes to Meta, and locally deleted leads are tombstoned for 120 days so sync does not re-import them. The server log has `import:` lines saying, per form, why leads were kept or removed.
 
 ## Local testing
 
@@ -90,3 +98,6 @@ Without a real lead id the Graph lookup fails, so the lead is shown with only it
 | `META_PAGE_ACCESS_TOKEN` | Reading the lead's contents. The webhook only carries ids, so without the token the notification and lead page show just an id. Also used at startup to subscribe the app to the Page (together with `META_PAGE_ID`). **Required for a useful app.** |
 | `META_PAGE_ID` | Optional: ignore webhooks for other pages and enable the import. |
 | `META_PAGE_<N>_ID`, `META_PAGE_<N>_ACCESS_TOKEN`, `META_PAGE_<N>_NAME` | Multi-Page setup (`N = 1, 2, ...`): configure two or more Facebook Pages. Each Page is subscribed automatically at startup, notifies all subscribed devices, and gets its own tab (plus a combined view) with per-device unseen lead counts. `META_PAGE_<N>_NAME` is optional (fetched from Meta when omitted). |
+| `META_CAPI_DATASET_ID`, `META_CAPI_ACCESS_TOKEN` | Optional: enables one-way Conversions API for CRM stage events (sent after `META_CAPI_DELAY_SECS`, default `10`s). Note: does **not** move leads inside Leads Center. |
+| `META_CAPI_TEST_EVENT_CODE`, `META_CAPI_EVENT_SOURCE`, `META_CAPI_DELAY_SECS` | Optional CAPI tuning: Events Manager test code, `lead_event_source` label (default `meta-leads`), and undo window in seconds (default `10`). |
+| `META_PAGE_<N>_CAPI_DATASET_ID`, `META_PAGE_<N>_CAPI_ACCESS_TOKEN`, `META_PAGE_<N>_CAPI_TEST_EVENT_CODE` | Optional per-Page CAPI overrides (also supported without `_<N>_` for legacy single-page setups). Falls back to global `META_CAPI_*` vars. |

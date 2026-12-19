@@ -14,7 +14,7 @@ Self-hosted [MiroTalk P2P](https://github.com/gadol21/mirotalk/tree/dev) (forked
 
 The image starts with an empty `.env` (skipping upstream `.env.template` demo defaults) and sets the following in [`infra/apps/mirotalk.yaml`](../../infra/apps/mirotalk.yaml):
 
-- `CUSTOM_NOISE_SUPPRESSION_ENABLED=false` / `CUSTOM_NOISE_SUPPRESSION_DEFAULT=false` — keeps RNNoise off.
+- `CUSTOM_NOISE_SUPPRESSION_ENABLED=false` / `CUSTOM_NOISE_SUPPRESSION_DEFAULT=false` — disables RNNoise (`AudioWorklet`) and defaults to raw unprocessed audio (`noiseSuppression: false`), while letting users opt in to browser-native noise suppression from the audio menu or settings.
 - `DESKTOP_OPUS_DTX=false` / `MOBILE_OPUS_DTX=false` — disables discontinuous transmission so quiet sustained notes/instruments are never cut off.
 - `SURVEY_ENABLED=false` — disables the upstream post-call feedback redirect.
 - `TRUST_PROXY=true` — honors `X-Forwarded-*` headers from `cloudflared`.
@@ -33,10 +33,10 @@ The image starts with an empty `.env` (skipping upstream `.env.template` demo de
 4. **Open the same ports in the VM OS firewall:**
    Oracle Ubuntu images ship with strict `iptables` rules (or `ufw` if enabled). On the VM:
    ```bash
-   # If using iptables (default Oracle Ubuntu image):
-   sudo iptables -I INPUT 6 -p udp --dport 3478 -j ACCEPT
-   sudo iptables -I INPUT 6 -p tcp --dport 3478 -j ACCEPT
-   sudo iptables -I INPUT 6 -p udp --dport 49152:49252 -j ACCEPT
+   # If using iptables (default Oracle Ubuntu image — insert at line 1 so rules sit above REJECT):
+   sudo iptables -I INPUT 1 -p udp --dport 3478 -j ACCEPT
+   sudo iptables -I INPUT 1 -p tcp --dport 3478 -j ACCEPT
+   sudo iptables -I INPUT 1 -p udp --dport 49152:49252 -j ACCEPT
    sudo netfilter-persistent save
 
    # Or if using ufw:

@@ -14,7 +14,7 @@ Self-hosted [MiroTalk P2P](https://github.com/gadol21/mirotalk/tree/dev) (forked
 
 The image starts with an empty `.env` (skipping upstream `.env.template` demo defaults) and sets the following in [`infra/apps/mirotalk.yaml`](../../infra/apps/mirotalk.yaml):
 
-- `CUSTOM_NOISE_SUPPRESSION_ENABLED=false` / `CUSTOM_NOISE_SUPPRESSION_DEFAULT=false` — keeps RNNoise off.
+- `CUSTOM_NOISE_SUPPRESSION_ENABLED=false` / `CUSTOM_NOISE_SUPPRESSION_DEFAULT=false` — disables RNNoise (`AudioWorklet`) and defaults to raw unprocessed audio (`noiseSuppression: false`), while letting users opt in to browser-native noise suppression from the audio menu or settings.
 - `DESKTOP_OPUS_DTX=false` / `MOBILE_OPUS_DTX=false` — disables discontinuous transmission so quiet sustained notes/instruments are never cut off.
 - `SURVEY_ENABLED=false` — disables the upstream post-call feedback redirect.
 - `TRUST_PROXY=true` — honors `X-Forwarded-*` headers from `cloudflared`.

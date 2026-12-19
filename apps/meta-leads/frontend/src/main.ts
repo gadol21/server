@@ -306,8 +306,12 @@ function openStageSheet(leadId: string): void {
   stageSheetOptions.innerHTML = stages
     .map((s) => {
       const active = activeStage?.id === s.id;
+      const desc = s.description?.trim();
       return `<button type="button" class="stage-sheet-option stage-c-${esc(s.color)}${active ? " active" : ""}" data-sheet-stage="${esc(s.id)}">
-        <span class="opt-label"><span class="stage-dot stage-c-${esc(s.color)}" aria-hidden="true"></span><span>${bidi(s.name)}</span></span>
+        <span class="opt-content">
+          <span class="opt-label"><span class="stage-dot stage-c-${esc(s.color)}" aria-hidden="true"></span><span>${bidi(s.name)}</span></span>
+          ${desc ? `<span class="stage-option-desc">${bidi(desc)}</span>` : ""}
+        </span>
         ${active ? checkIcon() : ""}
       </button>`;
     })
@@ -372,13 +376,16 @@ function renderStagesEditor(): void {
       ).join("");
       return `
       <div class="stage-editor-row" data-stage-idx="${idx}">
-        <select class="stage-color-select stage-c-${esc(s.color)}" data-stage-color="${idx}" aria-label="${esc(t.stages.colorAria)}">${colorOptions}</select>
-        <input type="text" class="stage-name-input" data-stage-name="${idx}" value="${esc(s.name)}" maxlength="64" placeholder="${esc(t.stages.namePlaceholder)}" aria-label="${esc(t.stages.namePlaceholder)}">
-        <div class="stage-row-controls">
-          <button type="button" class="stage-ctrl-btn" data-stage-move="up" data-idx="${idx}" aria-label="${esc(t.stages.moveUp)}"${idx === 0 ? " disabled" : ""}>${arrowUpIcon()}</button>
-          <button type="button" class="stage-ctrl-btn" data-stage-move="down" data-idx="${idx}" aria-label="${esc(t.stages.moveDown)}"${idx === draftStages.length - 1 ? " disabled" : ""}>${arrowDownIcon()}</button>
-          <button type="button" class="stage-ctrl-btn danger" data-stage-remove="${idx}" aria-label="${esc(t.stages.remove)}"${!canRemove ? " disabled" : ""}>${removeStageIcon()}</button>
+        <div class="stage-editor-main">
+          <select class="stage-color-select stage-c-${esc(s.color)}" data-stage-color="${idx}" aria-label="${esc(t.stages.colorAria)}">${colorOptions}</select>
+          <input type="text" class="stage-name-input" data-stage-name="${idx}" value="${esc(s.name)}" maxlength="64" placeholder="${esc(t.stages.namePlaceholder)}" aria-label="${esc(t.stages.namePlaceholder)}">
+          <div class="stage-row-controls">
+            <button type="button" class="stage-ctrl-btn" data-stage-move="up" data-idx="${idx}" aria-label="${esc(t.stages.moveUp)}"${idx === 0 ? " disabled" : ""}>${arrowUpIcon()}</button>
+            <button type="button" class="stage-ctrl-btn" data-stage-move="down" data-idx="${idx}" aria-label="${esc(t.stages.moveDown)}"${idx === draftStages.length - 1 ? " disabled" : ""}>${arrowDownIcon()}</button>
+            <button type="button" class="stage-ctrl-btn danger" data-stage-remove="${idx}" aria-label="${esc(t.stages.remove)}"${!canRemove ? " disabled" : ""}>${removeStageIcon()}</button>
+          </div>
         </div>
+        <input type="text" class="stage-desc-input" data-stage-desc="${idx}" value="${esc(s.description ?? "")}" maxlength="160" placeholder="${esc(t.stages.descriptionPlaceholder)}" aria-label="${esc(t.stages.descriptionPlaceholder)}">
       </div>`;
     })
     .join("");
@@ -387,7 +394,7 @@ function renderStagesEditor(): void {
 function openStagesDialog(): void {
   draftStages = stagesList().map((s) => ({ ...s }));
   if (!draftStages.length) {
-    draftStages = [{ id: "intake", name: "Intake", color: "blue" }];
+    draftStages = [{ id: "intake", name: "Intake", color: "blue", description: "" }];
   }
   renderStagesEditor();
   stagesDialog.showModal();
@@ -395,10 +402,18 @@ function openStagesDialog(): void {
 
 stagesListEl.addEventListener("input", (e) => {
   const input = e.target instanceof HTMLInputElement ? e.target : null;
-  if (!input || input.dataset.stageName === undefined) return;
-  const idx = Number(input.dataset.stageName);
-  const entry = draftStages[idx];
-  if (entry) entry.name = input.value;
+  if (!input) return;
+  if (input.dataset.stageName !== undefined) {
+    const idx = Number(input.dataset.stageName);
+    const entry = draftStages[idx];
+    if (entry) entry.name = input.value;
+    return;
+  }
+  if (input.dataset.stageDesc !== undefined) {
+    const idx = Number(input.dataset.stageDesc);
+    const entry = draftStages[idx];
+    if (entry) entry.description = input.value;
+  }
 });
 
 stagesListEl.addEventListener("change", (e) => {
@@ -448,7 +463,7 @@ stagesAddBtn.addEventListener("click", () => {
     return;
   }
   const color = STAGE_COLORS[draftStages.length % STAGE_COLORS.length] ?? "blue";
-  draftStages.push({ id: "", name: "", color });
+  draftStages.push({ id: "", name: "", color, description: "" });
   renderStagesEditor();
   const inputs = stagesListEl.querySelectorAll<HTMLInputElement>(".stage-name-input");
   inputs[inputs.length - 1]?.focus();
@@ -460,7 +475,11 @@ stagesSaveBtn.addEventListener("click", async () => {
     stagesErrorEl.hidden = false;
     return;
   }
-  const cleaned = draftStages.map((s) => ({ ...s, name: s.name.trim() }));
+  const cleaned = draftStages.map((s) => ({
+    ...s,
+    name: s.name.trim(),
+    description: s.description?.trim() || undefined,
+  }));
   if (cleaned.some((s) => !s.name)) {
     stagesErrorEl.textContent = t.stages.emptyName;
     stagesErrorEl.hidden = false;

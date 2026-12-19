@@ -60,6 +60,7 @@ export const t = {
     undone: "השינוי בוטל והשליחה ל-Meta נעצרה.",
     manageTitle: "ניהול שלבים",
     namePlaceholder: "שם השלב",
+    descriptionPlaceholder: "תיאור קצר (אופציונלי)",
     colorAria: "צבע שלב",
     moveUp: "הזזה למעלה",
     moveDown: "הזזה למטה",

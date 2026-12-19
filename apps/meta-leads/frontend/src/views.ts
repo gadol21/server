@@ -120,10 +120,18 @@ function stageFilterStrip(stages: Stage[], activeFilter: string, allLeads: LeadS
     ...stages.map((s) => {
       const active = activeFilter === s.id;
       const count = counts.get(s.id) ?? 0;
-      return `<button type="button" class="stage-filter-chip stage-c-${esc(s.color)}${active ? " active" : ""}" data-stage-filter="${esc(s.id)}" aria-pressed="${active ? "true" : "false"}">${stageDot(s.color)}<span>${bidi(s.name)}</span><span class="stage-count">${count}</span></button>`;
+      const desc = s.description?.trim();
+      const titleAttr = desc ? ` title="${esc(desc)}"` : "";
+      return `<button type="button" class="stage-filter-chip stage-c-${esc(s.color)}${active ? " active" : ""}" data-stage-filter="${esc(s.id)}" aria-pressed="${active ? "true" : "false"}"${titleAttr}>${stageDot(s.color)}<span>${bidi(s.name)}</span><span class="stage-count">${count}</span></button>`;
     }),
   ];
-  return `<div class="stage-filter-strip" role="group" aria-label="${esc(t.stages.filterAria)}">${chips.join("")}</div>`;
+  const activeStage = allActive ? undefined : stages.find((s) => s.id === activeFilter);
+  const activeDesc = activeStage?.description?.trim();
+  const descBar =
+    activeStage && activeDesc
+      ? `<p class="stage-filter-desc muted small">${stageDot(activeStage.color)}<strong>${bidi(activeStage.name)}</strong><span>— ${bidi(activeDesc)}</span></p>`
+      : "";
+  return `<div class="stage-filter-strip" role="group" aria-label="${esc(t.stages.filterAria)}">${chips.join("")}</div>${descBar}`;
 }
 
 export function listView(leads: LeadSummary[], config: AppConfig, options: ListViewOptions = {}): string {
@@ -156,8 +164,10 @@ export function listView(leads: LeadSummary[], config: AppConfig, options: ListV
           : l.capi_sync?.status === "failed"
             ? `<span class="capi-dot failed" title="${esc(t.capi.failed(l.capi_sync.event_name))}" aria-hidden="true"></span>`
             : "";
+      const stageDesc = stage?.description?.trim();
+      const stageTitleAttr = stageDesc ? ` title="${esc(stageDesc)}"` : "";
       const stageBtn = stage
-        ? `<button type="button" class="lead-row-stage stage-pill stage-c-${esc(stage.color)}" data-stage-btn data-lead-id="${esc(l.id)}" data-stage-id="${esc(stage.id)}" aria-label="${esc(t.stages.changeAria(stage.name))}">${stageDot(stage.color)}<span class="stage-pill-label">${bidi(stage.name)}</span>${syncIndicator}${chevronDownIcon()}</button>`
+        ? `<button type="button" class="lead-row-stage stage-pill stage-c-${esc(stage.color)}" data-stage-btn data-lead-id="${esc(l.id)}" data-stage-id="${esc(stage.id)}" aria-label="${esc(t.stages.changeAria(stage.name))}"${stageTitleAttr}>${stageDot(stage.color)}<span class="stage-pill-label">${bidi(stage.name)}</span>${syncIndicator}${chevronDownIcon()}</button>`
         : "";
       return `
       <li class="lead-item${unseen ? " unseen" : ""}">
@@ -205,7 +215,15 @@ export function leadView(
         ${stages
           .map((s) => {
             const active = activeStage?.id === s.id;
-            return `<button type="button" class="stage-pill stage-c-${esc(s.color)}${active ? " active" : ""}" data-detail-stage="${esc(s.id)}" aria-pressed="${active ? "true" : "false"}">${stageDot(s.color)}<span>${bidi(s.name)}</span></button>`;
+            const desc = s.description?.trim();
+            const titleAttr = desc ? ` title="${esc(desc)}"` : "";
+            return `<button type="button" class="stage-pill stage-c-${esc(s.color)}${active ? " active" : ""}" data-detail-stage="${esc(s.id)}" aria-pressed="${active ? "true" : "false"}"${titleAttr}>
+              <span class="opt-content">
+                <span class="opt-label">${stageDot(s.color)}<span>${bidi(s.name)}</span></span>
+                ${desc ? `<span class="stage-option-desc">${bidi(desc)}</span>` : ""}
+              </span>
+              ${active ? checkIcon() : ""}
+            </button>`;
           })
           .join("")}
       </div>

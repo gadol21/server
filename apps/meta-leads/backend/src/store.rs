@@ -24,6 +24,8 @@ pub struct Stage {
     pub name: String,
     #[serde(default = "default_stage_color")]
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 pub fn default_stages() -> Vec<Stage> {
@@ -32,26 +34,31 @@ pub fn default_stages() -> Vec<Stage> {
             id: "intake".into(),
             name: "Intake".into(),
             color: "blue".into(),
+            description: Some("ליד חדש שהתקבל וטרם טופל".into()),
         },
         Stage {
             id: "qualified".into(),
             name: "Qualified".into(),
             color: "amber".into(),
+            description: Some("ליד רלוונטי ומתאים להמשך טיפול".into()),
         },
         Stage {
             id: "converted".into(),
             name: "Converted".into(),
             color: "green".into(),
+            description: Some("נסגרה עסקה והפך ללקוח".into()),
         },
         Stage {
             id: "lost".into(),
             name: "Lost".into(),
             color: "slate".into(),
+            description: Some("ליד מתאים שלא נסגר לבסוף".into()),
         },
         Stage {
             id: "not_qualified".into(),
             name: "Not Qualified".into(),
             color: "rose".into(),
+            description: Some("ליד לא רלוונטי או לא מתאים".into()),
         },
     ]
 }
@@ -216,6 +223,13 @@ impl Store {
         };
         if data.stages.is_empty() {
             data.stages = default_stages();
+        } else if data.stages.iter().all(|s| s.description.is_none()) {
+            let defaults = default_stages();
+            for stage in &mut data.stages {
+                if let Some(def) = defaults.iter().find(|d| d.id == stage.id) {
+                    stage.description = def.description.clone();
+                }
+            }
         }
         Ok(Store {
             file: if file.is_empty() {
@@ -384,5 +398,62 @@ impl Store {
             self.persist(&d).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn backfills_default_stage_descriptions_for_legacy_db_files() {
+        let path = std::env::temp_dir().join(format!(
+            "meta-leads-store-backfill-{}.json",
+            std::process::id()
+        ));
+        let path_str = path.to_str().unwrap();
+        let legacy = serde_json::json!({
+            "leads": {},
+            "subscriptions": {},
+            "stages": [
+                { "id": "intake", "name": "Intake", "color": "blue" },
+                { "id": "qualified", "name": "Qualified", "color": "amber" },
+                { "id": "custom", "name": "Custom", "color": "teal" }
+            ]
+        });
+        tokio::fs::write(&path, serde_json::to_vec(&legacy).unwrap())
+            .await
+            .unwrap();
+
+        let store = Store::open(path_str).await.unwrap();
+        let stages = store.list_stages().await;
+        let defaults = default_stages();
+        assert_eq!(stages[0].description, defaults[0].description);
+        assert_eq!(stages[1].description, defaults[1].description);
+        assert_eq!(stages[2].description, None);
+
+        // Save with one description cleared while another stays set: reopening preserves None.
+        let updated = vec![
+            Stage {
+                id: "intake".into(),
+                name: "Intake".into(),
+                color: "blue".into(),
+                description: None,
+            },
+            Stage {
+                id: "qualified".into(),
+                name: "Qualified".into(),
+                color: "amber".into(),
+                description: Some("מותאם אישית".into()),
+            },
+        ];
+        store.set_stages(updated).await.unwrap();
+
+        let reopened = Store::open(path_str).await.unwrap();
+        let reloaded = reopened.list_stages().await;
+        assert_eq!(reloaded[0].description, None);
+        assert_eq!(reloaded[1].description.as_deref(), Some("מותאם אישית"));
+
+        let _ = tokio::fs::remove_file(&path).await;
     }
 }

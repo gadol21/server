@@ -1,8 +1,9 @@
 import { type ReactElement, useState } from "react";
-import { api } from "../api";
+import { api, AuthRequiredError } from "../api";
 import { BackButton } from "../components/BackButton";
 import { go, goBack } from "../nav";
 import { enabledCurrencies } from "../currencies";
+import { render } from "../render";
 import { state } from "../state";
 import { load } from "../sync";
 import { openEmailInbox } from "./emailInbox";
@@ -20,6 +21,18 @@ export function dataTransferView(): ReactElement {
   return <DataTransfer />;
 }
 
+/** Surface a failed sub-screen load inline with retry or re-authentication instead of a blocking native alert(). */
+export function reportLoadError(e: unknown, fallbackMessage: string, retry: () => void) {
+  if (e instanceof AuthRequiredError) {
+    state.authRequired = true;
+    state.offline = false;
+    state.screenError = { message: "פג תוקף ההתחברות. יש להתחבר מחדש כדי לטעון את המסך.", auth: true };
+  } else {
+    state.screenError = { message: fallbackMessage, retry };
+  }
+  render();
+}
+
 /** What the Sumit row shows: receipts waiting for a category, new ones, or nothing. */
 function sumitValue(): string {
   const { held, unread } = state.sumit;
@@ -28,6 +41,9 @@ function sumitValue(): string {
 
 function Settings() {
   const subCount = activeSubscriptionCount();
+  const openWith = (work: () => Promise<void>, errMsg: string) => () => {
+    void work().catch((e) => reportLoadError(e, errMsg, () => openWith(work, errMsg)()));
+  };
   return (
     <div>
       <h1>הגדרות</h1>
@@ -38,13 +54,13 @@ function Settings() {
       </div>
       <div className="sgroup">
         <Row icon="🧾" color={["#2dd4bf", "#0f766e"]} label="קבלות מ-Sumit" value={sumitValue()} onClick={() => go("sumit")} />
-        {state.email && <Row icon="✉" color={["#e879f9", "#a21caf"]} label="חיובים מדוא״ל" value={state.email.pending ? `${state.email.pending} ממתינות` : ""} onClick={() => void openEmailInbox().catch(() => alert("טעינת ההצעות נכשלה"))} />}
+        {state.email && <Row icon="✉" color={["#e879f9", "#a21caf"]} label="חיובים מדוא״ל" value={state.email.pending ? `${state.email.pending} ממתינות` : ""} onClick={openWith(openEmailInbox, "טעינת ההצעות נכשלה. בדקו את החיבור ונסו שוב.")} />}
         <Row icon="⇅" color={["#5ab4ff", "#0a6cff"]} label="ייבוא וייצוא" onClick={() => go("dataTransfer")} />
       </div>
       <div className="sgroup">
-        <Row icon="↺" color={["#b4b4ba", "#7c7c82"]} label="היסטוריית שינויים" onClick={() => void openLog().catch(() => alert("טעינת ההיסטוריה נכשלה"))} />
-        <Row icon="$" color={["#ffd24a", "#e0a000"]} label="עלות AI" onClick={() => void openAiCost().catch(() => alert("טעינת העלות נכשלה"))} />
-        <Row icon="☺" color={["#cf7bf2", "#9b3fd0"]} label="שמות משתמשים" onClick={() => void openPeople().catch(() => alert("טעינת הרשימה נכשלה"))} />
+        <Row icon="↺" color={["#b4b4ba", "#7c7c82"]} label="היסטוריית שינויים" onClick={openWith(openLog, "טעינת ההיסטוריה נכשלה. בדקו את החיבור ונסו שוב.")} />
+        <Row icon="$" color={["#ffd24a", "#e0a000"]} label="עלות AI" onClick={openWith(openAiCost, "טעינת העלות נכשלה. בדקו את החיבור ונסו שוב.")} />
+        <Row icon="☺" color={["#cf7bf2", "#9b3fd0"]} label="שמות משתמשים" onClick={openWith(openPeople, "טעינת הרשימה נכשלה. בדקו את החיבור ונסו שוב.")} />
       </div>
     </div>
   );

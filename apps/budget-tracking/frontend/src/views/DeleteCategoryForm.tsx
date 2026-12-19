@@ -25,6 +25,7 @@ export function DeleteCategoryForm({ cat, close }: { cat: Category; close: () =>
     <DialogForm
       title={`מחיקת "${cat.name}"`}
       submitLabel="מחיקה"
+      danger
       submitDisabled={used > 0 && !target}
       close={close}
       onSubmit={async () => {

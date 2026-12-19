@@ -392,6 +392,10 @@ export const api = {
   rejectSuggestion: (id: number) => request<void>(`/api/email/suggestions/${id}/reject`, { method: "POST" }),
   /** Whether changes are being written to Paamonim. */
   mirrorStatus: () => request<{ enabled: boolean }>("/api/mirror/status"),
+  /** Put a failed Paamonim mirror row back in the queue. */
+  retryMirror: (id: number) => request<void>(`/api/mirror/paamonim/retry/${id}`, { method: "POST" }),
+  /** Run the Paamonim mirror sweep immediately. */
+  mirrorPaamonim: () => request<unknown>("/api/mirror/paamonim", { method: "POST" }),
 };
 
 /** Parse a user-typed shekel amount ("12.5") into exact agorot. */

@@ -52,7 +52,7 @@ const swatch = (background: string) => <i style={{ background }} />;
 /** "▲ 12%" against the comparison; red when it is a rise in spending, green when it is a fall. */
 export function Delta({ cur, base, higherIsBad }: { cur: number; base: number; higherIsBad: boolean }) {
   if (base === 0) return cur === 0 ? null : <span className="delta flat">חדש</span>;
-  const pct = Math.round(((cur - base) / base) * 100);
+  const pct = Math.round(((cur - base) / Math.abs(base)) * 100);
   const flat = Math.abs(pct) < 3;
   const bad = higherIsBad ? pct > 0 : pct < 0;
   const arrow = pct > 0 ? "▲" : pct < 0 ? "▼" : "■";

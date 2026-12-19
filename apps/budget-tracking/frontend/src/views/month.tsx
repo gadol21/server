@@ -9,6 +9,7 @@ import { goBack, showSide } from "../nav";
 import { state } from "../state";
 import { insightsCtx, render } from "../render";
 import { openEmailInbox } from "./emailInbox";
+import { reportLoadError } from "./settings";
 import { DrillCrumbs, SummaryCategories } from "./insights";
 import { categoryName, isIncomeTx } from "../categories";
 import { inPeriod } from "../selectors";
@@ -47,8 +48,9 @@ const sign = (n: number) => (n < 0 ? "expense" : "income");
 function EmailBanner() {
   const n = state.email?.pending ?? 0;
   if (!n) return null;
+  const open = () => void openEmailInbox().catch((e) => reportLoadError(e, "טעינת ההצעות נכשלה. בדקו את החיבור ונסו שוב.", open));
   return (
-    <div className="sumit-banner warn" {...clickableProps(() => void openEmailInbox().catch(() => alert("טעינת ההצעות נכשלה")))}>
+    <div className="sumit-banner warn" {...clickableProps(open)}>
       {n === 1 ? "חיוב אחד מדוא״ל ממתין לבדיקה" : `${n} חיובים מדוא״ל ממתינים לבדיקה`}
     </div>
   );

@@ -1,5 +1,5 @@
-/* Option C: iOS-style — grouped inset cards on a grey canvas, system blue, large titles,
-   translucent tab bar, iOS segmented control. Token values are Apple's system colours (light/dark). */
+/* Option C: iOS-style — grouped inset cards on a grey canvas, WCAG AA iOS blue, large titles,
+   translucent tab bar, iOS segmented control. */
 @import "@fontsource/heebo/latin-400.css";
 @import "@fontsource/heebo/latin-600.css";
 @import "@fontsource/heebo/latin-700.css";
@@ -8,39 +8,42 @@
 @import "@fontsource/heebo/hebrew-700.css";
 
 :root {
-  --ios-blue: #007aff;
+  --ios-blue: #005fcc;
   --ios-canvas: #f2f2f7;
   --ios-card: #fff;
   --ios-fill: rgba(118, 118, 128, .12);
   --ios-sep: rgba(60, 60, 67, .2);
-  --ios-label2: rgba(60, 60, 67, .6);
+  --ios-label2: #575b66;
   --bg: var(--ios-canvas);
   --surface: var(--ios-card);
-  --text: #000;
+  --text: #111827;
   --muted: var(--ios-label2);
   --line: var(--ios-sep);
   --brand: var(--ios-blue);
   --brand-contrast: #fff;
-  --expense: #ff3b30;
-  --income: #34c759;
+  --expense: #c81e1e;
+  --income: #157a47;
+  --amber: #9a5400;
   --radius: 12px;
   --nav-h: 56px;
-  --biz: #5856d6;
-  --biz-soft: rgba(88, 86, 214, .12);
+  --biz: #4f46e5;
+  --biz-soft: rgba(79, 70, 229, .12);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ios-blue: #0a84ff;
+    --ios-blue: #4da3ff;
     --ios-canvas: #000;
     --ios-card: #1c1c1e;
     --ios-fill: rgba(118, 118, 128, .24);
     --ios-sep: rgba(84, 84, 88, .65);
-    --ios-label2: rgba(235, 235, 245, .6);
-    --text: #fff;
-    --expense: #ff453a;
-    --income: #30d158;
-    --biz: #7d7aff;
-    --biz-soft: rgba(125, 122, 255, .2);
+    --ios-label2: #a1a1aa;
+    --text: #f9fafb;
+    --brand-contrast: #071324;
+    --expense: #f87171;
+    --income: #4ade80;
+    --amber: #fbbf24;
+    --biz: #a5b4fc;
+    --biz-soft: rgba(165, 180, 252, .2);
   }
 }
 body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Heebo", system-ui, sans-serif; font-size: 17px; line-height: 1.35; letter-spacing: -.01em; -webkit-font-smoothing: antialiased; }
@@ -62,13 +65,13 @@ h2 { font-size: .8125rem; font-weight: 400; text-transform: uppercase; letter-sp
 .periodbtn { color: var(--ios-blue); }
 
 /* Tab bar: blurred, hairline top, blue active. */
-.nav { background: color-mix(in srgb, var(--ios-card) 78%, transparent); backdrop-filter: saturate(180%) blur(20px); border-top: 0.5px solid var(--ios-sep); height: calc(64px + var(--nav-inset)); --nav-h: 64px; padding-top: 4px; }
+.nav { background: color-mix(in srgb, var(--ios-card) 86%, transparent); backdrop-filter: saturate(180%) blur(20px); border-top: 0.5px solid var(--ios-sep); height: calc(64px + var(--nav-inset)); --nav-h: 64px; padding-top: 4px; }
 :root { --nav-h: 64px; }
-.nav button { font-size: .65rem; font-weight: 500; color: #8e8e93; gap: 2px; letter-spacing: 0; }
+.nav button { font-size: .72rem; font-weight: 500; color: var(--ios-label2); gap: 2px; letter-spacing: 0; }
 .nav button .ico { width: 26px; height: 26px; stroke-width: 1.75; }
-.nav button[aria-current="page"] { color: var(--ios-blue); font-weight: 500; }
+.nav button[aria-current="page"] { color: var(--ios-blue); font-weight: 600; }
 
-.fab { background: var(--ios-blue); color: #fff; width: 56px; height: 56px; box-shadow: 0 4px 16px rgba(0, 122, 255, .4); font-weight: 300; }
+.fab { background: var(--ios-blue); color: var(--brand-contrast); width: 56px; height: 56px; box-shadow: 0 4px 16px rgba(0, 95, 204, .36); font-weight: 300; }
 
 /* Segmented control. */
 .seg, .seg3, .seg4, .seg3b { background: var(--ios-fill); border: 0; border-radius: 9px; padding: 2px; gap: 2px; margin-bottom: 10px; }
@@ -77,11 +80,11 @@ h2 { font-size: .8125rem; font-weight: 400; text-transform: uppercase; letter-sp
 @media (prefers-color-scheme: dark) { .seg button[aria-pressed="true"], .seg3 button[aria-pressed="true"], .seg4 button[aria-pressed="true"], .seg3b button[aria-pressed="true"] { background: #636366; } }
 
 .chip, .cmpbtn, .qchip { border: 0; background: var(--ios-fill); border-radius: 999px; color: var(--text); font-size: .85rem; padding: 7px 14px; }
-.chip[aria-pressed="true"], .qchip[aria-pressed="true"] { background: var(--ios-blue); color: #fff; }
+.chip[aria-pressed="true"], .qchip[aria-pressed="true"] { background: var(--ios-blue); color: var(--brand-contrast); }
 
 /* Buttons: filled blue with big radius; secondary = tinted. */
-.btn { border: 0; border-radius: 999px; background: color-mix(in srgb, var(--ios-blue) 14%, transparent); color: var(--ios-blue); font-weight: 600; padding: 9px 18px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: .95rem; line-height: 1.2; }
-.btn:active { background: color-mix(in srgb, var(--ios-blue) 24%, transparent); }
+.btn { border: 0; border-radius: 999px; background: color-mix(in srgb, var(--ios-blue) 12%, transparent); color: var(--ios-blue); font-weight: 600; padding: 9px 18px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: .95rem; line-height: 1.2; }
+.btn:active { background: color-mix(in srgb, var(--ios-blue) 22%, transparent); }
 .icon { flex: none; display: block; }
 /* Round icon buttons (edit, delete, remove, add sub-category, drag handle): equal width and height, glyph centred. */
 .btn.iconbtn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; border-radius: 50%; font-size: 1rem; }
@@ -89,8 +92,11 @@ h2 { font-size: .8125rem; font-weight: 400; text-transform: uppercase; letter-sp
 .btn.iconbtn[title="הסרה"], .btn.iconbtn[title="מחיקה"] { background: color-mix(in srgb, var(--expense) 12%, transparent); color: var(--expense); }
 .draghandle.btn.iconbtn { background: transparent; color: var(--ios-label2); }
 .card .actions .btn, .card > .btn { padding: 9px 20px; }
-.btn.primary { background: var(--ios-blue); color: #fff; padding: 12px 22px; font-size: 1rem; }
+.btn.primary { background: var(--ios-blue); color: var(--brand-contrast); padding: 12px 22px; font-size: 1rem; }
+.btn.danger { background: #c81e1e; color: #fff; padding: 12px 22px; font-size: 1rem; }
+.btn.danger:active { background: #a81818; }
 .btn:disabled { opacity: .4; }
+h2.dialog-title { font-size: 1.1rem; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0; }
 
 /* Sheets and form fields: iOS grouped-form look. */
 dialog { border-radius: 14px; background: var(--ios-card); }

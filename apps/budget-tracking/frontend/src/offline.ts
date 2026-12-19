@@ -24,6 +24,8 @@ export interface Queued {
   tx: NewTransaction;
   /** The product to tag the line with once it is saved (stored under the old key `business`). */
   business?: number | null;
+  /** Non-network server error from the last send attempt; kept on device until retried or discarded. */
+  error?: string;
 }
 
 let dbp: Promise<IDBDatabase> | undefined;
@@ -55,6 +57,23 @@ export const loadSnapshot = () => run<Snapshot | undefined>("kv", "readonly", (o
 export const queuedList = () => run<Queued[]>("queue", "readonly", (o) => o.getAll()).catch(() => [] as Queued[]);
 export const enqueue = (tx: NewTransaction, product: number | null = null) => run("queue", "readwrite", (o) => o.add({ tx, business: product }));
 export const dequeue = (qid: number) => run("queue", "readwrite", (o) => o.delete(qid)).catch(() => {});
+export const markQueueError = async (qid: number, error: string) => {
+  const item = await run<Queued | undefined>("queue", "readonly", (o) => o.get(qid)).catch(() => undefined);
+  if (item) await run("queue", "readwrite", (o) => o.put({ ...item, error })).catch(() => {});
+};
+export const clearQueueError = async (qid: number) => {
+  const item = await run<Queued | undefined>("queue", "readonly", (o) => o.get(qid)).catch(() => undefined);
+  if (item && item.error !== undefined) {
+    const rest = { ...item };
+    delete rest.error;
+    await run("queue", "readwrite", (o) => o.put(rest)).catch(() => {});
+  }
+};
+export const clearAllQueueErrors = async () => {
+  for (const item of await queuedList()) {
+    if (item.error !== undefined) await clearQueueError(item.qid);
+  }
+};
 
 /** Ask the browser not to evict our data under storage pressure (a no-op where unsupported). */
 export function requestPersistence() {

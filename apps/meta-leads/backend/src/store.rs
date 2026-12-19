@@ -223,6 +223,13 @@ impl Store {
         };
         if data.stages.is_empty() {
             data.stages = default_stages();
+        } else if data.stages.iter().all(|s| s.description.is_none()) {
+            let defaults = default_stages();
+            for stage in &mut data.stages {
+                if let Some(def) = defaults.iter().find(|d| d.id == stage.id) {
+                    stage.description = def.description.clone();
+                }
+            }
         }
         Ok(Store {
             file: if file.is_empty() {
@@ -391,5 +398,62 @@ impl Store {
             self.persist(&d).await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn backfills_default_stage_descriptions_for_legacy_db_files() {
+        let path = std::env::temp_dir().join(format!(
+            "meta-leads-store-backfill-{}.json",
+            std::process::id()
+        ));
+        let path_str = path.to_str().unwrap();
+        let legacy = serde_json::json!({
+            "leads": {},
+            "subscriptions": {},
+            "stages": [
+                { "id": "intake", "name": "Intake", "color": "blue" },
+                { "id": "qualified", "name": "Qualified", "color": "amber" },
+                { "id": "custom", "name": "Custom", "color": "teal" }
+            ]
+        });
+        tokio::fs::write(&path, serde_json::to_vec(&legacy).unwrap())
+            .await
+            .unwrap();
+
+        let store = Store::open(path_str).await.unwrap();
+        let stages = store.list_stages().await;
+        let defaults = default_stages();
+        assert_eq!(stages[0].description, defaults[0].description);
+        assert_eq!(stages[1].description, defaults[1].description);
+        assert_eq!(stages[2].description, None);
+
+        // Save with one description cleared while another stays set: reopening preserves None.
+        let updated = vec![
+            Stage {
+                id: "intake".into(),
+                name: "Intake".into(),
+                color: "blue".into(),
+                description: None,
+            },
+            Stage {
+                id: "qualified".into(),
+                name: "Qualified".into(),
+                color: "amber".into(),
+                description: Some("מותאם אישית".into()),
+            },
+        ];
+        store.set_stages(updated).await.unwrap();
+
+        let reopened = Store::open(path_str).await.unwrap();
+        let reloaded = reopened.list_stages().await;
+        assert_eq!(reloaded[0].description, None);
+        assert_eq!(reloaded[1].description.as_deref(), Some("מותאם אישית"));
+
+        let _ = tokio::fs::remove_file(&path).await;
     }
 }

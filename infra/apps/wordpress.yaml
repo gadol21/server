@@ -44,7 +44,8 @@ services:
       - wordpress-net
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      interval: 10s
+      interval: 60s
+      start_interval: 5s
       timeout: 5s
       retries: 10
       start_period: 30s

@@ -34,6 +34,6 @@ USER node
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD node -e "fetch('http://127.0.0.1:3000/buttons').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+    CMD wget -q -O /dev/null http://127.0.0.1:3000/buttons || exit 1
 
 CMD ["node", "app/src/server.js"]

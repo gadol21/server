@@ -1,7 +1,7 @@
 FROM node:25-alpine AS source
 
 # Pinned commit on gadol21/mirotalk `dev` branch (low-latency music-lesson audio defaults).
-ARG MIROTALK_REF=be493f594896caf06b9852435f67731154f57e12
+ARG MIROTALK_REF=330358cb57b9ac253af014e82404db97438ad6a2
 
 ADD https://github.com/gadol21/mirotalk/archive/${MIROTALK_REF}.tar.gz /tmp/mirotalk.tar.gz
 

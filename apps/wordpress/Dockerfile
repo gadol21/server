@@ -10,4 +10,4 @@ COPY apache-limits.conf /etc/apache2/conf-available/uploads-limit.conf
 RUN a2enconf uploads-limit && apache2ctl -t
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
-  CMD php -r 'exit(@fsockopen("127.0.0.1", 80, $e, $s, 2) ? 0 : 1);'
+  CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/80'

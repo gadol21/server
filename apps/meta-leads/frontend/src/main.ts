@@ -126,7 +126,46 @@ function filterLeadsByStage(leads: LeadSummary[], stageId: string): LeadSummary[
   return leads.filter((l) => resolveStage(l.stage_id, stages)?.id === stageId);
 }
 
+let stageStripObserver: IntersectionObserver | undefined;
+
+function disconnectStageStripObserver(): void {
+  stageStripObserver?.disconnect();
+  stageStripObserver = undefined;
+}
+
+function scrollActiveChipIntoView(strip: HTMLElement): void {
+  const active = strip.querySelector<HTMLElement>(".stage-filter-chip.active");
+  if (!active) return;
+  const pad = 24;
+  const stripRect = strip.getBoundingClientRect();
+  const chipRect = active.getBoundingClientRect();
+  if (chipRect.left < stripRect.left + pad) {
+    strip.scrollLeft += chipRect.left - (stripRect.left + pad);
+  } else if (chipRect.right > stripRect.right - pad) {
+    strip.scrollLeft += chipRect.right - (stripRect.right - pad);
+  }
+}
+
+function observeStageStripEdges(strip: HTMLElement): void {
+  disconnectStageStripObserver();
+  if (typeof CSS !== "undefined" && CSS.supports("animation-timeline", "scroll()")) return;
+  const first = strip.firstElementChild;
+  const last = strip.lastElementChild;
+  if (!first || !last || first === last) return;
+  stageStripObserver = new IntersectionObserver(
+    (entries) => {
+      for (const { target, intersectionRatio } of entries) {
+        strip.classList.toggle(target === first ? "more-start" : "more-end", intersectionRatio < 1);
+      }
+    },
+    { root: strip, threshold: 1, rootMargin: "1px" },
+  );
+  stageStripObserver.observe(first);
+  stageStripObserver.observe(last);
+}
+
 function renderListFromCache(): void {
+  const prevScrollLeft = view.querySelector<HTMLElement>(".stage-filter-strip")?.scrollLeft;
   const pages = config.pages ?? [];
   const tabLeads = filterLeadsForTab(cachedLeads, activeTab, pages);
   const filtered = filterLeadsByStage(tabLeads, activeStageFilter);
@@ -136,6 +175,14 @@ function renderListFromCache(): void {
     stageFilter: activeStageFilter,
     allStageLeads: tabLeads,
   });
+  const strip = view.querySelector<HTMLElement>(".stage-filter-strip");
+  if (strip) {
+    if (prevScrollLeft !== undefined) strip.scrollLeft = prevScrollLeft;
+    scrollActiveChipIntoView(strip);
+    observeStageStripEdges(strip);
+  } else {
+    disconnectStageStripObserver();
+  }
 }
 
 // ---------- native dialog helpers (closedby="any" + Safari fallback) ----------
@@ -612,6 +659,7 @@ async function route(quiet = false): Promise<boolean> {
   const pages = config.pages ?? [];
   try {
     if (location.pathname === "/stats") {
+      disconnectStageStripObserver();
       currentLead = null;
       cachedLeads = await api.listLeads();
       seenSet = syncSeenWithLeads(cachedLeads);
@@ -622,6 +670,7 @@ async function route(quiet = false): Promise<boolean> {
       const filtered = filterLeadsForTab(cachedLeads, activeTab, pages);
       view.innerHTML = statsView(computeStats(filtered, days), pages.length > 1 ? activeTab : undefined);
     } else if (leadId) {
+      disconnectStageStripObserver();
       updateChrome(cachedLeads, null);
       await renderLead(decodeURIComponent(leadId), quiet);
     } else {

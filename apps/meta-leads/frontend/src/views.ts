@@ -4,6 +4,7 @@ import { t } from "./strings";
 import type { AppConfig, CapiSyncState, Lead, LeadSummary, PageInfo, Stage, StageColor } from "./types";
 
 export const ALL_STAGE = "all";
+export const DEFAULT_STAGE_ID = "intake";
 export const STAGE_COLORS: readonly StageColor[] = ["blue", "amber", "green", "slate", "rose", "violet", "teal"];
 
 const chevronDownIcon = (): string =>
@@ -33,6 +34,17 @@ export function removeStageIcon(): string {
 export function resolveStage(stageId: string | null | undefined, stages: Stage[]): Stage | undefined {
   if (!stages.length) return undefined;
   return stages.find((s) => s.id === stageId) ?? stages[0];
+}
+
+export function defaultStageFilter(stages: readonly Stage[]): string {
+  if (!stages.length) return ALL_STAGE;
+  return stages.find((s) => s.id === DEFAULT_STAGE_ID)?.id ?? stages[0]!.id;
+}
+
+export function resolveStageFilter(raw: string | null | undefined, stages: readonly Stage[]): string {
+  if (raw === ALL_STAGE) return ALL_STAGE;
+  if (raw && stages.some((s) => s.id === raw)) return raw;
+  return defaultStageFilter(stages);
 }
 
 export function leadsCenterUrl(pageId?: string | null): string {
@@ -141,7 +153,7 @@ export function listView(leads: LeadSummary[], config: AppConfig, options: ListV
   const pages = config.pages ?? [];
   const stages = config.stages ?? [];
   const activeTab = options.activeTab ?? ALL_TAB;
-  const stageFilter = options.stageFilter ?? ALL_STAGE;
+  const stageFilter = options.stageFilter ?? defaultStageFilter(stages);
   const allStageLeads = options.allStageLeads ?? leads;
   const filterStrip = stageFilterStrip(stages, stageFilter, allStageLeads);
   const multiPage = pages.length > 1;

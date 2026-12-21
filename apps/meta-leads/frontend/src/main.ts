@@ -14,16 +14,19 @@ import { computeStats, parseRange } from "./stats";
 import { statsView } from "./stats-view";
 import {
   ALL_STAGE,
+  DEFAULT_STAGE_ID,
   STAGE_COLORS,
   arrowDownIcon,
   arrowUpIcon,
   checkIcon,
+  defaultStageFilter,
   leadView,
   leadsCenterUrl,
   listView,
   pageTabsView,
   removeStageIcon,
   resolveStage,
+  resolveStageFilter,
 } from "./views";
 import { bidi, esc, importSummary } from "./format";
 import { enablePullToRefresh } from "./gestures";
@@ -63,7 +66,7 @@ let config: AppConfig;
 let cachedLeads: LeadSummary[] = [];
 let seenSet: Set<string> = new Set();
 let activeTab = ALL_TAB;
-let activeStageFilter = ALL_STAGE;
+let activeStageFilter = DEFAULT_STAGE_ID;
 let currentLead: Lead | null = null;
 let sheetLeadId: string | null = null;
 let pendingDeleteLead: { id: string; title: string; pageId?: string | null } | null = null;
@@ -113,11 +116,6 @@ function capiEnabledForPage(pageId?: string | null): boolean {
     if (match && typeof match.capiEnabled === "boolean") return match.capiEnabled;
   }
   return Boolean(config.capiEnabled);
-}
-
-function resolveStageFilter(raw: string | null): string {
-  if (!raw || raw === ALL_STAGE) return ALL_STAGE;
-  return stagesList().some((s) => s.id === raw) ? raw : ALL_STAGE;
 }
 
 function filterLeadsByStage(leads: LeadSummary[], stageId: string): LeadSummary[] {
@@ -575,9 +573,10 @@ view.addEventListener("click", (e) => {
   // Stage filter chip in inbox.
   const filterBtn = target.closest<HTMLButtonElement>("[data-stage-filter]");
   if (filterBtn && filterBtn.dataset.stageFilter) {
-    activeStageFilter = resolveStageFilter(filterBtn.dataset.stageFilter);
+    const stages = stagesList();
+    activeStageFilter = resolveStageFilter(filterBtn.dataset.stageFilter, stages);
     const params = new URLSearchParams(location.search);
-    if (activeStageFilter === ALL_STAGE) params.delete("stage");
+    if (activeStageFilter === defaultStageFilter(stages)) params.delete("stage");
     else params.set("stage", activeStageFilter);
     const qs = params.toString();
     history.replaceState(history.state, "", qs ? `/?${qs}` : "/");
@@ -680,7 +679,7 @@ async function route(quiet = false): Promise<boolean> {
       config.stages = stages;
       seenSet = syncSeenWithLeads(cachedLeads);
       activeTab = resolveActiveTab(params.get("page"), pages);
-      activeStageFilter = resolveStageFilter(params.get("stage"));
+      activeStageFilter = resolveStageFilter(params.get("stage"), stages);
       saveActiveTab(activeTab);
       updateChrome(cachedLeads, "/");
       renderListFromCache();

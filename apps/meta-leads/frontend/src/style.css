@@ -71,7 +71,6 @@ main { max-width: 720px; margin: 0 auto; padding: 16px; }
 .lead-row { display: flex; justify-content: space-between; gap: 12px; padding: 14px 16px; color: inherit; text-decoration: none; }
 /* Long-pressing a link row otherwise opens the browser's link preview/callout menu and selects text. */
 .lead-row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
-.lead-row:active { background: var(--bg); }
 .lead-name { font-weight: 600; overflow-wrap: anywhere; display: flex; align-items: center; gap: 7px; }
 .lead-row.unseen .lead-name { font-weight: 700; }
 .unseen-dot {
@@ -289,11 +288,22 @@ body.has-tabs .ptr { top: calc(96px + env(safe-area-inset-top)); }
 
 /* Lead list items with sibling stage button */
 .lead-item {
+  position: relative;
   display: flex; align-items: stretch; justify-content: space-between; gap: 8px;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
 }
 .lead-item .lead-row {
   flex: 1 1 auto; min-width: 0; padding: 14px 16px 14px 8px;
 }
+.lead-item .lead-row::after {
+  content: ""; position: absolute; inset: 0;
+}
+.lead-item .lead-row:focus-visible { outline: none; }
+.lead-item:has(.lead-row:focus-visible) {
+  outline: 2px solid var(--brand); outline-offset: -2px;
+}
+.lead-item:has(.lead-row:active) { background: var(--bg); }
+.lead-item button { position: relative; z-index: 1; }
 .lead-main { min-width: 0; }
 .lead-sub { overflow-wrap: anywhere; }
 .lead-item.unseen .lead-name { font-weight: 700; }

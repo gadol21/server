@@ -2,24 +2,24 @@
 # CRM web server: Node 22 + TypeScript backend (Hono + MySQL) with Vite-built frontend.
 # Built natively on the target architecture (ubuntu-24.04-arm for the arm64 Oracle VM).
 
-FROM node:25-bookworm-slim AS deps
+FROM node:26-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-FROM node:25-bookworm-slim AS prod-deps
+FROM node:26-bookworm-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-FROM node:25-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
 COPY package.json tsconfig.json tsconfig.server.json tsconfig.client.json vite.config.ts ./
 COPY src ./src
 RUN npm run build
 
-FROM node:25-bookworm-slim
+FROM node:26-bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
  && rm -rf /var/lib/apt/lists/*

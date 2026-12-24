@@ -79,7 +79,7 @@ All active apps run on **one Oracle Cloud ARM64 VM** using Docker Compose (`infr
 1. Place the app under `apps/<name>/` with a self-contained `Dockerfile` listening on port `3000`.
 2. Add `.github/workflows/_ci-<name>.yml` and wire it into `.github/workflows/ci.yml` (`changes`, job, and `ci-gate`).
 3. Create `infra/apps/<name>.yaml` using an unused `127.0.0.1:808x` loopback port (check `infra/compose.yaml` port map) and include it in `infra/compose.yaml`.
-4. Wire `<name>` into `.github/workflows/deploy.yml` (`workflow_dispatch` options, `paths-filter`, Python `apps` list, and `.env` secret mapping if needed) and `.github/dependabot.yml`.
+4. Wire `<name>` into `.github/workflows/deploy.yml` (`workflow_dispatch` options, `paths-filter`, Python `apps` list, and `.env` secret mapping if needed), and update `.github/dependabot.yml` only if the app introduces a new ecosystem or non-standard manifest path (standard `Dockerfile`, `Cargo.toml`, `package.json`, and `frontend/package.json` under `apps/*` are auto-discovered).
 5. Update the tables in `README.md`, `infra/README.md`, and this `AGENTS.md`.
 6. Remind the user to configure any new GitHub Secret and add the Cloudflare Tunnel public hostname (+ Cloudflare Access policy if needed).
 

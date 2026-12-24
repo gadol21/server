@@ -16,6 +16,7 @@ Declarative Docker Compose configuration for the Oracle Cloud Always Free ARM64 
 | `wordpress-db` | `apps/wordpress` | *(internal only on `wordpress-net`)* | Volume `wordpress-db-data:/var/lib/mysql` | VM-local `~/wordpress.env` |
 | `mirotalk` | `apps/mirotalk` | `127.0.0.1:8089` | *(stateless)* | VM-local `~/mirotalk.env` (auto-generated) |
 | `coturn` | `apps/mirotalk` (`coturn/coturn:4.19-alpine`) | Host network (`3478/udp+tcp`, `49152-49252/udp`) | *(stateless)* | VM-local `~/coturn.conf` (auto-generated) |
+| `apartment-3d` | `apps/apartment-3d` | `127.0.0.1:8090` | *(stateless)* | *(none)* |
 
 ## GitHub Actions Configuration
 

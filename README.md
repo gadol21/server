@@ -12,6 +12,7 @@ Monorepo for web applications deployed to my Oracle Cloud Always Free ARM64 VM, 
 | **CRM** | [`apps/crm`](apps/crm) | Node / Hono / TypeScript + Vite + MySQL | `127.0.0.1:8086` |
 | **WordPress** | [`apps/wordpress`](apps/wordpress) | WordPress (Apache + PHP 8.3) + MariaDB | `127.0.0.1:8088` |
 | **MiroTalk** | [`apps/mirotalk`](apps/mirotalk) | MiroTalk P2P (Node 24) + Coturn STUN/TURN | `127.0.0.1:8089` (+ host `3478`, UDP `49152-49252`) |
+| **Apartment 3D** | [`apps/apartment-3d`](apps/apartment-3d) | Three.js / Vite static SPA + Nginx (Erez-Tirosh Apt 17) | `127.0.0.1:8090` |
 
 ## Monitoring
 

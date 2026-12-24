@@ -71,6 +71,16 @@ updates:
       npm-ruti:
         patterns: ["*"]
 
+  - package-ecosystem: npm
+    directory: /apps/apartment-3d
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-apartment-3d:
+        patterns: ["*"]
+
   - package-ecosystem: docker
     directories:
       - /apps/budget-tracking
@@ -79,6 +89,7 @@ updates:
       - /apps/ruti
       - /apps/wordpress
       - /apps/mirotalk
+      - /apps/apartment-3d
     schedule:
       interval: weekly
       day: monday

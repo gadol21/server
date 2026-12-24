@@ -284,6 +284,14 @@ for svc in "${services[@]}"; do
       continue
     fi
   fi
+  if [ "$svc" = "apartment-3d" ]; then
+    if ! curl -fsS --max-time 5 --retry 3 --retry-delay 2 --retry-connrefused "http://127.0.0.1:8090/healthz" >/dev/null 2>&1; then
+      echo "ERROR: apartment-3d /healthz check failed:" >&2
+      docker logs --tail 50 "$cid" >&2
+      failed=1
+      continue
+    fi
+  fi
   echo "=== $svc OK ==="
   docker logs --tail 5 "$cid"
 done

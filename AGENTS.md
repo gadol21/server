@@ -18,6 +18,7 @@ Each app is self-contained with its own dependencies, lockfile, `Dockerfile`, an
 | **Ruti Menu** (`ruti`, `ruti-menu`, menu site) | `apps/ruti` | Express (Node 22) + React/Vite PWA (Web Push) | `8081` | Docker volume `ruti-menu-data:/data`, VM-local `~/ruti-menu.env` | `apps/ruti/package.json`, `apps/ruti/server.js` |
 | **WordPress** (`wp`, `wordpress`) | `apps/wordpress` | WordPress (Apache + PHP 8.3) + MariaDB 12.3 | `8088` | Docker volumes `wordpress-data:/var/www/html` & `wordpress-db-data:/var/lib/mysql`, VM-local `~/wordpress.env` | `apps/wordpress/README.md` |
 | **MiroTalk** (`mirotalk`, `coturn`) | `apps/mirotalk` | MiroTalk P2P (Node 24, `gadol21/mirotalk` `dev`) + `coturn:4.19-alpine` | `8089` (+ host `3478`, UDP `49152-49252`) | Stateless; VM-local `~/mirotalk.env` & `~/coturn.conf` (auto-generated) | `apps/mirotalk/README.md` |
+| **Apartment 3D** (`apartment-3d`) | `apps/apartment-3d` | Three.js / Vite static SPA + Nginx | `8090` | Stateless; no env required | `apps/apartment-3d/README.md` |
 
 - **Infra-only Monitoring (Beszel):** Configured in `infra/apps/beszel.yaml` using third-party images (`henrygd/beszel` + `henrygd/beszel-agent`), bound to `127.0.0.1:8087` with VM-local `~/beszel-agent.env` (auto-bootstrapped) and optional `~/beszel.env` (no `apps/` folder or CI Docker build).
 
@@ -41,6 +42,7 @@ Each app is self-contained with its own dependencies, lockfile, `Dockerfile`, an
    - **`apps/ruti`:** `npm ci && npm run build`
    - **`apps/wordpress`:** `docker compose -f apps/wordpress/docker-compose.yml config --quiet` and `docker build apps/wordpress`
    - **`apps/mirotalk`:** `docker compose -f apps/mirotalk/docker-compose.yml config --quiet` and `docker build apps/mirotalk`
+   - **`apps/apartment-3d`:** `npm ci && npm run build` and `docker build apps/apartment-3d`
    - **`infra/`:** `bash -n infra/deploy.sh infra/teardown-app.sh infra/setup-vm.sh` and `docker compose -f infra/compose.yaml config --quiet` (with dummy env files)
 
 ---

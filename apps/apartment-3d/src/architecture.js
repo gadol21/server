@@ -36,11 +36,15 @@ export function buildArchitecture(scene, plan, mats) {
   }
 
   // 1. Exact L-Shaped Structural Base Slabs matching the building footprint (clean in Dollhouse 3D!)
+  const bSlab = plan.balcony_railing;
   addBox(12.26, 0.24, 4.89, 6.13, -0.13, 2.445, mats.wallExterior, archGroup, false, true);
-  addBox(10.22, 0.24, 6.90, 3.86, -0.13, 8.34, mats.wallExterior, archGroup, false, true);
+  // Living + Kitchen + Entry slab (X: 1.70..8.97, Z: 4.89..11.79)
+  addBox(7.27, 0.24, 6.90, 5.335, -0.13, 8.34, mats.wallExterior, archGroup, false, true);
+  // Balcony cantilevered slab (288 x 685 cm per permit, stepped -4cm below interior)
+  addBox(bSlab.w * S, 0.26, bSlab.h * S, (bSlab.x + bSlab.w / 2) * S, -0.17, (bSlab.y + bSlab.h / 2) * S, mats.alumFasciaDark, archGroup, true, true);
   addBox(3.47, 0.24, 4.46, 12.125, -0.13, 6.37, mats.wallExterior, archGroup, false, true);
 
-  // 2. Room Floors (1:1 exact polygons from plan)
+  // 2. Room Floors (1:1 exact polygons from plan with official permit floor level offsets)
   for (const r of plan.rooms) {
     const rw = r.w * S, rh = r.h * S;
     const cx = (r.x + r.w / 2) * S;
@@ -51,14 +55,19 @@ export function buildArchitecture(scene, plan, mats) {
     else if (r.floor_type === 'deck') fMat = mats.makeDeckFloor(rw, rh);
     else fMat = mats.makeWetFloor(rw, rh);
 
-    const floorY = r.floor_type === 'deck' ? -0.004 : 0.002;
+    // Permit elevations: interior +13.80 (0.00), wet rooms -0.01, balcony -0.04, sunken laundry -0.50 (+13.30)
+    let floorY = 0.002;
+    if (r.floor_type === 'deck') floorY = -0.038;
+    else if (r.floor_type === 'wet_tile') floorY = -0.006;
+    else if (r.floor_type === 'laundry_tile') floorY = -0.42;
+
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(rw, rh), fMat);
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(cx, floorY, cz);
     mesh.receiveShadow = true;
-    mesh.userData = { walkable: true, roomId: r.id, roomName: r.name_he };
+    mesh.userData = { walkable: r.floor_type !== 'laundry_tile', roomId: r.id, roomName: r.name_he };
     archGroup.add(mesh);
-    walkableMeshes.push(mesh);
+    if (r.floor_type !== 'laundry_tile') walkableMeshes.push(mesh);
 
     if (r.extra_rect) {
       const er = r.extra_rect;
@@ -73,6 +82,13 @@ export function buildArchitecture(scene, plan, mats) {
       walkableMeshes.push(em);
     }
   }
+
+  // Sunken Laundry Alcove (+13.30) AC Condenser Unit (מעבה מזגן במסתור כביסה)
+  addBox(0.82, 0.72, 0.34, 8.62, -0.06, 0.62, mats.doorMamad, archGroup, true, true);
+  const fanGrille = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.02, 20), mats.alumFasciaDark);
+  fanGrille.rotation.x = Math.PI / 2;
+  fanGrille.position.set(8.52, -0.04, 0.445);
+  archGroup.add(fanGrille);
 
   // Interior transition floor strictly under apartment doorways (never covering balcony deck!)
   const bridgeFloor = new THREE.Mesh(
@@ -127,7 +143,44 @@ export function buildArchitecture(scene, plan, mats) {
     addBox(lw, lh, ld, lx, ly, lz, wm, archGroup, false, true);
   }
 
-  // 4. Windows, Electric Rolling Shutter Boxes & Sliding Vitrine
+  // Official Permit Exterior Cladding Skins (outer faces only — keeps interior warm plaster clean!)
+  // 1) Natural White-Beige Ashlar Stone (אבן טבעית צוק בז' גוון לבן) on main perimeter piers
+  const stoneCladdings = [
+    // North facade piers (between windows)
+    [1.15, H, 0.016, 0.575, H / 2, -0.008],
+    [2.30, H, 0.016, 3.80, H / 2, -0.008],
+    [0.89, H, 0.016, 6.695, H / 2, -0.008],
+    [0.90, H, 0.016, 9.59, H / 2, -0.008],
+    [0.92, H, 0.016, 11.80, H / 2, -0.008],
+    // West facade of Master Suite (solid piers around Master & Master Bath windows)
+    [0.016, H, 0.95, -0.008, H / 2, 0.475],
+    [0.016, H, 1.10, -0.008, H / 2, 2.90],
+    [0.016, H, 0.64, -0.008, H / 2, 4.57],
+    // South wall of Master Bath facing directly onto the North end of Balcony!
+    [1.92, H, 0.018, 0.96, H / 2, 4.899],
+    // East facade of East Bedroom & Mamad
+    [0.016, H, 3.92, 12.268, H / 2, 2.18],
+    [0.016, H, 4.21, 13.868, H / 2, 6.495],
+  ];
+  for (const [sw, sh, sd, sx, sy, sz] of stoneCladdings) {
+    const sm = mats.makeStoneFacade(Math.max(sw, sd), sh);
+    addBox(sw, sh, sd, sx, sy, sz, sm, archGroup, false, true);
+  }
+
+  // 2) Light Anodized Aluminum Cladding (RAL 9018) inside the recessed West Balcony bay!
+  const alumRecessCladdings = [
+    [0.016, H, 0.26, 1.692, H / 2, 5.02],   // North pier beside vitrine
+    [0.016, H, 1.60, 1.692, H / 2, 9.15],   // Solid pier between vitrine & kitchen window
+    [0.016, H, 0.84, 1.692, H / 2, 11.37],  // South pier beside kitchen window
+    [0.016, 0.55, 3.20, 1.692, 2.725, 6.75], // Header fascia above 3.2m vitrine
+    [0.016, 0.95, 1.00, 1.692, 0.475, 10.45], // Sill panel below kitchen window
+    [0.016, 0.80, 1.00, 1.692, 2.60, 10.45],  // Header panel above kitchen window
+  ];
+  for (const [aw, ah, ad, ax, ay, az] of alumRecessCladdings) {
+    addBox(aw, ah, ad, ax, ay, az, mats.anodizedAlumLight, archGroup, false, true);
+  }
+
+  // 4. Windows, Electric Rolling Shutter Boxes & Sliding Vitrine (Klil Onyx Black 66)
   for (const win of plan.windows) {
     const ww = (win.x2 - win.x1) * S;
     const wd = (win.y2 - win.y1) * S;
@@ -138,9 +191,14 @@ export function buildArchitecture(scene, plan, mats) {
     const openH = head - sill;
     const horiz = ww >= wd;
 
-    // Sill wall below window
+    // Sill wall below window (stone exterior on North/West master, interior plaster inside)
     if (sill > 0.02) {
       addBox(ww, sill, wd, cx, sill / 2, cz, mats.wallInterior);
+      if (win.y1 === 0) {
+        addBox(ww, sill, 0.016, cx, sill / 2, -0.008, mats.makeStoneFacade(ww, sill), archGroup, false, true);
+      } else if (win.x1 === 0) {
+        addBox(0.016, sill, wd, -0.008, sill / 2, cz, mats.makeStoneFacade(wd, sill), archGroup, false, true);
+      }
       // Marble/aluminum windowsill ledge
       addBox(ww + (horiz ? 0 : 0.04), 0.03, wd + (horiz ? 0.04 : 0), cx, sill + 0.015, cz, mats.marbleQuartz, archGroup, false, true);
     }
@@ -148,22 +206,30 @@ export function buildArchitecture(scene, plan, mats) {
     // Lintel / header wall above window (houses recessed electric rolling shutter box)
     if (H - head > 0.02) {
       addBox(ww, H - head, wd, cx, head + (H - head) / 2, cz, mats.wallInterior);
+      if (win.y1 === 0) {
+        addBox(ww, H - head, 0.016, cx, head + (H - head) / 2, -0.008, mats.makeStoneFacade(ww, H - head), archGroup, false, true);
+      } else if (win.x1 === 0) {
+        addBox(0.016, H - head, wd, -0.008, head + (H - head) / 2, cz, mats.makeStoneFacade(wd, H - head), archGroup, false, true);
+      }
     }
 
-    const frameMat = win.mamad ? mats.doorMamad : mats.aluminumDark;
+    const frameMat = win.mamad ? mats.doorMamad : mats.klilOnyx;
     const glassMat = win.frosted ? mats.glassFrosted : mats.glassClear;
-    const ft = 0.045; // sleek slim aluminum profile
+    const ft = 0.045; // sleek slim Klil Onyx Black 66 aluminum profile
 
     if (win.louver) {
-      // Laundry alcove architectural aluminum louvers (מסתור כביסה)
-      const numSlats = 20;
+      // Alukal RAL 9017 Dark Charcoal Aluminum Louvers (מסתור כביסה אלוקל RAL 9017)
+      const numSlats = 24;
       for (let i = 0; i < numSlats; i++) {
-        const sy = 0.15 + (i / numSlats) * (openH - 0.2);
-        const slat = new THREE.Mesh(new THREE.BoxGeometry(ww - 0.06, 0.02, 0.12), mats.aluminumDark);
+        const sy = -0.18 + (i / numSlats) * (openH + 0.14);
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(ww - 0.06, 0.022, 0.11), mats.alumFasciaDark);
         slat.position.set(cx, sy, cz);
-        slat.rotation.x = 0.35;
+        slat.rotation.x = 0.38;
         archGroup.add(slat);
       }
+      // Perimeter dark louver frame
+      addBox(0.045, openH + 0.22, 0.14, win.x1 * S + 0.02, openH / 2 - 0.1, cz, mats.alumFasciaDark, archGroup, false, true);
+      addBox(0.045, openH + 0.22, 0.14, win.x2 * S - 0.02, openH / 2 - 0.1, cz, mats.alumFasciaDark, archGroup, false, true);
       colliders.push({ minX: win.x1 * S, maxX: win.x2 * S, minZ: win.y1 * S, maxZ: win.y2 * S });
     } else if (win.vitrine) {
       // 3.20m Triplex Sliding Glass Vitrine (ויטרינה למרפסת) — south half OPEN so user walks onto balcony!
@@ -304,25 +370,73 @@ export function buildArchitecture(scene, plan, mats) {
     });
   }
 
-  // 6. Sun Balcony Glass Balustrade, Overhead Slab, Ceiling Fan & Utility Points (מרפסת 20 מ"ר)
+  // 6. Sun Balcony RAL 9017 Vertical Picket Balustrade (H=105cm), Dark Fascia & Utility Points (מרפסת 20 מ"ר)
   const b = plan.balcony_railing;
   const bx1 = b.x * S, bx2 = (b.x + b.w) * S;
   const bz1 = b.y * S, bz2 = (b.y + b.h) * S;
-  const railH = b.height_cm * S;
+  const deckY = -0.038;
+  const railH = b.height_cm * S; // 1.05m per permit H=105.00cm
+  const railTopY = deckY + railH;
+  const coveredLen = (b.covered_len_cm || 408) * S; // 4.08m covered north zone per Floor 5 permit
+  const sukkahSplitZ = bz1 + coveredLen;
 
-  // Low concrete curb + tempered glass railing + dark aluminum top handrail (West & South edges)
-  addBox(0.12, 0.12, bz2 - bz1, bx1 + 0.06, 0.05, (bz1 + bz2) / 2, mats.wallExterior);
-  addBox(bx2 - bx1, 0.12, 0.12, (bx1 + bx2) / 2, 0.05, bz2 - 0.06, mats.wallExterior);
-  addBox(0.02, railH - 0.12, bz2 - bz1 - 0.1, bx1 + 0.06, 0.12 + (railH - 0.12) / 2, (bz1 + bz2) / 2, mats.glassBalcony, archGroup, false, false);
-  addBox(bx2 - bx1 - 0.1, railH - 0.12, 0.02, (bx1 + bx2) / 2, 0.12 + (railH - 0.12) / 2, bz2 - 0.06, mats.glassBalcony, archGroup, false, false);
-  // Handrails
-  addBox(0.06, 0.04, bz2 - bz1, bx1 + 0.06, railH, (bz1 + bz2) / 2, mats.aluminumDark);
-  addBox(bx2 - bx1, 0.04, 0.06, (bx1 + bx2) / 2, railH, bz2 - 0.06, mats.aluminumDark);
-  // Railing vertical stanchions
-  for (let z = bz1 + 0.1; z <= bz2; z += 1.35) {
-    addBox(0.045, railH, 0.045, bx1 + 0.06, railH / 2, z, mats.aluminumDark);
+  // Low waterproof concrete curb wrapped by RAL 9017 dark charcoal aluminum fascia band
+  const curbH = 0.09;
+  addBox(0.11, curbH, bz2 - bz1, bx1 + 0.055, deckY + curbH / 2, (bz1 + bz2) / 2, mats.alumFasciaDark);
+  addBox(bx2 - bx1, curbH, 0.11, (bx1 + bx2) / 2, deckY + curbH / 2, bz2 - 0.055, mats.alumFasciaDark);
+  // North-west overhang curb (x: -1.18..0.00 along z = 4.89, closing balcony past Master Bath pier!)
+  if (bx1 < -0.02) {
+    addBox(-bx1, curbH, 0.11, bx1 / 2, deckY + curbH / 2, bz1 + 0.055, mats.alumFasciaDark);
   }
-  addBox(0.045, railH, 0.045, (bx1 + bx2) / 2, railH / 2, bz2 - 0.06, mats.aluminumDark);
+
+  // Dark charcoal RAL 9017 top handrail + bottom rail (West, South, and NW return)
+  const railBottomY = deckY + curbH + 0.05;
+  addBox(0.055, 0.042, bz2 - bz1, bx1 + 0.055, railTopY, (bz1 + bz2) / 2, mats.alumFasciaDark);
+  addBox(0.036, 0.028, bz2 - bz1, bx1 + 0.055, railBottomY, (bz1 + bz2) / 2, mats.alumFasciaDark);
+  addBox(bx2 - bx1, 0.042, 0.055, (bx1 + bx2) / 2, railTopY, bz2 - 0.055, mats.alumFasciaDark);
+  addBox(bx2 - bx1, 0.028, 0.036, (bx1 + bx2) / 2, railBottomY, bz2 - 0.055, mats.alumFasciaDark);
+  if (bx1 < -0.02) {
+    addBox(-bx1, 0.042, 0.055, bx1 / 2, railTopY, bz1 + 0.055, mats.alumFasciaDark);
+    addBox(-bx1, 0.028, 0.036, bx1 / 2, railBottomY, bz1 + 0.055, mats.alumFasciaDark);
+  }
+
+  // Main structural railing posts
+  const postH = railTopY - deckY;
+  const postMidY = deckY + postH / 2;
+  for (let z = bz1 + 0.06; z <= bz2 - 0.04; z += 1.35) {
+    addBox(0.044, postH, 0.044, bx1 + 0.055, postMidY, z, mats.alumFasciaDark);
+  }
+  addBox(0.044, postH, 0.044, bx1 + 0.055, postMidY, bz2 - 0.055, mats.alumFasciaDark);
+  addBox(0.044, postH, 0.044, (bx1 + bx2) / 2, postMidY, bz2 - 0.055, mats.alumFasciaDark);
+  addBox(0.044, postH, 0.044, bx2 - 0.04, postMidY, bz2 - 0.055, mats.alumFasciaDark);
+
+  // Crisp RAL 9017 vertical steel pickets (מעקה מסגרות) in ONE single InstancedMesh draw call!
+  const picketH = railTopY - railBottomY;
+  const picketMidY = (railTopY + railBottomY) / 2;
+  const picketPositions = [];
+  for (let z = bz1 + 0.14; z < bz2 - 0.10; z += 0.115) {
+    picketPositions.push([bx1 + 0.055, picketMidY, z]);
+  }
+  for (let x = bx1 + 0.16; x < bx2 - 0.08; x += 0.115) {
+    picketPositions.push([x, picketMidY, bz2 - 0.055]);
+  }
+  if (bx1 < -0.02) {
+    for (let x = bx1 + 0.16; x < -0.04; x += 0.115) {
+      picketPositions.push([x, picketMidY, bz1 + 0.055]);
+    }
+  }
+  const picketGeo = new THREE.BoxGeometry(0.016, picketH, 0.016);
+  const picketInst = new THREE.InstancedMesh(picketGeo, mats.alumFasciaDark, picketPositions.length);
+  const pDummy = new THREE.Object3D();
+  picketPositions.forEach(([px, py, pz], i) => {
+    pDummy.position.set(px, py, pz);
+    pDummy.updateMatrix();
+    picketInst.setMatrixAt(i, pDummy.matrix);
+  });
+  picketInst.instanceMatrix.needsUpdate = true;
+  picketInst.castShadow = true;
+  picketInst.receiveShadow = true;
+  archGroup.add(picketInst);
 
   // Colliders for balcony perimeter so user can't fall off 4th floor!
   colliders.push({ minX: bx1 - 0.15, maxX: bx1 + 0.12, minZ: bz1, maxZ: bz2 });
@@ -330,20 +444,40 @@ export function buildArchitecture(scene, plan, mats) {
   colliders.push({ minX: bx1, maxX: bx2, minZ: bz1 - 0.15, maxZ: bz1 + 0.05 });
 
   // Balcony Water Tap & Gas Connection Point on Living exterior wall (per spec)
-  const tapBox = addBox(0.08, 0.16, 0.14, bx2 - 0.04, 0.55, 11.2, mats.aluminumDark);
+  const tapBox = addBox(0.08, 0.16, 0.14, bx2 - 0.04, 0.55, 11.2, mats.alumFasciaDark);
   tapBox.name = 'balcony_gas_water_point';
   const tapSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.11, 8), mats.chrome);
   tapSpout.rotation.z = Math.PI / 2;
   tapSpout.position.set(bx2 - 0.09, 0.45, 10.95);
   archGroup.add(tapSpout);
 
-  // 7. Ceilings, Dropped Gypsum A/C Soffit (מיזוג מיני מרכזי + תריסי סלוט), Recessed LEDs & Balcony Ceiling Fan
+  // 7. Ceilings, Dropped Gypsum A/C Soffit, Staggered Floor-5 Balcony Overhang & Open Sukkah Pergola
   // Main 3.00m apartment ceiling slabs
   addBox(12.26, 0.16, 4.89, 6.13, H + 0.08, 2.445, mats.ceiling, ceilingGroup, false, true);
   addBox(7.27, 0.16, 7.05, 5.335, H + 0.08, 8.265, mats.ceiling, ceilingGroup, false, true);
   addBox(3.47, 0.16, 4.46, 12.125, H + 0.08, 6.37, mats.ceiling, ceilingGroup, false, true);
-  // Balcony overhead slab (Floor 5 balcony above)
-  addBox(b.w * S, 0.18, b.h * S, (bx1 + bx2) / 2, H + 0.09, (bz1 + bz2) / 2, mats.wallExterior, ceilingGroup, true, true);
+
+  // Balcony Overhead: Northern 4.08m COVERED by Floor 5's 12m² balcony slab with warm Oak Wood-Look Soffit!
+  const bCenterX = (bx1 + bx2) / 2;
+  const coveredCenterZ = bz1 + coveredLen / 2;
+  // Dark RAL 9017 fascia slab body (Floor 5 slab underside at y = 3.04m, thickness 34cm matching +17.20m)
+  addBox(b.w * S + 0.04, 0.34, coveredLen + 0.04, bCenterX, H + 0.21, coveredCenterZ, mats.alumFasciaDark, ceilingGroup, true, true);
+  // Warm Oak Wood-Look Soffit cladding (חיפוי דמוי עץ אלון) directly underneath Floor 5 balcony!
+  const soffitPlane = new THREE.Mesh(new THREE.PlaneGeometry(b.w * S - 0.08, coveredLen - 0.08), mats.balconyOakSoffit);
+  soffitPlane.rotation.x = Math.PI / 2;
+  soffitPlane.position.set(bCenterX, H + 0.036, coveredCenterZ);
+  soffitPlane.receiveShadow = true;
+  ceilingGroup.add(soffitPlane);
+
+  // Southern 2.77m OPEN-TO-SKY SUKKAH ZONE with 4 architectural dark-aluminum pergola ribs at Floor 5 level!
+  const sukkahLen = bz2 - sukkahSplitZ;
+  // Outer west edge beam connecting Floor 5 Apt 21 balcony to Floor 5 Apt 24 balcony
+  addBox(0.14, 0.28, sukkahLen, bx1 + 0.07, H + 0.20, sukkahSplitZ + sukkahLen / 2, mats.alumFasciaDark, ceilingGroup, true, true);
+  // 4 spaced pergola ribs across the open Sukkah sky cutout (exact match to Floor 5 permit plan!)
+  for (let i = 1; i <= 4; i++) {
+    const rz = sukkahSplitZ + (i / 5) * sukkahLen;
+    addBox(b.w * S - 0.12, 0.16, 0.10, bCenterX + 0.04, H + 0.22, rz, mats.alumFasciaDark, ceilingGroup, true, true);
+  }
 
   // Dropped Gypsum A/C Bulkhead (2.65m height) over Hallway + Kitchen edge with black Linear Slot Diffusers
   const soffitY = 2.65;
@@ -356,13 +490,14 @@ export function buildArchitecture(scene, plan, mats) {
   addBox(2.4, 0.05, 0.03, 4.45, soffitY + 0.14, 9.07, mats.aluminumDark, ceilingGroup, false, false);
   addBox(1.8, 0.05, 0.03, 6.9, soffitY + 0.14, 4.78, mats.aluminumDark, ceilingGroup, false, false);
 
-  // Recessed ceiling LED downlights throughout apartment
+  // Recessed ceiling LED downlights throughout apartment + 2 warm recessed balcony oak-soffit spots
   const downlightCoords = [
     [3.1, H, 5.8], [4.9, H, 5.8], [3.1, H, 7.4], [4.9, H, 7.4],
     [7.35, H, 6.1], [7.35, H, 9.2], [2.7, H, 10.6], [5.2, H, 10.6],
     [5.6, soffitY, 4.25], [7.3, soffitY, 4.25], [9.2, soffitY, 4.25],
     [1.6, H, 1.5], [3.0, H, 1.5], [1.45, H, 3.9],
     [5.55, H, 1.9], [8.1, H, 2.55], [10.7, H, 1.9], [12.1, H, 6.3], [9.85, H, 6.6],
+    [0.26, H + 0.03, 5.85], [0.26, H + 0.03, 8.20], // Balcony covered soffit LEDs
   ];
   for (const [dx, dy, dz] of downlightCoords) {
     const trim = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.012, 16), mats.aluminumDark);
@@ -373,9 +508,9 @@ export function buildArchitecture(scene, plan, mats) {
     ceilingGroup.add(bulb);
   }
 
-  // Balcony Ceiling Fan with Integrated Light (מאוורר תקרה עם נקודת מאור)
+  // Balcony Ceiling Fan with Integrated Light — centered cleanly under the covered 4.08m oak soffit!
   const fanGroup = new THREE.Group();
-  fanGroup.position.set(0.25, H - 0.02, 8.35);
+  fanGroup.position.set(0.26, H + 0.02, 7.05);
   const fanRod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.28, 12), mats.aluminumDark);
   fanRod.position.y = -0.14;
   fanGroup.add(fanRod);

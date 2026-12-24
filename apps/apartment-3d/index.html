@@ -19,6 +19,7 @@
       </div>
 
       <div class="mobile-quick-actions">
+        <button type="button" id="btn-layouts-mobile" class="action-btn" aria-expanded="false" aria-controls="layout-panel">חלופות</button>
         <button type="button" id="btn-mobile-tools" class="action-btn" aria-expanded="false" aria-controls="tools-panel">כלים</button>
         <button type="button" id="btn-spec-mobile" class="action-btn accent">מפרט</button>
       </div>
@@ -37,6 +38,7 @@
         <button type="button" id="btn-light-sunset" class="icon-pill" title="שקיעה מערבית" aria-pressed="false">שקיעה</button>
         <button type="button" id="btn-light-evening" class="icon-pill" title="תאורת ערב" aria-pressed="false">ערב</button>
       </div>
+      <button type="button" id="btn-layouts" class="action-btn desktop-only" aria-expanded="false" aria-controls="layout-panel" title="השוואת חלופות תכנון לחדר ההורים, המטבח והסלון">חלופות 3D</button>
       <button type="button" id="btn-fps" class="action-btn desktop-only" aria-pressed="false" title="מסך מלא ומבט חופשי בעכבר כמו במשחק גוף ראשון (מקש F)">מסך מלא FPS</button>
       <button type="button" id="btn-measure" class="action-btn" aria-pressed="false" title="מדידת מרחקים בס״מ בתלת מימד">מדידה</button>
       <button type="button" id="btn-doors" class="action-btn" aria-pressed="true" title="פתיחה וסגירה של דלתות פנים">דלתות פתוחות</button>
@@ -59,6 +61,42 @@
         <span id="room-badge-name">חדר מגורים</span>
         <span id="room-badge-dim">732 × 680 ס"מ</span>
       </div>
+
+      <aside id="layout-panel" class="layout-panel hidden" aria-label="בורר חלופות תכנון בתלת מימד">
+        <div class="layout-panel-head">
+          <div>
+            <strong>חלופות תכנון 3D</strong>
+            <span class="layout-sub">השוואה חיה תוך כדי סיור</span>
+          </div>
+          <button type="button" id="btn-layout-close" class="layout-close" aria-label="סגור חלופות תכנון">✕</button>
+        </div>
+
+        <div class="layout-section">
+          <div class="layout-section-head">
+            <span>חדר שינה הורים</span>
+            <button type="button" class="layout-jump" data-jump="master_bedroom">צפה בחדר ↗</button>
+          </div>
+          <div class="layout-pills" role="group" aria-label="חלופות חדר שינה הורים">
+            <button type="button" class="layout-pill active" data-master="default" aria-pressed="true">מקורי</button>
+            <button type="button" class="layout-pill" data-master="opt1" aria-pressed="false">אפשרות 1</button>
+            <button type="button" class="layout-pill" data-master="opt2" aria-pressed="false">אפשרות 2 (+14)</button>
+          </div>
+          <p id="layout-master-note" class="layout-note">תוכנית קבלן: מיטה בצפון, מעבר 85 ס״מ, ארון 210 ס״מ, רחצה 252×148 ס״מ.</p>
+        </div>
+
+        <div class="layout-section">
+          <div class="layout-section-head">
+            <span>מטבח וסלון</span>
+            <button type="button" class="layout-jump" data-jump="kitchen">צפה במטבח ↗</button>
+          </div>
+          <div class="layout-pills" role="group" aria-label="חלופות מטבח וסלון">
+            <button type="button" class="layout-pill active" data-living="default" aria-pressed="true">מקורי</button>
+            <button type="button" class="layout-pill" data-living="optB" aria-pressed="false">B: מטבח ר׳ + אי</button>
+            <button type="button" class="layout-pill" data-living="optD" aria-pressed="false">D: ח׳ / חצי־אי</button>
+          </div>
+          <p id="layout-living-note" class="layout-note">תוכנית קבלן: קו דרומי + אי 260×100 ס״מ, מעבר 81 ס״מ למטבח ו־69 ס״מ לספה.</p>
+        </div>
+      </aside>
 
       <div id="measure-hud" class="measure-hud hidden" aria-live="polite">
         <span id="measure-text">לחץ על נקודה ראשונה למדידה</span>

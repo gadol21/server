@@ -102,45 +102,88 @@ export function buildArchitecture(scene, plan, mats) {
   archGroup.add(bridgeFloor);
   walkableMeshes.push(bridgeFloor);
 
+  // Dynamic Master Bath north-wall shift support (for Master Bedroom Option 2: +14cm wider nightstands!)
+  const masterBathShiftGroup = new THREE.Group();
+  masterBathShiftGroup.name = 'master_bath_shift_group';
+  archGroup.add(masterBathShiftGroup);
+
+  const masterFloorExt = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.54, 0.20),
+    mats.makePorcelainFloor(2.54, 0.20)
+  );
+  masterFloorExt.rotation.x = -Math.PI / 2;
+  masterFloorExt.position.set(1.48, 0.0025, 3.18);
+  masterFloorExt.receiveShadow = true;
+  masterFloorExt.visible = false;
+  masterFloorExt.userData = { walkable: true, roomId: 'master_bedroom', roomName: 'חדר שינה הורים' };
+  archGroup.add(masterFloorExt);
+  walkableMeshes.push(masterFloorExt);
+
+  const masterBathE2Std = new THREE.Group();
+  const masterBathE2Slim = new THREE.Group();
+  masterBathE2Slim.visible = false;
+  archGroup.add(masterBathE2Std);
+  archGroup.add(masterBathE2Slim);
+
   // 3. Solid Walls + Baseboards + Colliders
+  let masterBathNCollider = null;
+  let masterBathE1Collider = null;
+  let masterBathE2Collider = null;
   for (const w of plan.walls) {
     const ww = (w.x2 - w.x1) * S;
     const wd = (w.y2 - w.y1) * S;
     const cx = ((w.x1 + w.x2) / 2) * S;
     const cz = ((w.y1 + w.y2) / 2) * S;
     const mat = w.type === 'mamad' ? mats.wallMamad : mats.wallInterior;
-    addBox(ww, H, wd, cx, H / 2, cz, mat);
+
+    let parent = archGroup;
+    if (w.id === 'int_master_bath_n' || w.id === 'int_master_bath_e1') {
+      parent = masterBathShiftGroup;
+    } else if (w.id === 'int_master_bath_e2') {
+      parent = masterBathE2Std;
+    }
+
+    addBox(ww, H, wd, cx, H / 2, cz, mat, parent);
 
     // Subtle 8cm porcelain baseboard wrap around interior partitions & inner faces
     if (w.type === 'interior' || w.type === 'mamad' || w.type === 'exterior') {
-      addBox(ww + 0.012, 0.08, wd + 0.012, cx, 0.04, cz, mats.baseboard, archGroup, false, true);
+      addBox(ww + 0.012, 0.08, wd + 0.012, cx, 0.04, cz, mats.baseboard, parent, false, true);
     }
 
-    colliders.push({
+    const col = {
+      id: w.id,
       minX: w.x1 * S,
       maxX: w.x2 * S,
       minZ: w.y1 * S,
       maxZ: w.y2 * S,
-    });
+    };
+    if (w.id === 'int_master_bath_n') masterBathNCollider = col;
+    if (w.id === 'int_master_bath_e1') masterBathE1Collider = col;
+    if (w.id === 'int_master_bath_e2') masterBathE2Collider = col;
+    colliders.push(col);
   }
+
+  // Shorter south jamb for Master Bath Option 2 (Z: 4.26..4.67 so it never protrudes south of TV wall!)
+  addBox(0.10, H, 0.41, 2.79, H / 2, 4.465, mats.wallInterior, masterBathE2Slim);
+  addBox(0.112, 0.08, 0.422, 2.79, 0.04, 4.465, mats.baseboard, masterBathE2Slim, false, true);
 
   // Wet room limestone wall cladding lining inside Master Bath, Main Bath, Guest WC
   const wetLinings = [
     // Master Bath interior (X: 22..274, Y: 319..467; leave West wall open for frosted window!)
-    [2.52, H, 0.014, 1.48, H / 2, 3.198],
-    [2.52, H, 0.014, 1.48, H / 2, 4.662],
+    [2.52, H, 0.014, 1.48, H / 2, 3.198, masterBathShiftGroup],
+    [2.52, H, 0.014, 1.48, H / 2, 4.662, archGroup],
     // Main Bath interior (X: 704..924, Y: 137..372)
-    [0.014, H, 2.35, 7.048, H / 2, 2.545],
-    [0.014, H, 1.75, 9.232, H / 2, 2.845],
-    [2.20, H, 0.014, 8.14, H / 2, 1.378],
+    [0.014, H, 2.35, 7.048, H / 2, 2.545, archGroup],
+    [0.014, H, 1.75, 9.232, H / 2, 2.845, archGroup],
+    [2.20, H, 0.014, 8.14, H / 2, 1.378, archGroup],
     // Guest WC interior (X: 934..1039, Y: 555..775)
-    [1.05, H, 0.014, 9.865, H / 2, 5.558],
-    [1.05, H, 0.014, 9.865, H / 2, 7.742],
-    [0.014, H, 2.20, 10.382, H / 2, 6.65],
+    [1.05, H, 0.014, 9.865, H / 2, 5.558, archGroup],
+    [1.05, H, 0.014, 9.865, H / 2, 7.742, archGroup],
+    [0.014, H, 2.20, 10.382, H / 2, 6.65, archGroup],
   ];
-  for (const [lw, lh, ld, lx, ly, lz] of wetLinings) {
+  for (const [lw, lh, ld, lx, ly, lz, lParent] of wetLinings) {
     const wm = mats.makeBathWall(Math.max(lw, ld), lh);
-    addBox(lw, lh, ld, lx, ly, lz, wm, archGroup, false, true);
+    addBox(lw, lh, ld, lx, ly, lz, wm, lParent, false, true);
   }
 
   // Official Permit Exterior Cladding Skins (outer faces only — keeps interior warm plaster clean!)
@@ -295,6 +338,7 @@ export function buildArchitecture(scene, plan, mats) {
 
   for (const d of plan.doors) {
     const cfg = doorOpenConfigs[d.id];
+    const doorParent = d.id === 'door_master_bath' ? masterBathShiftGroup : archGroup;
     const hx = d.hinge[0] * S, hz = d.hinge[1] * S;
     const lx = d.latch[0] * S, lz = d.latch[1] * S;
     const dw = Math.hypot(lx - hx, lz - hz);
@@ -304,22 +348,22 @@ export function buildArchitecture(scene, plan, mats) {
 
     // Lintel wall above doorway up to 3.00m ceiling
     if (isHoriz) {
-      addBox(dw + 0.04, H - dh, cfg.wallThick, mx, dh + (H - dh) / 2, mz, mats.wallInterior);
+      addBox(dw + 0.04, H - dh, cfg.wallThick, mx, dh + (H - dh) / 2, mz, mats.wallInterior, doorParent);
     } else {
-      addBox(cfg.wallThick, H - dh, dw + 0.04, mx, dh + (H - dh) / 2, mz, mats.wallInterior);
+      addBox(cfg.wallThick, H - dh, dw + 0.04, mx, dh + (H - dh) / 2, mz, mats.wallInterior, doorParent);
     }
 
     // Wide Pandoor / Rab-Bariach / Mamad door frame architraves
     const frameMat = d.type === 'entrance' ? mats.doorEntrance : (d.type === 'mamad' ? mats.doorMamad : mats.doorInterior);
     const frameThick = cfg.wallThick + 0.035;
     if (isHoriz) {
-      addBox(dw + 0.14, 0.08, frameThick, mx, dh + 0.02, mz, frameMat);
-      addBox(0.06, dh, frameThick, Math.min(hx, lx) - 0.02, dh / 2, mz, frameMat);
-      addBox(0.06, dh, frameThick, Math.max(hx, lx) + 0.02, dh / 2, mz, frameMat);
+      addBox(dw + 0.14, 0.08, frameThick, mx, dh + 0.02, mz, frameMat, doorParent);
+      addBox(0.06, dh, frameThick, Math.min(hx, lx) - 0.02, dh / 2, mz, frameMat, doorParent);
+      addBox(0.06, dh, frameThick, Math.max(hx, lx) + 0.02, dh / 2, mz, frameMat, doorParent);
     } else {
-      addBox(frameThick, 0.08, dw + 0.14, mx, dh + 0.02, mz, frameMat);
-      addBox(frameThick, dh, 0.06, mx, dh / 2, Math.min(hz, lz) - 0.02, frameMat);
-      addBox(frameThick, dh, 0.06, mx, dh / 2, Math.max(hz, lz) + 0.02, frameMat);
+      addBox(frameThick, 0.08, dw + 0.14, mx, dh + 0.02, mz, frameMat, doorParent);
+      addBox(frameThick, dh, 0.06, mx, dh / 2, Math.min(hz, lz) - 0.02, frameMat, doorParent);
+      addBox(frameThick, dh, 0.06, mx, dh / 2, Math.max(hz, lz) + 0.02, frameMat, doorParent);
     }
 
     // Hinged door leaf pivot at (hx, 0, hz)
@@ -356,7 +400,7 @@ export function buildArchitecture(scene, plan, mats) {
     const openAngle = closedAngle + cfg.openDelta;
     const initAngle = cfg.startOpen ? openAngle : closedAngle;
     pivot.rotation.y = initAngle;
-    archGroup.add(pivot);
+    doorParent.add(pivot);
 
     interactiveDoors.push({
       id: d.id,
@@ -534,6 +578,25 @@ export function buildArchitecture(scene, plan, mats) {
   fanGroup.add(fanBlades);
   ceilingGroup.add(fanGroup);
 
+  function setMasterBathShift(shiftMeters = 0) {
+    masterBathShiftGroup.position.z = shiftMeters;
+    const isSlim = shiftMeters > 0.01;
+    masterFloorExt.visible = isSlim;
+    masterBathE2Std.visible = !isSlim;
+    masterBathE2Slim.visible = isSlim;
+    if (masterBathNCollider) {
+      masterBathNCollider.minZ = 3.09 + shiftMeters;
+      masterBathNCollider.maxZ = 3.19 + shiftMeters;
+    }
+    if (masterBathE1Collider) {
+      masterBathE1Collider.minZ = 3.19 + shiftMeters;
+      masterBathE1Collider.maxZ = 3.34 + shiftMeters;
+    }
+    if (masterBathE2Collider) {
+      masterBathE2Collider.minZ = 4.12 + shiftMeters;
+    }
+  }
+
   return {
     archGroup,
     ceilingGroup,
@@ -541,5 +604,6 @@ export function buildArchitecture(scene, plan, mats) {
     colliders,
     interactiveDoors,
     fanBlades,
+    setMasterBathShift,
   };
 }

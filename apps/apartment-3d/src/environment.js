@@ -335,12 +335,17 @@ export function createEnvironment(scene) {
     [7.35, 2.16, 7.65, 0.95], // Dining chandelier halo
     [0.75, 0.80, 0.42, 0.45], [3.15, 0.80, 0.42, 0.45], // Master bedside lamps
   ];
+  const glowSprites = [];
   for (const [gx, gy, gz, gs] of glowSpots) {
     const sp = new THREE.Sprite(glowMat);
     sp.position.set(gx, gy, gz);
     sp.scale.set(gs, gs, 1);
     scene.add(sp);
+    glowSprites.push(sp);
   }
+  const pendantGlows = glowSprites.slice(0, 3);
+  const diningGlow = glowSprites[3];
+  const bedsideGlows = glowSprites.slice(4, 6);
 
   // 5 Balanced Warm Interior Bounce Lights (smooth 60 FPS across all devices)
   const indoorLights = [];
@@ -356,6 +361,36 @@ export function createEnvironment(scene) {
     pt.position.set(lx, ly, lz);
     scene.add(pt);
     indoorLights.push({ light: pt, base: baseInt });
+  }
+
+  function updateLayoutLights(masterMode = 'default', livingMode = 'default') {
+    if (livingMode === 'optB') {
+      [4.30, 4.88, 5.46].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.225));
+      diningGlow.position.set(7.55, 2.16, 7.05);
+      islandAreaLight.position.set(4.88, 2.55, 9.225);
+      islandAreaLight.lookAt(4.88, 0.85, 9.225);
+    } else if (livingMode === 'optD') {
+      [2.95, 3.65, 4.35].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.075));
+      diningGlow.position.set(7.45, 2.16, 7.05);
+      islandAreaLight.position.set(3.65, 2.55, 9.075);
+      islandAreaLight.lookAt(3.65, 0.85, 9.075);
+    } else {
+      [3.75, 4.35, 4.95].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.65));
+      diningGlow.position.set(7.35, 2.16, 7.65);
+      islandAreaLight.position.set(4.35, 2.55, 9.65);
+      islandAreaLight.lookAt(4.35, 0.85, 9.65);
+    }
+
+    if (masterMode === 'opt1') {
+      bedsideGlows[0].position.set(0.42, 0.78, 0.49);
+      bedsideGlows[1].position.set(0.42, 0.78, 2.82);
+    } else if (masterMode === 'opt2') {
+      bedsideGlows[0].position.set(0.42, 0.78, 0.53);
+      bedsideGlows[1].position.set(0.42, 0.78, 2.92);
+    } else {
+      bedsideGlows[0].position.set(0.75, 0.80, 0.42);
+      bedsideGlows[1].position.set(3.15, 0.80, 0.42);
+    }
   }
 
   function setLightingMode(mode, renderer) {
@@ -448,5 +483,5 @@ export function createEnvironment(scene) {
     }
   }
 
-  return { setLightingMode, indoorLights };
+  return { setLightingMode, updateLayoutLights, indoorLights };
 }

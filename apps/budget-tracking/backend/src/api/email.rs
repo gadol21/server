@@ -163,56 +163,6 @@ pub(crate) async fn rules_put(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::storage::{NewCategory, NewTransaction};
-
-    #[tokio::test]
-    async fn a_rule_made_from_a_transaction_moves_that_transaction_too() {
-        let db: Db = std::sync::Arc::new(crate::testdb::fresh().await);
-        let new = |name: &str, parent: Option<i64>| NewCategory {
-            name: name.into(),
-            is_income: false,
-            parent_id: parent,
-            linked_to: None,
-        };
-        let top = db.create_category(&new("Top", None)).await.unwrap();
-        let a = db.create_category(&new("A", Some(top))).await.unwrap();
-        let b = db.create_category(&new("B", Some(top))).await.unwrap();
-        let biz = db.insert_business("Studio", false).await.unwrap();
-        let tx = db
-            .create_transaction(&NewTransaction {
-                date: "2026-03-01".into(),
-                amount_agorot: -1250,
-                category_id: Some(a),
-                payment_method_id: None,
-                note: "shop".into(),
-            })
-            .await
-            .unwrap();
-        let body = RulePut {
-            rule: Rule {
-                subject: "Receipt".into(),
-                category_id: b,
-                business_id: Some(biz),
-            },
-            apply_to: Some(tx),
-        };
-        rules_put(State(db.clone()), Json(body)).await.unwrap();
-        let t = &db.list_transactions().await.unwrap()[0];
-        assert_eq!(
-            (t.category_id, t.amount_agorot, t.note.as_str()),
-            (Some(b), -1250, "shop")
-        );
-        assert_eq!(
-            db.business_links().await.unwrap().transactions,
-            vec![(tx, biz)]
-        );
-        assert_eq!(rules::list(db.as_ref()).await.unwrap().len(), 1);
-    }
-}
-
 #[derive(Deserialize)]
 pub(crate) struct RuleSubject {
     subject: String,
@@ -375,4 +325,54 @@ pub(crate) async fn ai_cost(
         items,
         total_micro_usd,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{NewCategory, NewTransaction};
+
+    #[tokio::test]
+    async fn a_rule_made_from_a_transaction_moves_that_transaction_too() {
+        let db: Db = std::sync::Arc::new(crate::testdb::fresh().await);
+        let new = |name: &str, parent: Option<i64>| NewCategory {
+            name: name.into(),
+            is_income: false,
+            parent_id: parent,
+            linked_to: None,
+        };
+        let top = db.create_category(&new("Top", None)).await.unwrap();
+        let a = db.create_category(&new("A", Some(top))).await.unwrap();
+        let b = db.create_category(&new("B", Some(top))).await.unwrap();
+        let biz = db.insert_business("Studio", false).await.unwrap();
+        let tx = db
+            .create_transaction(&NewTransaction {
+                date: "2026-03-01".into(),
+                amount_agorot: -1250,
+                category_id: Some(a),
+                payment_method_id: None,
+                note: "shop".into(),
+            })
+            .await
+            .unwrap();
+        let body = RulePut {
+            rule: Rule {
+                subject: "Receipt".into(),
+                category_id: b,
+                business_id: Some(biz),
+            },
+            apply_to: Some(tx),
+        };
+        rules_put(State(db.clone()), Json(body)).await.unwrap();
+        let t = &db.list_transactions().await.unwrap()[0];
+        assert_eq!(
+            (t.category_id, t.amount_agorot, t.note.as_str()),
+            (Some(b), -1250, "shop")
+        );
+        assert_eq!(
+            db.business_links().await.unwrap().transactions,
+            vec![(tx, biz)]
+        );
+        assert_eq!(rules::list(db.as_ref()).await.unwrap().len(), 1);
+    }
 }

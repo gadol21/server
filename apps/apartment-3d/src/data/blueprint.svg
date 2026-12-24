@@ -50,9 +50,9 @@
   <rect x="192" y="477" width="430" height="390" fill="url(#porcelainTile)"/>
   <rect x="622" y="477" width="302" height="420" fill="url(#porcelainTile)"/>
   <rect x="192" y="867" width="683" height="290" fill="url(#porcelainTile)"/>
-  <rect x="-125" y="489" width="295" height="690" fill="url(#deckPattern)"/>
-  <rect x="-125" y="489" width="295" height="690" fill="none" stroke="#334155" stroke-width="3.5"/>
-  <rect x="-120" y="494" width="290" height="680" fill="none" stroke="#0284c7" stroke-width="1.2" stroke-dasharray="10,4"/>
+  <rect x="-118" y="489" width="288" height="685" fill="url(#deckPattern)"/>
+  <rect x="-118" y="489" width="288" height="685" fill="none" stroke="#334155" stroke-width="3.5"/>
+  <rect x="-113" y="494" width="283" height="675" fill="none" stroke="#0284c7" stroke-width="1.2" stroke-dasharray="10,4"/>
   <!-- Furniture & Fixtures -->
   <g stroke="#64748b" stroke-width="1.4" fill="#f8fafc" fill-opacity="0.85">
     <rect x="265" y="520" width="270" height="270" rx="4" fill="#dcece3" fill-opacity="0.65" stroke="#94b8a4" stroke-dasharray="6,3"/>
@@ -635,9 +635,9 @@
     <text x="445" y="1068" font-size="12" font-weight="600" fill="#475569" direction="rtl" unicode-bidi="embed">495 / 290 ס"מ • 19.8 מ"ר</text>
   </g>
   <g text-anchor="middle">
-    <rect x="-56" y="626" width="156" height="44" rx="5" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.9"/>
-    <text x="22" y="644" font-size="15.5" font-weight="700" fill="#0f172a" direction="rtl" unicode-bidi="embed">מרפסת שמש</text>
-    <text x="22" y="663" font-size="12" font-weight="600" fill="#475569" direction="rtl" unicode-bidi="embed">20 מ"ר (295/690) ס"מ • 20.4 מ"ר</text>
+    <rect x="-52" y="626" width="156" height="44" rx="5" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.9"/>
+    <text x="26" y="644" font-size="15.5" font-weight="700" fill="#0f172a" direction="rtl" unicode-bidi="embed">מרפסת שמש</text>
+    <text x="26" y="663" font-size="12" font-weight="600" fill="#475569" direction="rtl" unicode-bidi="embed">20 מ"ר (288/685) ס"מ • 19.7 מ"ר</text>
   </g>
   <!-- Entrance Marker -->
   <g>

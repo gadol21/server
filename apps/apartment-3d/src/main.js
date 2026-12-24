@@ -6,6 +6,7 @@ import blueprintSvgRaw from './data/blueprint.svg?raw';
 import { createMaterials } from './textures.js';
 import { createEnvironment } from './environment.js';
 import { buildArchitecture } from './architecture.js';
+import { buildBuildingShell } from './buildingShell.js';
 import { buildFurniture } from './furniture.js';
 
 const S = 0.01;
@@ -17,7 +18,7 @@ const PLAYER_RADIUS = 0.24;
 const ROOM_VIEWS = [
   { id: 'living_room',   label: 'סלון',         x: 6.20, z: 8.60, yaw: 0.72,  pitch: -0.07 },
   { id: 'kitchen',       label: 'מטבח ואי',     x: 6.35, z: 8.05, yaw: 2.38,  pitch: -0.14 },
-  { id: 'balcony',       label: 'מרפסת 20 מ"ר', x: 0.35, z: 5.85, yaw: 3.05,  pitch: -0.10 },
+  { id: 'balcony',       label: 'מרפסת 20 מ"ר', x: 0.35, z: 5.85, yaw: 2.85,  pitch: -0.08 },
   { id: 'dining_area',   label: 'פינת אוכל',    x: 5.45, z: 5.85, yaw: -2.20, pitch: -0.10 },
   { id: 'master_bedroom',label: 'חדר הורים',    x: 3.35, z: 2.75, yaw: 0.65,  pitch: -0.08 },
   { id: 'master_bath',   label: 'רחצה הורים',   x: 1.32, z: 3.48, yaw: -2.42, pitch: -0.18 },
@@ -51,7 +52,7 @@ function computeFov(aspect) {
   return aspect < 0.85 ? Math.min(70, 56 + (0.85 - aspect) * 32) : 56;
 }
 const initAspect = window.innerWidth / window.innerHeight;
-const camera = new THREE.PerspectiveCamera(computeFov(initAspect), initAspect, 0.08, 260);
+const camera = new THREE.PerspectiveCamera(computeFov(initAspect), initAspect, 0.08, 300);
 
 function renderFrame() {
   renderer.render(scene, camera);
@@ -61,10 +62,11 @@ function renderFrame() {
 const mats = createMaterials();
 const env = createEnvironment(scene);
 const arch = buildArchitecture(scene, planData, mats);
+const shell = buildBuildingShell(scene, mats);
 buildFurniture(scene, planData, mats);
 env.setLightingMode('day', renderer);
 
-// --- Dollhouse OrbitControls ---
+// --- Dollhouse & Exterior Building OrbitControls ---
 const orbitControls = new OrbitControls(camera, canvas);
 orbitControls.enableDamping = true;
 orbitControls.dampingFactor = 0.07;
@@ -75,7 +77,7 @@ orbitControls.target.set(6.2, 0.8, 5.8);
 orbitControls.enabled = false;
 
 // --- First-Person State & Smooth Glide ---
-let mode = 'walk'; // 'walk' | 'dollhouse' | 'cad'
+let mode = 'walk'; // 'walk' | 'dollhouse' | 'building' | 'cad'
 const player = {
   x: ROOM_VIEWS[0].x,
   z: ROOM_VIEWS[0].z,
@@ -87,7 +89,8 @@ const player = {
 };
 
 function applyFirstPersonCamera() {
-  camera.position.set(player.x, EYE_HEIGHT, player.z);
+  const onBalcony = player.x < 1.70 && player.z >= 4.89;
+  camera.position.set(player.x, EYE_HEIGHT - (onBalcony ? 0.04 : 0), player.z);
   const euler = new THREE.Euler(player.pitch, player.yaw, 0, 'YXZ');
   camera.quaternion.setFromEuler(euler);
 }
@@ -463,6 +466,7 @@ const canvasWrap = document.getElementById('canvas-wrap');
 const cadView = document.getElementById('cad-view');
 const btnWalk = document.getElementById('btn-mode-walk');
 const btnDollhouse = document.getElementById('btn-mode-dollhouse');
+const btnBuilding = document.getElementById('btn-mode-building');
 const btnCad = document.getElementById('btn-mode-cad');
 const controlsHint = document.getElementById('controls-hint');
 
@@ -474,9 +478,11 @@ function setMode(nextMode) {
   }
   btnWalk.classList.toggle('active', mode === 'walk');
   btnDollhouse.classList.toggle('active', mode === 'dollhouse');
+  btnBuilding?.classList.toggle('active', mode === 'building');
   btnCad.classList.toggle('active', mode === 'cad');
   btnWalk.setAttribute('aria-pressed', String(mode === 'walk'));
   btnDollhouse.setAttribute('aria-pressed', String(mode === 'dollhouse'));
+  btnBuilding?.setAttribute('aria-pressed', String(mode === 'building'));
   btnCad.setAttribute('aria-pressed', String(mode === 'cad'));
 
   cadView.classList.toggle('hidden', mode !== 'cad');
@@ -485,23 +491,43 @@ function setMode(nextMode) {
 
   if (mode === 'walk') {
     arch.ceilingGroup.visible = true;
+    shell.buildingGroup.visible = true;
     orbitControls.enabled = false;
     applyFirstPersonCamera();
     controlsHint.innerHTML = '<span><strong>מסך מלא FPS (F)</strong> מבט חופשי בעכבר</span><span>•</span><span><strong>WASD / חיצים</strong> הליכה</span><span>•</span><span><strong>לחיצה על הרצפה</strong> מעבר חלק</span><span>•</span><span><strong>לחיצה על דלת</strong> פתיחה/סגירה</span>';
   } else if (mode === 'dollhouse') {
     arch.ceilingGroup.visible = false;
+    shell.buildingGroup.visible = false;
     floorMarker.visible = false;
     player.glide = null;
+    orbitControls.minDistance = 4.5;
+    orbitControls.maxDistance = 28;
+    orbitControls.maxPolarAngle = Math.PI * 0.46;
     camera.position.set(1.2, 13.5, 16.5);
     orbitControls.target.set(6.2, 0.5, 5.8);
     orbitControls.enabled = true;
     orbitControls.update();
     controlsHint.innerHTML = '<span><strong>גרירה</strong> סיבוב 360°</span><span>•</span><span><strong>גלגלת</strong> זום</span><span>•</span><span><strong>לחיצה על חדר</strong> כניסה לסיור רגלי</span>';
+  } else if (mode === 'building') {
+    arch.ceilingGroup.visible = true;
+    shell.buildingGroup.visible = true;
+    floorMarker.visible = false;
+    player.glide = null;
+    orbitControls.minDistance = 8.0;
+    orbitControls.maxDistance = 68;
+    orbitControls.maxPolarAngle = Math.PI * 0.56;
+    // Iconic 3/4 West-North architectural hero angle showcasing David Elazar 5 & Apt 17 on Floor 4!
+    camera.position.set(-22.5, 4.2, -7.5);
+    orbitControls.target.set(6.5, 0.6, 10.5);
+    orbitControls.enabled = true;
+    orbitControls.update();
+    controlsHint.innerHTML = '<span><strong>דוד אלעזר 5 (7 קומות • ארכוד אדריכלים)</strong></span><span>•</span><span><strong>דירה 17 בקומה 4 (‎+13.80 מ׳)</strong></span><span>•</span><span><strong>גרירה</strong> סיבוב 360° וזום</span>';
   }
 }
 
 btnWalk.addEventListener('click', () => setMode('walk'));
 btnDollhouse.addEventListener('click', () => setMode('dollhouse'));
+btnBuilding?.addEventListener('click', () => setMode('building'));
 btnCad.addEventListener('click', () => setMode('cad'));
 
 // --- Lighting Mode Buttons ---
@@ -707,11 +733,12 @@ document.getElementById('btn-cad-download').addEventListener('click', () => {
 const specDialog = document.getElementById('spec-dialog');
 const specBody = document.getElementById('spec-body');
 const specSections = [
+  ['אדריכלות בניין וחזיתות (היתר)', planData.specification.facade],
   ['הדירה והגמרים', planData.specification.apartment],
   ['מטבח סמל / אביבי', planData.specification.kitchen],
   ['חדרי רחצה וכלים סניטריים', planData.specification.bathrooms],
   ['אלומיניום וזיגוג', planData.specification.aluminum],
-  ['מרפסת שמש (20 מ"ר)', planData.specification.balcony],
+  ['מרפסת שמש (20 מ"ר • 288×685 ס"מ)', planData.specification.balcony],
 ];
 specBody.innerHTML = specSections.map(([title, items]) => `
   <section class="spec-card">
@@ -770,7 +797,7 @@ window.__APT17 = {
   },
   setMode(m) {
     setMode(m);
-    if (m === 'dollhouse') {
+    if (m === 'dollhouse' || m === 'building') {
       orbitControls.update();
       renderFrame();
     }
@@ -841,7 +868,7 @@ function animate() {
       }
     }
     applyFirstPersonCamera();
-  } else if (mode === 'dollhouse') {
+  } else if (mode === 'dollhouse' || mode === 'building') {
     orbitControls.update();
   }
 

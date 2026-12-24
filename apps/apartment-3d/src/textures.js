@@ -499,6 +499,101 @@ export function createMaterials() {
     ctx.fillRect(28, 74, w - 56, h - 102);
   }), 1, 1);
 
+  // 14. Official Permit Facade: Natural White-Beige Ashlar Stone (אבן טבעית צוק בז' גוון לבן)
+  const stoneFacadeColor = makeCanvas(512, 512, (ctx, w, h) => {
+    const rand = mulberry32(1401);
+    ctx.fillStyle = '#e7e0d4';
+    ctx.fillRect(0, 0, w, h);
+    const rows = 8;
+    const rowH = h / rows;
+    for (let r = 0; r < rows; r++) {
+      const y = r * rowH;
+      const cols = 4;
+      const offset = (r % 2) * (w / cols / 2);
+      for (let c = -1; c <= cols; c++) {
+        const x = c * (w / cols) + offset;
+        const bw = w / cols;
+        const shade = Math.floor((rand() - 0.5) * 16);
+        ctx.fillStyle = `rgb(${232 + shade}, ${225 + shade}, ${213 + shade})`;
+        ctx.fillRect(x + 1.5, y + 1.5, bw - 3, rowH - 3);
+        // Subtle sawn limestone mineral grain
+        for (let k = 0; k < 28; k++) {
+          ctx.fillStyle = rand() > 0.5 ? 'rgba(182,172,156,0.14)' : 'rgba(255,252,246,0.16)';
+          ctx.fillRect(x + 3 + rand() * (bw - 6), y + 3 + rand() * (rowH - 6), 3 + rand() * 8, 1.5);
+        }
+        ctx.strokeStyle = 'rgba(164,155,142,0.52)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 1, y + 1, bw - 2, rowH - 2);
+      }
+    }
+  });
+
+  const stoneFacadeBump = makeCanvas(512, 512, (ctx, w, h) => {
+    const rand = mulberry32(1402);
+    ctx.fillStyle = '#dcdcdc';
+    ctx.fillRect(0, 0, w, h);
+    const rows = 8;
+    const rowH = h / rows;
+    for (let r = 0; r < rows; r++) {
+      const y = r * rowH;
+      const cols = 4;
+      const offset = (r % 2) * (w / cols / 2);
+      for (let c = -1; c <= cols; c++) {
+        const x = c * (w / cols) + offset;
+        const bw = w / cols;
+        for (let k = 0; k < 24; k++) {
+          const v = 205 + Math.floor((rand() - 0.5) * 28);
+          ctx.fillStyle = `rgb(${v},${v},${v})`;
+          ctx.fillRect(x + rand() * bw, y + rand() * rowH, 4, 2);
+        }
+        ctx.strokeStyle = '#383838';
+        ctx.lineWidth = 2.6;
+        ctx.strokeRect(x + 1, y + 1, bw - 2, rowH - 2);
+      }
+    }
+  });
+
+  // 15. RAL 9018 Light Anodized Aluminum Cladding Panels (לוחות פח אלומיניום אנודייז בהיר)
+  const alumLightColor = makeCanvas(512, 512, (ctx, w, h) => {
+    const rand = mulberry32(1501);
+    ctx.fillStyle = '#d3d6da';
+    ctx.fillRect(0, 0, w, h);
+    // Fine horizontal brushed anodized grain
+    for (let y = 0; y < h; y += 2) {
+      const a = 0.025 + rand() * 0.035;
+      ctx.fillStyle = rand() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(110,118,128,${a})`;
+      ctx.fillRect(0, y, w, 1.5);
+    }
+    // Crisp architectural cassette panel reveal joints (2x2 panels per tile)
+    ctx.strokeStyle = 'rgba(72,78,86,0.42)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, w / 2 - 3, h / 2 - 3);
+    ctx.strokeRect(w / 2 + 1.5, 1.5, w / 2 - 3, h / 2 - 3);
+    ctx.strokeRect(1.5, h / 2 + 1.5, w / 2 - 3, h / 2 - 3);
+    ctx.strokeRect(w / 2 + 1.5, h / 2 + 1.5, w / 2 - 3, h / 2 - 3);
+  });
+
+  // 16. Oak Wood-Look Balcony Soffit Cladding (חיפוי דמוי עץ - אלון)
+  const oakSoffitColor = makeCanvas(512, 512, (ctx, w, h) => {
+    const rand = mulberry32(1601);
+    ctx.fillStyle = '#b98f5f';
+    ctx.fillRect(0, 0, w, h);
+    const slats = 12;
+    const sw = w / slats;
+    for (let i = 0; i < slats; i++) {
+      const x = i * sw;
+      const d = Math.floor((rand() - 0.5) * 18);
+      ctx.fillStyle = `rgb(${184 + d}, ${141 + d}, ${94 + d})`;
+      ctx.fillRect(x + 2, 0, sw - 4, h);
+      for (let g = 0; g < 18; g++) {
+        ctx.fillStyle = rand() > 0.5 ? 'rgba(92,62,34,0.12)' : 'rgba(232,196,152,0.12)';
+        ctx.fillRect(x + 3 + rand() * (sw - 6), 0, 1.5, h);
+      }
+      ctx.fillStyle = '#3b2b1d';
+      ctx.fillRect(x, 0, 2.5, h);
+    }
+  });
+
   return {
     // Architectural
     wallInterior: new THREE.MeshStandardMaterial({
@@ -522,6 +617,49 @@ export function createMaterials() {
       color: 0xd8d0c4,
       roughness: 0.86,
       metalness: 0.02,
+    }),
+    // Official Arkhod Architects Facade Materials (מקרא חומרי גמר)
+    stoneFacade: new THREE.MeshStandardMaterial({
+      map: toTexture(stoneFacadeColor, 3.2, 3.2, true),
+      bumpMap: toTexture(stoneFacadeBump, 3.2, 3.2, false),
+      bumpScale: 0.012,
+      roughness: 0.84,
+      metalness: 0.02,
+    }),
+    makeStoneFacade(wMeters, hMeters) {
+      return new THREE.MeshStandardMaterial({
+        map: toTexture(stoneFacadeColor, Math.max(0.5, wMeters / 2.2), Math.max(0.5, hMeters / 2.2), true),
+        bumpMap: toTexture(stoneFacadeBump, Math.max(0.5, wMeters / 2.2), Math.max(0.5, hMeters / 2.2), false),
+        bumpScale: 0.012,
+        roughness: 0.84,
+        metalness: 0.02,
+      });
+    },
+    anodizedAlumLight: new THREE.MeshStandardMaterial({
+      map: toTexture(alumLightColor, 2.2, 1.4, true),
+      roughness: 0.34,
+      metalness: 0.56,
+    }),
+    alumFasciaDark: new THREE.MeshStandardMaterial({
+      color: 0x222428, // RAL 9017 Dark Charcoal Aluminum
+      roughness: 0.32,
+      metalness: 0.72,
+    }),
+    klilOnyx: new THREE.MeshStandardMaterial({
+      color: 0x181a1e, // Klil Onyx Black 66
+      roughness: 0.24,
+      metalness: 0.84,
+    }),
+    balconyOakSoffit: new THREE.MeshStandardMaterial({
+      map: toTexture(oakSoffitColor, 1.8, 2.2, true),
+      roughness: 0.54,
+      metalness: 0.04,
+    }),
+    penthouseOakRail: new THREE.MeshStandardMaterial({
+      map: toTexture(oakSoffitColor, 4.0, 1.0, true),
+      color: 0xd8c3a2,
+      roughness: 0.56,
+      metalness: 0.06,
     }),
     wallMamad: new THREE.MeshStandardMaterial({
       map: plasterTex,

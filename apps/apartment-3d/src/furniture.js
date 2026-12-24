@@ -107,9 +107,10 @@ export function buildFurniture(scene, plan, mats) {
 
   // Realistic Multi-Branch Mediterranean Olive / Fiddle-Leaf Tree in Ceramic Planter
   function addBotanicalPlant(x, z, scale = 1.0, seed = 1, parent = furnGroup) {
+    const baseY = parent.position ? parent.position.y : 0;
     const g = new THREE.Group();
     g.position.set(x, 0, z);
-    addAO(x, z, 0.72 * scale, 0.72 * scale, true, 0.005, 0.72);
+    addAO(x, z, 0.72 * scale, 0.72 * scale, true, baseY + 0.004, 0.72);
 
     // Tapered sculptural ceramic planter pot (LatheGeometry)
     const potPts = [
@@ -170,7 +171,7 @@ export function buildFurniture(scene, plan, mats) {
         _leafDummy.scale.set(ls, ls, ls);
         _leafDummy.position.set(
           x + bp.x + Math.cos(angle) * spread,
-          bp.y + (rnd() - 0.4) * 0.12 * scale,
+          baseY + bp.y + (rnd() - 0.4) * 0.12 * scale,
           z + bp.z + Math.sin(angle) * spread
         );
         _leafDummy.rotation.set(
@@ -217,11 +218,12 @@ export function buildFurniture(scene, plan, mats) {
   }
 
   // Sculpted Curved-Back Designer Dining / Desk Chair
-  function addChair(x, z, rotY, seatMat = mats.boucle, legMat = mats.oak) {
+  function addChair(x, z, rotY, seatMat = mats.boucle, legMat = mats.oak, parent = furnGroup) {
+    const baseY = parent.position ? parent.position.y : 0;
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     g.rotation.y = rotY;
-    addAO(x, z, 0.62, 0.62, true, 0.005, 0.55);
+    addAO(x, z, 0.62, 0.62, true, baseY + 0.004, 0.55);
 
     // 4 gently splayed tapered solid wood/metal legs
     const legCoords = [[-0.18, -0.18, 0.06, -0.06], [0.18, -0.18, -0.06, -0.06], [-0.18, 0.18, 0.06, 0.06], [0.18, 0.18, -0.06, 0.06]];
@@ -245,7 +247,7 @@ export function buildFurniture(scene, plan, mats) {
     for (const sx of [-0.16, 0.16]) {
       cyl(0.012, 0.012, 0.26, sx, 0.56, -0.18, legMat, g, 10);
     }
-    furnGroup.add(g);
+    parent.add(g);
   }
 
   // Luxury Upholstered Channel-Tufted Bed with Soft Sculpted Pillows & Folded Throw
@@ -728,45 +730,50 @@ export function buildFurniture(scene, plan, mats) {
   addFloatingVanity(10.22, 6.62, 0.52, 0.30, -Math.PI / 2, 'round');
 
   // =========================================================================
-  // 11. SUN BALCONY (20 מ"ר) — Teak Dining, Umbrella & Lifelike Olive Planters
+  // 11. SUN BALCONY (20 מ"ר — 288×685 cm, -4cm deck) — Teak Dining, Umbrella & Olive Planters
   // =========================================================================
-  addAO(0.32, 8.45, 1.45, 2.25, false, 0.002, 0.72);
-  rbox(0.96, 0.048, 1.94, 0.015, 0.32, 0.74, 8.45, mats.oak);
+  const balcDeckY = -0.038;
+  const balcGroup = new THREE.Group();
+  balcGroup.position.y = balcDeckY;
+  furnGroup.add(balcGroup);
+
+  addAO(0.32, 8.45, 1.45, 2.25, false, balcDeckY + 0.002, 0.72);
+  rbox(0.96, 0.048, 1.94, 0.015, 0.32, 0.74, 8.45, mats.oak, balcGroup);
   for (const [lx, lz] of [[-0.42, -0.88], [0.42, -0.88], [-0.42, 0.88], [0.42, 0.88]]) {
-    rbox(0.048, 0.73, 0.048, 0.008, 0.32 + lx, 0.365, 8.45 + lz, mats.aluminumDark);
+    rbox(0.048, 0.73, 0.048, 0.008, 0.32 + lx, 0.365, 8.45 + lz, mats.aluminumDark, balcGroup);
   }
   for (const cz of [7.82, 8.45, 9.08]) {
-    addChair(-0.34, cz, Math.PI / 2, mats.boucleWarm, mats.aluminumDark);
-    addChair(0.98, cz, -Math.PI / 2, mats.boucleWarm, mats.aluminumDark);
+    addChair(-0.34, cz, Math.PI / 2, mats.boucleWarm, mats.aluminumDark, balcGroup);
+    addChair(0.98, cz, -Math.PI / 2, mats.boucleWarm, mats.aluminumDark, balcGroup);
   }
   // Sculpted outdoor lantern centerpiece on balcony table
-  cyl(0.06, 0.065, 0.16, 0.32, 0.845, 8.45, mats.glassClear, furnGroup, 16);
-  cyl(0.028, 0.028, 0.08, 0.32, 0.81, 8.45, mats.ledWarm, furnGroup, 12);
+  cyl(0.06, 0.065, 0.16, 0.32, 0.845, 8.45, mats.glassClear, balcGroup, 16);
+  cyl(0.028, 0.028, 0.08, 0.32, 0.81, 8.45, mats.ledWarm, balcGroup, 12);
 
-  // Octagonal Sage-Green Patio Umbrella
+  // Octagonal Sage-Green Patio Umbrella (positioned in the sunlit Southern Sukkah zone!)
   const umb = new THREE.Group();
-  umb.position.set(0.18, 0, 10.15);
-  addAO(0.18, 10.15, 0.72, 0.72, true, 0.002, 0.75);
+  umb.position.set(0.20, 0, 10.12);
+  addAO(0.20, 10.12, 0.72, 0.72, true, balcDeckY + 0.002, 0.75);
   cyl(0.26, 0.28, 0.08, 0, 0.04, 0, mats.aluminumDark, umb, 20);
   cyl(0.025, 0.028, 2.38, 0, 1.19, 0, mats.aluminumDark, umb, 14);
-  const canopy = new THREE.Mesh(new THREE.ConeGeometry(1.22, 0.34, 8, 1, true), mats.sageLinen.clone());
+  const canopy = new THREE.Mesh(new THREE.ConeGeometry(1.16, 0.34, 8, 1, true), mats.sageLinen.clone());
   canopy.material.side = THREE.DoubleSide;
   canopy.position.y = 2.32;
   canopy.castShadow = true;
   umb.add(canopy);
-  furnGroup.add(umb);
+  balcGroup.add(umb);
 
-  // Lifelike Multi-Branch Mediterranean Olive Trees at North & South Ends of Balcony!
+  // Lifelike Multi-Branch Mediterranean Olive Trees at North & South Ends of Balcony (inside 288x685cm rail!)
   const balconyTrees = [
-    [-0.78, 5.42, 1.15, 21],
-    [-0.15, 5.26, 0.96, 37],
-    [-0.82, 6.08, 1.02, 53],
-    [-0.78, 11.25, 1.18, 71],
-    [-0.15, 11.35, 1.02, 89],
-    [0.55, 11.32, 0.92, 103],
+    [-0.72, 5.42, 1.12, 21],
+    [-0.12, 5.28, 0.96, 37],
+    [-0.74, 6.08, 1.00, 53],
+    [-0.72, 11.18, 1.15, 71],
+    [-0.12, 11.28, 1.00, 89],
+    [0.55, 11.25, 0.92, 103],
   ];
   for (const [px, pz, sc, sd] of balconyTrees) {
-    addBotanicalPlant(px, pz, sc, sd);
+    addBotanicalPlant(px, pz, sc, sd, balcGroup);
   }
 
   // Render all 336+ botanical tree leaves in ONE single InstancedMesh draw call

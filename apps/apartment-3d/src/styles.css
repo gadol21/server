@@ -705,6 +705,33 @@ body.photo-mode .touch-joystick {
   }
 }
 
+/* Medium Laptop Spacing (<= 1360px) so 4 mode tabs + full title never truncate */
+@media (max-width: 1360px) and (min-width: 761px) {
+  .topbar {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .brand-text p {
+    display: none;
+  }
+  .brand-text h1 {
+    font-size: 14px;
+    white-space: nowrap;
+  }
+  .tab-btn {
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+  .action-btn {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  .icon-pill {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+}
+
 /* Mobile-First Compact Layout (< 760px) */
 @media (max-width: 760px) {
   .topbar {
@@ -737,13 +764,14 @@ body.photo-mode .touch-joystick {
   .mode-tabs {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
   }
 
   .tab-btn {
-    padding: 6px 6px;
-    font-size: 12px;
+    padding: 6px 3px;
+    font-size: 11px;
     text-align: center;
+    white-space: nowrap;
   }
 
   /* Collapsible Tools Drawer on Mobile — zero clipping! */

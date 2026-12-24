@@ -1,98 +1,34 @@
 # Consolidated Dependabot updates for the monorepo.
-# One grouped PR per ecosystem/app per week so coupled packages update together.
+# Single weekly multi-ecosystem PR on Mondays covering all apps, Dockerfiles, and GitHub Actions.
 version: 2
+
+multi-ecosystem-groups:
+  all-dependencies:
+    schedule:
+      interval: weekly
+      day: monday
+
 updates:
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-      day: monday
-    groups:
-      actions:
-        patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    patterns: ["*"]
 
   - package-ecosystem: cargo
-    directory: /apps/budget-tracking
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      cargo-budget-tracking:
-        patterns: ["*"]
+    directories:
+      - /apps/*
+    multi-ecosystem-group: all-dependencies
+    patterns: ["*"]
 
   - package-ecosystem: npm
-    directory: /apps/budget-tracking/frontend
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      npm-budget-tracking:
-        patterns: ["*"]
-
-  - package-ecosystem: cargo
-    directory: /apps/meta-leads
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      cargo-meta-leads:
-        patterns: ["*"]
-
-  - package-ecosystem: npm
-    directory: /apps/meta-leads/frontend
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      npm-meta-leads:
-        patterns: ["*"]
-
-  - package-ecosystem: npm
-    directory: /apps/crm
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      npm-crm:
-        patterns: ["*"]
-
-  - package-ecosystem: npm
-    directory: /apps/ruti
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      npm-ruti:
-        patterns: ["*"]
-
-  - package-ecosystem: npm
-    directory: /apps/apartment-3d
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
-    groups:
-      npm-apartment-3d:
-        patterns: ["*"]
+    directories:
+      - /apps/*
+      - /apps/*/frontend
+    multi-ecosystem-group: all-dependencies
+    patterns: ["*"]
 
   - package-ecosystem: docker
     directories:
-      - /apps/budget-tracking
-      - /apps/meta-leads
-      - /apps/crm
-      - /apps/ruti
-      - /apps/wordpress
-      - /apps/mirotalk
-      - /apps/apartment-3d
-    schedule:
-      interval: weekly
-      day: monday
-    groups:
-      docker:
-        patterns: ["*"]
+      - /apps/*
+    multi-ecosystem-group: all-dependencies
+    patterns: ["*"]

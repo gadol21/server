@@ -98,6 +98,7 @@
       "dim_label": "270 / 349",
       "x": 934, "y": 22, "w": 270, "h": 349,
       "floor_type": "porcelain",
+      "extra_rect": {"x": 1064, "y": 371, "w": 140, "h": 43},
       "label_pos": [1069, 200]
     },
     {
@@ -253,8 +254,8 @@
   ],
   "built_in_closets": [
     {"id": "closet_master", "x": 349, "y": 22, "w": 60, "h": 210, "facing": "west", "label": "ארון הורים"},
-    {"id": "closet_mid", "x": 424, "y": 312, "w": 170, "h": 60, "facing": "north", "label": "ארון חדר"},
-    {"id": "closet_east", "x": 1045, "y": 311, "w": 159, "h": 60, "facing": "north", "label": "ארון חדר"},
+    {"id": "closet_mid", "x": 419, "y": 312, "w": 175, "h": 60, "facing": "north", "label": "ארון חדר"},
+    {"id": "closet_east", "x": 1064, "y": 354, "w": 140, "h": 60, "facing": "north", "label": "ארון חדר"},
     {"id": "closet_mamad", "x": 1064, "y": 545, "w": 60, "h": 288, "facing": "east", "label": "ארון ממ\"ד"},
     {"id": "closet_hall", "x": 780, "y": 477, "w": 144, "h": 62, "facing": "south", "label": "ארון מסדרון"},
     {"id": "closet_dining", "x": 864, "y": 640, "w": 60, "h": 195, "facing": "west", "label": "ארון שירות"},

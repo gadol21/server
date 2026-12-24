@@ -58,16 +58,16 @@ export function buildLayoutVariants(furnGroup, mats, h) {
   // Shared helper: living room core (rug, slim floating TV console, 75" OLED, coffee tables, optional armchair, dining set)
   function addLivingAndDining(parent, cfg) {
     const { sofaX, sofaZ, tableZ, showArmchair, diningX, diningZ } = cfg;
-    // Woven rug
-    rbox(2.70, 0.016, 2.40, 0.006, sofaX, 0.009, (sofaZ + 5.15) / 2, mats.rug, parent, false, true, 2);
-    addAO(sofaX, (sofaZ + 5.15) / 2, 2.85, 2.55, false, 0.004, 0.34, parent);
+    // Generous full-size woven rug grounding the 323cm living room
+    rbox(2.80, 0.016, 2.65, 0.006, sofaX, 0.009, (sofaZ + 5.15) / 2, mats.rug, parent, false, true, 2);
+    addAO(sofaX, (sofaZ + 5.15) / 2, 2.95, 2.80, false, 0.004, 0.34, parent);
     addPlushSofa(sofaX, sofaZ, parent);
 
     if (showArmchair) {
       const ac = new THREE.Group();
-      ac.position.set(5.48, 0, 6.08);
+      ac.position.set(5.48, 0, 6.26);
       ac.rotation.y = Math.PI / 2;
-      addAO(5.48, 6.08, 1.00, 1.00, true, 0.018, 0.74, parent);
+      addAO(5.48, 6.26, 1.00, 1.00, true, 0.018, 0.74, parent);
       rbox(0.70, 0.06, 0.70, 0.015, 0, 0.04, 0, mats.walnut, ac);
       rbox(0.82, 0.24, 0.80, 0.07, 0, 0.19, 0, mats.boucle, ac);
       rbox(0.82, 0.48, 0.20, 0.075, 0, 0.49, 0.30, mats.boucle, ac);
@@ -79,11 +79,11 @@ export function buildLayoutVariants(furnGroup, mats, h) {
     }
 
     // Nesting travertine & walnut coffee tables
-    addAO(sofaX - 0.10, tableZ, 1.22, 1.22, true, 0.018, 0.72, parent);
-    addAO(sofaX + 0.46, tableZ - 0.16, 0.80, 0.80, true, 0.018, 0.65, parent);
-    cyl(0.52, 0.50, 0.048, sofaX - 0.10, 0.36, tableZ, mats.marbleQuartz, parent, 40);
-    cyl(0.23, 0.25, 0.34, sofaX - 0.10, 0.17, tableZ, mats.flutedOak, parent, 32);
-    cyl(0.31, 0.31, 0.036, sofaX + 0.46, 0.43, tableZ - 0.16, mats.walnut, parent, 36);
+    addAO(sofaX - 0.10, tableZ, 1.24, 1.24, true, 0.018, 0.72, parent);
+    addAO(sofaX + 0.46, tableZ - 0.16, 0.82, 0.82, true, 0.018, 0.65, parent);
+    cyl(0.54, 0.52, 0.048, sofaX - 0.10, 0.36, tableZ, mats.marbleQuartz, parent, 40);
+    cyl(0.24, 0.26, 0.34, sofaX - 0.10, 0.17, tableZ, mats.flutedOak, parent, 32);
+    cyl(0.32, 0.32, 0.036, sofaX + 0.46, 0.43, tableZ - 0.16, mats.walnut, parent, 36);
     cyl(0.024, 0.024, 0.41, sofaX + 0.46, 0.21, tableZ - 0.16, mats.aluminumDark, parent, 14);
     cyl(0.15, 0.15, 0.014, sofaX + 0.46, 0.02, tableZ - 0.16, mats.aluminumDark, parent, 24);
     const vase = new THREE.Mesh(new THREE.LatheGeometry(vasePts, 24), mats.terracottaPot);
@@ -129,7 +129,7 @@ export function buildLayoutVariants(furnGroup, mats, h) {
     parent.add(chGroup);
   }
 
-  // Shared helper: West-wall Sink Counter under the West Kitchen Window (Z: 8.55..11.57, X: 1.92..2.55)
+  // Shared helper: West-wall Sink Counter under the West Kitchen Window (X: 1.92..2.55)
   // Plus South counter (X: 2.55..5.35) + Tall Walnut Oven Tower (5.35..5.95) + French-Door Fridge (5.97..6.87)!
   function addLKitchenShell(parent, westStartZ, cooktopOnSouth = true) {
     const westLen = 11.57 - westStartZ;
@@ -222,73 +222,75 @@ export function buildLayoutVariants(furnGroup, mats, h) {
   }
 
   // =========================================================================
-  // PUBLIC ZONE OPTION B — L-SHAPED KITCHEN + SPACIOUS ISLAND (125/122/110cm)
+  // PUBLIC ZONE OPTION B — L-SHAPED KITCHEN + 90cm ISLAND (COMPROMISE SPLIT!)
+  // Full 323cm living room + 95cm clear behind sofa + 90cm island + 107cm aisle + 65cm counter = 680cm
   // =========================================================================
   const livingOptB = new THREE.Group();
   livingOptB.name = 'living_kitchen_optB';
   livingOptB.visible = false;
   furnGroup.add(livingOptB);
 
-  addLKitchenShell(livingOptB, 8.55, true);
-  // Spacious Center Island (215x95 cm: X=3.80..5.95, Z=8.75..9.70) with generous East & North stool knee overhang
-  addAO(4.875, 9.225, 2.45, 1.25, false, 0.005, 0.80, livingOptB);
-  rbox(1.78, 0.87, 0.68, 0.01, 4.72, 0.435, 9.31, mats.flutedOak, livingOptB);
-  rbox(2.18, 0.052, 0.96, 0.008, 4.875, 0.896, 9.225, mats.marbleQuartz, livingOptB);
-  rbox(0.052, 0.91, 0.96, 0.008, 3.80, 0.455, 9.225, mats.marbleQuartz, livingOptB);
+  addLKitchenShell(livingOptB, 8.85, true);
+  // Slim 90cm Island (215x90 cm: X=3.80..5.95, Z=8.95..9.85) with East & NE knee overhang
+  addAO(4.875, 9.40, 2.45, 1.18, false, 0.005, 0.80, livingOptB);
+  rbox(1.75, 0.87, 0.65, 0.01, 4.705, 0.435, 9.505, mats.flutedOak, livingOptB);
+  rbox(2.16, 0.052, 0.90, 0.008, 4.875, 0.896, 9.40, mats.marbleQuartz, livingOptB);
+  rbox(0.052, 0.91, 0.90, 0.008, 3.80, 0.455, 9.40, mats.marbleQuartz, livingOptB);
   // Wooden cutting board + fruit bowl styling
-  rbox(0.38, 0.026, 0.26, 0.008, 4.35, 0.935, 9.22, mats.oak, livingOptB);
+  rbox(0.38, 0.026, 0.26, 0.008, 4.35, 0.935, 9.40, mats.oak, livingOptB);
   const fBowlB = new THREE.Mesh(new THREE.LatheGeometry([
     new THREE.Vector2(0.0, 0.0), new THREE.Vector2(0.08, 0.0),
     new THREE.Vector2(0.145, 0.045), new THREE.Vector2(0.16, 0.095),
     new THREE.Vector2(0.148, 0.095), new THREE.Vector2(0.11, 0.03),
   ], 24), mats.ceramicWhite);
-  fBowlB.position.set(4.92, 0.922, 9.15);
+  fBowlB.position.set(4.92, 0.922, 9.35);
   fBowlB.castShadow = true;
   livingOptB.add(fBowlB);
 
-  // 3 Sculpted Bar Stools cleanly around East & NE overhang (ZERO stools behind sofa!)
-  addBarStool(6.18, 8.98, -Math.PI / 2, livingOptB);
-  addBarStool(6.18, 9.48, -Math.PI / 2, livingOptB);
-  addBarStool(5.48, 8.46, 0, livingOptB);
-  addPendants([4.30, 4.88, 5.46], 9.225, livingOptB);
+  // 3 Sculpted Bar Stools cleanly at East end & NE corner (ZERO stools behind sofa!)
+  addBarStool(6.18, 9.14, -Math.PI / 2, livingOptB);
+  addBarStool(6.18, 9.66, -Math.PI / 2, livingOptB);
+  addBarStool(5.58, 8.66, 0, livingOptB);
+  addPendants([4.30, 4.88, 5.46], 9.40, livingOptB);
 
   addLivingAndDining(livingOptB, {
-    sofaX: 3.92, sofaZ: 7.20, tableZ: 6.08, showArmchair: true, diningX: 7.55, diningZ: 7.05,
+    sofaX: 3.82, sofaZ: 7.55, tableZ: 6.26, showArmchair: true, diningX: 7.55, diningZ: 7.05,
   });
 
   // =========================================================================
-  // PUBLIC ZONE OPTION D — OPEN U-SHAPE / WEST PENINSULA (137/105/326cm!)
+  // PUBLIC ZONE OPTION D — OPEN U-SHAPE / 90cm PENINSULA (COMPROMISE SPLIT!)
+  // Full 323cm living room + 95cm clear behind sofa + 90cm peninsula + 107cm aisle + 65cm counter = 680cm
   // =========================================================================
   const livingOptD = new THREE.Group();
   livingOptD.name = 'living_kitchen_optD';
   livingOptD.visible = false;
   furnGroup.add(livingOptD);
 
-  addLKitchenShell(livingOptD, 8.60, false);
-  // Sculptural West-Anchored Peninsula (303x95 cm: X=1.92..4.95, Z=8.60..9.55) with true cantilevered East & NE knee overhang!
-  addAO(3.55, 9.075, 3.10, 1.25, false, 0.005, 0.78, livingOptD);
-  rbox(2.54, 0.87, 0.68, 0.01, 3.24, 0.435, 9.16, mats.flutedOak, livingOptD);
-  rbox(3.04, 0.052, 0.96, 0.008, 3.44, 0.896, 9.075, mats.marbleQuartz, livingOptD);
+  addLKitchenShell(livingOptD, 8.95, false);
+  // Sculptural West-Anchored Peninsula (343x90 cm: X=1.92..5.35, Z=8.95..9.85) with cantilevered East & NE knee overhang!
+  addAO(3.65, 9.40, 3.55, 1.18, false, 0.005, 0.78, livingOptD);
+  rbox(2.96, 0.87, 0.65, 0.01, 3.44, 0.435, 9.505, mats.flutedOak, livingOptD);
+  rbox(3.44, 0.052, 0.90, 0.008, 3.635, 0.896, 9.40, mats.marbleQuartz, livingOptD);
   // Sleek recessed brushed-steel support leg under outer East corner keeping full knee space open for stools
-  cyl(0.022, 0.022, 0.87, 4.86, 0.435, 9.46, mats.aluminumDark, livingOptD, 14);
+  cyl(0.022, 0.022, 0.87, 5.26, 0.435, 9.76, mats.aluminumDark, livingOptD, 14);
   // Flush 4-zone black glass induction cooktop right on the Peninsula!
-  rbox(0.76, 0.014, 0.56, 0.004, 3.72, 0.925, 9.12, mats.blackGlass, livingOptD);
-  for (const [bx, bz] of [[3.53, 8.98], [3.91, 8.98], [3.53, 9.26], [3.91, 9.26]]) {
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.075, 0.088, 28), mats.chrome);
+  rbox(0.76, 0.014, 0.52, 0.004, 3.72, 0.925, 9.44, mats.blackGlass, livingOptD);
+  for (const [bx, bz] of [[3.53, 9.32], [3.91, 9.32], [3.53, 9.56], [3.91, 9.56]]) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.072, 0.084, 28), mats.chrome);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(bx, 0.933, bz);
     livingOptD.add(ring);
   }
-  rbox(0.38, 0.026, 0.26, 0.008, 2.86, 0.935, 9.08, mats.oak, livingOptD);
+  rbox(0.38, 0.026, 0.26, 0.008, 2.86, 0.935, 9.40, mats.oak, livingOptD);
 
-  // 3 Sculpted Bar Stools cleanly around East & NE end of Peninsula!
-  addBarStool(5.16, 8.85, -Math.PI / 2, livingOptD);
-  addBarStool(5.16, 9.32, -Math.PI / 2, livingOptD);
-  addBarStool(4.52, 8.32, 0, livingOptD);
-  addPendants([2.95, 3.65, 4.35], 9.075, livingOptD);
+  // 3 Sculpted Bar Stools cleanly at East end & NE corner (past sofa's East edge X=4.98 -> ZERO stools behind sofa!)
+  addBarStool(5.58, 9.14, -Math.PI / 2, livingOptD);
+  addBarStool(5.58, 9.66, -Math.PI / 2, livingOptD);
+  addBarStool(5.22, 8.66, 0, livingOptD);
+  addPendants([3.10, 3.85, 4.60], 9.40, livingOptD);
 
   addLivingAndDining(livingOptD, {
-    sofaX: 3.78, sofaZ: 7.10, tableZ: 6.02, showArmchair: false, diningX: 7.45, diningZ: 7.05,
+    sofaX: 3.82, sofaZ: 7.55, tableZ: 6.26, showArmchair: true, diningX: 7.55, diningZ: 7.05,
   });
 
   // =========================================================================

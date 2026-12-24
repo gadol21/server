@@ -365,15 +365,15 @@ export function createEnvironment(scene) {
 
   function updateLayoutLights(masterMode = 'default', livingMode = 'default') {
     if (livingMode === 'optB') {
-      [4.30, 4.88, 5.46].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.225));
+      [4.30, 4.88, 5.46].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.40));
       diningGlow.position.set(7.55, 2.16, 7.05);
-      islandAreaLight.position.set(4.88, 2.55, 9.225);
-      islandAreaLight.lookAt(4.88, 0.85, 9.225);
+      islandAreaLight.position.set(4.88, 2.55, 9.40);
+      islandAreaLight.lookAt(4.88, 0.85, 9.40);
     } else if (livingMode === 'optD') {
-      [2.95, 3.65, 4.35].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.075));
-      diningGlow.position.set(7.45, 2.16, 7.05);
-      islandAreaLight.position.set(3.65, 2.55, 9.075);
-      islandAreaLight.lookAt(3.65, 0.85, 9.075);
+      [3.10, 3.85, 4.60].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.40));
+      diningGlow.position.set(7.55, 2.16, 7.05);
+      islandAreaLight.position.set(3.85, 2.55, 9.40);
+      islandAreaLight.lookAt(3.85, 0.85, 9.40);
     } else {
       [3.75, 4.35, 4.95].forEach((px, i) => pendantGlows[i].position.set(px, 1.72, 9.65));
       diningGlow.position.set(7.35, 2.16, 7.65);

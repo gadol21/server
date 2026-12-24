@@ -241,7 +241,10 @@ document.addEventListener('mousemove', (e) => {
 // --- Pointer / Touch Look + Floor Click + Door Click + 3D Measuring Tool ---
 let lookPointerId = null;
 let dragMoved = 0;
+let downX = 0, downY = 0;
 let lastX = 0, lastY = 0;
+let downTime = 0;
+const activePointers = new Set();
 
 const raycaster = new THREE.Raycaster();
 const pointerNDC = new THREE.Vector2();
@@ -293,6 +296,13 @@ function setPointerFromEvent(e) {
 canvas.addEventListener('pointerdown', (e) => {
   if (mode === 'cad') return;
   closeMobileTools();
+  activePointers.add(e.pointerId);
+
+  // Any multi-touch gesture (e.g. pinch-to-zoom in Dollhouse) cancels click-to-teleport
+  if (activePointers.size > 1) {
+    lookPointerId = null;
+    return;
+  }
 
   // In FPS Pointer Lock mode, left click interacts with whatever is under the center crosshair!
   if (isPointerLocked) {
@@ -313,26 +323,36 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
+  // Ignore right-click / middle-click (used for OrbitControls pan/zoom in Dollhouse & Building modes)
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+
   if (lookPointerId !== null) return;
   lookPointerId = e.pointerId;
   dragMoved = 0;
-  lastX = e.clientX;
-  lastY = e.clientY;
-  canvas.setPointerCapture(e.pointerId);
+  downX = lastX = e.clientX;
+  downY = lastY = e.clientY;
+  downTime = performance.now();
+  // Only capture pointer in walk mode so OrbitControls retains native pointer control in Dollhouse/Building
+  if (mode === 'walk') {
+    canvas.setPointerCapture(e.pointerId);
+  }
 });
 
-canvas.addEventListener('pointermove', (e) => {
+window.addEventListener('pointermove', (e) => {
   if (mode === 'cad' || isPointerLocked) return;
-  if (e.pointerId === lookPointerId && mode === 'walk') {
+  if (e.pointerId === lookPointerId) {
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
+    // Track drag distance in ALL modes so orbiting/panning in Dollhouse 3D never fires a click!
     dragMoved += Math.abs(dx) + Math.abs(dy);
-    player.glide = null;
-    player.targetYaw += dx * 0.0044;
-    player.targetPitch = Math.max(-1.05, Math.min(1.05, player.targetPitch + dy * 0.0038));
-  } else if (lookPointerId === null && mode === 'walk' && !measureActive && e.pointerType === 'mouse') {
+    if (mode === 'walk') {
+      player.glide = null;
+      player.targetYaw += dx * 0.0044;
+      player.targetPitch = Math.max(-1.05, Math.min(1.05, player.targetPitch + dy * 0.0038));
+    }
+  } else if (lookPointerId === null && mode === 'walk' && !measureActive && e.pointerType === 'mouse' && e.target === canvas) {
     setPointerFromEvent(e);
     raycaster.setFromCamera(pointerNDC, camera);
     const hits = raycaster.intersectObjects(arch.walkableMeshes, false);
@@ -346,10 +366,13 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 function handleLookEnd(e) {
+  activePointers.delete(e.pointerId);
   if (e.pointerId !== lookPointerId) return;
-  const wasClick = dragMoved < 8;
+  const totalDist = Math.hypot(e.clientX - downX, e.clientY - downY);
+  const elapsed = performance.now() - downTime;
+  const wasClick = dragMoved < 6 && totalDist < 6 && elapsed < 350;
   lookPointerId = null;
-  if (!wasClick || mode === 'cad' || isPointerLocked) return;
+  if (!wasClick || e.target !== canvas || mode === 'cad' || mode === 'building' || isPointerLocked) return;
 
   setPointerFromEvent(e);
   raycaster.setFromCamera(pointerNDC, camera);
@@ -360,13 +383,15 @@ function handleLookEnd(e) {
     return;
   }
 
-  const doorMeshes = arch.interactiveDoors.map((d) => d.leaf);
-  const doorHits = raycaster.intersectObjects(doorMeshes, false);
-  if (doorHits.length > 0 && doorHits[0].distance < 6.0) {
-    const id = doorHits[0].object.userData.doorId;
-    const door = arch.interactiveDoors.find((d) => d.id === id);
-    if (door) door.isOpen = !door.isOpen;
-    return;
+  if (mode === 'walk') {
+    const doorMeshes = arch.interactiveDoors.map((d) => d.leaf);
+    const doorHits = raycaster.intersectObjects(doorMeshes, false);
+    if (doorHits.length > 0 && doorHits[0].distance < 6.0) {
+      const id = doorHits[0].object.userData.doorId;
+      const door = arch.interactiveDoors.find((d) => d.id === id);
+      if (door) door.isOpen = !door.isOpen;
+      return;
+    }
   }
 
   const floorHits = raycaster.intersectObjects(arch.walkableMeshes, false);
@@ -384,8 +409,9 @@ function handleLookEnd(e) {
   }
 }
 
-canvas.addEventListener('pointerup', handleLookEnd);
-canvas.addEventListener('pointercancel', (e) => {
+window.addEventListener('pointerup', handleLookEnd);
+window.addEventListener('pointercancel', (e) => {
+  activePointers.delete(e.pointerId);
   if (e.pointerId === lookPointerId) lookPointerId = null;
 });
 

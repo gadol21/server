@@ -19,6 +19,7 @@ jobs:
       ruti: ${{ steps.filter.outputs.ruti }}
       wordpress: ${{ steps.filter.outputs.wordpress }}
       mirotalk: ${{ steps.filter.outputs.mirotalk }}
+      apartment-3d: ${{ steps.filter.outputs.apartment-3d }}
       infra: ${{ steps.filter.outputs.infra }}
     steps:
       - uses: actions/checkout@v7
@@ -46,6 +47,9 @@ jobs:
             mirotalk:
               - 'apps/mirotalk/**'
               - '.github/workflows/_ci-mirotalk.yml'
+            apartment-3d:
+              - 'apps/apartment-3d/**'
+              - '.github/workflows/_ci-apartment-3d.yml'
             infra:
               - 'infra/**'
               - '.github/workflows/deploy.yml'
@@ -80,6 +84,11 @@ jobs:
     if: needs.changes.outputs.mirotalk == 'true'
     uses: ./.github/workflows/_ci-mirotalk.yml
 
+  apartment-3d:
+    needs: changes
+    if: needs.changes.outputs.apartment-3d == 'true'
+    uses: ./.github/workflows/_ci-apartment-3d.yml
+
   infra:
     needs: changes
     if: needs.changes.outputs.infra == 'true'
@@ -101,7 +110,7 @@ jobs:
   # Single stable required check for GitHub Branch Protection on `main`.
   # Succeeds when every triggered job passes and unchanged jobs are skipped.
   ci-gate:
-    needs: [changes, crm, budget-tracking, meta-leads, ruti, wordpress, mirotalk, infra]
+    needs: [changes, crm, budget-tracking, meta-leads, ruti, wordpress, mirotalk, apartment-3d, infra]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -115,6 +124,7 @@ jobs:
             "ruti:${{ needs.ruti.result }}" \
             "wordpress:${{ needs.wordpress.result }}" \
             "mirotalk:${{ needs.mirotalk.result }}" \
+            "apartment-3d:${{ needs.apartment-3d.result }}" \
             "infra:${{ needs.infra.result }}"; do
             name="${job_result%%:*}"
             res="${job_result#*:}"

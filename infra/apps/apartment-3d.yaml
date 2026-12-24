@@ -1,0 +1,12 @@
+services:
+  apartment-3d:
+    image: ghcr.io/gadol21/server/apartment-3d:latest
+    container_name: apartment-3d
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:3000"
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

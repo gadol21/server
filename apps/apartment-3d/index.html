@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ארז-תירוש | דירה 17 — הדמיית 3D ושרטוט CAD</title>
+  <meta name="description" content="סיור וירטואלי תלת-ממדי מציאותי ושרטוט אדריכלי עם מידות לדירה 17 בפרויקט ארז-תירוש, דוד אלעזר 5 רעננה">
+  <link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+  <header class="topbar" aria-label="סרגל ניווט ראשי">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">ET</div>
+      <div class="brand-text">
+        <h1>ארז-תירוש • דירה 17</h1>
+        <p>דוד אלעזר 5, רעננה • קומה 4 • 5 חדרים • 132 מ"ר + 20 מ"ר מרפסת</p>
+      </div>
+    </div>
+
+    <nav class="mode-tabs" aria-label="מצבי תצוגה">
+      <button type="button" id="btn-mode-walk" class="tab-btn active" aria-pressed="true">סיור רגלי 3D</button>
+      <button type="button" id="btn-mode-dollhouse" class="tab-btn" aria-pressed="false">מבט בובות 3D</button>
+      <button type="button" id="btn-mode-cad" class="tab-btn" aria-pressed="false">שרטוט CAD מידות</button>
+    </nav>
+
+    <div class="top-actions">
+      <div class="light-group" role="group" aria-label="תאורה">
+        <button type="button" id="btn-light-day" class="icon-pill active" title="אור יום" aria-pressed="true">יום</button>
+        <button type="button" id="btn-light-sunset" class="icon-pill" title="שקיעה מערבית" aria-pressed="false">שקיעה</button>
+        <button type="button" id="btn-light-evening" class="icon-pill" title="תאורת ערב" aria-pressed="false">ערב</button>
+      </div>
+      <button type="button" id="btn-measure" class="action-btn" aria-pressed="false" title="מדידת מרחקים בס״מ בתלת מימד">מדידה</button>
+      <button type="button" id="btn-doors" class="action-btn" aria-pressed="true" title="פתיחה וסגירה של דלתות פנים">דלתות פתוחות</button>
+      <button type="button" id="btn-spec" class="action-btn accent">מפרט טכני</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div id="canvas-wrap" class="canvas-wrap" role="region" aria-label="תצוגת תלת מימד אינטראקטיבית של הדירה">
+      <canvas id="gl-canvas"></canvas>
+      <div id="room-badge" class="room-badge" aria-live="polite">
+        <span id="room-badge-name">חדר מגורים</span>
+        <span id="room-badge-dim">732 × 680 ס"מ</span>
+      </div>
+
+      <div id="measure-hud" class="measure-hud hidden" aria-live="polite">
+        <span id="measure-text">לחץ על נקודה ראשונה למדידה</span>
+        <button type="button" id="btn-measure-clear" class="mini-clear">נקה</button>
+      </div>
+
+      <aside class="minimap-card" aria-label="מפה מוקטנת וניווט מהיר">
+        <canvas id="minimap" width="210" height="190" title="לחץ על כל חדר במפה למעבר מיידי"></canvas>
+        <div class="minimap-hint">לחץ במפה למעבר מיידי</div>
+      </aside>
+
+      <div class="controls-hint" id="controls-hint">
+        <span><strong>WASD / חיצים</strong> הליכה</span>
+        <span>•</span>
+        <span><strong>גרירת עכבר</strong> מבט 360°</span>
+        <span>•</span>
+        <span><strong>לחיצה על הרצפה</strong> מעבר חלק</span>
+        <span>•</span>
+        <span><strong>לחיצה על דלת</strong> פתיחה/סגירה</span>
+      </div>
+    </div>
+
+    <section id="cad-view" class="cad-view hidden" aria-label="שרטוט אדריכלי עם מידות">
+      <div class="cad-toolbar">
+        <div class="cad-info">
+          <strong>תוכנית אדריכלית מדויקת — קנה מידה 1:50 (ס"מ)</strong>
+          <span>כולל מידות פנים, שרשראות מעטפת, קירות ממ"ד ופתחים</span>
+        </div>
+        <div class="cad-controls">
+          <button type="button" id="btn-cad-zoom-in" class="action-btn">הגדל +</button>
+          <button type="button" id="btn-cad-zoom-out" class="action-btn">הקטן −</button>
+          <button type="button" id="btn-cad-reset" class="action-btn">איפוס</button>
+          <a href="/downloads/erez_tirosh_apt17_plan.dxf" download="erez_tirosh_apt17_plan.dxf" class="action-btn accent" style="text-decoration:none;display:inline-flex;align-items:center;">הורד AutoCAD DXF</a>
+          <button type="button" id="btn-cad-download" class="action-btn">הורד שרטוט SVG</button>
+        </div>
+      </div>
+      <div id="cad-pan-stage" class="cad-pan-stage">
+        <div id="cad-svg-holder" class="cad-svg-holder"></div>
+      </div>
+    </section>
+
+    <nav class="room-bar" aria-label="מעבר מהיר לחדרים">
+      <div class="room-bar-inner" id="room-buttons"></div>
+    </nav>
+  </main>
+
+  <dialog id="spec-dialog" class="spec-dialog" closedby="any" aria-labelledby="spec-title">
+    <form method="dialog" class="spec-header">
+      <div>
+        <h2 id="spec-title">מפרט טכני — מתחם ארז-תירוש, דירה 17</h2>
+        <p>דוד אלעזר 5, רעננה • קומה 4 • 5 חדרים • 132 מ"ר + 20 מ"ר מרפסת שמש • צפון ומערב</p>
+      </div>
+      <button type="submit" class="close-btn" aria-label="סגור מפרט">✕</button>
+    </form>
+    <div id="spec-body" class="spec-body"></div>
+  </dialog>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

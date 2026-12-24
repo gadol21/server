@@ -26,6 +26,7 @@ on:
           - crm
           - wordpress
           - mirotalk
+          - apartment-3d
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -60,6 +61,8 @@ jobs:
               - 'apps/wordpress/**'
             mirotalk:
               - 'apps/mirotalk/**'
+            apartment-3d:
+              - 'apps/apartment-3d/**'
             infra:
               - 'infra/**'
               - '.github/workflows/deploy.yml'
@@ -75,6 +78,7 @@ jobs:
           CHG_CRM: ${{ steps.filter.outputs.crm || 'false' }}
           CHG_WORDPRESS: ${{ steps.filter.outputs.wordpress || 'false' }}
           CHG_MIROTALK: ${{ steps.filter.outputs.mirotalk || 'false' }}
+          CHG_APARTMENT_3D: ${{ steps.filter.outputs.apartment-3d || 'false' }}
           CHG_INFRA: ${{ steps.filter.outputs.infra || 'false' }}
         run: |
           python3 - << 'PY'
@@ -87,6 +91,7 @@ jobs:
               {"app": "crm", "build_args": ""},
               {"app": "wordpress", "build_args": ""},
               {"app": "mirotalk", "build_args": ""},
+              {"app": "apartment-3d", "build_args": ""},
           ]
           changed_map = {
               "ruti": os.environ["CHG_RUTI"] == "true",
@@ -95,6 +100,7 @@ jobs:
               "crm": os.environ["CHG_CRM"] == "true",
               "wordpress": os.environ["CHG_WORDPRESS"] == "true",
               "mirotalk": os.environ["CHG_MIROTALK"] == "true",
+              "apartment-3d": os.environ["CHG_APARTMENT_3D"] == "true",
           }
 
           event = os.environ["EVENT_NAME"]
@@ -306,6 +312,9 @@ jobs:
                 ;;
               mirotalk)
                 echo "mirotalk uses VM-local ~/mirotalk.env and ~/coturn.conf (auto-generated on the VM on first deploy)"
+                ;;
+              apartment-3d)
+                echo "apartment-3d is stateless static Nginx (no .env file required)"
                 ;;
               *)
                 echo "No .env secret mapping configured for $app"

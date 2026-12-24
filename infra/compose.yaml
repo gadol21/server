@@ -16,6 +16,7 @@
 #   8087 -> beszel          (server monitoring; third-party image)
 #   8088 -> wordpress       (apps/wordpress)
 #   8089 -> mirotalk        (apps/mirotalk; paired with host-network coturn on 3478 + UDP 49152-49252)
+#   8090 -> apartment-3d    (apps/apartment-3d)
 
 name: prod
 
@@ -27,3 +28,4 @@ include:
   - apps/beszel.yaml
   - apps/wordpress.yaml
   - apps/mirotalk.yaml
+  - apps/apartment-3d.yaml

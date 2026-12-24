@@ -17,11 +17,11 @@ const PLAYER_RADIUS = 0.24;
 // yaw = 0 looks North (-Z), +PI/2 looks West (-X/Balcony), -PI/2 looks East (+X), PI looks South (+Z)
 const ROOM_VIEWS = [
   { id: 'living_room',   label: 'סלון',         x: 6.20, z: 8.60, yaw: 0.72,  pitch: -0.07 },
-  { id: 'kitchen',       label: 'מטבח ואי',     x: 6.35, z: 8.05, yaw: 2.38,  pitch: -0.14 },
+  { id: 'kitchen',       label: 'מטבח ואי',     x: 6.50, z: 8.40, yaw: 2.24,  pitch: -0.15 },
   { id: 'balcony',       label: 'מרפסת 20 מ"ר', x: 0.35, z: 5.85, yaw: 2.85,  pitch: -0.08 },
   { id: 'dining_area',   label: 'פינת אוכל',    x: 5.45, z: 5.85, yaw: -2.20, pitch: -0.10 },
-  { id: 'master_bedroom',label: 'חדר הורים',    x: 3.35, z: 2.75, yaw: 0.65,  pitch: -0.08 },
-  { id: 'master_bath',   label: 'רחצה הורים',   x: 1.32, z: 3.48, yaw: -2.42, pitch: -0.18 },
+  { id: 'master_bedroom',label: 'חדר הורים',    x: 3.16, z: 2.82, yaw: 0.78,  pitch: -0.10 },
+  { id: 'master_bath',   label: 'רחצה הורים',   x: 1.32, z: 3.56, yaw: -2.42, pitch: -0.18 },
   { id: 'bedroom_mid',   label: 'חדר צפוני',    x: 5.85, z: 3.05, yaw: 0.35,  pitch: -0.08 },
   { id: 'main_bath',     label: 'אמבטיה',       x: 8.05, z: 3.35, yaw: 0.08,  pitch: -0.10 },
   { id: 'bedroom_east',  label: 'חדר מזרחי',    x: 10.10,z: 3.05, yaw: -0.35, pitch: -0.08 },
@@ -63,7 +63,7 @@ const mats = createMaterials();
 const env = createEnvironment(scene);
 const arch = buildArchitecture(scene, planData, mats);
 const shell = buildBuildingShell(scene, mats);
-buildFurniture(scene, planData, mats);
+const furn = buildFurniture(scene, planData, mats);
 env.setLightingMode('day', renderer);
 
 // --- Dollhouse & Exterior Building OrbitControls ---
@@ -567,6 +567,98 @@ btnDoors.addEventListener('click', () => {
   });
 });
 
+// --- Interactive 3D Layout Options Switcher (Master Opt 1 & 2, Public Opt B & D) ---
+let masterLayout = 'default';
+let livingLayout = 'default';
+
+const MASTER_NOTES = {
+  default: 'תוכנית קבלן: מיטה בצפון, מעבר 85 ס״מ, ארון 210 ס״מ, רחצה 252×148 ס״מ.',
+  opt1: '0 הזזת קירות • מיטה מערבית • מעבר 119 ס״מ • ארון מזרחי 287 ס״מ עם נישת TV + ארון מבואה 132 ס״מ.',
+  opt2: 'הזזת קיר רחצה 14 ס״מ דרומה (חדר 387×301, רחצה 252×134) • שידות רחבות ~60 ס״מ • ארון 301 ס״מ + נישת TV.',
+};
+
+const LIVING_NOTES = {
+  default: 'תוכנית קבלן: קו דרומי + אי 260×100 ס״מ, מעבר 81 ס״מ למטבח ו־69 ס״מ לספה.',
+  optB: 'מטבח ר׳ עם כיור מתחת לחלון המערבי + אי 215×95 ס״מ • מעברים 125 / 122 / 110 ס״מ • 0 כיסאות מאחורי הספה.',
+  optD: 'מטבח ח׳ פתוח עם חצי־אי 303×95 ס״מ מחובר למערב • מעבר פנימי 137 ס״מ, 105 ס״מ לספה, כניסה פתוחה 326 ס״מ.',
+};
+
+const layoutPanel = document.getElementById('layout-panel');
+const btnLayouts = document.getElementById('btn-layouts');
+const btnLayoutsMobile = document.getElementById('btn-layouts-mobile');
+const btnLayoutClose = document.getElementById('btn-layout-close');
+const layoutMasterNote = document.getElementById('layout-master-note');
+const layoutLivingNote = document.getElementById('layout-living-note');
+const masterPills = [...document.querySelectorAll('[data-master]')];
+const livingPills = [...document.querySelectorAll('[data-living]')];
+
+function setLayoutPanelOpen(open) {
+  if (!layoutPanel) return;
+  if (open && mode === 'cad') setMode('walk');
+  layoutPanel.classList.toggle('hidden', !open);
+  btnLayouts?.setAttribute('aria-expanded', String(open));
+  btnLayoutsMobile?.setAttribute('aria-expanded', String(open));
+  if (open) closeMobileTools();
+}
+
+function toggleLayoutPanel() {
+  setLayoutPanelOpen(layoutPanel?.classList.contains('hidden'));
+}
+
+btnLayouts?.addEventListener('click', toggleLayoutPanel);
+btnLayoutsMobile?.addEventListener('click', toggleLayoutPanel);
+btnLayoutClose?.addEventListener('click', () => setLayoutPanelOpen(false));
+
+function syncLayoutBadges() {
+  const curRoom = detectCurrentRoom(player.x, player.z);
+  if (curRoom) {
+    badgeName.textContent = curRoom.name_he;
+    badgeDim.textContent = `${getRoomDimLabel(curRoom)} ס"מ`;
+  }
+  drawMinimap();
+}
+
+function applyMasterLayout(id) {
+  if (!MASTER_NOTES[id]) return;
+  masterLayout = id;
+  furn.setMasterLayout(id);
+  arch.setMasterBathShift(id === 'opt2' ? 0.14 : 0);
+  env.updateLayoutLights(masterLayout, livingLayout);
+  masterPills.forEach((p) => {
+    const active = p.dataset.master === id;
+    p.classList.toggle('active', active);
+    p.setAttribute('aria-pressed', String(active));
+  });
+  if (layoutMasterNote) layoutMasterNote.textContent = MASTER_NOTES[id];
+  syncLayoutBadges();
+  renderFrame();
+}
+
+function applyLivingLayout(id) {
+  if (!LIVING_NOTES[id]) return;
+  livingLayout = id;
+  furn.setLivingKitchenLayout(id);
+  env.updateLayoutLights(masterLayout, livingLayout);
+  livingPills.forEach((p) => {
+    const active = p.dataset.living === id;
+    p.classList.toggle('active', active);
+    p.setAttribute('aria-pressed', String(active));
+  });
+  if (layoutLivingNote) layoutLivingNote.textContent = LIVING_NOTES[id];
+  syncLayoutBadges();
+  renderFrame();
+}
+
+masterPills.forEach((p) => p.addEventListener('click', () => applyMasterLayout(p.dataset.master)));
+livingPills.forEach((p) => p.addEventListener('click', () => applyLivingLayout(p.dataset.living)));
+
+document.querySelectorAll('[data-jump]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const target = ROOM_VIEWS.find((v) => v.id === btn.dataset.jump);
+    if (target) flyToView(target);
+  });
+});
+
 // --- Room Quick-Teleport Strip ---
 const roomButtonsEl = document.getElementById('room-buttons');
 const chipMap = new Map();
@@ -588,10 +680,22 @@ function highlightRoomChip(roomId) {
 const badgeName = document.getElementById('room-badge-name');
 const badgeDim = document.getElementById('room-badge-dim');
 
+function getRoomDimLabel(room) {
+  if (masterLayout === 'opt2') {
+    if (room.id === 'master_bedroom') return '387 / 301';
+    if (room.id === 'master_bath') return '252 / 134';
+  }
+  return room.dim_label;
+}
+
 function detectCurrentRoom(px, pz) {
   const cx = px / S, cy = pz / S;
+  const shiftCm = masterLayout === 'opt2' ? 14 : 0;
   for (const r of planData.rooms) {
-    if (cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h) return r;
+    let ry = r.y, rh = r.h;
+    if (shiftCm && r.id === 'master_bedroom') rh += shiftCm;
+    if (shiftCm && r.id === 'master_bath') { ry += shiftCm; rh -= shiftCm; }
+    if (cx >= r.x && cx <= r.x + r.w && cy >= ry && cy <= ry + rh) return r;
     if (r.extra_rect) {
       const er = r.extra_rect;
       if (cx >= er.x && cx <= er.x + er.w && cy >= er.y && cy <= er.y + er.h) return r;
@@ -616,19 +720,30 @@ function miniToMeters(mx, my) {
 
 function drawMinimap() {
   mctx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
+  const shiftCm = masterLayout === 'opt2' ? 14 : 0;
   for (const r of planData.rooms) {
-    const [rx, ry] = planToMini(r.x, r.y);
+    let ry = r.y, rh = r.h;
+    if (shiftCm && r.id === 'master_bedroom') rh += shiftCm;
+    if (shiftCm && r.id === 'master_bath') { ry += shiftCm; rh -= shiftCm; }
+    const [rx, ryy] = planToMini(r.x, ry);
     mctx.fillStyle = r.floor_type === 'deck' ? '#3d3326' : (r.floor_type === 'wet_tile' ? '#2c373d' : '#2a2824');
-    mctx.fillRect(rx, ry, r.w * MM_SCALE, r.h * MM_SCALE);
+    mctx.fillRect(rx, ryy, r.w * MM_SCALE, rh * MM_SCALE);
     if (r.extra_rect) {
       const [ex, ey] = planToMini(r.extra_rect.x, r.extra_rect.y);
       mctx.fillRect(ex, ey, r.extra_rect.w * MM_SCALE, r.extra_rect.h * MM_SCALE);
     }
   }
   for (const w of planData.walls) {
-    const [wx, wy] = planToMini(w.x1, w.y1);
+    let wy1 = w.y1, wy2 = w.y2;
+    if (shiftCm && (w.id === 'int_master_bath_n' || w.id === 'int_master_bath_e1')) {
+      wy1 += shiftCm;
+      wy2 += shiftCm;
+    } else if (shiftCm && w.id === 'int_master_bath_e2') {
+      wy1 += shiftCm;
+    }
+    const [wx, wy] = planToMini(w.x1, wy1);
     mctx.fillStyle = w.type === 'mamad' ? '#c8a265' : (w.type === 'exterior' ? '#dcd4c6' : '#8d8578');
-    mctx.fillRect(wx, wy, Math.max(1.4, (w.x2 - w.x1) * MM_SCALE), Math.max(1.4, (w.y2 - w.y1) * MM_SCALE));
+    mctx.fillRect(wx, wy, Math.max(1.4, (w.x2 - w.x1) * MM_SCALE), Math.max(1.4, (wy2 - wy1) * MM_SCALE));
   }
   const [px, py] = planToMini(player.x / S, player.z / S);
   const lookAngle = Math.atan2(-Math.cos(player.yaw), -Math.sin(player.yaw));
@@ -787,14 +902,23 @@ window.__APT17 = {
     player.pitch = player.targetPitch = v.pitch;
     applyFirstPersonCamera();
     highlightRoomChip(v.id);
-    const curRoom = detectCurrentRoom(player.x, player.z);
-    if (curRoom) {
-      badgeName.textContent = curRoom.name_he;
-      badgeDim.textContent = `${curRoom.dim_label} ס"מ`;
-    }
-    drawMinimap();
+    syncLayoutBadges();
     renderFrame();
   },
+  setPose(x, z, yaw, pitch = -0.10) {
+    setMode('walk');
+    player.glide = null;
+    player.x = x;
+    player.z = z;
+    player.yaw = player.targetYaw = yaw;
+    player.pitch = player.targetPitch = pitch;
+    applyFirstPersonCamera();
+    syncLayoutBadges();
+    renderFrame();
+  },
+  setMasterLayout(id) { applyMasterLayout(id); },
+  setLivingLayout(id) { applyLivingLayout(id); },
+  setLayoutPanelOpen(open) { setLayoutPanelOpen(!!open); },
   setMode(m) {
     setMode(m);
     if (m === 'dollhouse' || m === 'building') {
@@ -875,7 +999,7 @@ function animate() {
   const curRoom = detectCurrentRoom(player.x, player.z);
   if (curRoom) {
     badgeName.textContent = curRoom.name_he;
-    badgeDim.textContent = `${curRoom.dim_label} ס"מ`;
+    badgeDim.textContent = `${getRoomDimLabel(curRoom)} ס"מ`;
   }
   drawMinimap();
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { buildLayoutVariants } from './layoutVariants.js';
 
 const S = 0.01;
 
@@ -16,6 +17,14 @@ export function buildFurniture(scene, plan, mats) {
   const furnGroup = new THREE.Group();
   furnGroup.name = 'furniture';
   scene.add(furnGroup);
+
+  const livingDefaultGroup = new THREE.Group();
+  livingDefaultGroup.name = 'living_kitchen_default';
+  furnGroup.add(livingDefaultGroup);
+
+  const masterDefaultGroup = new THREE.Group();
+  masterDefaultGroup.name = 'master_default';
+  furnGroup.add(masterDefaultGroup);
 
   function box(w, h, d, x, y, z, mat, parent = furnGroup, cast = true, recv = true) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -46,13 +55,13 @@ export function buildFurniture(scene, plan, mats) {
   }
 
   // Soft baked contact shadow (AO) decal to ground furniture realistically on the floor
-  function addAO(x, z, w, d, round = false, y = 0.005, opacity = 0.78) {
+  function addAO(x, z, w, d, round = false, y = 0.005, opacity = 0.78, parent = furnGroup) {
     const mat = (round ? mats.aoRound : mats.aoRect).clone();
     mat.opacity = opacity;
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
     plane.rotation.x = -Math.PI / 2;
     plane.position.set(x, y, z);
-    furnGroup.add(plane);
+    parent.add(plane);
   }
 
   // Sculpted organic down pillow (smooth ellipsoid instead of rigid box!)
@@ -110,7 +119,7 @@ export function buildFurniture(scene, plan, mats) {
     const baseY = parent.position ? parent.position.y : 0;
     const g = new THREE.Group();
     g.position.set(x, 0, z);
-    addAO(x, z, 0.72 * scale, 0.72 * scale, true, baseY + 0.004, 0.72);
+    addAO(x, z, 0.72 * scale, 0.72 * scale, true, 0.004, 0.72, parent);
 
     // Tapered sculptural ceramic planter pot (LatheGeometry)
     const potPts = [
@@ -208,22 +217,21 @@ export function buildFurniture(scene, plan, mats) {
   }
 
   // Framed Minimalist Architectural Wall Art (with recessed passe-partout mat!)
-  function addWallArt(x, y, z, w, h, rotY, artMat) {
+  function addWallArt(x, y, z, w, h, rotY, artMat, parent = furnGroup) {
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.y = rotY;
     rbox(w + 0.055, h + 0.055, 0.03, 0.006, 0, 0, 0, mats.oak, g, true, true, 2);
     box(w, h, 0.032, 0, 0, 0.003, artMat, g, false, true);
-    furnGroup.add(g);
+    parent.add(g);
   }
 
   // Sculpted Curved-Back Designer Dining / Desk Chair
   function addChair(x, z, rotY, seatMat = mats.boucle, legMat = mats.oak, parent = furnGroup) {
-    const baseY = parent.position ? parent.position.y : 0;
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     g.rotation.y = rotY;
-    addAO(x, z, 0.62, 0.62, true, baseY + 0.004, 0.55);
+    addAO(x, z, 0.62, 0.62, true, 0.004, 0.55, parent);
 
     // 4 gently splayed tapered solid wood/metal legs
     const legCoords = [[-0.18, -0.18, 0.06, -0.06], [0.18, -0.18, -0.06, -0.06], [-0.18, 0.18, 0.06, 0.06], [0.18, 0.18, -0.06, 0.06]];
@@ -251,13 +259,13 @@ export function buildFurniture(scene, plan, mats) {
   }
 
   // Luxury Upholstered Channel-Tufted Bed with Soft Sculpted Pillows & Folded Throw
-  function addBed(x, z, width, length, rotY, isKing = false) {
+  function addBed(x, z, width, length, rotY, isKing = false, parent = furnGroup, headboardH = 1.12) {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     g.rotation.y = rotY;
     const aoW = rotY === 0 || Math.abs(rotY - Math.PI) < 0.1 ? width + 0.4 : length + 0.4;
     const aoD = rotY === 0 || Math.abs(rotY - Math.PI) < 0.1 ? length + 0.4 : width + 0.4;
-    addAO(x, z, aoW, aoD, false, 0.005, 0.72);
+    addAO(x, z, aoW, aoD, false, 0.005, 0.72, parent);
 
     // Recessed walnut feet + soft beveled upholstered base frame
     rbox(width + 0.10, 0.24, length + 0.10, 0.04, 0, 0.17, 0, mats.boucleWarm, g);
@@ -266,7 +274,7 @@ export function buildFurniture(scene, plan, mats) {
     const rw = (width + 0.18) / ribs;
     for (let i = 0; i < ribs; i++) {
       const rx = -((width + 0.18) / 2) + (i + 0.5) * rw;
-      rbox(rw - 0.008, 1.12, 0.11, 0.04, rx, 0.58, -length / 2 - 0.03, mats.boucleWarm, g);
+      rbox(rw - 0.008, headboardH, 0.11, 0.04, rx, headboardH / 2 + 0.02, -length / 2 - 0.03, mats.boucleWarm, g);
     }
     // Crisp plush white mattress
     rbox(width, 0.24, length, 0.05, 0, 0.38, 0, mats.whiteLinen, g);
@@ -284,7 +292,7 @@ export function buildFurniture(scene, plan, mats) {
       addPillow(isKing ? 0.72 : 0.68, 0.19, 0.42, px, 0.58, -length / 2 + 0.26, mats.whiteLinen, g, 0.32, 0, 0);
       addPillow(isKing ? 0.52 : 0.50, 0.17, 0.30, px, 0.57, -length / 2 + 0.46, mats.boucle, g, 0.45, (i === 0 ? 0.08 : -0.08), 0);
     }
-    furnGroup.add(g);
+    parent.add(g);
   }
 
   // Modern Study Desk with Rounded Top, Curved Monitor, Keyboard & Brass Lamp
@@ -384,11 +392,12 @@ export function buildFurniture(scene, plan, mats) {
   // 1. BUILT-IN FULL-HEIGHT CLOSETS (All 7 closets with recessed door reveals!)
   // =========================================================================
   for (const cl of plan.built_in_closets) {
+    const clParent = cl.id === 'closet_master' ? masterDefaultGroup : furnGroup;
     const cw = cl.w * S, cd = cl.h * S;
     const cx = (cl.x + cl.w / 2) * S, cz = (cl.y + cl.h / 2) * S;
     const ch = 2.62;
-    box(cw, ch, cd, cx, ch / 2, cz, mats.closetFront);
-    box(cw, 3.0 - ch, cd, cx, ch + (3.0 - ch) / 2, cz, mats.wallInterior);
+    box(cw, ch, cd, cx, ch / 2, cz, mats.closetFront, clParent);
+    box(cw, 3.0 - ch, cd, cx, ch + (3.0 - ch) / 2, cz, mats.wallInterior, clParent);
 
     const isLongX = cw > cd;
     const numDoors = Math.max(2, Math.round((isLongX ? cw : cd) / 0.52));
@@ -399,14 +408,14 @@ export function buildFurniture(scene, plan, mats) {
         const fz = cl.facing === 'south' ? cz + cd / 2 : cz - cd / 2;
         const dir = cl.facing === 'south' ? 1 : -1;
         // Door panel with 4mm shadow reveal
-        rbox(cw / numDoors - 0.006, ch - 0.02, 0.02, 0.003, dx, ch / 2, fz + dir * 0.008, mats.closetFront, furnGroup, false, true, 2);
-        cyl(0.006, 0.006, 0.82, dx + 0.05, 1.24, fz + dir * 0.026, mats.brushedBrass, furnGroup, 8);
+        rbox(cw / numDoors - 0.006, ch - 0.02, 0.02, 0.003, dx, ch / 2, fz + dir * 0.008, mats.closetFront, clParent, false, true, 2);
+        cyl(0.006, 0.006, 0.82, dx + 0.05, 1.24, fz + dir * 0.026, mats.brushedBrass, clParent, 8);
       } else {
         const dz = cz + frac * cd;
         const fx = cl.facing === 'east' ? cx + cw / 2 : cx - cw / 2;
         const dir = cl.facing === 'east' ? 1 : -1;
-        rbox(0.02, ch - 0.02, cd / numDoors - 0.006, 0.003, fx + dir * 0.008, ch / 2, dz, mats.closetFront, furnGroup, false, true, 2);
-        cyl(0.006, 0.006, 0.82, fx + dir * 0.026, 1.24, dz + 0.05, mats.brushedBrass, furnGroup, 8);
+        rbox(0.02, ch - 0.02, cd / numDoors - 0.006, 0.003, fx + dir * 0.008, ch / 2, dz, mats.closetFront, clParent, false, true, 2);
+        cyl(0.006, 0.006, 0.82, fx + dir * 0.026, 1.24, dz + 0.05, mats.brushedBrass, clParent, 8);
       }
     }
   }
@@ -414,13 +423,14 @@ export function buildFurniture(scene, plan, mats) {
   // =========================================================================
   // 2. LIVING ROOM (חדר מגורים) — Plush Bouclé Lounge matching Erez-Tirosh PDF!
   // =========================================================================
-  rbox(2.80, 0.016, 2.80, 0.006, 4.02, 0.009, 6.55, mats.rug, furnGroup, false, true, 2);
-  addAO(4.02, 6.55, 2.95, 2.95, false, 0.004, 0.35);
+  const LD = livingDefaultGroup;
+  rbox(2.80, 0.016, 2.80, 0.006, 4.02, 0.009, 6.55, mats.rug, LD, false, true, 2);
+  addAO(4.02, 6.55, 2.95, 2.95, false, 0.004, 0.35, LD);
 
   // Luxury Plush Rounded Bouclé 3-Seat Sofa (X=2.86..5.14, Z=7.30..8.25)
   const sofa = new THREE.Group();
   sofa.position.set(4.0, 0, 7.75);
-  addAO(4.0, 7.75, 2.58, 1.22, false, 0.018, 0.82);
+  addAO(4.0, 7.75, 2.58, 1.22, false, 0.018, 0.82, LD);
   // Subtle recessed dark-walnut plinth
   rbox(2.14, 0.06, 0.84, 0.015, 0, 0.04, 0, mats.walnut, sofa);
   // Softly beveled main frame & rounded thick arms (like PDF render!)
@@ -439,14 +449,14 @@ export function buildFurniture(scene, plan, mats) {
   addPillow(0.36, 0.34, 0.15, -0.60, 0.54, 0.02, mats.boucleWarm, sofa, -0.15, 0.18, -0.08);
   addPillow(0.40, 0.38, 0.16, 0.76, 0.56, 0.05, mats.sageLinen, sofa, -0.22, -0.35, -0.10);
   rbox(0.27, 0.06, 0.48, 0.025, 1.03, 0.68, -0.06, mats.sageLinen, sofa);
-  furnGroup.add(sofa);
+  LD.add(sofa);
 
   // Two Sculpted Plush Bouclé Armchairs (East side facing West toward coffee table & Vitrine)
   for (const az of [5.85, 6.85]) {
     const ac = new THREE.Group();
     ac.position.set(5.48, 0, az);
     ac.rotation.y = Math.PI / 2;
-    addAO(5.48, az, 1.02, 1.02, true, 0.018, 0.74);
+    addAO(5.48, az, 1.02, 1.02, true, 0.018, 0.74, LD);
     rbox(0.70, 0.06, 0.70, 0.015, 0, 0.04, 0, mats.walnut, ac);
     rbox(0.82, 0.24, 0.80, 0.07, 0, 0.19, 0, mats.boucle, ac);
     rbox(0.82, 0.48, 0.20, 0.075, 0, 0.49, 0.30, mats.boucle, ac);
@@ -454,20 +464,20 @@ export function buildFurniture(scene, plan, mats) {
     rbox(0.17, 0.40, 0.80, 0.065, 0.325, 0.42, 0, mats.boucle, ac);
     rbox(0.49, 0.16, 0.58, 0.055, 0, 0.36, -0.04, mats.boucleWarm, ac);
     addPillow(0.34, 0.32, 0.13, 0, 0.54, 0.13, mats.sageLinen, ac, -0.2, 0, 0);
-    furnGroup.add(ac);
+    LD.add(ac);
   }
 
   // Sculptural Two-Tier Travertine & Smoked-Walnut Nesting Coffee Tables
-  addAO(3.85, 6.45, 1.28, 1.28, true, 0.018, 0.72);
-  addAO(4.42, 6.26, 0.84, 0.84, true, 0.018, 0.65);
-  cyl(0.55, 0.53, 0.048, 3.85, 0.36, 6.45, mats.marbleQuartz, furnGroup, 40);
-  cyl(0.24, 0.26, 0.34, 3.85, 0.17, 6.45, mats.flutedOak, furnGroup, 32);
-  cyl(0.33, 0.33, 0.036, 4.42, 0.43, 6.26, mats.walnut, furnGroup, 36);
-  cyl(0.025, 0.025, 0.41, 4.42, 0.21, 6.26, mats.aluminumDark, furnGroup, 14);
-  cyl(0.16, 0.16, 0.014, 4.42, 0.02, 6.26, mats.aluminumDark, furnGroup, 24);
+  addAO(3.85, 6.45, 1.28, 1.28, true, 0.018, 0.72, LD);
+  addAO(4.42, 6.26, 0.84, 0.84, true, 0.018, 0.65, LD);
+  cyl(0.55, 0.53, 0.048, 3.85, 0.36, 6.45, mats.marbleQuartz, LD, 40);
+  cyl(0.24, 0.26, 0.34, 3.85, 0.17, 6.45, mats.flutedOak, LD, 32);
+  cyl(0.33, 0.33, 0.036, 4.42, 0.43, 6.26, mats.walnut, LD, 36);
+  cyl(0.025, 0.025, 0.41, 4.42, 0.21, 6.26, mats.aluminumDark, LD, 14);
+  cyl(0.16, 0.16, 0.014, 4.42, 0.02, 6.26, mats.aluminumDark, LD, 24);
   // Styled coffee table books + sculpted ceramic Lathe vase + brass candle
-  rbox(0.30, 0.032, 0.22, 0.005, 3.72, 0.40, 6.48, mats.whiteLinen);
-  rbox(0.24, 0.024, 0.18, 0.004, 3.73, 0.428, 6.47, mats.sageLinen);
+  rbox(0.30, 0.032, 0.22, 0.005, 3.72, 0.40, 6.48, mats.whiteLinen, LD);
+  rbox(0.24, 0.024, 0.18, 0.004, 3.73, 0.428, 6.47, mats.sageLinen, LD);
   const vasePts = [
     new THREE.Vector2(0.0, 0.0), new THREE.Vector2(0.06, 0.0), new THREE.Vector2(0.085, 0.08),
     new THREE.Vector2(0.065, 0.18), new THREE.Vector2(0.042, 0.23), new THREE.Vector2(0.052, 0.25),
@@ -475,104 +485,104 @@ export function buildFurniture(scene, plan, mats) {
   const vase = new THREE.Mesh(new THREE.LatheGeometry(vasePts, 24), mats.terracottaPot);
   vase.position.set(4.02, 0.384, 6.38);
   vase.castShadow = true;
-  furnGroup.add(vase);
-  cyl(0.035, 0.035, 0.075, 4.38, 0.485, 6.28, mats.brushedBrass, furnGroup, 16);
+  LD.add(vase);
+  cyl(0.035, 0.035, 0.075, 4.38, 0.485, 6.28, mats.brushedBrass, LD, 16);
 
   // Floating Fluted-Walnut Media Console + 75" Ultra-Slim OLED TV
-  addAO(3.82, 4.98, 2.55, 0.56, false, 0.005, 0.65);
-  rbox(2.38, 0.34, 0.38, 0.012, 3.82, 0.44, 4.98, mats.walnut);
-  rbox(2.40, 0.032, 0.40, 0.008, 3.82, 0.625, 4.98, mats.marbleQuartz);
+  addAO(3.82, 4.98, 2.55, 0.56, false, 0.005, 0.65, LD);
+  rbox(2.38, 0.34, 0.38, 0.012, 3.82, 0.44, 4.98, mats.walnut, LD);
+  rbox(2.40, 0.032, 0.40, 0.008, 3.82, 0.625, 4.98, mats.marbleQuartz, LD);
   // Warm LED bias glow behind floating console
-  box(2.24, 0.015, 0.015, 3.82, 0.268, 4.82, mats.ledWarm, furnGroup, false, false);
+  box(2.24, 0.015, 0.015, 3.82, 0.268, 4.82, mats.ledWarm, LD, false, false);
   // 75" OLED TV
-  rbox(1.74, 0.99, 0.032, 0.008, 3.82, 1.38, 4.82, mats.aluminumDark);
-  box(1.68, 0.93, 0.01, 3.82, 1.38, 4.838, mats.tvScreen, furnGroup, false, false);
+  rbox(1.74, 0.99, 0.032, 0.008, 3.82, 1.38, 4.82, mats.aluminumDark, LD);
+  box(1.68, 0.93, 0.01, 3.82, 1.38, 4.838, mats.tvScreen, LD, false, false);
 
-  // Realistic Undulating Pleated Sheer Linen Curtains flanking the 3.2m West Vitrine
+  // Realistic Undulating Pleated Sheer Linen Curtains flanking the 3.2m West Vitrine (shared across all options)
   addPleatedCurtain(2.04, 5.06, 5.72, 2.95);
   addPleatedCurtain(2.04, 7.80, 8.46, 2.95);
   // Recessed curtain track bar
   box(0.04, 0.02, 3.46, 2.04, 2.96, 6.76, mats.aluminumDark, furnGroup, false, false);
 
-  // Lifelike Indoor Fiddle-Leaf Tree by the Vitrine
+  // Lifelike Indoor Fiddle-Leaf Tree by the Vitrine (shared across all options)
   addBotanicalPlant(2.35, 5.18, 1.18, 11);
 
   // =========================================================================
   // 3. LUXURY KITCHEN (מטבח סמל / אביבי + שיש אינפיניטי/קיסר + אי + תמי 4)
   // =========================================================================
   // Two Tall Smoked-Walnut Oven/Pantry Towers (X=1.92..3.12) with Door Reveals
-  rbox(0.592, 2.55, 0.64, 0.006, 2.22, 1.275, 11.24, mats.kitchenTallWalnut);
-  rbox(0.592, 2.55, 0.64, 0.006, 2.82, 1.275, 11.24, mats.kitchenTallWalnut);
+  rbox(0.592, 2.55, 0.64, 0.006, 2.22, 1.275, 11.24, mats.kitchenTallWalnut, LD);
+  rbox(0.592, 2.55, 0.64, 0.006, 2.82, 1.275, 11.24, mats.kitchenTallWalnut, LD);
   // Built-in Bosch/Siemens Glossy Oven (with 18:30 clock display!) + Microwave
-  rbox(0.555, 0.56, 0.028, 0.006, 2.82, 1.18, 10.912, mats.ovenFront);
-  cyl(0.009, 0.009, 0.44, 2.82, 1.39, 10.875, mats.chrome, furnGroup, 10).rotation.z = Math.PI / 2;
-  rbox(0.555, 0.37, 0.028, 0.006, 2.82, 1.70, 10.912, mats.blackGlass);
+  rbox(0.555, 0.56, 0.028, 0.006, 2.82, 1.18, 10.912, mats.ovenFront, LD);
+  cyl(0.009, 0.009, 0.44, 2.82, 1.39, 10.875, mats.chrome, LD, 10).rotation.z = Math.PI / 2;
+  rbox(0.555, 0.37, 0.028, 0.006, 2.82, 1.70, 10.912, mats.blackGlass, LD);
 
   // Lower Base Cabinets (X=3.12..5.97) with 5 individual drawer/door fronts + dark Gola reveal
-  box(2.85, 0.82, 0.62, 4.545, 0.43, 11.25, mats.kitchenCabinet);
-  box(2.85, 0.032, 0.64, 4.545, 0.85, 11.24, mats.aluminumDark); // Blum handleless Gola profile
+  box(2.85, 0.82, 0.62, 4.545, 0.43, 11.25, mats.kitchenCabinet, LD);
+  box(2.85, 0.032, 0.64, 4.545, 0.85, 11.24, mats.aluminumDark, LD); // Blum handleless Gola profile
   for (let i = 0; i < 5; i++) {
     const cx = 3.12 + (i + 0.5) * (2.85 / 5);
-    rbox(2.85 / 5 - 0.008, 0.38, 0.02, 0.003, cx, 0.25, 10.935, mats.kitchenCabinet, furnGroup, false, true, 2);
-    rbox(2.85 / 5 - 0.008, 0.38, 0.02, 0.003, cx, 0.645, 10.935, mats.kitchenCabinet, furnGroup, false, true, 2);
+    rbox(2.85 / 5 - 0.008, 0.38, 0.02, 0.003, cx, 0.25, 10.935, mats.kitchenCabinet, LD, false, true, 2);
+    rbox(2.85 / 5 - 0.008, 0.38, 0.02, 0.003, cx, 0.645, 10.935, mats.kitchenCabinet, LD, false, true, 2);
   }
 
   // Taj Mahal Quartz Countertop with ACTUAL RECESSED UNDERMOUNT SINK CUTOUT (X=4.46..5.18)!
-  rbox(1.34, 0.045, 0.66, 0.006, 3.79, 0.882, 11.23, mats.marbleQuartz);   // Left of sink
-  rbox(0.79, 0.045, 0.66, 0.006, 5.575, 0.882, 11.23, mats.marbleQuartz);  // Right of sink
-  rbox(0.72, 0.045, 0.13, 0.005, 4.82, 0.882, 11.495, mats.marbleQuartz);  // Back rim of sink
-  rbox(0.72, 0.045, 0.11, 0.005, 4.82, 0.882, 10.955, mats.marbleQuartz);  // Front rim of sink
+  rbox(1.34, 0.045, 0.66, 0.006, 3.79, 0.882, 11.23, mats.marbleQuartz, LD);   // Left of sink
+  rbox(0.79, 0.045, 0.66, 0.006, 5.575, 0.882, 11.23, mats.marbleQuartz, LD);  // Right of sink
+  rbox(0.72, 0.045, 0.13, 0.005, 4.82, 0.882, 11.495, mats.marbleQuartz, LD);  // Back rim of sink
+  rbox(0.72, 0.045, 0.11, 0.005, 4.82, 0.882, 10.955, mats.marbleQuartz, LD);  // Front rim of sink
   // Recessed Stainless Undermount Sink Bowl + Chrome Drain
-  box(0.72, 0.015, 0.42, 4.82, 0.72, 11.22, mats.stainless);
-  box(0.72, 0.17, 0.012, 4.82, 0.805, 11.43, mats.stainless);
-  box(0.72, 0.17, 0.012, 4.82, 0.805, 11.01, mats.stainless);
-  box(0.012, 0.17, 0.42, 4.46, 0.805, 11.22, mats.stainless);
-  box(0.012, 0.17, 0.42, 5.18, 0.805, 11.22, mats.stainless);
-  cyl(0.045, 0.045, 0.008, 4.82, 0.73, 11.22, mats.chrome, furnGroup, 16);
+  box(0.72, 0.015, 0.42, 4.82, 0.72, 11.22, mats.stainless, LD);
+  box(0.72, 0.17, 0.012, 4.82, 0.805, 11.43, mats.stainless, LD);
+  box(0.72, 0.17, 0.012, 4.82, 0.805, 11.01, mats.stainless, LD);
+  box(0.012, 0.17, 0.42, 4.46, 0.805, 11.22, mats.stainless, LD);
+  box(0.012, 0.17, 0.42, 5.18, 0.805, 11.22, mats.stainless, LD);
+  cyl(0.045, 0.045, 0.008, 4.82, 0.73, 11.22, mats.chrome, LD, 16);
   // Curved Gooseneck Matte-Black Kitchen Faucet
-  addGooseneckFaucet(4.82, 0.90, 11.48, Math.PI, 0.36, 0.21, mats.aluminumDark);
+  addGooseneckFaucet(4.82, 0.90, 11.48, Math.PI, 0.36, 0.21, mats.aluminumDark, LD);
 
   // Full-height Taj Mahal Quartz Backsplash + Upper Cabinets with Door Reveals + Warm LED Strip
-  box(2.86, 0.64, 0.024, 4.545, 1.22, 11.55, mats.marbleQuartz, furnGroup, false, true);
+  box(2.86, 0.64, 0.024, 4.545, 1.22, 11.55, mats.marbleQuartz, LD, false, true);
   for (let i = 0; i < 5; i++) {
     const cx = 3.12 + (i + 0.5) * (2.85 / 5);
-    rbox(2.85 / 5 - 0.006, 1.02, 0.36, 0.004, cx, 2.035, 11.38, mats.kitchenCabinet);
+    rbox(2.85 / 5 - 0.006, 1.02, 0.36, 0.004, cx, 2.035, 11.38, mats.kitchenCabinet, LD);
   }
-  box(2.76, 0.015, 0.02, 4.545, 1.515, 11.30, mats.ledWarm, furnGroup, false, false);
+  box(2.76, 0.015, 0.02, 4.545, 1.515, 11.30, mats.ledWarm, LD, false, false);
 
   // Detailed Tami 4 Water Bar + Espresso Machine Styling
-  rbox(0.24, 0.35, 0.30, 0.02, 5.48, 1.08, 11.36, mats.aluminumDark);
-  rbox(0.20, 0.09, 0.02, 0.005, 5.48, 1.20, 11.205, mats.blackGlass);
-  rbox(0.20, 0.018, 0.10, 0.004, 5.48, 0.92, 11.19, mats.chrome); // drip grate
+  rbox(0.24, 0.35, 0.30, 0.02, 5.48, 1.08, 11.36, mats.aluminumDark, LD);
+  rbox(0.20, 0.09, 0.02, 0.005, 5.48, 1.20, 11.205, mats.blackGlass, LD);
+  rbox(0.20, 0.018, 0.10, 0.004, 5.48, 0.92, 11.19, mats.chrome, LD); // drip grate
   // Sleek stainless espresso machine + ceramic mugs
-  rbox(0.24, 0.30, 0.28, 0.015, 3.55, 1.055, 11.34, mats.stainless);
-  cyl(0.036, 0.032, 0.075, 3.84, 0.942, 11.26, mats.ceramicWhite, furnGroup, 16);
-  cyl(0.036, 0.032, 0.075, 3.94, 0.942, 11.22, mats.terracottaPot, furnGroup, 16);
+  rbox(0.24, 0.30, 0.28, 0.015, 3.55, 1.055, 11.34, mats.stainless, LD);
+  cyl(0.036, 0.032, 0.075, 3.84, 0.942, 11.26, mats.ceramicWhite, LD, 16);
+  cyl(0.036, 0.032, 0.075, 3.94, 0.942, 11.22, mats.terracottaPot, LD, 16);
 
   // Wide Stainless French-Door Refrigerator (X=5.97..6.87)
-  rbox(0.88, 1.88, 0.72, 0.016, 6.42, 0.94, 11.20, mats.stainless);
-  box(0.012, 1.86, 0.02, 6.42, 0.94, 10.836, mats.aluminumDark);
-  cyl(0.010, 0.010, 0.68, 6.35, 1.26, 10.81, mats.aluminumDark, furnGroup, 10);
-  cyl(0.010, 0.010, 0.68, 6.49, 1.26, 10.81, mats.aluminumDark, furnGroup, 10);
-  rbox(0.90, 0.64, 0.68, 0.006, 6.42, 2.23, 11.22, mats.kitchenTallWalnut);
+  rbox(0.88, 1.88, 0.72, 0.016, 6.42, 0.94, 11.20, mats.stainless, LD);
+  box(0.012, 1.86, 0.02, 6.42, 0.94, 10.836, mats.aluminumDark, LD);
+  cyl(0.010, 0.010, 0.68, 6.35, 1.26, 10.81, mats.aluminumDark, LD, 10);
+  cyl(0.010, 0.010, 0.68, 6.49, 1.26, 10.81, mats.aluminumDark, LD, 10);
+  rbox(0.90, 0.64, 0.68, 0.006, 6.42, 2.23, 11.22, mats.kitchenTallWalnut, LD);
 
   // Iconic Kitchen Island (260x100cm) — 3D Fluted Oak + Taj Mahal Waterfall Quartz
-  addAO(4.35, 9.65, 2.95, 1.35, false, 0.005, 0.80);
-  rbox(2.56, 0.87, 0.74, 0.01, 4.35, 0.435, 9.76, mats.flutedOak);
-  rbox(2.64, 0.052, 1.04, 0.008, 4.35, 0.896, 9.65, mats.marbleQuartz);
-  rbox(0.052, 0.91, 1.04, 0.008, 3.04, 0.455, 9.65, mats.marbleQuartz);
-  rbox(0.052, 0.91, 1.04, 0.008, 5.66, 0.455, 9.65, mats.marbleQuartz);
+  addAO(4.35, 9.65, 2.95, 1.35, false, 0.005, 0.80, LD);
+  rbox(2.56, 0.87, 0.74, 0.01, 4.35, 0.435, 9.76, mats.flutedOak, LD);
+  rbox(2.64, 0.052, 1.04, 0.008, 4.35, 0.896, 9.65, mats.marbleQuartz, LD);
+  rbox(0.052, 0.91, 1.04, 0.008, 3.04, 0.455, 9.65, mats.marbleQuartz, LD);
+  rbox(0.052, 0.91, 1.04, 0.008, 5.66, 0.455, 9.65, mats.marbleQuartz, LD);
 
   // Flush 4-Zone Black Glass Induction Cooktop
-  rbox(0.76, 0.014, 0.56, 0.004, 4.75, 0.925, 9.72, mats.blackGlass);
+  rbox(0.76, 0.014, 0.56, 0.004, 4.75, 0.925, 9.72, mats.blackGlass, LD);
   for (const [bx, bz] of [[4.56, 9.58], [4.94, 9.58], [4.56, 9.86], [4.94, 9.86]]) {
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.075, 0.088, 28), mats.chrome);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(bx, 0.933, bz);
-    furnGroup.add(ring);
+    LD.add(ring);
   }
   // Island Styling: Wooden Cutting Board + Sculpted Ceramic Fruit Bowl with Green Apples/Lemons
-  rbox(0.38, 0.026, 0.26, 0.008, 3.68, 0.935, 9.68, mats.oak);
+  rbox(0.38, 0.026, 0.26, 0.008, 3.68, 0.935, 9.68, mats.oak, LD);
   const bowlPts = [
     new THREE.Vector2(0.0, 0.0), new THREE.Vector2(0.08, 0.0),
     new THREE.Vector2(0.145, 0.045), new THREE.Vector2(0.16, 0.095),
@@ -581,7 +591,7 @@ export function buildFurniture(scene, plan, mats) {
   const fBowl = new THREE.Mesh(new THREE.LatheGeometry(bowlPts, 28), mats.ceramicWhite);
   fBowl.position.set(3.52, 0.922, 9.38);
   fBowl.castShadow = true;
-  furnGroup.add(fBowl);
+  LD.add(fBowl);
   const fruitCols = [0x82a354, 0xd8b44c, 0x7a994e, 0xe0be54];
   [[0, 0.06, 0], [0.055, 0.065, 0.03], [-0.05, 0.062, 0.035], [0.01, 0.07, -0.05]].forEach(([fx, fy, fz], idx) => {
     const fr = new THREE.Mesh(
@@ -589,14 +599,14 @@ export function buildFurniture(scene, plan, mats) {
       new THREE.MeshPhysicalMaterial({ color: fruitCols[idx], roughness: 0.28, clearcoat: 0.4 })
     );
     fr.position.set(3.52 + fx, 0.922 + fy, 9.38 + fz);
-    furnGroup.add(fr);
+    LD.add(fr);
   });
 
   // 4 Sculpted Designer Bar Stools along North side of Island (Curved Wrap Backs!)
   for (const sx of [3.45, 4.05, 4.65, 5.25]) {
     const bs = new THREE.Group();
     bs.position.set(sx, 0, 8.96);
-    addAO(sx, 8.96, 0.56, 0.56, true, 0.005, 0.62);
+    addAO(sx, 8.96, 0.56, 0.56, true, 0.005, 0.62, LD);
     for (const [lx, lz] of [[-0.17, -0.15], [0.17, -0.15], [-0.17, 0.15], [0.17, 0.15]]) {
       cyl(0.013, 0.010, 0.65, lx, 0.325, lz, mats.aluminumDark, bs, 12);
     }
@@ -612,32 +622,32 @@ export function buildFurniture(scene, plan, mats) {
     sb.position.set(0, 0.80, 0.02);
     sb.castShadow = true;
     bs.add(sb);
-    furnGroup.add(bs);
+    LD.add(bs);
   }
 
   // 3 Slim Vertical Black Cylinder Pendant Lights with Brushed-Brass Collars (from PDF render!)
   for (const px of [3.75, 4.35, 4.95]) {
-    cyl(0.004, 0.004, 0.72, px, 2.29, 9.65, mats.aluminumDark, furnGroup, 8);
-    cyl(0.032, 0.032, 0.26, px, 1.88, 9.65, mats.aluminumDark, furnGroup, 18);
-    cyl(0.033, 0.033, 0.022, px, 1.755, 9.65, mats.brushedBrass, furnGroup, 18);
-    cyl(0.027, 0.027, 0.014, px, 1.738, 9.65, mats.ledWarm, furnGroup, 18);
+    cyl(0.004, 0.004, 0.72, px, 2.29, 9.65, mats.aluminumDark, LD, 8);
+    cyl(0.032, 0.032, 0.26, px, 1.88, 9.65, mats.aluminumDark, LD, 18);
+    cyl(0.033, 0.033, 0.022, px, 1.755, 9.65, mats.brushedBrass, LD, 18);
+    cyl(0.027, 0.027, 0.014, px, 1.738, 9.65, mats.ledWarm, LD, 18);
   }
 
   // =========================================================================
   // 4. DINING AREA (פינת אוכל) + ENTRY SMART INTERCOM
   // =========================================================================
-  addAO(7.35, 7.65, 1.75, 1.75, true, 0.005, 0.72);
-  cyl(0.67, 0.66, 0.044, 7.35, 0.75, 7.65, mats.oak, furnGroup, 44);
-  cyl(0.18, 0.24, 0.73, 7.35, 0.365, 7.65, mats.flutedOak, furnGroup, 28);
+  addAO(7.35, 7.65, 1.75, 1.75, true, 0.005, 0.72, LD);
+  cyl(0.67, 0.66, 0.044, 7.35, 0.75, 7.65, mats.oak, LD, 44);
+  cyl(0.18, 0.24, 0.73, 7.35, 0.365, 7.65, mats.flutedOak, LD, 28);
   const dVase = new THREE.Mesh(new THREE.LatheGeometry(vasePts, 24), mats.terracottaPot);
   dVase.scale.set(1.2, 0.9, 1.2);
   dVase.position.set(7.35, 0.772, 7.65);
-  furnGroup.add(dVase);
+  LD.add(dVase);
   for (let i = 0; i < 6; i++) {
     const a = (i * Math.PI * 2) / 6 + 0.2;
     const cx = 7.35 + Math.cos(a) * 0.92;
     const cz = 7.65 + Math.sin(a) * 0.92;
-    addChair(cx, cz, Math.atan2(7.35 - cx, 7.65 - cz), mats.boucle, mats.oak);
+    addChair(cx, cz, Math.atan2(7.35 - cx, 7.65 - cz), mats.boucle, mats.oak, LD);
   }
   // Sculptural Brass Ring Chandelier
   const chGroup = new THREE.Group();
@@ -653,7 +663,7 @@ export function buildFurniture(scene, plan, mats) {
     const a = (i * Math.PI * 2) / 3;
     cyl(0.003, 0.003, 0.82, Math.cos(a) * 0.42, 0.41, Math.sin(a) * 0.42, mats.aluminumDark, chGroup, 6);
   }
-  furnGroup.add(chGroup);
+  LD.add(chGroup);
 
   // Entry Video Intercom & Smart Home Switch Panel
   rbox(0.022, 0.16, 0.24, 0.006, 8.74, 1.46, 9.65, mats.blackGlass);
@@ -664,23 +674,24 @@ export function buildFurniture(scene, plan, mats) {
   // =========================================================================
   // 5. MASTER BEDROOM (387×287) + MASTER BATH (252×148)
   // =========================================================================
-  addBed(1.95, 1.32, 1.80, 2.02, 0, true);
+  const MD = masterDefaultGroup;
+  addBed(1.95, 1.32, 1.80, 2.02, 0, true, MD);
   for (const nx of [0.75, 3.15]) {
-    rbox(0.48, 0.22, 0.40, 0.014, nx, 0.44, 0.45, mats.walnut);
-    cyl(0.055, 0.068, 0.15, nx, 0.625, 0.42, mats.brushedBrass, furnGroup, 18);
+    rbox(0.48, 0.22, 0.40, 0.014, nx, 0.44, 0.45, mats.walnut, MD);
+    cyl(0.055, 0.068, 0.15, nx, 0.625, 0.42, mats.brushedBrass, MD, 18);
     const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 0.19, 20), mats.ledWarm);
     shade.position.set(nx, 0.78, 0.42);
-    furnGroup.add(shade);
+    MD.add(shade);
   }
-  rbox(2.45, 0.014, 1.65, 0.005, 1.95, 0.008, 1.92, mats.rug, furnGroup, false, true, 2);
-  rbox(1.18, 0.68, 0.03, 0.008, 1.95, 1.45, 3.06, mats.aluminumDark);
-  box(1.13, 0.63, 0.01, 1.95, 1.45, 3.04, mats.tvScreen, furnGroup, false, false);
-  addWallArt(0.24, 1.58, 2.68, 0.65, 0.85, Math.PI / 2, mats.artBotanical);
+  rbox(2.45, 0.014, 1.65, 0.005, 1.95, 0.008, 1.92, mats.rug, MD, false, true, 2);
+  rbox(1.18, 0.68, 0.03, 0.008, 1.95, 1.45, 3.06, mats.aluminumDark, MD);
+  box(1.13, 0.63, 0.01, 1.95, 1.45, 3.04, mats.tvScreen, MD, false, false);
+  addWallArt(0.24, 1.58, 2.68, 0.65, 0.85, Math.PI / 2, mats.artBotanical, MD);
 
-  // Master Bath (X: 22..274, Z: 319..467)
-  box(0.014, 2.18, 1.12, 1.12, 1.09, 3.76, mats.glassClear, furnGroup, false, false);
-  box(0.025, 2.18, 0.025, 1.12, 1.09, 3.21, mats.aluminumDark);
-  box(0.025, 2.18, 0.025, 1.12, 1.09, 4.32, mats.aluminumDark);
+  // Master Bath (X: 22..274, Z: 319..467; shower glass switches cleanly with Master layout!)
+  box(0.014, 2.18, 1.12, 1.12, 1.09, 3.76, mats.glassClear, MD, false, false);
+  box(0.025, 2.18, 0.025, 1.12, 1.09, 3.21, mats.aluminumDark, MD);
+  box(0.025, 2.18, 0.025, 1.12, 1.09, 4.32, mats.aluminumDark, MD);
   cyl(0.14, 0.14, 0.018, 0.56, 2.28, 3.93, mats.aluminumDark, furnGroup, 24);
   box(0.34, 0.022, 0.022, 0.40, 2.29, 3.93, mats.aluminumDark);
   rbox(0.03, 0.16, 0.10, 0.008, 0.25, 1.12, 3.93, mats.aluminumDark);
@@ -786,5 +797,35 @@ export function buildFurniture(scene, plan, mats) {
     furnGroup.add(inst);
   }
 
-  return furnGroup;
+  // Build selectable architectural layout variants (Master Opt 1 & 2, Living/Kitchen Opt B & D)
+  const variants = buildLayoutVariants(furnGroup, mats, {
+    box,
+    rbox,
+    cyl,
+    addAO,
+    addPillow,
+    addGooseneckFaucet,
+    addChair,
+    addBed,
+    addWallArt,
+    vasePts,
+  });
+
+  function setMasterLayout(id = 'default') {
+    masterDefaultGroup.visible = id === 'default';
+    variants.masterOpt1.visible = id === 'opt1';
+    variants.masterOpt2.visible = id === 'opt2';
+  }
+
+  function setLivingKitchenLayout(id = 'default') {
+    livingDefaultGroup.visible = id === 'default';
+    variants.livingOptB.visible = id === 'optB';
+    variants.livingOptD.visible = id === 'optD';
+  }
+
+  return {
+    furnGroup,
+    setMasterLayout,
+    setLivingKitchenLayout,
+  };
 }

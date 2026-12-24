@@ -110,10 +110,9 @@ export function buildArchitecture(scene, plan, mats) {
 
   // Wet room limestone wall cladding lining inside Master Bath, Main Bath, Guest WC
   const wetLinings = [
-    // Master Bath interior (X: 22..274, Y: 319..467)
+    // Master Bath interior (X: 22..274, Y: 319..467; leave West wall open for frosted window!)
     [2.52, H, 0.014, 1.48, H / 2, 3.198],
     [2.52, H, 0.014, 1.48, H / 2, 4.662],
-    [0.014, H, 1.48, 0.228, H / 2, 3.93],
     // Main Bath interior (X: 704..924, Y: 137..372)
     [0.014, H, 2.35, 7.048, H / 2, 2.545],
     [0.014, H, 1.75, 9.232, H / 2, 2.845],

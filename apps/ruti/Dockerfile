@@ -1,5 +1,5 @@
 # --- build the React app (runs on the build machine's own architecture; dist/ is portable) ---
-FROM --platform=$BUILDPLATFORM node:25-alpine AS build
+FROM --platform=$BUILDPLATFORM node:26-alpine AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -9,7 +9,7 @@ COPY public ./public
 RUN npm run build
 
 # --- runtime: Express serves dist/ and proxies the menu API ---
-FROM node:25-alpine
+FROM node:26-alpine
 ENV NODE_ENV=production PORT=3000
 WORKDIR /app
 COPY package*.json ./

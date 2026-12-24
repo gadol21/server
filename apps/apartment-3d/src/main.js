@@ -15,12 +15,12 @@ const PLAYER_RADIUS = 0.24;
 // Curated room teleport viewpoints (x, z in meters, yaw in radians looking toward the highlight!)
 // Note: yaw = 0 looks toward -Z (North), yaw = +PI/2 looks toward -X (West/Balcony), yaw = -PI/2 looks East (+X), yaw = PI looks South (+Z)
 const ROOM_VIEWS = [
-  { id: 'living_room',   label: 'סלון',         x: 6.15, z: 8.55, yaw: 0.72,  pitch: -0.07 },
-  { id: 'kitchen',       label: 'מטבח ואי',     x: 6.25, z: 8.15, yaw: 2.38,  pitch: -0.14 },
-  { id: 'balcony',       label: 'מרפסת 20 מ"ר', x: 0.35, z: 5.95, yaw: 3.05,  pitch: -0.10 },
+  { id: 'living_room',   label: 'סלון',         x: 6.20, z: 8.60, yaw: 0.72,  pitch: -0.07 },
+  { id: 'kitchen',       label: 'מטבח ואי',     x: 6.35, z: 8.05, yaw: 2.38,  pitch: -0.14 },
+  { id: 'balcony',       label: 'מרפסת 20 מ"ר', x: 0.35, z: 5.85, yaw: 3.05,  pitch: -0.10 },
   { id: 'dining_area',   label: 'פינת אוכל',    x: 5.45, z: 5.85, yaw: -2.20, pitch: -0.10 },
   { id: 'master_bedroom',label: 'חדר הורים',    x: 3.35, z: 2.75, yaw: 0.65,  pitch: -0.08 },
-  { id: 'master_bath',   label: 'רחצה הורים',   x: 2.35, z: 3.72, yaw: 1.48,  pitch: -0.12 },
+  { id: 'master_bath',   label: 'רחצה הורים',   x: 1.32, z: 3.48, yaw: -2.42, pitch: -0.18 },
   { id: 'bedroom_mid',   label: 'חדר צפוני',    x: 5.85, z: 3.05, yaw: 0.35,  pitch: -0.08 },
   { id: 'main_bath',     label: 'אמבטיה',       x: 8.05, z: 3.35, yaw: 0.08,  pitch: -0.10 },
   { id: 'bedroom_east',  label: 'חדר מזרחי',    x: 10.10,z: 3.05, yaw: -0.35, pitch: -0.08 },
@@ -37,7 +37,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = 0.88;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
@@ -45,9 +45,14 @@ const scene = new THREE.Scene();
 // Realistic PBR Environment Map (IBL) via RoomEnvironment — gives glass, marble, brass & porcelain real reflections!
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.55;
+scene.environmentIntensity = 0.36;
 
-const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.08, 220);
+// 56° FOV mimics a natural 28mm architectural photography lens with minimal edge distortion
+const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.08, 260);
+
+function renderFrame() {
+  renderer.render(scene, camera);
+}
 
 // Build world
 const mats = createMaterials();
@@ -526,6 +531,22 @@ specBody.innerHTML = specSections.map(([title, items]) => `
 
 document.getElementById('btn-spec').addEventListener('click', () => specDialog.showModal());
 
+// --- Cinema / Photo Mode (clean full-screen view) ---
+const btnPhoto = document.getElementById('btn-photo');
+const btnExitPhoto = document.getElementById('btn-exit-photo');
+function setPhotoMode(on) {
+  document.body.classList.toggle('photo-mode', on);
+  btnPhoto.setAttribute('aria-pressed', String(on));
+  btnExitPhoto.classList.toggle('hidden', !on);
+}
+btnPhoto.addEventListener('click', () => setPhotoMode(!document.body.classList.contains('photo-mode')));
+btnExitPhoto.addEventListener('click', () => setPhotoMode(false));
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'KeyH' && !e.target.closest('dialog')) {
+    setPhotoMode(!document.body.classList.contains('photo-mode'));
+  }
+});
+
 // --- Resize Handler ---
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -552,13 +573,13 @@ window.__APT17 = {
       badgeDim.textContent = `${curRoom.dim_label} ס"מ`;
     }
     drawMinimap();
-    renderer.render(scene, camera);
+    renderFrame();
   },
   setMode(m) {
     setMode(m);
     if (m === 'dollhouse') {
       orbitControls.update();
-      renderer.render(scene, camera);
+      renderFrame();
     }
   },
   setLighting(lm) {
@@ -567,10 +588,11 @@ window.__APT17 = {
       b.classList.toggle('active', k === lm);
       b.setAttribute('aria-pressed', String(k === lm));
     });
-    renderer.render(scene, camera);
+    renderFrame();
   },
+  setPhotoMode,
   setPaused(flag) { renderPaused = !!flag; },
-  renderNow() { renderer.render(scene, camera); },
+  renderNow() { renderFrame(); },
 };
 
 // --- Main Render Loop ---
@@ -639,7 +661,7 @@ function animate() {
   drawMinimap();
 
   if (mode !== 'cad') {
-    renderer.render(scene, camera);
+    renderFrame();
   }
 }
 

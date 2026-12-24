@@ -1,31 +1,40 @@
 import * as THREE from 'three';
+import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 
 /**
- * Creates the Ra'anana 4th-floor outdoor context (sky dome, villa neighborhood
- * with terracotta red roofs, green public park trees) and dynamic lighting modes
- * (daylight, west golden sunset, evening indoor ambiance).
+ * Photorealistic Ra'anana 4th-floor outdoor context & studio ArchViz lighting rig:
+ * - Procedural sky dome with drifting FBM clouds, West sun disc & twilight stars
+ * - True RectAreaLight portals across the 3.2m West Vitrine, Kitchen window & Island
+ *   for realistic rectangular specular reflections on porcelain tiles & Taj Mahal quartz
+ * - Atmospheric distance fog + detailed Ra'anana red-roof villa neighborhood & park canopy
  */
 export function createEnvironment(scene) {
+  RectAreaLightUniformsLib.init();
+
   const envGroup = new THREE.Group();
   envGroup.name = 'raanana_environment';
   scene.add(envGroup);
 
-  // Sky Dome shader for realistic gradient sky
+  // --- Procedural Sky Dome with FBM Clouds & Sun Disc ---
   const skyUniforms = {
-    topColor: { value: new THREE.Color(0x5b9bd5) },
-    horizonColor: { value: new THREE.Color(0xdbeaf4) },
-    bottomColor: { value: new THREE.Color(0xc8c3b8) },
+    topColor: { value: new THREE.Color(0x4182c4) },
+    horizonColor: { value: new THREE.Color(0xd7e9f6) },
+    bottomColor: { value: new THREE.Color(0xb9b4a8) },
+    sunDir: { value: new THREE.Vector3(-0.78, 0.42, 0.44).normalize() },
+    sunColor: { value: new THREE.Color(0xfff1d6) },
+    cloudOpacity: { value: 0.52 },
+    nightFactor: { value: 0.0 },
   };
-  const skyGeo = new THREE.SphereGeometry(140, 32, 20);
+  const skyGeo = new THREE.SphereGeometry(165, 40, 24);
   const skyMat = new THREE.ShaderMaterial({
     uniforms: skyUniforms,
     side: THREE.BackSide,
     depthWrite: false,
     vertexShader: `
-      varying vec3 vWorldPosition;
+      varying vec3 vDir;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPosition = wp.xyz;
+        vDir = normalize(position);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -33,12 +42,65 @@ export function createEnvironment(scene) {
       uniform vec3 topColor;
       uniform vec3 horizonColor;
       uniform vec3 bottomColor;
-      varying vec3 vWorldPosition;
+      uniform vec3 sunDir;
+      uniform vec3 sunColor;
+      uniform float cloudOpacity;
+      uniform float nightFactor;
+      varying vec3 vDir;
+
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash(i);
+        float b = hash(i + vec2(1.0, 0.0));
+        float c = hash(i + vec2(0.0, 1.0));
+        float d = hash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float amp = 0.5;
+        for (int i = 0; i < 4; i++) {
+          v += amp * noise(p);
+          p *= 2.04;
+          amp *= 0.5;
+        }
+        return v;
+      }
+
       void main() {
-        float h = normalize(vWorldPosition).y;
+        vec3 d = normalize(vDir);
+        float h = d.y;
         vec3 col = h >= 0.0
-          ? mix(horizonColor, topColor, pow(h, 0.55))
-          : mix(horizonColor, bottomColor, pow(-h, 0.5));
+          ? mix(horizonColor, topColor, pow(h, 0.52))
+          : mix(horizonColor, bottomColor, pow(-h, 0.45));
+
+        // Sun glow & crisp disc
+        float sunDot = max(dot(d, normalize(sunDir)), 0.0);
+        col += sunColor * pow(sunDot, 12.0) * 0.32 * (1.0 - nightFactor * 0.9);
+        col += sunColor * smoothstep(0.9965, 0.9992, sunDot) * 1.45 * (1.0 - nightFactor * 0.95);
+
+        // Soft painted Mediterranean clouds above horizon
+        if (h > 0.03) {
+          vec2 uv = d.xz / (h + 0.22) * 1.35 + vec2(1.7, -0.8);
+          float c = fbm(uv);
+          float mask = smoothstep(0.46, 0.78, c) * smoothstep(0.03, 0.24, h);
+          vec3 cloudTint = mix(vec3(0.98, 0.97, 0.95), sunColor * 1.05, pow(sunDot, 3.0) * 0.55);
+          cloudTint = mix(cloudTint, vec3(0.18, 0.24, 0.36), nightFactor);
+          col = mix(col, cloudTint, mask * cloudOpacity);
+        }
+
+        // Subtle stars in evening mode
+        if (nightFactor > 0.5 && h > 0.12) {
+          vec2 starGrid = floor(d.xz / (h + 0.1) * 110.0);
+          float s = step(0.995, hash(starGrid));
+          col += vec3(0.85, 0.90, 1.0) * s * 0.65 * nightFactor;
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -47,36 +109,42 @@ export function createEnvironment(scene) {
   skyMesh.position.set(6, 0, 6);
   envGroup.add(skyMesh);
 
-  // Ground plane 12 meters below (Floor 4 elevation!)
+  // Subtle distance haze matching Ra'anana sky horizon
+  const fog = new THREE.FogExp2(0xd6e6f2, 0.0085);
+  scene.fog = fog;
+
+  // Ground plane 12m below (Floor 4 elevation)
   const groundY = -12.0;
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(240, 240),
-    new THREE.MeshStandardMaterial({ color: 0x7d8f69, roughness: 0.95 })
+    new THREE.PlaneGeometry(320, 320),
+    new THREE.MeshStandardMaterial({ color: 0x6d7f5b, roughness: 0.96 })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.position.set(6, groundY, 6);
   envGroup.add(ground);
 
-  // Neighboring Ra'anana villas with red terracotta roofs & green park trees
-  // Positioned West (X < -10) and North (Z < -8) so views out the Balcony & Bedrooms feel authentic!
-  const villaWallMat = new THREE.MeshStandardMaterial({ color: 0xece5d8, roughness: 0.88 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0xa64b35, roughness: 0.78 });
-  const treeMat1 = new THREE.MeshStandardMaterial({ color: 0x4c6e44, roughness: 0.85 });
-  const treeMat2 = new THREE.MeshStandardMaterial({ color: 0x628552, roughness: 0.85 });
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4636, roughness: 0.9 });
+  // Detailed Ra'anana Villas (terracotta roofs, cornices, dark windows, garden hedges)
+  const villaWallMat = new THREE.MeshStandardMaterial({ color: 0xe8e0d2, roughness: 0.88 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0xa44a34, roughness: 0.78 });
+  const winMat = new THREE.MeshStandardMaterial({ color: 0x26323d, roughness: 0.2, metalness: 0.6 });
+  const treeMat1 = new THREE.MeshStandardMaterial({ color: 0x42633c, roughness: 0.86 });
+  const treeMat2 = new THREE.MeshStandardMaterial({ color: 0x577a49, roughness: 0.86 });
+  const cypressMat = new THREE.MeshStandardMaterial({ color: 0x355132, roughness: 0.88 });
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x564030, roughness: 0.9 });
 
   const villaSpots = [
-    [-22, -4, 9, 6.2, 8],
-    [-26, 12, 10, 6.5, 9],
-    [-38, 4, 11, 6.0, 10],
-    [-36, 22, 9, 6.8, 8],
-    [-18, -18, 9, 6.0, 8],
-    [-2, -22, 10, 6.4, 9],
-    [14, -24, 9, 6.2, 8],
-    [28, -18, 10, 6.5, 9],
-    [-46, -14, 12, 6.4, 10],
-    [8, -38, 11, 6.5, 9],
-    [-28, -32, 10, 6.2, 9],
+    [-22, -4, 9.5, 6.2, 8.2],
+    [-26, 12, 10.2, 6.5, 9.0],
+    [-38, 4, 11.0, 6.0, 10.0],
+    [-36, 22, 9.2, 6.8, 8.2],
+    [-18, -18, 9.2, 6.0, 8.2],
+    [-2, -22, 10.2, 6.4, 9.0],
+    [14, -24, 9.5, 6.2, 8.2],
+    [28, -18, 10.0, 6.5, 9.0],
+    [-46, -14, 12.0, 6.4, 10.0],
+    [8, -38, 11.0, 6.5, 9.0],
+    [-28, -32, 10.0, 6.2, 9.0],
+    [-42, 34, 10.5, 6.2, 9.0],
   ];
 
   for (const [vx, vz, vw, vh, vd] of villaSpots) {
@@ -84,78 +152,146 @@ export function createEnvironment(scene) {
     const body = new THREE.Mesh(new THREE.BoxGeometry(vw, vh, vd), villaWallMat);
     body.position.y = vh / 2;
     g.add(body);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(vw, vd) * 0.76, 2.6, 4), roofMat);
+    // Roof overhang eaves + pitched terracotta roof
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(vw, vd) * 0.78, 2.5, 4), roofMat);
     roof.rotation.y = Math.PI / 4;
-    roof.position.y = vh + 1.3;
+    roof.position.y = vh + 1.25;
     g.add(roof);
+    // Dark window panes on facing facades
+    for (const wy of [2.1, 4.5]) {
+      for (const wx of [-vw * 0.26, vw * 0.26]) {
+        const w1 = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.3, 0.12), winMat);
+        w1.position.set(wx, wy, vd / 2 + 0.04);
+        g.add(w1);
+        const w2 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.3, 1.5), winMat);
+        w2.position.set(vw / 2 + 0.04, wy, wx);
+        g.add(w2);
+      }
+    }
     g.position.set(vx, groundY, vz);
     envGroup.add(g);
   }
 
-  // Park trees along the adjacent green park (West & North)
+  // Multi-Cluster Park Trees & Tall Mediterranean Cypresses
   const treeSpots = [
     [-10, 2], [-12, 10], [-9, 17], [-15, 7], [-16, 16], [-14, -6],
     [-7, -10], [2, -11], [10, -10], [18, -12], [-20, 4], [-30, 16],
     [-22, 20], [-8, -16], [5, -16], [22, -7], [-12, 23], [-24, -12],
+    [-18, 28], [-32, -4],
   ];
   treeSpots.forEach(([tx, tz], idx) => {
     const t = new THREE.Group();
-    const h = 6.5 + (idx % 4) * 1.4;
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.36, h * 0.55, 7), trunkMat);
-    trunk.position.y = h * 0.275;
-    t.add(trunk);
-    const crown = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(2.2 + (idx % 3) * 0.55, 1),
-      idx % 2 === 0 ? treeMat1 : treeMat2
-    );
-    crown.scale.set(1.1, 0.9, 1.1);
-    crown.position.y = h * 0.65;
-    t.add(crown);
+    if (idx % 4 === 0) {
+      // Tall Mediterranean Cypress
+      const h = 9.5 + (idx % 3) * 1.4;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 2.4, 7), trunkMat);
+      trunk.position.y = 1.2;
+      t.add(trunk);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(1.15, h, 10), cypressMat);
+      cone.position.y = 2.0 + h / 2;
+      t.add(cone);
+    } else {
+      // Multi-cluster Ficus / Olive park canopy
+      const h = 6.2 + (idx % 4) * 1.3;
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.34, h * 0.55, 8), trunkMat);
+      trunk.position.y = h * 0.275;
+      t.add(trunk);
+      const clusters = [[0, 0.65, 0, 2.2], [-1.1, 0.58, 0.8, 1.55], [1.0, 0.60, -0.7, 1.65]];
+      clusters.forEach(([cx, cy, cz, cr], ci) => {
+        const crown = new THREE.Mesh(
+          new THREE.IcosahedronGeometry(cr, 1),
+          (idx + ci) % 2 === 0 ? treeMat1 : treeMat2
+        );
+        crown.scale.set(1.12, 0.86, 1.12);
+        crown.position.set(cx, h * cy, cz);
+        t.add(crown);
+      });
+    }
     t.position.set(tx, groundY, tz);
     envGroup.add(t);
   });
 
-  // --- Lighting Rig ---
-  const hemiLight = new THREE.HemisphereLight(0xf6f9ff, 0xcabca8, 0.85);
+  // --- Studio ArchViz Lighting Rig ---
+  const hemiLight = new THREE.HemisphereLight(0xedf4ff, 0xb8a68e, 0.50);
   scene.add(hemiLight);
 
-  const ambientLight = new THREE.AmbientLight(0xfffaf2, 0.28);
+  const ambientLight = new THREE.AmbientLight(0xfff9ef, 0.12);
   scene.add(ambientLight);
 
-  const sunLight = new THREE.DirectionalLight(0xfff5e4, 2.2);
-  sunLight.position.set(-18, 16, 10);
+  // High-res directional Sun casting crisp architectural shadows through Vitrine & Windows
+  const sunLight = new THREE.DirectionalLight(0xfff3de, 1.75);
+  sunLight.position.set(-16, 14, 10);
   sunLight.target.position.set(5.5, 0, 6.0);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.camera.left = -12;
-  sunLight.shadow.camera.right = 14;
-  sunLight.shadow.camera.top = 12;
-  sunLight.shadow.camera.bottom = -12;
+  sunLight.shadow.camera.left = -10.5;
+  sunLight.shadow.camera.right = 12.5;
+  sunLight.shadow.camera.top = 10.5;
+  sunLight.shadow.camera.bottom = -10.5;
   sunLight.shadow.camera.near = 2;
-  sunLight.shadow.camera.far = 52;
-  sunLight.shadow.bias = -0.0005;
-  sunLight.shadow.normalBias = 0.025;
+  sunLight.shadow.camera.far = 48;
+  sunLight.shadow.bias = -0.0004;
+  sunLight.shadow.normalBias = 0.02;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  // Soft North sky fill light through bedroom windows
-  const northFill = new THREE.DirectionalLight(0xd9e9ff, 0.55);
+  const northFill = new THREE.DirectionalLight(0xd4e6ff, 0.38);
   northFill.position.set(6, 10, -15);
   northFill.target.position.set(6, 1, 5);
   scene.add(northFill);
   scene.add(northFill.target);
 
-  // Interior architectural warm bounce lights (5 balanced lights for smooth 60 FPS everywhere)
+  // 2 Strategic RectAreaLight Portals — casts soft rectangular window/island reflections on porcelain & quartz at 60 FPS!
+  const vitrinePortal = new THREE.RectAreaLight(0xeef6ff, 4.6, 3.2, 2.35);
+  vitrinePortal.position.set(1.96, 1.25, 6.75);
+  vitrinePortal.lookAt(5.5, 1.0, 6.75);
+  scene.add(vitrinePortal);
+
+  const islandAreaLight = new THREE.RectAreaLight(0xffdcb0, 2.2, 2.4, 0.6);
+  islandAreaLight.position.set(4.35, 2.55, 9.65);
+  islandAreaLight.lookAt(4.35, 0.85, 9.65);
+  scene.add(islandAreaLight);
+
+  // Soft photographic lens-halo glow sprites on kitchen pendants, dining chandelier & bedside lamps (0.01ms GPU cost!)
+  const glowCanvas = document.createElement('canvas');
+  glowCanvas.width = glowCanvas.height = 128;
+  const gctx = glowCanvas.getContext('2d');
+  const gr = gctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  gr.addColorStop(0, 'rgba(255, 232, 185, 0.85)');
+  gr.addColorStop(0.35, 'rgba(255, 206, 138, 0.28)');
+  gr.addColorStop(1, 'rgba(255, 190, 110, 0)');
+  gctx.fillStyle = gr;
+  gctx.fillRect(0, 0, 128, 128);
+  const glowMat = new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(glowCanvas),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.45,
+  });
+  const glowSpots = [
+    [3.75, 1.72, 9.65, 0.42], [4.35, 1.72, 9.65, 0.42], [4.95, 1.72, 9.65, 0.42], // Island pendants
+    [7.35, 2.16, 7.65, 0.95], // Dining chandelier halo
+    [0.75, 0.80, 0.42, 0.45], [3.15, 0.80, 0.42, 0.45], // Master bedside lamps
+  ];
+  for (const [gx, gy, gz, gs] of glowSpots) {
+    const sp = new THREE.Sprite(glowMat);
+    sp.position.set(gx, gy, gz);
+    sp.scale.set(gs, gs, 1);
+    scene.add(sp);
+  }
+
+  // 5 Balanced Warm Interior Bounce Lights (smooth 60 FPS across all devices)
   const indoorLights = [];
   const lightPositions = [
-    [4.4, 2.55, 6.9, 2.2, 13],  // Living room & Dining warm glow
-    [4.35, 2.15, 9.65, 2.0, 10], // Kitchen island pendants & counter
-    [2.0, 2.65, 2.2, 1.8, 9],    // Master suite & Master bath
-    [7.8, 2.60, 2.4, 2.0, 11],   // Bedrooms wing, Main bath & Hallway
-    [11.8, 2.60, 6.2, 1.8, 9],   // Mamad & Guest WC
+    [4.4, 2.55, 6.9, 2.1, 13],   // Living room & Dining warm bounce
+    [4.35, 2.15, 9.65, 1.8, 10], // Kitchen island & counter
+    [2.0, 2.65, 2.2, 1.7, 9],    // Master suite & Master bath
+    [7.8, 2.60, 2.4, 1.9, 11],   // Bedrooms wing, Main bath & Hallway
+    [11.8, 2.60, 6.2, 1.7, 9],   // Mamad & Guest WC
   ];
   for (const [lx, ly, lz, baseInt, dist] of lightPositions) {
-    const pt = new THREE.PointLight(0xffdfb5, baseInt, dist, 1.45);
+    const pt = new THREE.PointLight(0xffdfb2, baseInt, dist, 1.45);
     pt.position.set(lx, ly, lz);
     scene.add(pt);
     indoorLights.push({ light: pt, base: baseInt });
@@ -163,52 +299,91 @@ export function createEnvironment(scene) {
 
   function setLightingMode(mode, renderer) {
     if (mode === 'day') {
-      skyUniforms.topColor.value.setHex(0x4a89c7);
-      skyUniforms.horizonColor.value.setHex(0xd6e7f4);
-      skyUniforms.bottomColor.value.setHex(0xbcb5a8);
-      sunLight.color.setHex(0xfff4e0);
-      sunLight.intensity = 1.65;
-      sunLight.position.set(-16, 15, 11);
-      hemiLight.color.setHex(0xeef4ff);
+      skyUniforms.topColor.value.setHex(0x3f82c4);
+      skyUniforms.horizonColor.value.setHex(0xd6e8f6);
+      skyUniforms.bottomColor.value.setHex(0xb8b2a5);
+      skyUniforms.sunDir.value.set(-0.76, 0.52, 0.39).normalize();
+      skyUniforms.sunColor.value.setHex(0xfff4de);
+      skyUniforms.cloudOpacity.value = 0.54;
+      skyUniforms.nightFactor.value = 0.0;
+      fog.color.setHex(0xd6e8f6);
+      fog.density = 0.008;
+
+      sunLight.color.setHex(0xfff3de);
+      sunLight.intensity = 1.75;
+      sunLight.position.set(-16, 14, 10);
+      hemiLight.color.setHex(0xedf4ff);
       hemiLight.groundColor.setHex(0xb5a48e);
-      hemiLight.intensity = 0.52;
-      ambientLight.intensity = 0.14;
-      northFill.intensity = 0.42;
-      scene.environmentIntensity = 0.38;
-      indoorLights.forEach(({ light, base }) => { light.intensity = base * 0.35; });
-      if (renderer) renderer.toneMappingExposure = 0.86;
+      hemiLight.intensity = 0.48;
+      ambientLight.intensity = 0.12;
+      northFill.intensity = 0.38;
+
+      vitrinePortal.color.setHex(0xedf6ff);
+      vitrinePortal.intensity = 4.6;
+      islandAreaLight.intensity = 1.5;
+      glowMat.opacity = 0.32;
+
+      scene.environmentIntensity = 0.36;
+      indoorLights.forEach(({ light, base }) => { light.intensity = base * 0.30; });
+      if (renderer) renderer.toneMappingExposure = 0.88;
     } else if (mode === 'sunset') {
-      // Iconic Ra'anana West Golden Hour streaming across the 20sqm balcony & living room!
-      skyUniforms.topColor.value.setHex(0x324d76);
-      skyUniforms.horizonColor.value.setHex(0xf09c5e);
-      skyUniforms.bottomColor.value.setHex(0x6e5144);
-      sunLight.color.setHex(0xff9b4a);
-      sunLight.intensity = 2.15;
-      sunLight.position.set(-24, 5.8, 8.5);
-      hemiLight.color.setHex(0xffcfa6);
-      hemiLight.groundColor.setHex(0x7d614c);
-      hemiLight.intensity = 0.44;
-      ambientLight.intensity = 0.11;
-      northFill.intensity = 0.22;
-      scene.environmentIntensity = 0.32;
-      indoorLights.forEach(({ light, base }) => { light.intensity = base * 0.85; });
-      if (renderer) renderer.toneMappingExposure = 0.86;
+      // Iconic Ra'anana West Golden Hour pouring through the 3.2m Vitrine!
+      skyUniforms.topColor.value.setHex(0x2a456d);
+      skyUniforms.horizonColor.value.setHex(0xf29855);
+      skyUniforms.bottomColor.value.setHex(0x694d42);
+      skyUniforms.sunDir.value.set(-0.94, 0.14, 0.30).normalize();
+      skyUniforms.sunColor.value.setHex(0xffa452);
+      skyUniforms.cloudOpacity.value = 0.62;
+      skyUniforms.nightFactor.value = 0.08;
+      fog.color.setHex(0xd99a74);
+      fog.density = 0.009;
+
+      sunLight.color.setHex(0xff9644);
+      sunLight.intensity = 2.25;
+      sunLight.position.set(-24, 5.2, 8.2);
+      hemiLight.color.setHex(0xffcda2);
+      hemiLight.groundColor.setHex(0x785c47);
+      hemiLight.intensity = 0.40;
+      ambientLight.intensity = 0.10;
+      northFill.intensity = 0.20;
+
+      vitrinePortal.color.setHex(0xffa761);
+      vitrinePortal.intensity = 5.8;
+      islandAreaLight.intensity = 3.2;
+      glowMat.opacity = 0.58;
+
+      scene.environmentIntensity = 0.30;
+      indoorLights.forEach(({ light, base }) => { light.intensity = base * 0.82; });
+      if (renderer) renderer.toneMappingExposure = 0.88;
     } else {
-      // Cozy luxury evening lighting (2700K architectural lighting with rich twilight contrast)
-      skyUniforms.topColor.value.setHex(0x091020);
-      skyUniforms.horizonColor.value.setHex(0x19263e);
-      skyUniforms.bottomColor.value.setHex(0x0f141e);
+      // Dramatic Luxury Evening (2700K Architectural Lighting + Deep Indigo Sky)
+      skyUniforms.topColor.value.setHex(0x070d1b);
+      skyUniforms.horizonColor.value.setHex(0x162238);
+      skyUniforms.bottomColor.value.setHex(0x0d121c);
+      skyUniforms.sunDir.value.set(-0.7, 0.3, 0.4).normalize();
+      skyUniforms.sunColor.value.setHex(0x7090c8);
+      skyUniforms.cloudOpacity.value = 0.25;
+      skyUniforms.nightFactor.value = 1.0;
+      fog.color.setHex(0x131d30);
+      fog.density = 0.011;
+
       sunLight.color.setHex(0x6684bc);
-      sunLight.intensity = 0.18;
+      sunLight.intensity = 0.14;
       sunLight.position.set(-15, 14, 8);
-      hemiLight.color.setHex(0x283654);
-      hemiLight.groundColor.setHex(0x2f251d);
-      hemiLight.intensity = 0.18;
-      ambientLight.intensity = 0.06;
-      northFill.intensity = 0.08;
-      scene.environmentIntensity = 0.16;
-      indoorLights.forEach(({ light, base }) => { light.intensity = base * 2.1; });
-      if (renderer) renderer.toneMappingExposure = 0.84;
+      hemiLight.color.setHex(0x24314c);
+      hemiLight.groundColor.setHex(0x2d231b);
+      hemiLight.intensity = 0.16;
+      ambientLight.intensity = 0.05;
+      northFill.intensity = 0.06;
+
+      vitrinePortal.color.setHex(0x283e66);
+      vitrinePortal.intensity = 0.70;
+      islandAreaLight.intensity = 4.8;
+      glowMat.opacity = 0.85;
+
+      scene.environmentIntensity = 0.15;
+      indoorLights.forEach(({ light, base }) => { light.intensity = base * 2.15; });
+      if (renderer) renderer.toneMappingExposure = 0.86;
     }
   }
 

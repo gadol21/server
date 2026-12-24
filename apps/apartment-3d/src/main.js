@@ -12,8 +12,8 @@ const S = 0.01;
 const EYE_HEIGHT = 1.62;
 const PLAYER_RADIUS = 0.24;
 
-// Curated room teleport viewpoints (x, z in meters, yaw in radians looking toward the highlight!)
-// Note: yaw = 0 looks toward -Z (North), yaw = +PI/2 looks toward -X (West/Balcony), yaw = -PI/2 looks East (+X), yaw = PI looks South (+Z)
+// Curated room teleport viewpoints (x, z in meters, yaw in radians looking toward the highlight)
+// yaw = 0 looks North (-Z), +PI/2 looks West (-X/Balcony), -PI/2 looks East (+X), PI looks South (+Z)
 const ROOM_VIEWS = [
   { id: 'living_room',   label: 'סלון',         x: 6.20, z: 8.60, yaw: 0.72,  pitch: -0.07 },
   { id: 'kitchen',       label: 'מטבח ואי',     x: 6.35, z: 8.05, yaw: 2.38,  pitch: -0.14 },
@@ -42,13 +42,16 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
 
-// Realistic PBR Environment Map (IBL) via RoomEnvironment — gives glass, marble, brass & porcelain real reflections!
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.environmentIntensity = 0.36;
 
-// 56° FOV mimics a natural 28mm architectural photography lens with minimal edge distortion
-const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.08, 260);
+// Responsive ArchViz lens: 56° on landscape desktop, smoothly widening up to 68° on tall portrait phones
+function computeFov(aspect) {
+  return aspect < 0.85 ? Math.min(70, 56 + (0.85 - aspect) * 32) : 56;
+}
+const initAspect = window.innerWidth / window.innerHeight;
+const camera = new THREE.PerspectiveCamera(computeFov(initAspect), initAspect, 0.08, 260);
 
 function renderFrame() {
   renderer.render(scene, camera);
@@ -61,7 +64,7 @@ const arch = buildArchitecture(scene, planData, mats);
 buildFurniture(scene, planData, mats);
 env.setLightingMode('day', renderer);
 
-// --- Dollhouse OrbitControls (active only in dollhouse mode) ---
+// --- Dollhouse OrbitControls ---
 const orbitControls = new OrbitControls(camera, canvas);
 orbitControls.enableDamping = true;
 orbitControls.dampingFactor = 0.07;
@@ -80,7 +83,7 @@ const player = {
   pitch: ROOM_VIEWS[0].pitch,
   targetYaw: ROOM_VIEWS[0].yaw,
   targetPitch: ROOM_VIEWS[0].pitch,
-  glide: null, // { fromX, fromZ, toX, toZ, fromYaw, toYaw, fromPitch, toPitch, t, dur }
+  glide: null,
 };
 
 function applyFirstPersonCamera() {
@@ -90,16 +93,17 @@ function applyFirstPersonCamera() {
 }
 applyFirstPersonCamera();
 
-// Floor Hover Ring Marker (Matterport-style click-to-walk indicator!)
-const ringGeo = new THREE.RingGeometry(0.14, 0.21, 32);
-const ringMat = new THREE.MeshBasicMaterial({ color: 0xc8a265, side: THREE.DoubleSide, transparent: true, opacity: 0.8 });
-const floorMarker = new THREE.Mesh(ringGeo, ringMat);
+// Floor Hover Ring Marker (Matterport-style click-to-walk indicator)
+const floorMarker = new THREE.Mesh(
+  new THREE.RingGeometry(0.14, 0.21, 32),
+  new THREE.MeshBasicMaterial({ color: 0xc8a265, side: THREE.DoubleSide, transparent: true, opacity: 0.8 })
+);
 floorMarker.rotation.x = -Math.PI / 2;
 floorMarker.position.y = 0.025;
 floorMarker.visible = false;
 scene.add(floorMarker);
 
-// --- Collision Check (smooth sliding along walls) ---
+// --- Collision Check ---
 function collides(nx, nz) {
   for (const c of arch.colliders) {
     if (nx + PLAYER_RADIUS > c.minX && nx - PLAYER_RADIUS < c.maxX &&
@@ -156,11 +160,83 @@ const keys = new Set();
 window.addEventListener('keydown', (e) => {
   if (e.target.closest('dialog')) return;
   keys.add(e.code);
+  if (e.code === 'KeyF') {
+    e.preventDefault();
+    toggleFpsMode();
+  } else if (e.code === 'KeyH') {
+    setPhotoMode(!document.body.classList.contains('photo-mode'));
+  }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 
+// --- PC Fullscreen + First-Person Game Pointer Lock Mode ---
+const btnFps = document.getElementById('btn-fps');
+const fpsCrosshair = document.getElementById('fps-crosshair');
+const fpsBanner = document.getElementById('fps-banner');
+let isPointerLocked = false;
+let fpsBannerTimer = null;
+
+function updateFpsUI() {
+  isPointerLocked = document.pointerLockElement === canvas;
+  const isFull = !!document.fullscreenElement;
+  const active = isPointerLocked || isFull;
+  if (btnFps) {
+    btnFps.setAttribute('aria-pressed', String(active));
+    btnFps.textContent = isPointerLocked ? 'יציאה מ-FPS (Esc)' : (isFull ? 'נעל עכבר FPS' : 'מסך מלא FPS');
+  }
+  fpsCrosshair.classList.toggle('hidden', !isPointerLocked);
+  if (isPointerLocked) {
+    floorMarker.visible = false;
+    fpsBanner.classList.remove('hidden');
+    clearTimeout(fpsBannerTimer);
+    fpsBannerTimer = setTimeout(() => fpsBanner.classList.add('hidden'), 4200);
+  } else {
+    fpsBanner.classList.add('hidden');
+  }
+}
+
+async function toggleFpsMode() {
+  if (isPointerLocked) {
+    document.exitPointerLock?.();
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    return;
+  }
+  if (mode !== 'walk') setMode('walk');
+  closeMobileTools();
+  try {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      await document.documentElement.requestFullscreen();
+    }
+  } catch {
+    // Continue into pointer lock even if fullscreen is blocked by embed policy
+  }
+  try {
+    canvas.requestPointerLock?.();
+  } catch {
+    // Fallback to click-drag look if pointer lock is unsupported
+  }
+}
+
+if (btnFps) btnFps.addEventListener('click', toggleFpsMode);
+document.addEventListener('pointerlockchange', updateFpsUI);
+document.addEventListener('fullscreenchange', updateFpsUI);
+
+// Free mouse-look without clicking while Pointer Lock is active (just like an FPS game!)
+document.addEventListener('mousemove', (e) => {
+  if (!isPointerLocked || mode !== 'walk') return;
+  const dx = e.movementX || 0;
+  const dy = e.movementY || 0;
+  // Guard against browser cursor-warp spikes on lock entry
+  if (Math.abs(dx) > 260 || Math.abs(dy) > 260) return;
+  player.glide = null;
+  player.targetYaw -= dx * 0.0022;
+  player.targetPitch = Math.max(-1.12, Math.min(1.12, player.targetPitch - dy * 0.0020));
+});
+
 // --- Pointer / Touch Look + Floor Click + Door Click + 3D Measuring Tool ---
-let isDragging = false;
+let lookPointerId = null;
 let dragMoved = 0;
 let lastX = 0, lastY = 0;
 
@@ -213,7 +289,29 @@ function setPointerFromEvent(e) {
 
 canvas.addEventListener('pointerdown', (e) => {
   if (mode === 'cad') return;
-  isDragging = true;
+  closeMobileTools();
+
+  // In FPS Pointer Lock mode, left click interacts with whatever is under the center crosshair!
+  if (isPointerLocked) {
+    pointerNDC.set(0, 0);
+    raycaster.setFromCamera(pointerNDC, camera);
+    if (measureActive) {
+      const hits = raycaster.intersectObjects(arch.archGroup.children, true);
+      if (hits.length > 0) addMeasurePoint(hits[0].point);
+      return;
+    }
+    const doorMeshes = arch.interactiveDoors.map((d) => d.leaf);
+    const doorHits = raycaster.intersectObjects(doorMeshes, false);
+    if (doorHits.length > 0 && doorHits[0].distance < 5.0) {
+      const id = doorHits[0].object.userData.doorId;
+      const door = arch.interactiveDoors.find((d) => d.id === id);
+      if (door) door.isOpen = !door.isOpen;
+    }
+    return;
+  }
+
+  if (lookPointerId !== null) return;
+  lookPointerId = e.pointerId;
   dragMoved = 0;
   lastX = e.clientX;
   lastY = e.clientY;
@@ -221,18 +319,17 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (mode === 'cad') return;
-  if (isDragging && mode === 'walk') {
+  if (mode === 'cad' || isPointerLocked) return;
+  if (e.pointerId === lookPointerId && mode === 'walk') {
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     lastX = e.clientX;
     lastY = e.clientY;
     dragMoved += Math.abs(dx) + Math.abs(dy);
     player.glide = null;
-    player.targetYaw += dx * 0.0042;
-    player.targetPitch = Math.max(-1.05, Math.min(1.05, player.targetPitch + dy * 0.0036));
-  } else if (mode === 'walk' && !measureActive) {
-    // Show subtle floor teleport target ring
+    player.targetYaw += dx * 0.0044;
+    player.targetPitch = Math.max(-1.05, Math.min(1.05, player.targetPitch + dy * 0.0038));
+  } else if (lookPointerId === null && mode === 'walk' && !measureActive && e.pointerType === 'mouse') {
     setPointerFromEvent(e);
     raycaster.setFromCamera(pointerNDC, camera);
     const hits = raycaster.intersectObjects(arch.walkableMeshes, false);
@@ -245,23 +342,21 @@ canvas.addEventListener('pointermove', (e) => {
   }
 });
 
-canvas.addEventListener('pointerup', (e) => {
-  if (mode === 'cad') return;
-  const wasClick = dragMoved < 7;
-  isDragging = false;
-  if (!wasClick) return;
+function handleLookEnd(e) {
+  if (e.pointerId !== lookPointerId) return;
+  const wasClick = dragMoved < 8;
+  lookPointerId = null;
+  if (!wasClick || mode === 'cad' || isPointerLocked) return;
 
   setPointerFromEvent(e);
   raycaster.setFromCamera(pointerNDC, camera);
 
-  // Measure mode
   if (measureActive) {
     const hits = raycaster.intersectObjects(arch.archGroup.children, true);
     if (hits.length > 0) addMeasurePoint(hits[0].point);
     return;
   }
 
-  // Click on any door to toggle open/close
   const doorMeshes = arch.interactiveDoors.map((d) => d.leaf);
   const doorHits = raycaster.intersectObjects(doorMeshes, false);
   if (doorHits.length > 0 && doorHits[0].distance < 6.0) {
@@ -271,7 +366,6 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
 
-  // Click on floor: glide in walk mode, OR drop into walk mode from dollhouse!
   const floorHits = raycaster.intersectObjects(arch.walkableMeshes, false);
   if (floorHits.length > 0) {
     const pt = floorHits[0].point;
@@ -285,6 +379,11 @@ canvas.addEventListener('pointerup', (e) => {
       }
     }
   }
+}
+
+canvas.addEventListener('pointerup', handleLookEnd);
+canvas.addEventListener('pointercancel', (e) => {
+  if (e.pointerId === lookPointerId) lookPointerId = null;
 });
 
 // Mouse wheel forward/backward nudge in walk mode
@@ -299,6 +398,66 @@ canvas.addEventListener('wheel', (e) => {
   if (!collides(player.x, player.z + fz)) player.z += fz;
 }, { passive: false });
 
+// --- Mobile Touch Virtual Walking Thumbstick (supports simultaneous look + walk!) ---
+const joystickEl = document.getElementById('touch-joystick');
+const joystickKnob = document.getElementById('joystick-knob');
+const joy = { pointerId: null, x: 0, y: 0, cx: 0, cy: 0, maxR: 34 };
+
+if (joystickEl) {
+  joystickEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    const rect = joystickEl.querySelector('.joystick-ring').getBoundingClientRect();
+    joy.pointerId = e.pointerId;
+    joy.cx = rect.left + rect.width / 2;
+    joy.cy = rect.top + rect.height / 2;
+    joystickEl.setPointerCapture(e.pointerId);
+    updateJoystick(e.clientX, e.clientY);
+  });
+  joystickEl.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== joy.pointerId) return;
+    e.stopPropagation();
+    updateJoystick(e.clientX, e.clientY);
+  });
+  const resetJoy = (e) => {
+    if (e.pointerId !== joy.pointerId) return;
+    joy.pointerId = null;
+    joy.x = 0;
+    joy.y = 0;
+    joystickKnob.style.transform = 'translate(0px, 0px)';
+  };
+  joystickEl.addEventListener('pointerup', resetJoy);
+  joystickEl.addEventListener('pointercancel', resetJoy);
+}
+
+function updateJoystick(px, py) {
+  let dx = px - joy.cx;
+  let dy = py - joy.cy;
+  const dist = Math.hypot(dx, dy);
+  if (dist > joy.maxR) {
+    dx = (dx / dist) * joy.maxR;
+    dy = (dy / dist) * joy.maxR;
+  }
+  joy.x = dx / joy.maxR;   // strafe (-1..1)
+  joy.y = -dy / joy.maxR;  // forward (-1..1)
+  player.glide = null;
+  joystickKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+}
+
+// --- Mobile Collapsible Tools Drawer ---
+const btnMobileTools = document.getElementById('btn-mobile-tools');
+const toolsPanel = document.getElementById('tools-panel');
+function closeMobileTools() {
+  if (!toolsPanel) return;
+  toolsPanel.classList.remove('mobile-open');
+  btnMobileTools?.setAttribute('aria-expanded', 'false');
+}
+if (btnMobileTools && toolsPanel) {
+  btnMobileTools.addEventListener('click', () => {
+    const open = toolsPanel.classList.toggle('mobile-open');
+    btnMobileTools.setAttribute('aria-expanded', String(open));
+  });
+}
+
 // --- Mode Switching ---
 const canvasWrap = document.getElementById('canvas-wrap');
 const cadView = document.getElementById('cad-view');
@@ -309,6 +468,10 @@ const controlsHint = document.getElementById('controls-hint');
 
 function setMode(nextMode) {
   mode = nextMode;
+  closeMobileTools();
+  if (mode !== 'walk' && document.pointerLockElement === canvas) {
+    document.exitPointerLock?.();
+  }
   btnWalk.classList.toggle('active', mode === 'walk');
   btnDollhouse.classList.toggle('active', mode === 'dollhouse');
   btnCad.classList.toggle('active', mode === 'cad');
@@ -318,12 +481,13 @@ function setMode(nextMode) {
 
   cadView.classList.toggle('hidden', mode !== 'cad');
   canvasWrap.classList.toggle('hidden', mode === 'cad');
+  if (joystickEl) joystickEl.classList.toggle('hidden', mode !== 'walk');
 
   if (mode === 'walk') {
     arch.ceilingGroup.visible = true;
     orbitControls.enabled = false;
     applyFirstPersonCamera();
-    controlsHint.innerHTML = '<span><strong>WASD / חיצים</strong> הליכה</span><span>•</span><span><strong>גרירת עכבר</strong> מבט 360°</span><span>•</span><span><strong>לחיצה על הרצפה</strong> מעבר חלק</span><span>•</span><span><strong>לחיצה על דלת</strong> פתיחה/סגירה</span>';
+    controlsHint.innerHTML = '<span><strong>מסך מלא FPS (F)</strong> מבט חופשי בעכבר</span><span>•</span><span><strong>WASD / חיצים</strong> הליכה</span><span>•</span><span><strong>לחיצה על הרצפה</strong> מעבר חלק</span><span>•</span><span><strong>לחיצה על דלת</strong> פתיחה/סגירה</span>';
   } else if (mode === 'dollhouse') {
     arch.ceilingGroup.visible = false;
     floorMarker.visible = false;
@@ -361,6 +525,7 @@ btnMeasure.addEventListener('click', () => {
   measureActive = !measureActive;
   btnMeasure.setAttribute('aria-pressed', String(measureActive));
   measureHud.classList.toggle('hidden', !measureActive);
+  closeMobileTools();
   if (!measureActive) clearMeasurements();
 });
 document.getElementById('btn-measure-clear').addEventListener('click', clearMeasurements);
@@ -412,7 +577,7 @@ function detectCurrentRoom(px, pz) {
 // --- Interactive Live Mini-Map ---
 const miniCanvas = document.getElementById('minimap');
 const mctx = miniCanvas.getContext('2d');
-const MM_SCALE = 0.122; // cm -> canvas px
+const MM_SCALE = 0.122;
 const MM_OX = 26;
 const MM_OY = 18;
 
@@ -425,7 +590,6 @@ function miniToMeters(mx, my) {
 
 function drawMinimap() {
   mctx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
-  // Rooms fill
   for (const r of planData.rooms) {
     const [rx, ry] = planToMini(r.x, r.y);
     mctx.fillStyle = r.floor_type === 'deck' ? '#3d3326' : (r.floor_type === 'wet_tile' ? '#2c373d' : '#2a2824');
@@ -435,13 +599,11 @@ function drawMinimap() {
       mctx.fillRect(ex, ey, r.extra_rect.w * MM_SCALE, r.extra_rect.h * MM_SCALE);
     }
   }
-  // Walls
   for (const w of planData.walls) {
     const [wx, wy] = planToMini(w.x1, w.y1);
     mctx.fillStyle = w.type === 'mamad' ? '#c8a265' : (w.type === 'exterior' ? '#dcd4c6' : '#8d8578');
     mctx.fillRect(wx, wy, Math.max(1.4, (w.x2 - w.x1) * MM_SCALE), Math.max(1.4, (w.y2 - w.y1) * MM_SCALE));
   }
-  // Player FOV cone + glowing gold position dot
   const [px, py] = planToMini(player.x / S, player.z / S);
   const lookAngle = Math.atan2(-Math.cos(player.yaw), -Math.sin(player.yaw));
   mctx.save();
@@ -473,33 +635,62 @@ miniCanvas.addEventListener('click', (e) => {
   }
 });
 
-// --- 2D CAD Blueprint Pan & Zoom + SVG Download ---
+// --- 2D CAD Blueprint Pan & 2-Finger Pinch-to-Zoom + SVG Download ---
 const cadHolder = document.getElementById('cad-svg-holder');
 const cadStage = document.getElementById('cad-pan-stage');
 cadHolder.innerHTML = blueprintSvgRaw;
 
 let cadZoom = 1, cadPanX = 0, cadPanY = 0;
-let cadDrag = false, cadLastX = 0, cadLastY = 0;
+const cadPointers = new Map();
+let pinchStartDist = 0;
+let pinchStartZoom = 1;
 
 function updateCadTransform() {
   cadHolder.style.transform = `translate(${cadPanX}px, ${cadPanY}px) scale(${cadZoom})`;
 }
-document.getElementById('btn-cad-zoom-in').addEventListener('click', () => { cadZoom = Math.min(3.5, cadZoom * 1.25); updateCadTransform(); });
+document.getElementById('btn-cad-zoom-in').addEventListener('click', () => { cadZoom = Math.min(4.0, cadZoom * 1.25); updateCadTransform(); });
 document.getElementById('btn-cad-zoom-out').addEventListener('click', () => { cadZoom = Math.max(0.6, cadZoom / 1.25); updateCadTransform(); });
 document.getElementById('btn-cad-reset').addEventListener('click', () => { cadZoom = 1; cadPanX = 0; cadPanY = 0; updateCadTransform(); });
 
-cadStage.addEventListener('pointerdown', (e) => { cadDrag = true; cadLastX = e.clientX; cadLastY = e.clientY; });
-window.addEventListener('pointermove', (e) => {
-  if (!cadDrag) return;
-  cadPanX += e.clientX - cadLastX;
-  cadPanY += e.clientY - cadLastY;
-  cadLastX = e.clientX; cadLastY = e.clientY;
-  updateCadTransform();
+cadStage.addEventListener('pointerdown', (e) => {
+  cadStage.setPointerCapture(e.pointerId);
+  cadPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (cadPointers.size === 2) {
+    const [p1, p2] = [...cadPointers.values()];
+    pinchStartDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    pinchStartZoom = cadZoom;
+  }
 });
-window.addEventListener('pointerup', () => { cadDrag = false; });
+
+cadStage.addEventListener('pointermove', (e) => {
+  if (!cadPointers.has(e.pointerId)) return;
+  const prev = cadPointers.get(e.pointerId);
+  const dx = e.clientX - prev.x;
+  const dy = e.clientY - prev.y;
+  cadPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (cadPointers.size === 1) {
+    cadPanX += dx;
+    cadPanY += dy;
+    updateCadTransform();
+  } else if (cadPointers.size === 2 && pinchStartDist > 0) {
+    const [p1, p2] = [...cadPointers.values()];
+    const curDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    cadZoom = Math.max(0.6, Math.min(4.2, pinchStartZoom * (curDist / pinchStartDist)));
+    updateCadTransform();
+  }
+});
+
+function releaseCadPointer(e) {
+  cadPointers.delete(e.pointerId);
+  if (cadPointers.size < 2) pinchStartDist = 0;
+}
+cadStage.addEventListener('pointerup', releaseCadPointer);
+cadStage.addEventListener('pointercancel', releaseCadPointer);
+
 cadStage.addEventListener('wheel', (e) => {
   e.preventDefault();
-  cadZoom = Math.max(0.6, Math.min(3.8, cadZoom * (e.deltaY < 0 ? 1.12 : 0.89)));
+  cadZoom = Math.max(0.6, Math.min(4.2, cadZoom * (e.deltaY < 0 ? 1.12 : 0.89)));
   updateCadTransform();
 }, { passive: false });
 
@@ -530,26 +721,28 @@ specBody.innerHTML = specSections.map(([title, items]) => `
 `).join('');
 
 document.getElementById('btn-spec').addEventListener('click', () => specDialog.showModal());
+document.getElementById('btn-spec-mobile')?.addEventListener('click', () => {
+  closeMobileTools();
+  specDialog.showModal();
+});
 
-// --- Cinema / Photo Mode (clean full-screen view) ---
+// --- Cinema / Photo Mode ---
 const btnPhoto = document.getElementById('btn-photo');
 const btnExitPhoto = document.getElementById('btn-exit-photo');
 function setPhotoMode(on) {
   document.body.classList.toggle('photo-mode', on);
   btnPhoto.setAttribute('aria-pressed', String(on));
   btnExitPhoto.classList.toggle('hidden', !on);
+  if (on) closeMobileTools();
 }
 btnPhoto.addEventListener('click', () => setPhotoMode(!document.body.classList.contains('photo-mode')));
 btnExitPhoto.addEventListener('click', () => setPhotoMode(false));
-window.addEventListener('keydown', (e) => {
-  if (e.code === 'KeyH' && !e.target.closest('dialog')) {
-    setPhotoMode(!document.body.classList.contains('photo-mode'));
-  }
-});
 
-// --- Resize Handler ---
+// --- Resize Handler (with dynamic portrait FOV adaptation) ---
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
+  const aspect = window.innerWidth / window.innerHeight;
+  camera.aspect = aspect;
+  camera.fov = computeFov(aspect);
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
@@ -603,10 +796,8 @@ function animate() {
   if (renderPaused) return;
   const dt = Math.min(clock.getDelta(), 0.05);
 
-  // Gently spin balcony ceiling fan
   if (arch.fanBlades) arch.fanBlades.rotation.y += dt * 1.15;
 
-  // Smoothly animate interactive doors
   for (const d of arch.interactiveDoors) {
     const target = d.isOpen ? d.openAngle : d.closedAngle;
     d.currentAngle += (target - d.currentAngle) * Math.min(1, dt * 8);
@@ -625,21 +816,23 @@ function animate() {
       player.pitch = player.targetPitch = g.fromPitch + (g.toPitch - g.fromPitch) * ease;
       if (u >= 1) player.glide = null;
     } else {
-      // Smooth look damping
-      player.yaw += (player.targetYaw - player.yaw) * Math.min(1, dt * 14);
-      player.pitch += (player.targetPitch - player.pitch) * Math.min(1, dt * 14);
+      player.yaw += (player.targetYaw - player.yaw) * Math.min(1, dt * 16);
+      player.pitch += (player.targetPitch - player.pitch) * Math.min(1, dt * 16);
 
-      // Keyboard WASD / Arrows walking with wall sliding
+      // Combined Keyboard WASD/Arrows + Mobile Touch Joystick movement
       const speed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 3.8 : 2.35;
-      let fwd = 0, strafe = 0;
+      let fwd = joy.y;
+      let strafe = joy.x;
       if (keys.has('KeyW') || keys.has('ArrowUp')) fwd += 1;
       if (keys.has('KeyS') || keys.has('ArrowDown')) fwd -= 1;
       if (keys.has('KeyD') || keys.has('ArrowRight')) strafe += 1;
       if (keys.has('KeyA') || keys.has('ArrowLeft')) strafe -= 1;
 
-      if (fwd !== 0 || strafe !== 0) {
-        const len = Math.hypot(fwd, strafe);
-        fwd /= len; strafe /= len;
+      const len = Math.hypot(fwd, strafe);
+      if (len > 0.04) {
+        const scale = len > 1 ? 1 / len : 1;
+        fwd *= scale;
+        strafe *= scale;
         const sinY = Math.sin(player.yaw), cosY = Math.cos(player.yaw);
         const dx = (-sinY * fwd + cosY * strafe) * speed * dt;
         const dz = (-cosY * fwd - sinY * strafe) * speed * dt;
@@ -652,7 +845,6 @@ function animate() {
     orbitControls.update();
   }
 
-  // Update room badge & mini-map
   const curRoom = detectCurrentRoom(player.x, player.z);
   if (curRoom) {
     badgeName.textContent = curRoom.name_he;

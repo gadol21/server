@@ -25,11 +25,13 @@ html, body {
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg-deep);
   color: var(--text-main);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
 }
 
 button {
@@ -47,20 +49,29 @@ button:focus-visible {
 /* Top Bar */
 .topbar {
   position: fixed;
-  top: 12px;
+  top: max(10px, env(safe-area-inset-top));
   inset-inline: 12px;
   z-index: 30;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
+  gap: 10px;
+  padding: 8px 12px;
   background: var(--surface);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-float);
+}
+
+.topbar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .brand {
@@ -107,6 +118,13 @@ button:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.mobile-quick-actions {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .mode-tabs {
@@ -169,7 +187,7 @@ button:focus-visible {
 }
 
 .action-btn {
-  padding: 6px 12px;
+  padding: 6px 11px;
   border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--border);
@@ -183,7 +201,8 @@ button:focus-visible {
   background: rgba(255, 255, 255, 0.15);
 }
 
-.action-btn[aria-pressed="true"]:not(.accent) {
+.action-btn[aria-pressed="true"]:not(.accent),
+.action-btn[aria-expanded="true"]:not(.accent) {
   background: rgba(200, 162, 101, 0.22);
   border-color: var(--border-strong);
   color: #f6dfba;
@@ -223,15 +242,53 @@ button:focus-visible {
   cursor: grabbing;
 }
 
+/* First-Person Game Crosshair & Banner (shown only during Pointer Lock!) */
+.fps-crosshair {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  background: rgba(200, 162, 101, 0.55);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 35;
+}
+
+.fps-banner {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 34;
+  padding: 7px 16px;
+  border-radius: var(--radius-pill);
+  background: rgba(20, 18, 16, 0.82);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  font-size: 12.5px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--shadow-float);
+}
+
+.fps-banner strong {
+  color: var(--accent);
+}
+
 .room-badge {
   position: absolute;
-  top: 76px;
-  inset-inline-start: 16px;
+  top: calc(74px + env(safe-area-inset-top));
+  inset-inline-start: 14px;
   z-index: 15;
   display: flex;
   align-items: baseline;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 7px 13px;
   background: var(--surface);
   backdrop-filter: blur(12px);
   border: 1px solid var(--border);
@@ -240,7 +297,7 @@ button:focus-visible {
 }
 
 #room-badge-name {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
 }
 
@@ -253,7 +310,7 @@ button:focus-visible {
 
 .measure-hud {
   position: absolute;
-  top: 76px;
+  top: calc(74px + env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 18;
@@ -267,6 +324,7 @@ button:focus-visible {
   font-size: 13px;
   font-weight: 600;
   box-shadow: var(--shadow-float);
+  max-width: 90vw;
 }
 
 .mini-clear {
@@ -277,10 +335,67 @@ button:focus-visible {
   font-size: 11.5px;
 }
 
+/* Mobile Touch Virtual Thumbstick (shown only on coarse-pointer touch screens in Walk mode) */
+.touch-joystick {
+  display: none;
+  position: fixed;
+  bottom: calc(68px + env(safe-area-inset-bottom));
+  inset-inline-end: 16px;
+  z-index: 22;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.joystick-ring {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: rgba(20, 18, 16, 0.52);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1.5px solid rgba(235, 224, 205, 0.28);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+
+.joystick-knob {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #e2c187, #b58d4f);
+  border: 1.5px solid rgba(255, 248, 232, 0.7);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  transform: translate(0, 0);
+  pointer-events: none;
+}
+
+.joystick-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .touch-joystick {
+    display: flex;
+  }
+  .controls-hint {
+    display: none !important;
+  }
+}
+
 /* Mini-Map */
 .minimap-card {
   position: absolute;
-  bottom: 72px;
+  bottom: calc(68px + env(safe-area-inset-bottom));
   inset-inline-end: 16px;
   z-index: 16;
   padding: 8px;
@@ -310,7 +425,7 @@ button:focus-visible {
 /* Controls Hint */
 .controls-hint {
   position: absolute;
-  bottom: 72px;
+  bottom: calc(68px + env(safe-area-inset-bottom));
   inset-inline-start: 16px;
   z-index: 15;
   display: flex;
@@ -333,8 +448,8 @@ button:focus-visible {
 /* Bottom Room Teleport Strip */
 .room-bar {
   position: fixed;
-  bottom: 12px;
-  inset-inline: 12px;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  inset-inline: 10px;
   z-index: 25;
   display: flex;
   justify-content: center;
@@ -351,6 +466,7 @@ button:focus-visible {
   padding: 6px 10px;
   background: var(--surface);
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   box-shadow: var(--shadow-float);
@@ -391,8 +507,8 @@ button:focus-visible {
   color: #0f172a;
   display: flex;
   flex-direction: column;
-  padding-top: 68px;
-  padding-bottom: 62px;
+  padding-top: calc(68px + env(safe-area-inset-top));
+  padding-bottom: calc(60px + env(safe-area-inset-bottom));
 }
 
 .cad-toolbar {
@@ -400,8 +516,8 @@ button:focus-visible {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 18px;
+  gap: 8px;
+  padding: 10px 16px;
   background: #ffffff;
   border-bottom: 1px solid #d5dde7;
 }
@@ -413,16 +529,17 @@ button:focus-visible {
 }
 
 .cad-info strong {
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 .cad-info span {
-  font-size: 12px;
+  font-size: 11.5px;
   color: #475569;
 }
 
 .cad-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -443,6 +560,7 @@ button:focus-visible {
   overflow: hidden;
   position: relative;
   cursor: grab;
+  touch-action: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -454,7 +572,6 @@ button:focus-visible {
 
 .cad-svg-holder {
   transform-origin: center center;
-  transition: transform 80ms ease-out;
   max-width: 96%;
   max-height: 96%;
   box-shadow: 0 12px 36px rgba(15, 23, 42, 0.16);
@@ -464,15 +581,15 @@ button:focus-visible {
 
 .cad-svg-holder svg {
   display: block;
-  width: min(92vw, 1180px);
+  width: min(94vw, 1180px);
   height: auto;
-  max-height: 76vh;
+  max-height: 74vh;
 }
 
 /* Native Specification Dialog */
 .spec-dialog {
   width: min(680px, 92vw);
-  max-height: 84vh;
+  max-height: 84dvh;
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -521,9 +638,9 @@ button:focus-visible {
 .spec-body {
   padding: 16px 20px 20px;
   overflow-y: auto;
-  max-height: calc(84vh - 82px);
+  max-height: calc(84dvh - 82px);
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 14px;
 }
 
@@ -554,7 +671,7 @@ button:focus-visible {
 
 .exit-photo-btn {
   position: fixed;
-  top: 14px;
+  top: max(14px, env(safe-area-inset-top));
   inset-inline-end: 14px;
   z-index: 40;
   padding: 7px 14px;
@@ -571,44 +688,136 @@ body.photo-mode .topbar,
 body.photo-mode .room-bar,
 body.photo-mode .room-badge,
 body.photo-mode .minimap-card,
-body.photo-mode .controls-hint {
+body.photo-mode .controls-hint,
+body.photo-mode .touch-joystick {
   opacity: 0;
   pointer-events: none;
   transition: opacity 220ms ease;
 }
 
-/* Responsive adjustments */
-@media (max-width: 960px) {
-  .topbar {
-    flex-wrap: wrap;
-    padding: 8px 10px;
-    gap: 8px;
-  }
+/* Tablet breakpoint */
+@media (max-width: 1120px) {
   .brand-text p {
     display: none;
   }
   .controls-hint {
     display: none;
   }
-  .minimap-card {
-    bottom: 66px;
-    padding: 5px;
-  }
-  #minimap {
-    width: 145px;
-    height: 132px;
-  }
 }
 
-@media (max-width: 600px) {
-  .room-badge {
-    top: 118px;
+/* Mobile-First Compact Layout (< 760px) */
+@media (max-width: 760px) {
+  .topbar {
+    top: max(8px, env(safe-area-inset-top));
+    inset-inline: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+    padding: 8px 10px;
   }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    font-size: 11.5px;
+  }
+
+  .brand-text h1 {
+    font-size: 13.5px;
+  }
+
+  .mobile-quick-actions {
+    display: flex;
+  }
+
+  .desktop-only {
+    display: none !important;
+  }
+
+  .mode-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .tab-btn {
+    padding: 6px 6px;
+    font-size: 12px;
+    text-align: center;
+  }
+
+  /* Collapsible Tools Drawer on Mobile — zero clipping! */
+  .top-actions {
+    display: none;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 7px;
+    padding-top: 7px;
+    border-top: 1px solid var(--border);
+  }
+
+  .top-actions.mobile-open {
+    display: flex;
+  }
+
+  .top-actions .light-group {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .top-actions .icon-pill {
+    text-align: center;
+    padding: 6px 8px;
+  }
+
+  .top-actions .action-btn {
+    flex: 1 1 auto;
+    text-align: center;
+    padding: 7px 10px;
+  }
+
+  /* Room badge sits cleanly below the compact 2-row header */
+  .room-badge {
+    top: calc(102px + env(safe-area-inset-top));
+    inset-inline-start: 10px;
+    padding: 5px 10px;
+    gap: 7px;
+  }
+
+  #room-badge-name {
+    font-size: 13px;
+  }
+
+  #room-badge-dim {
+    font-size: 11px;
+  }
+
+  .measure-hud {
+    top: calc(140px + env(safe-area-inset-top));
+    font-size: 12px;
+    padding: 6px 12px;
+  }
+
   .minimap-card {
     display: none;
   }
-  .top-actions {
-    width: 100%;
-    justify-content: space-between;
+
+  .cad-view {
+    padding-top: calc(96px + env(safe-area-inset-top));
+    padding-bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+
+  .cad-info span {
+    display: none;
+  }
+
+  .cad-toolbar {
+    padding: 8px 10px;
+  }
+
+  .cad-controls .action-btn {
+    font-size: 11.5px;
+    padding: 5px 8px;
   }
 }

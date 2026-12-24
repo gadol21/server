@@ -439,11 +439,11 @@ export function buildFurniture(scene, plan, mats) {
   rbox(0.27, 0.06, 0.48, 0.025, 1.03, 0.68, -0.06, mats.sageLinen, sofa);
   furnGroup.add(sofa);
 
-  // Two Sculpted Plush Bouclé Armchairs (East side facing West)
+  // Two Sculpted Plush Bouclé Armchairs (East side facing West toward coffee table & Vitrine)
   for (const az of [5.85, 6.85]) {
     const ac = new THREE.Group();
     ac.position.set(5.48, 0, az);
-    ac.rotation.y = -Math.PI / 2;
+    ac.rotation.y = Math.PI / 2;
     addAO(5.48, az, 1.02, 1.02, true, 0.018, 0.74);
     rbox(0.70, 0.06, 0.70, 0.015, 0, 0.04, 0, mats.walnut, ac);
     rbox(0.82, 0.24, 0.80, 0.07, 0, 0.19, 0, mats.boucle, ac);
@@ -633,7 +633,9 @@ export function buildFurniture(scene, plan, mats) {
   furnGroup.add(dVase);
   for (let i = 0; i < 6; i++) {
     const a = (i * Math.PI * 2) / 6 + 0.2;
-    addChair(7.35 + Math.cos(a) * 0.92, 7.65 + Math.sin(a) * 0.92, -a + Math.PI / 2, mats.boucle, mats.oak);
+    const cx = 7.35 + Math.cos(a) * 0.92;
+    const cz = 7.65 + Math.sin(a) * 0.92;
+    addChair(cx, cz, Math.atan2(7.35 - cx, 7.65 - cz), mats.boucle, mats.oak);
   }
   // Sculptural Brass Ring Chandelier
   const chGroup = new THREE.Group();

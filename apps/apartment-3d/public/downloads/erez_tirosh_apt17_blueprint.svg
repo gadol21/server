@@ -43,6 +43,7 @@
   <rect x="704" y="22" width="220" height="100" fill="#eef0f2"/>
   <rect x="704" y="137" width="220" height="235" fill="url(#wetTile)"/>
   <rect x="934" y="22" width="270" height="349" fill="url(#porcelainTile)"/>
+  <rect x="1064" y="371" width="140" height="43" fill="url(#porcelainTile)"/>
   <rect x="419" y="382" width="620" height="95" fill="url(#porcelainTile)"/>
   <rect x="1064" y="439" width="297" height="396" fill="url(#porcelainTile)"/>
   <rect x="934" y="555" width="105" height="220" fill="url(#wetTile)"/>
@@ -131,23 +132,23 @@
   <line x1="357" y1="172" x2="401" y2="182" stroke="#cbd5e1" stroke-width="1"/>
   <line x1="357" y1="194" x2="401" y2="204" stroke="#cbd5e1" stroke-width="1"/>
   <line x1="357" y1="216" x2="401" y2="226" stroke="#cbd5e1" stroke-width="1"/>
-  <rect x="424" y="312" width="170" height="60" fill="#f1f5f9" stroke="#475569" stroke-width="1.5"/>
-  <line x1="428" y1="342.0" x2="590" y2="342.0" stroke="#94a3b8" stroke-width="1.2"/>
-  <line x1="442" y1="320" x2="452" y2="364" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="464" y1="320" x2="474" y2="364" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="486" y1="320" x2="496" y2="364" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="508" y1="320" x2="518" y2="364" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="530" y1="320" x2="540" y2="364" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="552" y1="320" x2="562" y2="364" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="574" y1="320" x2="584" y2="364" stroke="#cbd5e1" stroke-width="1"/>
-  <rect x="1045" y="311" width="159" height="60" fill="#f1f5f9" stroke="#475569" stroke-width="1.5"/>
-  <line x1="1049" y1="341.0" x2="1200" y2="341.0" stroke="#94a3b8" stroke-width="1.2"/>
-  <line x1="1063" y1="319" x2="1073" y2="363" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="1085" y1="319" x2="1095" y2="363" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="1107" y1="319" x2="1117" y2="363" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="1129" y1="319" x2="1139" y2="363" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="1151" y1="319" x2="1161" y2="363" stroke="#cbd5e1" stroke-width="1"/>
-  <line x1="1173" y1="319" x2="1183" y2="363" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="419" y="312" width="175" height="60" fill="#f1f5f9" stroke="#475569" stroke-width="1.5"/>
+  <line x1="423" y1="342.0" x2="590" y2="342.0" stroke="#94a3b8" stroke-width="1.2"/>
+  <line x1="437" y1="320" x2="447" y2="364" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="459" y1="320" x2="469" y2="364" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="481" y1="320" x2="491" y2="364" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="503" y1="320" x2="513" y2="364" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="525" y1="320" x2="535" y2="364" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="547" y1="320" x2="557" y2="364" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="569" y1="320" x2="579" y2="364" stroke="#cbd5e1" stroke-width="1"/>
+  <rect x="1064" y="354" width="140" height="60" fill="#f1f5f9" stroke="#475569" stroke-width="1.5"/>
+  <line x1="1068" y1="384.0" x2="1200" y2="384.0" stroke="#94a3b8" stroke-width="1.2"/>
+  <line x1="1082" y1="362" x2="1092" y2="406" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="1104" y1="362" x2="1114" y2="406" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="1126" y1="362" x2="1136" y2="406" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="1148" y1="362" x2="1158" y2="406" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="1170" y1="362" x2="1180" y2="406" stroke="#cbd5e1" stroke-width="1"/>
+  <line x1="1192" y1="362" x2="1202" y2="406" stroke="#cbd5e1" stroke-width="1"/>
   <rect x="1064" y="545" width="60" height="288" fill="#f1f5f9" stroke="#475569" stroke-width="1.5"/>
   <line x1="1094.0" y1="549" x2="1094.0" y2="829" stroke="#94a3b8" stroke-width="1.2"/>
   <line x1="1072" y1="563" x2="1116" y2="573" stroke="#cbd5e1" stroke-width="1"/>
@@ -601,7 +602,7 @@
   <g text-anchor="middle">
     <rect x="991" y="176" width="156" height="44" rx="5" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.9"/>
     <text x="1069" y="194" font-size="15.5" font-weight="700" fill="#0f172a" direction="rtl" unicode-bidi="embed">חדר שינה (מזרחי)</text>
-    <text x="1069" y="213" font-size="12" font-weight="600" fill="#475569" direction="rtl" unicode-bidi="embed">270 / 349 ס"מ • 9.4 מ"ר</text>
+    <text x="1069" y="213" font-size="12" font-weight="600" fill="#475569" direction="rtl" unicode-bidi="embed">270 / 349 ס"מ • 10.0 מ"ר</text>
   </g>
   <g text-anchor="middle">
     <rect x="637" y="401" width="156" height="44" rx="5" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.9"/>

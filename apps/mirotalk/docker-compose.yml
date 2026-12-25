@@ -11,9 +11,5 @@ services:
       STUN_SERVER_ENABLED: "true"
       STUN_SERVER_URL: stun:stun.l.google.com:19302
       TURN_SERVER_ENABLED: "false"
-      CUSTOM_NOISE_SUPPRESSION_ENABLED: "false"
-      CUSTOM_NOISE_SUPPRESSION_DEFAULT: "false"
-      DESKTOP_OPUS_DTX: "false"
-      MOBILE_OPUS_DTX: "false"
       SURVEY_ENABLED: "false"
       STATS_ENABLED: "false"

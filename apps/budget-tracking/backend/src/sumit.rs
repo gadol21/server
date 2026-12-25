@@ -10,13 +10,15 @@
 //!
 //! A new receipt is imported as income (one transaction per business its products map to, the
 //! rest in one without a business), the user is notified (in the app, and by web push when
-//! configured) and the receipt is queued for the Google Sheet (stubbed: see [`append_to_sheet`]).
+//! configured) and every fetched receipt is cached in `sumit_receipts` and forwarded to the CRM
+//! over the internal Docker network (`CRM_INTERNAL_URL`, optional `INTERNAL_SUMIT_SECRET`) so
+//! both apps share this single quota-guarded Sumit poller.
 //! Receipts are de-duplicated by Sumit's document id, both in the seen list and by the
 //! `[sumit:<id>]` marker kept in the note of the imported transactions.
 //!
 //! Config (environment; the API key is a secret and is never logged or committed):
 //! `SUMIT_API_KEY`, `SUMIT_COMPANY_ID`, optional `SUMIT_BASE_URL`, `SUMIT_POLL_HOURS` ("19"; several: "7,13,19"),
-//! `SUMIT_MONTHLY_CALL_LIMIT`, `SUMIT_START_DATE` (first poll looks back to this day).
+//! `SUMIT_MONTHLY_CALL_LIMIT`, `CRM_INTERNAL_URL`, `INTERNAL_SUMIT_SECRET`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,7 +50,7 @@ const DOC_TYPES: [i64; 7] = [1, 2, 4, 5, 6, 7, 14];
 const MAX_PAGES: usize = 3;
 const MAX_SEEN: usize = 1500;
 const MAX_NOTICES: usize = 30;
-const MAX_RECEIPTS: usize = 80;
+const MAX_RECEIPTS: usize = 200;
 
 pub fn is_credit(doc: &DocSummary) -> bool {
     CREDIT_TYPES.contains(&doc.doc_type)
@@ -173,6 +175,14 @@ pub struct DocItem {
     pub total: f64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocDetails {
+    pub items: Vec<DocItem>,
+    pub customer_phone: Option<String>,
+    pub customer_email: Option<String>,
+    pub description: Option<String>,
+}
+
 pub struct ListPage {
     pub docs: Vec<DocSummary>,
     pub has_next: bool,
@@ -183,6 +193,13 @@ pub trait SumitApi: Send + Sync {
     /// One page (index `page`) of receipts dated `from` through `to`.
     async fn list(&self, from: NaiveDate, to: NaiveDate, page: usize) -> Result<ListPage>;
     async fn items(&self, doc_id: i64) -> Result<Vec<DocItem>>;
+    /// Full details of one document (items plus optional customer phone/email and description).
+    async fn details(&self, doc_id: i64) -> Result<DocDetails> {
+        Ok(DocDetails {
+            items: self.items(doc_id).await?,
+            ..DocDetails::default()
+        })
+    }
     /// Names of all the products (income items) of the account, in one call.
     async fn products(&self) -> Result<Vec<String>>;
 }
@@ -322,6 +339,33 @@ pub fn parse_items(v: &Value) -> Vec<DocItem> {
         .collect()
 }
 
+fn non_empty_str(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn parse_details(v: &Value) -> DocDetails {
+    let data = &v["Data"];
+    let cust = &data["Customer"];
+    let customer_phone = non_empty_str(&cust["Phone"])
+        .or_else(|| non_empty_str(&cust["Mobile"]))
+        .or_else(|| non_empty_str(&data["CustomerPhone"]));
+    let customer_email = non_empty_str(&cust["EmailAddress"])
+        .or_else(|| non_empty_str(&cust["Email"]))
+        .or_else(|| non_empty_str(&data["CustomerEmail"]));
+    let description = non_empty_str(&data["DocumentDescription"])
+        .or_else(|| non_empty_str(&data["Description"]))
+        .or_else(|| non_empty_str(&data["Comments"]));
+    DocDetails {
+        items: parse_items(v),
+        customer_phone,
+        customer_email,
+        description,
+    }
+}
+
 #[async_trait]
 impl SumitApi for HttpApi {
     async fn list(&self, from: NaiveDate, to: NaiveDate, page: usize) -> Result<ListPage> {
@@ -341,13 +385,17 @@ impl SumitApi for HttpApi {
     }
 
     async fn items(&self, doc_id: i64) -> Result<Vec<DocItem>> {
+        Ok(self.details(doc_id).await?.items)
+    }
+
+    async fn details(&self, doc_id: i64) -> Result<DocDetails> {
         let v = self
             .call(
                 "/accounting/documents/getdetails/",
                 json!({"DocumentID": doc_id}),
             )
             .await?;
-        Ok(parse_items(&v))
+        Ok(parse_details(&v))
     }
 
     async fn products(&self) -> Result<Vec<String>> {
@@ -431,8 +479,8 @@ pub struct Notice {
     pub read: bool,
 }
 
-/// What the Google Sheet row will be built from. Kept for every imported receipt so rows can be
-/// appended (or back-filled) once the sheet and its format are known.
+/// Cached Sumit document (receipt or credit note) kept in `sumit_receipts` so the CRM can
+/// reconcile payments and update the Income Google Sheet without spending extra Sumit API calls.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ReceiptRecord {
     pub doc_id: i64,
@@ -440,10 +488,21 @@ pub struct ReceiptRecord {
     pub date: String,
     pub customer: String,
     pub total_agorot: i64,
-    pub items: Vec<RecordItem>,
-    pub tx_ids: Vec<i64>,
     #[serde(default)]
-    pub sheet_sent: bool,
+    pub doc_type: i64,
+    #[serde(default)]
+    pub is_credit: bool,
+    #[serde(default)]
+    pub customer_phone: Option<String>,
+    #[serde(default)]
+    pub customer_email: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub items: Vec<RecordItem>,
+    #[serde(default)]
+    pub tx_ids: Vec<i64>,
+    #[serde(default, alias = "sheet_sent")]
+    pub crm_sent: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -696,6 +755,11 @@ pub async fn import_receipt(
         date,
         customer: doc.customer.clone(),
         total_agorot: total * sign,
+        doc_type: doc.doc_type,
+        is_credit: credit,
+        customer_phone: None,
+        customer_email: None,
+        description: None,
         items: items
             .iter()
             .map(|i| RecordItem {
@@ -706,7 +770,7 @@ pub async fn import_receipt(
             })
             .collect(),
         tx_ids: tx_ids.clone(),
-        sheet_sent: false,
+        crm_sent: false,
     };
     Ok(Imported {
         tx_ids,
@@ -714,37 +778,125 @@ pub async fn import_receipt(
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// Google Sheet (STUB)
-
-/// STUB. Omer will provide the sheet link and the row format; until then nothing is written.
-/// When implemented, this appends one row for `rec` and returns `Ok(true)`. Every imported
-/// receipt is kept in `sumit_receipts` with `sheet_sent == false` until then, so receipts that
-/// arrive before the sheet exists are back-filled by [`flush_sheet`] later.
-///
-/// Configure with `SUMIT_SHEET_ID` (plus the existing Google service account settings).
-pub async fn append_to_sheet(rec: &ReceiptRecord) -> Result<bool> {
-    if env_nonempty("SUMIT_SHEET_ID").is_some() {
-        tracing::info!(
-            "sumit: sheet row for receipt {} is not implemented yet (waiting for the sheet format)",
-            rec.doc_id
-        );
+fn build_receipt_record(
+    doc: &DocSummary,
+    details: &DocDetails,
+    tx_ids: Vec<i64>,
+    biz_of: impl Fn(&str) -> Option<i64>,
+) -> ReceiptRecord {
+    let credit = is_credit(doc);
+    let sign: i64 = if credit { -1 } else { 1 };
+    let total = to_agorot(doc.total.abs());
+    ReceiptRecord {
+        doc_id: doc.id,
+        number: doc.number,
+        date: doc.date.format("%Y-%m-%d").to_string(),
+        customer: doc.customer.clone(),
+        total_agorot: total * sign,
+        doc_type: doc.doc_type,
+        is_credit: credit,
+        customer_phone: details.customer_phone.clone(),
+        customer_email: details.customer_email.clone(),
+        description: details.description.clone(),
+        items: details
+            .items
+            .iter()
+            .map(|i| RecordItem {
+                name: i.name.clone(),
+                quantity: i.quantity,
+                total: i.total,
+                business_id: biz_of(&i.name),
+            })
+            .collect(),
+        tx_ids,
+        crm_sent: false,
     }
-    Ok(false)
 }
 
-/// Offer every receipt not yet in the sheet to [`append_to_sheet`]; failures stay queued.
-async fn flush_sheet(recs: &mut [ReceiptRecord]) {
-    for r in recs.iter_mut().filter(|r| !r.sheet_sent) {
-        match append_to_sheet(r).await {
-            Ok(sent) => r.sheet_sent = sent,
-            Err(e) => {
-                tracing::warn!(
-                    "sumit: appending receipt {} to the sheet failed: {e:#}",
-                    r.doc_id
-                );
-                break;
+fn upsert_receipt_record(recs: &mut Vec<ReceiptRecord>, incoming: ReceiptRecord) {
+    if let Some(existing) = recs.iter_mut().find(|r| r.doc_id == incoming.doc_id) {
+        if !incoming.tx_ids.is_empty() {
+            existing.tx_ids = incoming.tx_ids;
+        }
+        if !incoming.items.is_empty() {
+            existing.items = incoming.items;
+        }
+        if existing.customer_phone.is_none() {
+            existing.customer_phone = incoming.customer_phone;
+        }
+        if existing.customer_email.is_none() {
+            existing.customer_email = incoming.customer_email;
+        }
+        if existing.description.is_none() {
+            existing.description = incoming.description;
+        }
+    } else {
+        recs.push(incoming);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// CRM forwarding (single shared Sumit poller)
+
+/// Push a batch of cached receipts to the CRM over the internal Docker network.
+/// Returns `Ok(true)` when CRM accepted the batch, `Ok(false)` when `CRM_INTERNAL_URL` is unset.
+pub async fn push_receipts_to_crm(
+    crm_url: &str,
+    secret: Option<&str>,
+    batch: &[ReceiptRecord],
+) -> Result<bool> {
+    if batch.is_empty() {
+        return Ok(true);
+    }
+    let url = format!(
+        "{}/api/internal/sumit/receipts",
+        crm_url.trim_end_matches('/')
+    );
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .context("building CRM http client")?;
+    let mut req = http.post(&url).json(&json!({ "receipts": batch }));
+    if let Some(s) = secret.filter(|s| !s.is_empty()) {
+        req = req.header("X-Internal-Secret", s);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| anyhow!("CRM push failed: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        bail!("CRM returned HTTP {}", resp.status());
+    }
+    Ok(true)
+}
+
+/// Forward every receipt not yet delivered to CRM; failures stay queued for the next poll or
+/// for CRM to pull via `GET /api/internal/sumit/receipts`.
+async fn flush_crm_receipts(recs: &mut [ReceiptRecord]) {
+    let Some(crm_url) = env_nonempty("CRM_INTERNAL_URL") else {
+        return;
+    };
+    let secret = env_nonempty("INTERNAL_SUMIT_SECRET");
+    let unsent: Vec<ReceiptRecord> = recs.iter().filter(|r| !r.crm_sent).cloned().collect();
+    if unsent.is_empty() {
+        return;
+    }
+    match push_receipts_to_crm(&crm_url, secret.as_deref(), &unsent).await {
+        Ok(true) => {
+            let sent_ids: BTreeSet<i64> = unsent.iter().map(|r| r.doc_id).collect();
+            for r in recs.iter_mut() {
+                if sent_ids.contains(&r.doc_id) {
+                    r.crm_sent = true;
+                }
             }
+            tracing::info!("sumit: forwarded {} receipt(s) to CRM", unsent.len());
+        }
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(
+                "sumit: forwarding {} receipt(s) to CRM failed: {e:#}",
+                unsent.len()
+            );
         }
     }
 }
@@ -875,11 +1027,11 @@ async fn run_poll(
     let mut notices: Vec<Notice> = load(db, NOTICES_KEY).await?;
     let mut failed: Option<anyhow::Error> = None;
     for doc in fresh {
-        let items = {
+        let details = {
             spend_call(db, cfg.monthly_limit, now).await?;
             summary.calls += 1;
-            match api.items(doc.id).await {
-                Ok(i) => i,
+            match api.details(doc.id).await {
+                Ok(d) => d,
                 Err(e) => {
                     *state.failures.entry(doc.id).or_default() += 1;
                     failed = Some(e.context(format!("details of receipt {}", doc.id)));
@@ -890,7 +1042,7 @@ async fn run_poll(
         state.failures.remove(&doc.id);
         let id = doc.id;
         let credit = is_credit(&doc);
-        let done = settle_doc(db, state, doc, items, now, &mut recs, &mut notices).await?;
+        let done = settle_doc(db, state, doc, details, now, &mut recs, &mut notices).await?;
         // Looked at (imported or held): the next poll starts after it.
         state.watermark = state.watermark.max(Some(id));
         if done.is_none() {
@@ -918,12 +1070,13 @@ async fn settle_doc(
     db: &dyn Storage,
     state: &mut State,
     doc: DocSummary,
-    items: Vec<DocItem>,
+    details: DocDetails,
     now: DateTime<Utc>,
     recs: &mut Vec<ReceiptRecord>,
     notices: &mut Vec<Notice>,
 ) -> Result<Option<usize>> {
     let map = product_map(db).await?;
+    let items = details.items.clone();
     for i in &items {
         if !i.name.is_empty() {
             state.products.insert(i.name.clone());
@@ -938,8 +1091,11 @@ async fn settle_doc(
                 state.last_date = Some(d);
             }
             let n = imported.tx_ids.len();
-            if let Some(r) = imported.record {
-                recs.push(r);
+            if let Some(mut r) = imported.record {
+                r.customer_phone = details.customer_phone;
+                r.customer_email = details.customer_email;
+                r.description = details.description;
+                upsert_receipt_record(recs, r);
             }
             let unmapped = items
                 .iter()
@@ -960,6 +1116,11 @@ async fn settle_doc(
         }
         Err(e) => match e.downcast::<NeedsCategory>() {
             Ok(NeedsCategory(need)) => {
+                // Still cache the receipt for CRM forwarding even while held for budget category mapping.
+                let rec = build_receipt_record(&doc, &details, Vec::new(), |name| {
+                    map.get(&product_key(name)).and_then(|r| r.business_id)
+                });
+                upsert_receipt_record(recs, rec);
                 if !state.held.contains_key(&doc.id) {
                     let what: Vec<&str> = need
                         .iter()
@@ -1008,12 +1169,12 @@ async fn persist_lists(
     recs: &mut Vec<ReceiptRecord>,
     notices: &mut Vec<Notice>,
 ) -> Result<()> {
-    flush_sheet(recs).await;
+    flush_crm_receipts(recs).await;
     if recs.len() > MAX_RECEIPTS {
         // Keep the unsent ones; drop the oldest sent ones.
         let mut excess = recs.len() - MAX_RECEIPTS;
         recs.retain(|r| {
-            if excess > 0 && r.sheet_sent {
+            if excess > 0 && r.crm_sent {
                 excess -= 1;
                 false
             } else {
@@ -1046,7 +1207,11 @@ async fn retry_held_inner(db: &dyn Storage, now: DateTime<Utc>) -> Result<usize>
     let already = notices.len();
     let mut done = 0;
     for h in held {
-        if settle_doc(db, &mut state, h.doc, h.items, now, &mut recs, &mut notices)
+        let details = DocDetails {
+            items: h.items,
+            ..DocDetails::default()
+        };
+        if settle_doc(db, &mut state, h.doc, details, now, &mut recs, &mut notices)
             .await?
             .is_some()
         {
@@ -1682,5 +1847,42 @@ mod tests {
         assert!(db.list_transactions().await.unwrap().is_empty());
         let n: Vec<Notice> = load(&db, NOTICES_KEY).await.unwrap();
         assert!(n[0].title.contains("זיכוי ממתין"));
+        // Even while held for budget-category mapping, the receipt is cached for CRM forwarding.
+        let recs: Vec<ReceiptRecord> = load(&db, RECEIPTS_KEY).await.unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].doc_id, 91);
+        assert!(recs[0].is_credit);
+        assert_eq!(recs[0].total_agorot, -5_000);
+    }
+
+    #[test]
+    fn parses_full_details_and_legacy_receipt_records() {
+        let v = json!({
+            "Data": {
+                "DocumentDescription": "שיעור פיתוח קול",
+                "Customer": {
+                    "Phone": "050-1234567",
+                    "EmailAddress": "parent@example.com"
+                },
+                "Items": [
+                    {"Quantity": 1, "UnitPrice": 180.0, "TotalPrice": 180.0, "Item": {"Name": "שיעור פיתוח קול"}}
+                ]
+            }
+        });
+        let details = parse_details(&v);
+        assert_eq!(details.customer_phone.as_deref(), Some("050-1234567"));
+        assert_eq!(
+            details.customer_email.as_deref(),
+            Some("parent@example.com")
+        );
+        assert_eq!(details.description.as_deref(), Some("שיעור פיתוח קול"));
+        assert_eq!(details.items.len(), 1);
+
+        // Legacy ReceiptRecord stored before crm_sent / contact fields existed still loads cleanly.
+        let legacy = r#"{"doc_id":12,"number":100,"date":"2026-10-01","customer":"דנה","total_agorot":18000,"items":[],"tx_ids":[1],"sheet_sent":true}"#;
+        let rec: ReceiptRecord = serde_json::from_str(legacy).unwrap();
+        assert_eq!(rec.doc_id, 12);
+        assert!(rec.crm_sent);
+        assert!(!rec.is_credit);
     }
 }

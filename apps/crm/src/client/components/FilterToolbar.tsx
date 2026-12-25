@@ -4,11 +4,15 @@ import type { SortDir, SortKey, TableFilters } from "../filters.js";
 import type { WorkspaceTab } from "../urlState.js";
 import { Icon } from "./Icon.js";
 
+export type AudienceFilter = "all" | "performances" | "students" | "missing_next_lesson";
+
 export interface FilterToolbarProps {
   workspaceTab: WorkspaceTab;
   dueCount: number;
   activeCount: number;
   archivedCount: number;
+  missingNextLessonCount?: number;
+  audienceFilter?: AudienceFilter;
   filters: TableFilters;
   statuses: readonly StatusConfig[];
   products: Record<string, { title: string }>;
@@ -18,6 +22,7 @@ export interface FilterToolbarProps {
   totalInTab: number;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
+  onChangeAudienceFilter?: (next: AudienceFilter) => void;
   onChangeFilters: (next: TableFilters) => void;
   onClearFilters: () => void;
   onChangeSort: (key: SortKey, dir: SortDir) => void;
@@ -34,6 +39,8 @@ export function FilterToolbar({
   dueCount,
   activeCount,
   archivedCount,
+  missingNextLessonCount = 0,
+  audienceFilter = "all",
   filters,
   statuses,
   products,
@@ -43,12 +50,17 @@ export function FilterToolbar({
   totalInTab,
   searchInputRef,
   onSelectWorkspaceTab,
+  onChangeAudienceFilter,
   onChangeFilters,
   onClearFilters,
   onChangeSort,
 }: FilterToolbarProps) {
   const hasFilters = Boolean(
-    filters.name || filters.nextContact || filters.status || filters.product,
+    filters.name ||
+      filters.nextContact ||
+      filters.status ||
+      filters.product ||
+      audienceFilter !== "all",
   );
   const sortValue = `${sortKey}:${sortDir}`;
 
@@ -85,14 +97,14 @@ export function FilterToolbar({
         ? `${dueCount} פניות לטיפול היום`
         : "כל הכבוד! סיימת את כל הפניות להיום"
       : workspaceTab === "all"
-        ? `כל הלקוחות הפעילים (${activeCount})`
+        ? `כל הלקוחות והתלמידים הפעילים (${activeCount})`
         : `ארכיון / לא רלוונטי (${archivedCount})`;
 
   const headingSubtitle =
     workspaceTab === "today"
       ? "מרוכז לפי דחיפות — עם תקציר השיחה האחרונה ודחייה בקליק אחד."
       : workspaceTab === "all"
-        ? "פניות פתוחות ולקוחות פעילים. לקוחות שסומנו לא רלוונטי שמורים בנפרד בארכיון."
+        ? "לקוחות הופעות ותלמידי פיתוח קול פעילים. רשומות לא רלוונטיות שמורות בנפרד בארכיון."
         : "רשומות שהושתקו כדי לשמור על שולחן עבודה נקי. תמיד אפשר להחזיר לטיפול.";
 
   return (
@@ -143,7 +155,7 @@ export function FilterToolbar({
       <div className="workspace-controls">
         <div className="search-wrap">
           <label htmlFor="filterName" className="visually-hidden">
-            חיפוש לקוח לפי שם, ארגון, טלפון או הערה
+            חיפוש לקוח או תלמיד לפי שם, שם משלם, ארגון, טלפון או הערה
           </label>
           <span className="search-icon" aria-hidden="true">
             <Icon name="search" size={16} />
@@ -152,12 +164,64 @@ export function FilterToolbar({
             ref={searchInputRef}
             id="filterName"
             type="search"
-            placeholder="חיפוש לפי שם, ארגון, טלפון או הערה…"
+            placeholder="חיפוש לפי שם, הורה/משלם, ארגון, טלפון או הערה…"
             autoComplete="off"
             value={filters.name}
             onChange={(e) => onChangeFilters({ ...filters, name: e.target.value })}
           />
         </div>
+
+        {workspaceTab === "all" && onChangeAudienceFilter && (
+          <div className="status-chips-row audience-chips-row" role="group" aria-label="סינון לפי סוג איש קשר">
+            <button
+              type="button"
+              className={audienceFilter === "all" ? "filter-chip active" : "filter-chip"}
+              aria-pressed={audienceFilter === "all"}
+              onClick={() => onChangeAudienceFilter("all")}
+            >
+              כולם
+            </button>
+            <button
+              type="button"
+              className={audienceFilter === "performances" ? "filter-chip active" : "filter-chip"}
+              aria-pressed={audienceFilter === "performances"}
+              onClick={() =>
+                onChangeAudienceFilter(audienceFilter === "performances" ? "all" : "performances")
+              }
+            >
+              לקוחות הופעות
+            </button>
+            <button
+              type="button"
+              className={audienceFilter === "students" ? "filter-chip active" : "filter-chip"}
+              aria-pressed={audienceFilter === "students"}
+              onClick={() =>
+                onChangeAudienceFilter(audienceFilter === "students" ? "all" : "students")
+              }
+            >
+              תלמידי פיתוח קול
+            </button>
+            <button
+              type="button"
+              className={
+                audienceFilter === "missing_next_lesson"
+                  ? "filter-chip active filter-chip-warn"
+                  : "filter-chip filter-chip-warn"
+              }
+              aria-pressed={audienceFilter === "missing_next_lesson"}
+              onClick={() =>
+                onChangeAudienceFilter(
+                  audienceFilter === "missing_next_lesson" ? "all" : "missing_next_lesson",
+                )
+              }
+            >
+              <span>ללא שיעור הבא</span>
+              {missingNextLessonCount > 0 && (
+                <span className="chip-count tabular-nums">{missingNextLessonCount}</span>
+              )}
+            </button>
+          </div>
+        )}
 
         {workspaceTab === "all" && (
           <div className="status-chips-row" role="group" aria-label="סינון לפי סטטוס">
@@ -191,14 +255,14 @@ export function FilterToolbar({
         <div className="workspace-meta-controls">
           {workspaceTab === "all" && productEntries.length > 0 && (
             <label className="compact-select-wrap" htmlFor="filterProduct">
-              <span className="visually-hidden">סינון לפי מופע</span>
+              <span className="visually-hidden">סינון לפי מופע או שיעור</span>
               <select
                 id="filterProduct"
                 aria-label="סינון לפי מופע"
                 value={filters.product}
                 onChange={(e) => onChangeFilters({ ...filters, product: e.target.value })}
               >
-                <option value="">כל המופעים</option>
+                <option value="">כל המופעים והשיעורים</option>
                 {productEntries.map(([key, prod]) => (
                   <option key={key} value={key}>
                     {prod.title}

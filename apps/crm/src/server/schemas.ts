@@ -1,14 +1,31 @@
 import { z } from "zod";
-import { MANUAL_ACTIVITY_KINDS, PERFORMANCE_STATUSES } from "../shared/types.js";
+import {
+  EVENT_KINDS,
+  MANUAL_ACTIVITY_KINDS,
+  PAYMENT_SOURCES,
+  PAYMENT_STATUSES,
+  PERFORMANCE_STATUSES,
+  PRODUCT_KINDS,
+} from "../shared/types.js";
 import { ApiError } from "./db.js";
 
 export const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export const trimmedString = z.string().trim();
 
+const nullableDurationSchema = z.preprocess((val) => {
+  if (val === "" || val === null || val === undefined) return null;
+  return val;
+}, z.coerce.number({ message: "משך לא תקין" }).int().min(15, "משך מינימלי 15 דקות").max(720, "משך מקסימלי 12 שעות").nullable());
+
+const nullableAmountSchema = z.preprocess((val) => {
+  if (val === "" || val === null || val === undefined) return null;
+  return val;
+}, z.coerce.number({ message: "סכום לא תקין" }).finite().min(0, "הסכום חייב להיות חיובי").max(10_000_000, "הסכום גבוה מדי").nullable());
+
 export const createCustomerSchema = z.object({
-  full_name: trimmedString.min(1, "שם מלא הוא שדה חובה").describe("Customer full name (required)."),
-  role: trimmedString.max(120, "תפקיד ארוך מדי").optional().describe("Contact job title or role (e.g. מנהלת תרבות, רכזת גיל שלישי)."),
+  full_name: trimmedString.min(1, "שם מלא הוא שדה חובה").describe("Customer or student full name (required)."),
+  role: trimmedString.max(120, "תפקיד ארוך מדי").optional().describe("Contact job title or role (e.g. מנהלת תרבות, תלמיד/ה)."),
   id_number: trimmedString.optional().describe("ID number or business/company registration number (ח.פ / ת.ז)."),
   phone: trimmedString.optional().describe("Phone number (e.g. 050-1234567 or +972501234567)."),
   email: trimmedString.optional().describe("Email address."),
@@ -18,21 +35,42 @@ export const createCustomerSchema = z.object({
   organization: trimmedString.optional().describe("Organization, company, school, or institution name."),
   status: trimmedString
     .optional()
-    .describe("Status key (e.g. 'new', 'hot', 'interested', 'active', 'not_relevant'). Call get_crm_config for valid keys."),
+    .describe("Status key (e.g. 'new', 'hot', 'interested', 'active', 'irrelevant'). Call get_crm_config for valid keys."),
   products: z
     .array(trimmedString)
     .optional()
-    .describe("Array of product keys interested in (e.g. ['sing_along', 'band']). Call get_crm_config for valid keys."),
+    .describe("Array of product keys interested in (e.g. ['sing_along', 'vocal_lesson']). Call get_crm_config for valid keys."),
   next_contact_date: trimmedString
     .nullable()
     .optional()
     .describe("Next contact date in YYYY-MM-DD format, or null/empty to leave unset."),
-  notes: trimmedString.optional().describe("Free-text notes about the customer."),
+  notes: trimmedString.optional().describe("Free-text notes about the customer or student."),
   tags: trimmedString.optional().describe("Comma-separated tags."),
+  payer_name: trimmedString
+    .max(255, "שם המשלם ארוך מדי")
+    .optional()
+    .describe("Optional payer/parent full name when someone else pays on Sumit (e.g., parent paying for child)."),
+  lesson_default_duration: nullableDurationSchema
+    .optional()
+    .describe("Optional default vocal lesson duration in minutes for this student."),
+  lesson_default_price_ils: nullableAmountSchema
+    .optional()
+    .describe("Optional default vocal lesson price in ILS for this student."),
+  lesson_default_location: trimmedString
+    .max(255, "המיקום ארוך מדי")
+    .optional()
+    .describe("Optional default vocal lesson location or Zoom link for this student."),
+  prepaid_lesson_credits: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(500)
+    .optional()
+    .describe("Number of remaining prepaid bundle (כרטיסייה) lesson credits."),
 });
 
 export const updateCustomerSchema = z.object({
-  full_name: trimmedString.min(1, "שם מלא הוא שדה חובה").optional().describe("Updated customer full name."),
+  full_name: trimmedString.min(1, "שם מלא הוא שדה חובה").optional().describe("Updated customer/student full name."),
   role: trimmedString.max(120, "תפקיד ארוך מדי").optional().describe("Updated job title or role."),
   id_number: trimmedString.optional().describe("Updated ID / business number."),
   phone: trimmedString.optional().describe("Updated phone number."),
@@ -56,14 +94,30 @@ export const updateCustomerSchema = z.object({
     .optional()
     .describe("Follow-up due timestamp (YYYY-MM-DDTHH:MM:SS), or null / empty string to clear."),
   tags: trimmedString.optional().describe("Updated comma-separated tags."),
+  payer_name: trimmedString
+    .max(255, "שם המשלם ארוך מדי")
+    .optional()
+    .describe("Optional payer/parent full name."),
+  lesson_default_duration: nullableDurationSchema
+    .optional()
+    .describe("Optional default vocal lesson duration in minutes."),
+  lesson_default_price_ils: nullableAmountSchema
+    .optional()
+    .describe("Optional default vocal lesson price in ILS."),
+  lesson_default_location: trimmedString
+    .max(255, "המיקום ארוך מדי")
+    .optional()
+    .describe("Optional default vocal lesson location."),
+  prepaid_lesson_credits: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(500)
+    .optional()
+    .describe("Updated prepaid lesson credits balance."),
 });
 
 export const manualActivityKindSchema = z.enum(MANUAL_ACTIVITY_KINDS);
-
-const nullableAmountSchema = z.preprocess((val) => {
-  if (val === "" || val === null || val === undefined) return null;
-  return val;
-}, z.coerce.number({ message: "סכום לא תקין" }).finite().min(0, "הסכום חייב להיות חיובי").max(10_000_000, "הסכום גבוה מדי").nullable());
 
 export const createActivitySchema = z.object({
   kind: manualActivityKindSchema.default("note").describe("Activity type: 'note', 'call', 'meeting', or 'quote'."),
@@ -116,6 +170,18 @@ export const settingsSchema = z.object({
     .string()
     .min(1, "תוכן מייל המעקב לא יכול להיות ריק")
     .describe("Automated follow-up email body template."),
+  payment_link_whatsapp_template: z
+    .string()
+    .optional()
+    .describe("WhatsApp template used when sending a payment link on scheduling."),
+  payment_reminder_before_template: z
+    .string()
+    .optional()
+    .describe("WhatsApp template used for day-before unpaid payment reminders."),
+  payment_reminder_after_template: z
+    .string()
+    .optional()
+    .describe("WhatsApp template used for day-after unpaid payment reminders."),
 });
 
 export const statusSchema = z.object({
@@ -132,11 +198,17 @@ export const statusSchema = z.object({
     .describe("Display sort order (lower values appear first)."),
 });
 
+export const productKindSchema = z.enum(PRODUCT_KINDS);
+export const eventKindSchema = z.enum(EVENT_KINDS);
+export const paymentStatusSchema = z.enum(PAYMENT_STATUSES);
+export const paymentSourceSchema = z.enum(PAYMENT_SOURCES);
+
 export const quickProductSchema = z.object({
   title: trimmedString
     .min(1, "שם המוצר הוא שדה חובה")
     .max(255)
     .describe("Product display title."),
+  kind: productKindSchema.optional().describe("Optional kind: 'performance' or 'lesson'."),
 });
 
 export const productSchema = z.object({
@@ -151,6 +223,17 @@ export const productSchema = z.object({
   email_subject: trimmedString.min(1, "נושא המייל הוא שדה חובה").describe("Offer email subject template."),
   email_body: z.string().min(1, "תוכן המייל לא יכול להיות ריק").describe("Offer email body template."),
   sort_order: z.coerce.number().int().min(0).max(9999).default(100).describe("Display sort order."),
+  kind: productKindSchema.default("performance").describe("Whether this product is a 'performance' or 'lesson'."),
+  default_duration_minutes: nullableDurationSchema
+    .optional()
+    .describe("Optional default duration in minutes."),
+  default_price_ils: nullableAmountSchema
+    .optional()
+    .describe("Optional default price in ILS."),
+  payment_link: trimmedString
+    .max(1000, "קישור התשלום ארוך מדי")
+    .default("")
+    .describe("Pre-configured Sumit payment page URL for this product/lesson type."),
 });
 
 export const sendOfferEmailSchema = z.object({
@@ -183,6 +266,11 @@ const nullableEventTimeSchema = z.preprocess((val) => {
   return typeof val === "string" ? val.trim() : val;
 }, z.string().regex(TIME_24H_RE, "שעה לא תקינה (HH:MM)").nullable());
 
+const nullableIsoDateSchema = z.preprocess((val) => {
+  if (val === "" || val === null || val === undefined) return null;
+  return typeof val === "string" ? val.trim() : val;
+}, z.string().refine((v) => isValidIsoDate(v), "תאריך לא תקין (YYYY-MM-DD)").nullable());
+
 const nullableProductKeySchema = z.preprocess((val) => {
   if (val === "" || val === null || val === undefined) return null;
   return typeof val === "string" ? val.trim() : val;
@@ -190,53 +278,63 @@ const nullableProductKeySchema = z.preprocess((val) => {
 
 const requiredIsoDateSchema = trimmedString.refine(
   (v) => isValidIsoDate(v),
-  "תאריך ההופעה חייב להיות בפורמט YYYY-MM-DD",
+  "תאריך האירוע חייב להיות בפורמט YYYY-MM-DD",
 );
 
 export const performanceStatusSchema = z.enum(PERFORMANCE_STATUSES);
 
 export const createPerformanceSchema = z.object({
   customer_id: z.coerce
-    .number({ message: "יש לבחור לקוח" })
+    .number({ message: "יש לבחור לקוח או תלמיד" })
     .int()
-    .positive("יש לבחור לקוח")
-    .describe("Numeric customer ID linked to this performance."),
-  event_date: requiredIsoDateSchema.describe("Performance date in YYYY-MM-DD format (required)."),
+    .positive("יש לבחור לקוח או תלמיד")
+    .describe("Numeric customer/student ID linked to this performance or lesson."),
+  event_date: requiredIsoDateSchema.describe("Event date in YYYY-MM-DD format (required)."),
   event_time: nullableEventTimeSchema
     .optional()
-    .describe("Optional performance start time in 24-hour HH:MM format, or null."),
+    .describe("Optional start time in 24-hour HH:MM format, or null."),
   duration_minutes: z.coerce
-    .number({ message: "משך הופעה לא תקין" })
+    .number({ message: "משך לא תקין" })
     .int()
     .min(15, "משך מינימלי 15 דקות")
     .max(720, "משך מקסימלי 12 שעות")
     .default(60)
-    .describe("Estimated performance duration in minutes (default 60)."),
+    .describe("Duration in minutes (default 60 for performances, 45 for lessons)."),
   product_key: nullableProductKeySchema
     .optional()
-    .describe("Optional show/product key from CRM settings, or null."),
+    .describe("Optional product/lesson type key from CRM settings, or null."),
+  event_kind: eventKindSchema
+    .optional()
+    .describe("Optional event kind: 'performance' or 'lesson' (inferred from product if omitted)."),
   location: trimmedString
     .max(255, "המיקום ארוך מדי")
     .default("")
-    .describe("Venue, hall, city, or street address for the performance."),
+    .describe("Venue, studio, address, or Zoom link."),
   price_ils: nullableAmountSchema
     .optional()
     .describe("Optional agreed price in ILS."),
   status: performanceStatusSchema
     .default("scheduled")
-    .describe("Performance lifecycle status: 'scheduled', 'completed', or 'canceled'."),
+    .describe("Lifecycle status: 'scheduled', 'completed', or 'canceled'."),
   notes: trimmedString
     .max(5000, "ההערה ארוכה מדי")
     .default("")
-    .describe("Notes specific to this performance (logistics, audio requirements, schedule)."),
+    .describe("Notes specific to this event or lesson."),
   skip_automations: z
     .boolean()
     .default(false)
-    .describe("If true, skip future day-before/day-after reminder automations for this performance."),
+    .describe("If true, skip reminders for this event."),
   activate_customer: z
     .boolean()
     .default(false)
     .describe("If true, set customer status to 'active' and clear any pending quote follow-up email."),
+  payment_reminders_enabled: z
+    .boolean()
+    .optional()
+    .describe("Enable day-before and day-after unpaid payment reminders (defaults to true for lessons, false for performances)."),
+  payment_status: paymentStatusSchema.optional().describe("Optional initial payment status ('unpaid', 'paid', 'waived')."),
+  payment_source: paymentSourceSchema.optional().describe("Optional payment source ('none', 'sumit', 'manual', 'manual_cash', 'bundle')."),
+  paid_at: nullableIsoDateSchema.optional().describe("Optional paid date (YYYY-MM-DD)."),
 });
 
 export const updatePerformanceSchema = z
@@ -244,17 +342,17 @@ export const updatePerformanceSchema = z
     customer_id: z.coerce
       .number({ message: "מזהה לקוח לא תקין" })
       .int()
-      .positive("יש לבחור לקוח")
+      .positive("יש לבחור לקוח או תלמיד")
       .optional()
-      .describe("Updated customer ID."),
+      .describe("Updated customer/student ID."),
     event_date: requiredIsoDateSchema
       .optional()
-      .describe("Updated performance date (YYYY-MM-DD)."),
+      .describe("Updated event date (YYYY-MM-DD)."),
     event_time: nullableEventTimeSchema
       .optional()
       .describe("Updated start time (HH:MM), or null to clear."),
     duration_minutes: z.coerce
-      .number({ message: "משך הופעה לא תקין" })
+      .number({ message: "משך לא תקין" })
       .int()
       .min(15, "משך מינימלי 15 דקות")
       .max(720, "משך מקסימלי 12 שעות")
@@ -262,7 +360,10 @@ export const updatePerformanceSchema = z
       .describe("Updated duration in minutes (15-720)."),
     product_key: nullableProductKeySchema
       .optional()
-      .describe("Updated show/product key, or null to clear."),
+      .describe("Updated product/lesson key, or null to clear."),
+    event_kind: eventKindSchema
+      .optional()
+      .describe("Updated event kind ('performance' or 'lesson')."),
     location: trimmedString
       .max(255, "המיקום ארוך מדי")
       .optional()
@@ -276,16 +377,86 @@ export const updatePerformanceSchema = z
     notes: trimmedString
       .max(5000, "ההערה ארוכה מדי")
       .optional()
-      .describe("Updated performance notes."),
+      .describe("Updated notes."),
     skip_automations: z
       .boolean()
       .optional()
-      .describe("Updated flag to opt out of future automated reminders."),
+      .describe("Updated flag to opt out of reminders."),
+    payment_reminders_enabled: z
+      .boolean()
+      .optional()
+      .describe("Enable/disable day-before and day-after unpaid reminders."),
+    payment_status: paymentStatusSchema
+      .optional()
+      .describe("Updated payment status ('unpaid', 'paid', 'waived')."),
+    payment_source: paymentSourceSchema
+      .optional()
+      .describe("Updated payment source."),
+    paid_at: nullableIsoDateSchema
+      .optional()
+      .describe("Updated paid date (YYYY-MM-DD) or null."),
   })
-  .refine(
-    (data) => Object.values(data).some((v) => v !== undefined),
-    { message: "יש לספק לפחות שדה אחד לעדכון" },
-  );
+  .refine((data) => Object.values(data).some((v) => v !== undefined), {
+    message: "יש לספק לפחות שדה אחד לעדכון",
+  });
+
+export const updatePaymentSchema = z.object({
+  payment_status: paymentStatusSchema.describe("New payment status: 'unpaid', 'paid', or 'waived'."),
+  payment_source: paymentSourceSchema
+    .optional()
+    .describe("Source of payment ('manual', 'manual_cash', 'sumit', 'bundle', 'none')."),
+  paid_at: nullableIsoDateSchema.optional().describe("Date paid (YYYY-MM-DD); defaults to today when marking paid."),
+});
+
+export const createRecurringSeriesSchema = z.object({
+  customer_id: z.coerce
+    .number({ message: "יש לבחור תלמיד" })
+    .int()
+    .positive("יש לבחור תלמיד")
+    .describe("Student customer ID."),
+  product_key: nullableProductKeySchema
+    .optional()
+    .describe("Vocal lesson product key (defaults to vocal_lesson if present)."),
+  start_date: requiredIsoDateSchema.describe("First lesson date (YYYY-MM-DD)."),
+  end_date: nullableIsoDateSchema.optional().describe("Optional last date (YYYY-MM-DD), or null for ongoing."),
+  weekday: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(6)
+    .optional()
+    .describe("Weekday 0 (Sunday) .. 6 (Saturday); defaults to start_date weekday."),
+  event_time: nullableEventTimeSchema.optional().describe("Weekly lesson time (HH:MM)."),
+  duration_minutes: z.coerce
+    .number()
+    .int()
+    .min(15)
+    .max(720)
+    .default(45)
+    .describe("Lesson duration in minutes (default 45)."),
+  location: trimmedString.max(255).default("").describe("Lesson location or Zoom link."),
+  price_ils: nullableAmountSchema.optional().describe("Price per lesson in ILS."),
+  notes: trimmedString.max(5000).default("").describe("Series notes."),
+  payment_reminders_enabled: z.boolean().default(true).describe("Enable day-before/day-after unpaid reminders."),
+  activate_customer: z.boolean().default(true).describe("Mark student as active."),
+});
+
+export const updateRecurringSeriesFromDateSchema = z.object({
+  from_date: requiredIsoDateSchema.describe("First occurrence date (YYYY-MM-DD) to apply changes from onward."),
+  product_key: nullableProductKeySchema.optional(),
+  weekday: z.coerce.number().int().min(0).max(6).optional(),
+  event_time: nullableEventTimeSchema.optional(),
+  duration_minutes: z.coerce.number().int().min(15).max(720).optional(),
+  location: trimmedString.max(255).optional(),
+  price_ils: nullableAmountSchema.optional(),
+  end_date: nullableIsoDateSchema.optional(),
+  notes: trimmedString.max(5000).optional(),
+  payment_reminders_enabled: z.boolean().optional(),
+});
+
+export const cancelRecurringSeriesFromDateSchema = z.object({
+  from_date: requiredIsoDateSchema.describe("Cancel this occurrence date and all future occurrences (YYYY-MM-DD)."),
+});
 
 export const listPerformancesQuerySchema = z.object({
   from: trimmedString
@@ -304,4 +475,46 @@ export const listPerformancesQuerySchema = z.object({
     (val) => (val === "" || val === null || val === undefined ? undefined : val),
     performanceStatusSchema.optional(),
   ),
+  event_kind: z.preprocess(
+    (val) => (val === "" || val === null || val === undefined ? undefined : val),
+    eventKindSchema.optional(),
+  ),
+  payment_status: z.preprocess(
+    (val) => (val === "" || val === null || val === undefined ? undefined : val),
+    paymentStatusSchema.optional(),
+  ),
+});
+
+export const internalSumitReceiptItemSchema = z.object({
+  name: z.string().default(""),
+  quantity: z.coerce.number().default(1),
+  total: z.coerce.number().default(0),
+  business_id: z.coerce.number().int().nullable().optional(),
+});
+
+export const internalSumitReceiptSchema = z.object({
+  doc_id: z.coerce.number().int().positive(),
+  number: z.coerce.number().int().nullable().optional(),
+  date: requiredIsoDateSchema,
+  customer: z.string().default(""),
+  total_agorot: z.coerce.number().int(),
+  doc_type: z.coerce.number().int().default(2),
+  is_credit: z.boolean().default(false),
+  customer_phone: z.string().nullable().optional(),
+  customer_email: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  items: z.array(internalSumitReceiptItemSchema).default([]),
+});
+
+export const internalSumitBatchSchema = z.object({
+  receipts: z.array(internalSumitReceiptSchema).max(500),
+});
+
+export const resolveSumitReceiptSchema = z.object({
+  action: z.enum(["match_events", "prepaid_bundle", "append_sheet", "ignore"]),
+  customer_id: z.coerce.number().int().positive().nullable().optional(),
+  performance_ids: z.array(z.coerce.number().int().positive()).default([]),
+  bundle_lesson_count: z.coerce.number().int().min(1).max(100).nullable().optional(),
+  sheet_title: trimmedString.max(255).optional(),
+  note: trimmedString.max(1000).optional(),
 });

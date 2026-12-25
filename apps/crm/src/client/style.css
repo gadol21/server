@@ -3764,6 +3764,570 @@ dialog.drawer-dialog::backdrop {
   }
 }
 
+/* Vocal Lessons, Recurring Series, Payment Reminders & Sumit Receipts */
+.sumit-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.sumit-header-pill:hover {
+  filter: brightness(0.96);
+}
+.sumit-pill-count,
+.menu-count-badge,
+.chip-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.sumit-header-pill .sumit-pill-count {
+  background: var(--warn-ink);
+  color: var(--card);
+}
+.menu-count-badge {
+  margin-inline-start: auto;
+}
+.filter-chip-warn .chip-count {
+  background: var(--warn-ink);
+  color: var(--card);
+  margin-inline-start: 4px;
+}
+
+.payment-reminders-strip {
+  background: var(--card);
+  border: 1px solid var(--warn-border);
+  border-inline-start: 4px solid var(--warn-accent);
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+  display: grid;
+  gap: 12px;
+}
+.payment-reminders-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.payment-reminders-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--warn-ink);
+}
+.payment-reminders-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.payment-reminders-list {
+  display: grid;
+  gap: 8px;
+}
+.payment-reminder-card,
+.payment-reminder-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+}
+.payment-reminder-main,
+.payment-reminder-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  font-size: 13.5px;
+}
+.payment-reminder-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.payment-phase-badge,
+.reminder-phase-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.payment-phase-before,
+.phase-before {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+.payment-phase-after,
+.phase-after {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+.payment-reminder-when {
+  color: var(--muted);
+  font-weight: 600;
+}
+.payment-reminder-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.payment-reminder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.perf-card-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.perf-kind-pill,
+.perf-recurring-pill,
+.perf-pay-pill,
+.upcoming-recurring-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.perf-kind-pill {
+  background: color-mix(in srgb, var(--meeting) 14%, var(--card));
+  color: var(--meeting);
+}
+.perf-recurring-pill,
+.upcoming-recurring-tag {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+.pay-tone-unpaid {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+}
+.pay-tone-paid {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border: 1px solid var(--ok-border);
+}
+.pay-tone-waived {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border: 1px solid var(--line-soft);
+}
+.perf-event-chip.is-lesson {
+  border-inline-start: 3px solid var(--meeting);
+}
+.perf-ev-paid-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ok-ink);
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+.perf-mobile-dot.is-lesson {
+  background: var(--meeting);
+}
+
+.show-pill-credit {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border: 1px solid var(--ok-border);
+}
+.btn-lesson-row {
+  min-height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.btn-lesson-row:hover {
+  filter: brightness(0.95);
+}
+.drawer-perf-head-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.event-kind-switcher {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.event-kind-btn {
+  min-height: 42px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.event-kind-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border-color: var(--accent);
+}
+
+.recurring-lesson-box,
+.recurring-toggle-box,
+.series-scope-box,
+.payment-section-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+.recurring-end-field {
+  display: grid;
+  gap: 4px;
+  max-width: 240px;
+}
+.series-scope-box {
+  border-inline-start: 3px solid var(--accent);
+}
+.series-scope-radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.series-scope-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.payment-controls-wrap {
+  display: grid;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.payment-status-line,
+.payment-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.pay-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.payment-action-btns,
+.payment-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.payment-action-btns > button,
+.payment-reminder-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  margin: 0;
+  vertical-align: middle;
+}
+.btn-wa-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--wa);
+  color: var(--wa-ink);
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+.btn-wa-sm:hover:not(:disabled) {
+  background: var(--wa-hover);
+}
+.btn-wa-sm:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-ink);
+  opacity: 0.65;
+}
+.btn-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.muted-btn {
+  color: var(--muted);
+}
+.payment-meta-line {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Sumit Receipts Review Dialog */
+.modal-sub {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.empty-state-compact {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+.sumit-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+}
+.sumit-toolbar-actions,
+.sumit-sync-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sumit-body {
+  padding: 16px 20px;
+}
+.sumit-receipt-list,
+.sumit-history-list {
+  display: grid;
+  gap: 12px;
+}
+.sumit-receipt-card,
+.sumit-history-row {
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+}
+.sumit-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.sumit-receipt-card.is-credit {
+  border-color: var(--err-border);
+  background: var(--err-bg);
+}
+.sumit-receipt-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sumit-receipt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.sumit-ai-banner,
+.sumit-ai-box {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  line-height: 1.45;
+}
+.sumit-ai-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.sumit-credit-banner {
+  color: var(--err-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.sumit-resolve-controls,
+.sumit-resolve-form {
+  display: grid;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.sumit-action-radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.radio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.radio-pill:has(input:checked) {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border-color: var(--accent);
+}
+.sumit-resolve-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+}
+.sumit-title-field {
+  display: grid;
+  gap: 5px;
+}
+.sumit-card-footer,
+.sumit-refund-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.sumit-events-checklist,
+.sumit-event-checklist {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+}
+.sumit-event-check-row,
+.sumit-event-checklist .check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sumit-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 840px) {
+  .payment-reminder-actions {
+    width: 100%;
+  }
+  .payment-reminder-actions > button {
+    min-height: 44px;
+    flex: 1;
+    justify-content: center;
+  }
+  .event-kind-btn,
+  .payment-action-btns > button,
+  .payment-actions-row button,
+  .sumit-actions-row button {
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -1,17 +1,24 @@
-import type { Customer, StatusConfig } from "../../shared/types.js";
+import type {
+  AppConfigProductSummary,
+  Customer,
+  Performance,
+  StatusConfig,
+} from "../../shared/types.js";
 import { fmtDateFull, fmtDayMonth, nextContactUrgency } from "../dateUtils.js";
+import { isStudentMissingNextLesson, isVocalStudent } from "../performanceLabels.js";
 import { statusToneClass } from "../statusTone.js";
 import type { WorkspaceTab } from "../urlState.js";
 import { Icon } from "./Icon.js";
 
 export interface CustomerTableProps {
   customers: readonly Customer[];
+  performances?: readonly Performance[];
   totalCount: number;
   activeCount: number;
   workspaceTab: WorkspaceTab;
   hasFilters?: boolean;
   statuses: readonly StatusConfig[];
-  products: Record<string, { title: string }>;
+  products: Record<string, AppConfigProductSummary>;
   todayIso: string;
   loading?: boolean;
   loadError?: string | null;
@@ -23,6 +30,7 @@ export interface CustomerTableProps {
   onSnoozeCustomer: (id: number, days: number) => void;
   onOpenWhatsappPreview: (id: number) => void;
   onOpenEmailPreview: (id: number) => void;
+  onScheduleLesson?: (customerId: number) => void;
   onCreateCustomer: () => void;
   onOpenImport: () => void;
   onClearFilters: () => void;
@@ -40,6 +48,9 @@ function formatSubtitle(c: Customer): string {
       unique.push(part);
     }
   }
+  if (c.payer_name?.trim()) {
+    unique.push(`משלם: ${c.payer_name.trim()}`);
+  }
   return unique.join(" · ");
 }
 
@@ -50,6 +61,7 @@ function formatAutoEmailDate(iso: string | null): string {
 
 export function CustomerTable({
   customers,
+  performances = [],
   totalCount,
   activeCount,
   workspaceTab,
@@ -67,6 +79,7 @@ export function CustomerTable({
   onSnoozeCustomer,
   onOpenWhatsappPreview,
   onOpenEmailPreview,
+  onScheduleLesson,
   onCreateCustomer,
   onOpenImport,
   onClearFilters,
@@ -106,14 +119,14 @@ export function CustomerTable({
         <div className="empty-icon">
           <Icon name="user-plus" size={28} />
         </div>
-        <div className="empty-title">עדיין אין לקוחות במערכת</div>
+        <div className="empty-title">עדיין אין לקוחות או תלמידים במערכת</div>
         <p className="empty-sub">
-          הוסיפי לקוח ראשון בלחיצה או ייבאי רשימה קיימת מאקסל, קובץ CSV או Google Sheets.
+          הוסיפי לקוח או תלמיד ראשון בלחיצה, או ייבאי רשימה קיימת מאקסל, קובץ CSV או Google Sheets.
         </p>
         <div className="empty-actions">
           <button type="button" className="primary" onClick={onCreateCustomer}>
             <Icon name="plus" size={16} />
-            <span>לקוח חדש</span>
+            <span>לקוח / תלמיד חדש</span>
           </button>
           <button type="button" className="ghost" onClick={onOpenImport}>
             <Icon name="file-up" size={16} />
@@ -133,7 +146,7 @@ export function CustomerTable({
           </div>
           <div className="empty-title">היום טופל במלואו!</div>
           <p className="empty-sub">
-            אין כרגע שיחות באיחור או תזכורות פתוחות להיום. אפשר לעבור לכל הלקוחות או להוסיף פנייה חדשה.
+            אין כרגע שיחות באיחור או תזכורות פתוחות להיום. אפשר לעבור לכל הלקוחות והתלמידים או להוסיף פנייה חדשה.
           </p>
           <div className="empty-actions">
             <button
@@ -145,7 +158,7 @@ export function CustomerTable({
             </button>
             <button type="button" className="primary" onClick={onCreateCustomer}>
               <Icon name="plus" size={16} />
-              <span>לקוח חדש</span>
+              <span>לקוח / תלמיד חדש</span>
             </button>
           </div>
         </div>
@@ -157,11 +170,11 @@ export function CustomerTable({
         <div className="empty-title">
           {workspaceTab === "archive"
             ? "הארכיון ריק"
-            : "לא נמצאו לקוחות התואמים לסינון"}
+            : "לא נמצאו לקוחות או תלמידים התואמים לסינון"}
         </div>
         <p className="empty-sub">
           {workspaceTab === "archive"
-            ? "לקוחות שתסמני כ\"לא רלוונטי\" יופיעו כאן כדי לשמור על רשימת העבודה נקייה."
+            ? "רשומות שתסמני כ\"לא רלוונטי\" יופיעו כאן כדי לשמור על רשימת העבודה נקייה."
             : "נסי לנקות את החיפוש או לעבור לכל הלקוחות."}
         </p>
         <div className="empty-actions">
@@ -192,6 +205,9 @@ export function CustomerTable({
           const autoEmailDate = formatAutoEmailDate(c.followup_due_at);
           const isUpdatingStatus = updatingStatusId === c.id;
           const isSnoozing = snoozingId === c.id;
+          const studentFlag = isVocalStudent(c, products);
+          const missingNextLesson = isStudentMissingNextLesson(c, performances, products, todayIso);
+          const credits = c.prepaid_lesson_credits ?? 0;
 
           const dueBadgeText =
             urgency === "is-overdue"
@@ -266,6 +282,14 @@ export function CustomerTable({
                   {displayShows.length > 3 && (
                     <span className="show-pill tabular-nums">+{displayShows.length - 3}</span>
                   )}
+                  {missingNextLesson && (
+                    <span className="show-pill show-pill-warn">ללא שיעור הבא</span>
+                  )}
+                  {credits > 0 && (
+                    <span className="show-pill show-pill-credit tabular-nums">
+                      כרטיסייה: {credits}
+                    </span>
+                  )}
                   {autoEmailDate && (
                     <span className="show-pill show-pill-mail tabular-nums">
                       <Icon name="mail" size={12} />
@@ -313,6 +337,18 @@ export function CustomerTable({
                 </div>
 
                 <div className="agenda-actions-desktop">
+                  {studentFlag && onScheduleLesson && (
+                    <button
+                      type="button"
+                      className="btn-lesson-row"
+                      title={`קבע שיעור פיתוח קול ל${c.full_name}`}
+                      onClick={() => onScheduleLesson(c.id)}
+                    >
+                      <Icon name="calendar-days" size={14} />
+                      <span>קבע שיעור</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className="btn-wa-row"

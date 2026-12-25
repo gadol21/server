@@ -43,6 +43,10 @@ export interface SettingsDialogProps {
 interface ProductFormState {
   key: string;
   title: string;
+  kind: "performance" | "lesson";
+  default_duration_minutes: string;
+  default_price_ils: string;
+  payment_link: string;
   summary: string;
   videos: string;
   pdf: string;
@@ -60,6 +64,9 @@ const EMPTY_SETTINGS: BusinessSettings = {
   whatsapp_template: "",
   followup_subject: "",
   followup_body: "",
+  payment_link_whatsapp_template: "",
+  payment_reminder_before_template: "",
+  payment_reminder_after_template: "",
 };
 
 const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
@@ -89,6 +96,10 @@ function productToForm(p: ProductConfig | null): ProductFormState {
     return {
       key: "",
       title: "",
+      kind: "performance",
+      default_duration_minutes: "",
+      default_price_ils: "",
+      payment_link: "",
       summary: "",
       videos: "",
       pdf: "",
@@ -99,6 +110,11 @@ function productToForm(p: ProductConfig | null): ProductFormState {
   return {
     key: p.key,
     title: p.title,
+    kind: p.kind ?? "performance",
+    default_duration_minutes:
+      p.default_duration_minutes != null ? String(p.default_duration_minutes) : "",
+    default_price_ils: p.default_price_ils != null ? String(p.default_price_ils) : "",
+    payment_link: p.payment_link ?? "",
     summary: p.summary,
     videos: p.videos.join("\n"),
     pdf: p.pdf,
@@ -111,6 +127,10 @@ function isProductFormEqual(a: ProductFormState, b: ProductFormState): boolean {
   return (
     a.key === b.key &&
     a.title === b.title &&
+    a.kind === b.kind &&
+    a.default_duration_minutes === b.default_duration_minutes &&
+    a.default_price_ils === b.default_price_ils &&
+    a.payment_link === b.payment_link &&
     a.summary === b.summary &&
     a.videos === b.videos &&
     a.pdf === b.pdf &&
@@ -271,7 +291,13 @@ export function SettingsDialog({
       followupDaysText !== followupDaysBaselineText ||
       general.whatsapp_template !== generalBaseline.whatsapp_template ||
       general.followup_subject !== generalBaseline.followup_subject ||
-      general.followup_body !== generalBaseline.followup_body,
+      general.followup_body !== generalBaseline.followup_body ||
+      (general.payment_link_whatsapp_template ?? "") !==
+        (generalBaseline.payment_link_whatsapp_template ?? "") ||
+      (general.payment_reminder_before_template ?? "") !==
+        (generalBaseline.payment_reminder_before_template ?? "") ||
+      (general.payment_reminder_after_template ?? "") !==
+        (generalBaseline.payment_reminder_after_template ?? ""),
     [followupDaysBaselineText, followupDaysText, general, generalBaseline],
   );
 
@@ -402,6 +428,9 @@ export function SettingsDialog({
       whatsapp_template: general.whatsapp_template,
       followup_subject: general.followup_subject.trim(),
       followup_body: general.followup_body,
+      payment_link_whatsapp_template: general.payment_link_whatsapp_template ?? "",
+      payment_reminder_before_template: general.payment_reminder_before_template ?? "",
+      payment_reminder_after_template: general.payment_reminder_after_template ?? "",
     };
     setSavingGeneral(true);
     try {
@@ -570,8 +599,23 @@ export function SettingsDialog({
       .map((line) => line.trim())
       .filter(Boolean);
 
+    const parsedDur = Number.parseInt(productForm.default_duration_minutes.trim(), 10);
+    const parsedPrice = Number(productForm.default_price_ils.trim());
     const payload = {
       title,
+      kind: productForm.kind,
+      default_duration_minutes:
+        productForm.default_duration_minutes.trim() &&
+        Number.isInteger(parsedDur) &&
+        parsedDur >= 15 &&
+        parsedDur <= 720
+          ? parsedDur
+          : null,
+      default_price_ils:
+        productForm.default_price_ils.trim() && Number.isFinite(parsedPrice) && parsedPrice >= 0
+          ? parsedPrice
+          : null,
+      payment_link: productForm.payment_link.trim(),
       summary: productForm.summary.trim(),
       videos,
       pdf: productForm.pdf.trim(),
@@ -942,6 +986,71 @@ export function SettingsDialog({
                           <div className="template-preview-body">{followupPreviewBody}</div>
                         </div>
                       </div>
+
+                      <div className="wide field-group">
+                        <label htmlFor="paymentLinkTpl">
+                          <span>תבנית וואטסאפ לשליחת קישור תשלום</span>
+                        </label>
+                        <textarea
+                          id="paymentLinkTpl"
+                          name="payment_link_whatsapp_template"
+                          dir="rtl"
+                          rows={4}
+                          className="template-textarea"
+                          value={general.payment_link_whatsapp_template ?? ""}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({
+                              ...prev,
+                              payment_link_whatsapp_template: e.target.value,
+                            }))
+                          }
+                        />
+                        <small className="field-hint">
+                          משתנים זמינים: <code>{"{first_name}"}</code>, <code>{"{event_title}"}</code>,{" "}
+                          <code>{"{event_date}"}</code>, <code>{"{event_time_part}"}</code>,{" "}
+                          <code>{"{price_part}"}</code>, <code>{"{payment_link_part}"}</code>
+                        </small>
+                      </div>
+
+                      <div className="wide field-group">
+                        <label htmlFor="paymentRemBeforeTpl">
+                          <span>תבנית תזכורת תשלום – יום לפני השיעור / ההופעה</span>
+                        </label>
+                        <textarea
+                          id="paymentRemBeforeTpl"
+                          name="payment_reminder_before_template"
+                          dir="rtl"
+                          rows={3}
+                          className="template-textarea"
+                          value={general.payment_reminder_before_template ?? ""}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({
+                              ...prev,
+                              payment_reminder_before_template: e.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+
+                      <div className="wide field-group">
+                        <label htmlFor="paymentRemAfterTpl">
+                          <span>תבנית תזכורת תשלום – יום אחרי השיעור / ההופעה</span>
+                        </label>
+                        <textarea
+                          id="paymentRemAfterTpl"
+                          name="payment_reminder_after_template"
+                          dir="rtl"
+                          rows={3}
+                          className="template-textarea"
+                          value={general.payment_reminder_after_template ?? ""}
+                          onChange={(e) =>
+                            setGeneral((prev) => ({
+                              ...prev,
+                              payment_reminder_after_template: e.target.value,
+                            }))
+                          }
+                        />
+                      </div>
                     </div>
                   </form>
 
@@ -1108,15 +1217,90 @@ export function SettingsDialog({
                   <form id="productForm" onSubmit={(e) => void handleProductSubmit(e)}>
                     <div className="grid">
                       <label className="wide">
-                        <span>שם המופע / הסדנה לתצוגה</span>
+                        <span>שם המופע / הסדנה / השיעור לתצוגה</span>
                         <input
                           ref={productTitleRef}
                           name="title"
                           required
-                          placeholder="למשל: סדנת קצב לילדים"
+                          placeholder="למשל: שיעור פיתוח קול 45 דק׳ / סדנת קצב"
                           value={productForm.title}
                           onChange={(e) =>
                             setProductForm((prev) => ({ ...prev, title: e.target.value }))
+                          }
+                        />
+                      </label>
+
+                      <label>
+                        <span>סוג השירות</span>
+                        <select
+                          name="kind"
+                          value={productForm.kind}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({
+                              ...prev,
+                              kind: e.target.value === "lesson" ? "lesson" : "performance",
+                            }))
+                          }
+                        >
+                          <option value="performance">הופעה / סדנה</option>
+                          <option value="lesson">שיעור פיתוח קול</option>
+                        </select>
+                      </label>
+
+                      <label>
+                        <span>מחיר ברירת מחדל (₪)</span>
+                        <input
+                          name="default_price_ils"
+                          type="number"
+                          min={0}
+                          step="1"
+                          dir="ltr"
+                          inputMode="numeric"
+                          placeholder="אופציונלי"
+                          value={productForm.default_price_ils}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({
+                              ...prev,
+                              default_price_ils: e.target.value,
+                            }))
+                          }
+                        />
+                      </label>
+
+                      <label>
+                        <span>משך ברירת מחדל (דקות)</span>
+                        <input
+                          name="default_duration_minutes"
+                          type="number"
+                          min={15}
+                          max={720}
+                          step="5"
+                          dir="ltr"
+                          inputMode="numeric"
+                          placeholder={productForm.kind === "lesson" ? "45" : "60"}
+                          value={productForm.default_duration_minutes}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({
+                              ...prev,
+                              default_duration_minutes: e.target.value,
+                            }))
+                          }
+                        />
+                      </label>
+
+                      <label className="wide">
+                        <span>קישור תשלום Sumit (יישלח בהודעת וואטסאפ ללקוח/תלמיד)</span>
+                        <input
+                          name="payment_link"
+                          type="url"
+                          dir="ltr"
+                          placeholder="https://app.sumit.co.il/..."
+                          value={productForm.payment_link}
+                          onChange={(e) =>
+                            setProductForm((prev) => ({
+                              ...prev,
+                              payment_link: e.target.value,
+                            }))
                           }
                         />
                       </label>

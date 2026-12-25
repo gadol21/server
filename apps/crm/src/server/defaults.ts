@@ -8,6 +8,15 @@ export const DEFAULT_STATUSES: StatusConfig[] = [
   { key: "new", label: "חדש", sort_order: 4 },
 ];
 
+export const DEFAULT_PAYMENT_LINK_TEMPLATE =
+  "היי {first_name}! 🎤\nנקבע {event_title} לתאריך {event_date}{event_time_part}.\n{price_part}{payment_link_part}\nאשמח לראותך! 🎶";
+
+export const DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE =
+  "היי {first_name}! 👋\nתזכורת קטנה ל{event_title} מחר ({event_date}{event_time_part}).\nאם עדיין לא הספקת להסדיר תשלום{price_part_short}:\n{payment_link_part}\nנתראה מחר! 🎶";
+
+export const DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE =
+  "היי {first_name}! 🎶\nתודה על ה{event_title} ({event_date})!\nרק מזכירה להסדיר תשלום{price_part_short} אם עדיין לא בוצע:\n{payment_link_part}\nתודה רבה!";
+
 export const DEFAULT_SETTINGS: BusinessSettings = {
   business_name: "נורית אגמי- מוזיקה חיה לאירועים",
   sender_name: "נורית אגמי",
@@ -17,6 +26,25 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   followup_subject: "רק בודק/ת שהכול התקבל – {product_title}",
   followup_body:
     "היי {first_name},\n\nרציתי לבדוק אם יצא לך להציץ בחומרים ששלחתי בנושא {product_title}.\nאשמח לענות על כל שאלה, ולהתאים הצעה לתאריך ולקהל שלך.\n\n{links}\n\nבברכה,\n{business_name}",
+  payment_link_whatsapp_template: DEFAULT_PAYMENT_LINK_TEMPLATE,
+  payment_reminder_before_template: DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
+  payment_reminder_after_template: DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
+};
+
+export const DEFAULT_VOCAL_LESSON_PRODUCT: ProductConfig = {
+  key: "vocal_lesson",
+  title: "שיעור פיתוח קול",
+  summary: "שיעור פיתוח קול אישי המותאם לרמה, לסגנון ולמטרות שלך – טכניקה נשימתית, שירה בריאה והגשה.",
+  videos: [],
+  pdf: "",
+  email_subject: "שיעור פיתוח קול – פרטים ותיאום",
+  email_body:
+    "היי {first_name},\n\nתודה על הפנייה לגבי שיעורי פיתוח קול!\n{summary}\n\nאשמח לתאם שיעור היכרות ולשמוע מה המטרות שלך.\n\nבברכה,\n{business_name}",
+  sort_order: 6,
+  kind: "lesson",
+  default_duration_minutes: 45,
+  default_price_ils: 180,
+  payment_link: "",
 };
 
 export const DEFAULT_PRODUCTS: ProductConfig[] = [
@@ -31,6 +59,10 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_body:
       "היי {first_name},\n\nתודה על הפנייה! מצורפים הפרטים על מופע השירה בציבור:\n{summary}\n\n{links}\n\nאשמח לתאם שיחה קצרה ולהכין הצעת מחיר מותאמת.\n\nבברכה,\n{business_name}",
     sort_order: 0,
+    kind: "performance",
+    default_duration_minutes: 60,
+    default_price_ils: null,
+    payment_link: "",
   },
   {
     key: "band",
@@ -42,6 +74,10 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_body:
       "היי {first_name},\n\nשמח לשלוח לך את החומרים על הופעת הלהקה:\n{summary}\n\n{links}\n\nכדי להכין הצעת מחיר אצטרך תאריך, מיקום וגודל קהל משוער.\n\nבברכה,\n{business_name}",
     sort_order: 1,
+    kind: "performance",
+    default_duration_minutes: 90,
+    default_price_ils: null,
+    payment_link: "",
   },
   {
     key: "duo",
@@ -53,6 +89,10 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_body:
       "היי {first_name},\n\nשמח לשלוח לך את החומרים על הופעת הדואו:\n{summary}\n\n{links}\n\nכדי להכין הצעת מחיר אצטרך תאריך, מיקום וגודל קהל משוער.\n\nבברכה,\n{business_name}",
     sort_order: 2,
+    kind: "performance",
+    default_duration_minutes: 60,
+    default_price_ils: null,
+    payment_link: "",
   },
   {
     key: "early_childhood",
@@ -65,6 +105,10 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_body:
       "היי {first_name},\n\nתודה על העניין בסדנת הגיל הרך!\n{summary}\n\n{links}\n\nאשמח לספר עוד ולתאם מועד מתאים.\n\nבברכה,\n{business_name}",
     sort_order: 3,
+    kind: "performance",
+    default_duration_minutes: 45,
+    default_price_ils: null,
+    payment_link: "",
   },
   {
     key: "adult_workshop",
@@ -77,6 +121,10 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_body:
       "היי {first_name},\n\nמצורפים הפרטים על סדנת הנגינה למבוגרים:\n{summary}\n\n{links}\n\nנשמח לראות אותך – אפשר לחזור אליי עם כל שאלה.\n\nבברכה,\n{business_name}",
     sort_order: 4,
+    kind: "performance",
+    default_duration_minutes: 60,
+    default_price_ils: null,
+    payment_link: "",
   },
   {
     key: "private_event",
@@ -88,16 +136,25 @@ export const DEFAULT_PRODUCTS: ProductConfig[] = [
     email_body:
       "היי {first_name},\n\nתודה שפנית! הנה הפרטים על הופעה לאירוע פרטי:\n{summary}\n\n{links}\n\nכדי לדייק את ההצעה – מה התאריך ומספר האורחים המשוער?\n\nבברכה,\n{business_name}",
     sort_order: 5,
+    kind: "performance",
+    default_duration_minutes: 60,
+    default_price_ils: null,
+    payment_link: "",
   },
+  DEFAULT_VOCAL_LESSON_PRODUCT,
   {
     key: "general",
     title: "כללי – נדרש סיווג ידני",
-    summary: "מופעים, שירה בציבור וסדנאות מוזיקליות לכל סוגי האירועים והקהלים.",
+    summary: "מופעים, שירה בציבור, סדנאות מוזיקליות ושיעורי פיתוח קול לכל סוגי האירועים והקהלים.",
     videos: [],
     pdf: "",
     email_subject: "היכרות והצעה – {business_name}",
     email_body:
       "היי {first_name},\n\nשמי {sender_name} ואשמח להכיר ולספר על הפעילות שלי:\n{summary}\n\n{links}\n\nאשמח לשמוע מה מתאים לכם ולהתאים הצעה.\n\nבברכה,\n{business_name}",
-    sort_order: 6,
+    sort_order: 7,
+    kind: "performance",
+    default_duration_minutes: 60,
+    default_price_ils: null,
+    payment_link: "",
   },
 ];

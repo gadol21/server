@@ -7,6 +7,7 @@ import type {
 import { api, getErrorMessage } from "../api.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import {
+  buildCustomerLessonPayload,
   CustomerFormFields,
   defaultStatusKey,
   initialFormState,
@@ -181,6 +182,7 @@ export function CustomerEditDialog({
       next_contact_date: form.next_contact_date || null,
       tags: form.tags,
       notes: form.notes,
+      ...buildCustomerLessonPayload(form),
     };
     if (isEditing) {
       payload.followup_due_at = form.followup_due_at || null;

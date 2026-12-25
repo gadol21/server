@@ -14,6 +14,8 @@ import {
   type PerformanceCreateData,
   type PerformanceListFilters,
   type PerformanceUpdateData,
+  type RecurringSeriesCreateData,
+  type RecurringSeriesUpdateFromDateData,
 } from "../src/server/db.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import * as ingest from "../src/server/ingest.js";
@@ -21,7 +23,7 @@ import { createCrmMcpHandler, MCP_REGISTRARS, type McpRegistrar } from "../src/s
 import { runTool } from "../src/server/mcp/helpers.js";
 import type { FollowupScheduler } from "../src/server/scheduler.js";
 import { CrmService, type CrmStorePort } from "../src/server/service.js";
-import { addDaysIso, nowIso } from "../src/server/time.js";
+import { addDaysIso, isoWeekday, nowIso, shiftIsoDate } from "../src/server/time.js";
 import {
   isManualActivityKind,
   type BusinessSettings,
@@ -32,10 +34,17 @@ import {
   type MessageLogEntry,
   type MessageMode,
   type NotificationItem,
+  type PaymentSource,
+  type PaymentStatus,
   type Performance,
   type ProductConfig,
+  type RecurringLessonSeries,
   type RuntimeConfig,
   type StatusConfig,
+  type SumitAiSuggestion,
+  type SumitReceiptItem,
+  type SumitReceiptRecord,
+  type SumitReceiptStatus,
 } from "../src/shared/types.js";
 
 const SIMULATED_SMTP: SmtpConfig = {
@@ -530,10 +539,337 @@ class InMemoryCrmStore implements CrmStorePort {
     return this.withCustomerInfo(existing);
   }
 
-  async deletePerformance(performanceId: number): Promise<void> {
+  async deletePerformance(performanceId: number): Promise<Performance> {
     const idx = this.performances.findIndex((p) => p.id === performanceId);
     if (idx === -1) throw new ApiError("ההופעה לא נמצאה", 404);
-    this.performances.splice(idx, 1);
+    const [removed] = this.performances.splice(idx, 1);
+    return this.withCustomerInfo(removed!);
+  }
+
+  series: RecurringLessonSeries[] = [];
+  sumitReceipts: Map<number, SumitReceiptRecord> = new Map();
+  private nextSeriesId = 1;
+
+  async adjustCustomerPrepaidCredits(
+    customerId: number,
+    delta: number,
+  ): Promise<number> {
+    const cust = this.customers.get(customerId);
+    if (!cust) throw new ApiError("הלקוח לא נמצא", 404);
+    cust.prepaid_lesson_credits = Math.max(0, (cust.prepaid_lesson_credits ?? 0) + delta);
+    return cust.prepaid_lesson_credits;
+  }
+
+  async notify(
+    customerId: number | null,
+    kind: NotificationItem["kind"],
+    text: string,
+  ): Promise<void> {
+    this.notifications.push({
+      id: this.nextNotifId++,
+      customer_id: customerId,
+      kind,
+      text,
+      created_at: nowIso(this.tz),
+      read: false,
+    });
+  }
+
+  async listRecurringSeries(customerId?: number): Promise<RecurringLessonSeries[]> {
+    return this.series
+      .filter((s) => (customerId === undefined ? true : s.customer_id === customerId))
+      .map((s) => ({ ...s }));
+  }
+
+  async getRecurringSeries(seriesId: number): Promise<RecurringLessonSeries> {
+    const found = this.series.find((s) => s.id === seriesId);
+    if (!found) throw new ApiError("הסדרה לא נמצאה", 404);
+    return { ...found };
+  }
+
+  async ensureSeriesHorizon(): Promise<Performance[]> {
+    return [];
+  }
+
+  async createRecurringSeries(
+    data: RecurringSeriesCreateData,
+    cfg: RuntimeConfig,
+  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer }> {
+    const customer = this.customers.get(data.customer_id);
+    if (!customer) throw new ApiError("הלקוח לא נמצא", 404);
+    const weekday = data.weekday !== undefined ? data.weekday : isoWeekday(data.start_date);
+    const series: RecurringLessonSeries = {
+      id: this.nextSeriesId++,
+      customer_id: customer.id,
+      customer_name: customer.full_name,
+      product_key: data.product_key ?? null,
+      weekday,
+      event_time: data.event_time ?? null,
+      duration_minutes: data.duration_minutes ?? 45,
+      location: data.location ?? "",
+      price_ils: data.price_ils ?? null,
+      start_date: data.start_date,
+      end_date: data.end_date ?? null,
+      notes: data.notes ?? "",
+      payment_reminders_enabled: data.payment_reminders_enabled !== false,
+      active: true,
+      created_at: nowIso(this.tz),
+      updated_at: null,
+    };
+    this.series.push(series);
+    const created: Performance[] = [];
+    for (let i = 0; i < 4; i++) {
+      const eventDate = shiftIsoDate(data.start_date, i * 7);
+      if (data.end_date && eventDate > data.end_date) break;
+      const res = await this.createPerformance(
+        {
+          customer_id: customer.id,
+          event_kind: "lesson",
+          event_date: eventDate,
+          event_time: series.event_time,
+          duration_minutes: series.duration_minutes,
+          product_key: series.product_key,
+          location: series.location,
+          price_ils: series.price_ils,
+          notes: series.notes,
+          payment_reminders_enabled: series.payment_reminders_enabled,
+        },
+        cfg,
+      );
+      const stored = this.performances.find((p) => p.id === res.performance.id)!;
+      stored.series_id = series.id;
+      stored.series_original_date = eventDate;
+      created.push(this.withCustomerInfo(stored));
+    }
+    return {
+      series: { ...series },
+      performances: created,
+      customer: { ...customer, products: [...customer.products] },
+    };
+  }
+
+  async updateRecurringSeriesFromDate(
+    seriesId: number,
+    fromDate: string,
+    data: RecurringSeriesUpdateFromDateData,
+  ): Promise<{
+    series: RecurringLessonSeries;
+    updatedPerformances: Performance[];
+    previousSnapshots: Map<number, Performance>;
+    removedPerformances: Performance[];
+  }> {
+    const found = this.series.find((s) => s.id === seriesId);
+    if (!found) throw new ApiError("הסדרה לא נמצאה", 404);
+    if (data.event_time !== undefined) found.event_time = data.event_time;
+    if (data.duration_minutes !== undefined) found.duration_minutes = data.duration_minutes;
+    if (data.location !== undefined) found.location = data.location;
+    if (data.price_ils !== undefined) found.price_ils = data.price_ils;
+    if (data.end_date !== undefined) found.end_date = data.end_date;
+    if (data.notes !== undefined) found.notes = data.notes;
+    if (data.payment_reminders_enabled !== undefined) {
+      found.payment_reminders_enabled = data.payment_reminders_enabled;
+    }
+    const previousSnapshots = new Map<number, Performance>();
+    const updatedPerformances: Performance[] = [];
+    for (const p of this.performances) {
+      if (
+        p.series_id === seriesId &&
+        p.event_date >= fromDate &&
+        p.status === "scheduled" &&
+        (p.payment_status ?? "unpaid") === "unpaid" &&
+        !p.series_exception
+      ) {
+        previousSnapshots.set(p.id, { ...p });
+        p.event_time = found.event_time;
+        p.duration_minutes = found.duration_minutes;
+        p.location = found.location;
+        p.price_ils = found.price_ils;
+        p.notes = found.notes;
+        updatedPerformances.push(this.withCustomerInfo(p));
+      }
+    }
+    return {
+      series: { ...found },
+      updatedPerformances,
+      previousSnapshots,
+      removedPerformances: [],
+    };
+  }
+
+  async cancelRecurringSeriesFromDate(
+    seriesId: number,
+    fromDate: string,
+  ): Promise<{ series: RecurringLessonSeries; canceledPerformances: Performance[] }> {
+    const found = this.series.find((s) => s.id === seriesId);
+    if (!found) throw new ApiError("הסדרה לא נמצאה", 404);
+    found.active = false;
+    found.end_date = shiftIsoDate(fromDate, -1);
+    const canceledPerformances: Performance[] = [];
+    for (const p of this.performances) {
+      if (
+        p.series_id === seriesId &&
+        p.event_date >= fromDate &&
+        p.status === "scheduled" &&
+        (p.payment_status ?? "unpaid") === "unpaid"
+      ) {
+        p.status = "canceled";
+        canceledPerformances.push(this.withCustomerInfo(p));
+      }
+    }
+    return { series: { ...found }, canceledPerformances };
+  }
+
+  async markPerformancePayment(
+    performanceId: number,
+    data: {
+      payment_status: PaymentStatus;
+      payment_source: PaymentSource;
+      paid_at: string | null;
+      sumit_doc_id?: number | null;
+      sumit_doc_number?: number | null;
+      sheet_consolidated_by_doc_id?: number | null;
+    },
+  ): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    p.payment_status = data.payment_status;
+    p.payment_source = data.payment_source;
+    p.paid_at = data.paid_at;
+    if (data.sumit_doc_id !== undefined) p.sumit_doc_id = data.sumit_doc_id;
+    if (data.sumit_doc_number !== undefined) p.sumit_doc_number = data.sumit_doc_number;
+    if (data.sheet_consolidated_by_doc_id !== undefined) {
+      p.sheet_consolidated_by_doc_id = data.sheet_consolidated_by_doc_id;
+    }
+    return this.withCustomerInfo(p);
+  }
+
+  async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    p.payment_link_sent_at = nowIso(this.tz);
+    return this.withCustomerInfo(p);
+  }
+
+  async markPerformanceReminderSent(
+    performanceId: number,
+    phase: "before" | "after",
+  ): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    if (phase === "before") p.payment_reminder_before_sent_at = nowIso(this.tz);
+    else p.payment_reminder_after_sent_at = nowIso(this.tz);
+    return this.withCustomerInfo(p);
+  }
+
+  async dismissPerformanceReminder(performanceId: number): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    p.payment_reminder_dismissed_at = nowIso(this.tz);
+    return this.withCustomerInfo(p);
+  }
+
+  async updatePerformanceSheetSync(
+    performanceId: number,
+    sync: {
+      sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
+      sheet_row_customer: string | null;
+      sheet_row_date: string | null;
+      sheet_row_title: string | null;
+      sheet_consolidated_by_doc_id?: number | null;
+    },
+  ): Promise<void> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) return;
+    p.sheet_synced_at = sync.sheet_synced_at;
+    p.sheet_row_tab = sync.sheet_row_tab ?? null;
+    p.sheet_row_customer = sync.sheet_row_customer;
+    p.sheet_row_date = sync.sheet_row_date;
+    p.sheet_row_title = sync.sheet_row_title;
+    if (sync.sheet_consolidated_by_doc_id !== undefined) {
+      p.sheet_consolidated_by_doc_id = sync.sheet_consolidated_by_doc_id;
+    }
+  }
+
+  async listEventsDueForSheetSync(rollingWindowEndIso: string): Promise<Performance[]> {
+    return this.performances
+      .filter(
+        (p) =>
+          p.status !== "canceled" &&
+          (p.payment_status ?? "unpaid") === "unpaid" &&
+          !p.sheet_synced_at &&
+          !p.sheet_consolidated_by_doc_id &&
+          (!p.series_id || p.event_date <= rollingWindowEndIso),
+      )
+      .map((p) => this.withCustomerInfo(p));
+  }
+
+  async getSumitReceipt(docId: number): Promise<SumitReceiptRecord | null> {
+    const found = this.sumitReceipts.get(docId);
+    return found ? { ...found, items: [...found.items] } : null;
+  }
+
+  async listSumitReceipts(status?: SumitReceiptStatus): Promise<SumitReceiptRecord[]> {
+    return Array.from(this.sumitReceipts.values())
+      .filter((r) => (status ? r.status === status : true))
+      .map((r) => ({ ...r, items: [...r.items] }));
+  }
+
+  async getMaxSumitDocId(): Promise<number> {
+    let max = 0;
+    for (const id of this.sumitReceipts.keys()) {
+      if (id > max) max = id;
+    }
+    return max;
+  }
+
+  async insertSumitReceipt(data: {
+    doc_id: number;
+    doc_number: number | null;
+    doc_date: string;
+    customer_name: string;
+    customer_phone: string | null;
+    customer_email: string | null;
+    description: string;
+    total_agorot: number;
+    doc_type: number;
+    is_credit: boolean;
+    items: SumitReceiptItem[];
+    status: SumitReceiptStatus;
+    matched_customer_id: number | null;
+    matched_performance_ids: number[];
+    ai_suggestion: SumitAiSuggestion | null;
+    resolution_note: string;
+    sheet_synced_at: string | null;
+    resolved_at: string | null;
+  }): Promise<SumitReceiptRecord> {
+    const rec: SumitReceiptRecord = {
+      ...data,
+      created_at: nowIso(this.tz),
+    };
+    this.sumitReceipts.set(rec.doc_id, rec);
+    return { ...rec };
+  }
+
+  async updateSumitReceiptResolution(
+    docId: number,
+    data: {
+      status: SumitReceiptStatus;
+      matched_customer_id?: number | null;
+      matched_performance_ids?: number[];
+      resolution_note?: string;
+      sheet_synced_at?: string | null;
+    },
+  ): Promise<SumitReceiptRecord> {
+    const rec = this.sumitReceipts.get(docId);
+    if (!rec) throw new ApiError("הקבלה לא נמצאה", 404);
+    rec.status = data.status;
+    rec.matched_customer_id = data.matched_customer_id ?? null;
+    rec.matched_performance_ids = data.matched_performance_ids ?? [];
+    rec.resolution_note = data.resolution_note ?? "";
+    if (data.sheet_synced_at !== undefined) rec.sheet_synced_at = data.sheet_synced_at;
+    rec.resolved_at = nowIso(this.tz);
+    return { ...rec };
   }
 }
 
@@ -595,9 +931,11 @@ describe("CRM MCP server", () => {
       const toolNames = tools.map((t) => t.name).sort();
       expect(toolNames).toEqual([
         "add_customer_activity",
+        "cancel_recurring_lesson_series_from_date",
         "create_customer",
         "create_performance",
         "create_product",
+        "create_recurring_lesson_series",
         "create_status",
         "delete_customer",
         "delete_customer_activity",
@@ -610,14 +948,20 @@ describe("CRM MCP server", () => {
         "get_customer_timeline",
         "list_customers",
         "list_notifications",
+        "list_payment_reminders",
         "list_performances",
+        "list_recurring_lesson_series",
+        "list_sumit_receipts",
         "mark_notifications_read",
         "prepare_whatsapp_message",
+        "resolve_sumit_receipt",
         "run_followups",
         "send_customer_email",
         "update_customer",
         "update_customer_activity",
+        "update_event_payment_status",
         "update_performance",
+        "update_recurring_lesson_series_from_date",
         "update_settings",
         "update_status",
         "upsert_product",
@@ -1178,6 +1522,102 @@ describe("CRM MCP server", () => {
         await client.callTool({ name: "list_performances", arguments: {} }),
       );
       expect(afterDelete.total).toBe(0);
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("supports recurring vocal lesson series, payment status, reminders, and Sumit receipts via MCP", async () => {
+    const harness = createTestHarness();
+    const { store } = harness;
+    const client = await harness.connectClient();
+    try {
+      const cfg = await store.loadRuntimeConfig();
+      const student = await store.createCustomer(
+        {
+          full_name: "נועה תלמידה",
+          phone: "052-3334455",
+          products: ["vocal_lesson"],
+          payer_name: "מיכל אמא",
+        },
+        cfg,
+      );
+
+      const createdSeries = parseToolJson<{
+        series: { id: number };
+        performances: Performance[];
+      }>(
+        await client.callTool({
+          name: "create_recurring_lesson_series",
+          arguments: {
+            customer_id: student.id,
+            product_key: "vocal_lesson",
+            start_date: "2027-04-05",
+            event_time: "17:00",
+            duration_minutes: 45,
+            price_ils: 200,
+            location: "סטודיו",
+          },
+        }),
+      );
+      expect(createdSeries.series.id).toBeGreaterThan(0);
+      expect(createdSeries.performances.length).toBeGreaterThan(0);
+
+      const listedSeries = parseToolJson<{ total: number; series: Array<{ id: number }> }>(
+        await client.callTool({
+          name: "list_recurring_lesson_series",
+          arguments: { customer_id: student.id },
+        }),
+      );
+      expect(listedSeries.total).toBe(1);
+
+      const firstLesson = createdSeries.performances[0]!;
+      const paid = parseToolJson<{ performance: Performance }>(
+        await client.callTool({
+          name: "update_event_payment_status",
+          arguments: {
+            performance_id: firstLesson.id,
+            payment_status: "paid",
+            payment_source: "manual_cash",
+          },
+        }),
+      );
+      expect(paid.performance.payment_status).toBe("paid");
+      expect(paid.performance.payment_source).toBe("manual_cash");
+
+      const updatedSeries = parseToolJson<{ series: { event_time: string | null } }>(
+        await client.callTool({
+          name: "update_recurring_lesson_series_from_date",
+          arguments: {
+            series_id: createdSeries.series.id,
+            from_date: "2027-04-12",
+            event_time: "18:30",
+          },
+        }),
+      );
+      expect(updatedSeries.series.event_time).toBe("18:30");
+
+      const canceled = parseToolJson<{ canceledCount: number }>(
+        await client.callTool({
+          name: "cancel_recurring_lesson_series_from_date",
+          arguments: {
+            series_id: createdSeries.series.id,
+            from_date: "2027-04-12",
+          },
+        }),
+      );
+      expect(canceled.canceledCount).toBeGreaterThanOrEqual(1);
+
+      const reminders = parseToolJson<{ total: number }>(
+        await client.callTool({ name: "list_payment_reminders", arguments: {} }),
+      );
+      expect(reminders.total).toBeGreaterThanOrEqual(0);
+
+      const receipts = parseToolJson<{ total: number }>(
+        await client.callTool({ name: "list_sumit_receipts", arguments: {} }),
+      );
+      expect(receipts.total).toBe(0);
     } finally {
       await client.close();
       await harness.mcpHandler.close();

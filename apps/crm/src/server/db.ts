@@ -6,6 +6,7 @@ import {
   type Customer,
   type CustomerActivity,
   type CustomerStatus,
+  type EventKind,
   type ImportCard,
   type ImportCommitResponse,
   type ImportSkippedRow,
@@ -15,15 +16,31 @@ import {
   type MessageMode,
   type NotificationItem,
   type NotificationKind,
+  type PaymentSource,
+  type PaymentStatus,
   type Performance,
   type PerformanceStatus,
   type ProductConfig,
+  type ProductKind,
+  type RecurringLessonSeries,
   type RuntimeConfig,
   type StatusConfig,
+  type SumitAiSuggestion,
+  type SumitReceiptItem,
+  type SumitReceiptRecord,
+  type SumitReceiptStatus,
 } from "../shared/types.js";
-import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "./defaults.js";
+import {
+  DEFAULT_PAYMENT_LINK_TEMPLATE,
+  DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
+  DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
+  DEFAULT_PRODUCTS,
+  DEFAULT_SETTINGS,
+  DEFAULT_STATUSES,
+  DEFAULT_VOCAL_LESSON_PRODUCT,
+} from "./defaults.js";
 import * as ingest from "./ingest.js";
-import { addDaysIso, nowIso, todayStamp } from "./time.js";
+import { addDaysIso, isoWeekday, nowIso, shiftIsoDate, todayIso, todayStamp } from "./time.js";
 
 export class ApiError extends Error {
   readonly code: number;
@@ -58,6 +75,11 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     created_at VARCHAR(32) NOT NULL,
     tags VARCHAR(500) NOT NULL DEFAULT '',
     source VARCHAR(255) NOT NULL DEFAULT '',
+    payer_name VARCHAR(255) NOT NULL DEFAULT '',
+    lesson_default_duration INT NULL,
+    lesson_default_price_ils DECIMAL(12, 2) NULL,
+    lesson_default_location VARCHAR(255) NOT NULL DEFAULT '',
+    prepaid_lesson_credits INT NOT NULL DEFAULT 0,
     INDEX idx_leads_followup (followup_sent_at, followup_due_at),
     INDEX idx_leads_next_contact (next_contact_date)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -104,7 +126,10 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     followup_days INT NOT NULL DEFAULT 4,
     whatsapp_template TEXT NOT NULL,
     followup_subject VARCHAR(500) NOT NULL,
-    followup_body TEXT NOT NULL
+    followup_body TEXT NOT NULL,
+    payment_link_whatsapp_template TEXT NULL,
+    payment_reminder_before_template TEXT NULL,
+    payment_reminder_after_template TEXT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS products (
     product_key VARCHAR(64) PRIMARY KEY,
@@ -114,12 +139,40 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     pdf VARCHAR(1000) NOT NULL DEFAULT '',
     email_subject VARCHAR(500) NOT NULL,
     email_body TEXT NOT NULL,
-    sort_order INT NOT NULL DEFAULT 0
+    sort_order INT NOT NULL DEFAULT 0,
+    kind VARCHAR(32) NOT NULL DEFAULT 'performance',
+    default_duration_minutes INT NULL,
+    default_price_ils DECIMAL(12, 2) NULL,
+    payment_link VARCHAR(1000) NOT NULL DEFAULT ''
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS recurring_lesson_series (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    lead_id BIGINT NOT NULL,
+    product_key VARCHAR(64) NULL,
+    weekday TINYINT NOT NULL,
+    event_time VARCHAR(10) NULL,
+    duration_minutes INT NOT NULL DEFAULT 45,
+    location VARCHAR(255) NOT NULL DEFAULT '',
+    price_ils DECIMAL(12, 2) NULL,
+    start_date VARCHAR(20) NOT NULL,
+    end_date VARCHAR(20) NULL,
+    notes TEXT NOT NULL,
+    payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NULL,
+    INDEX idx_recurring_series_lead (lead_id, active)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS recurring_series_skips (
+    series_id BIGINT NOT NULL,
+    original_date VARCHAR(20) NOT NULL,
+    PRIMARY KEY (series_id, original_date)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS performances (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     lead_id BIGINT NOT NULL,
     product_key VARCHAR(64) NULL,
+    event_kind VARCHAR(32) NOT NULL DEFAULT 'performance',
     event_date VARCHAR(20) NOT NULL,
     event_time VARCHAR(10) NULL,
     duration_minutes INT NOT NULL DEFAULT 60,
@@ -132,11 +185,54 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     reminder_sent_at VARCHAR(32) NULL,
     thank_you_sent_at VARCHAR(32) NULL,
     skip_automations TINYINT(1) NOT NULL DEFAULT 0,
+    series_id BIGINT NULL,
+    series_original_date VARCHAR(20) NULL,
+    series_exception TINYINT(1) NOT NULL DEFAULT 0,
+    payment_status VARCHAR(32) NOT NULL DEFAULT 'unpaid',
+    payment_source VARCHAR(32) NOT NULL DEFAULT 'none',
+    paid_at VARCHAR(20) NULL,
+    sumit_doc_id BIGINT NULL,
+    sumit_doc_number BIGINT NULL,
+    payment_link_sent_at VARCHAR(32) NULL,
+    payment_reminder_before_sent_at VARCHAR(32) NULL,
+    payment_reminder_after_sent_at VARCHAR(32) NULL,
+    payment_reminder_dismissed_at VARCHAR(32) NULL,
+    payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    sheet_synced_at VARCHAR(32) NULL,
+    sheet_row_tab VARCHAR(32) NULL,
+    sheet_row_customer VARCHAR(255) NULL,
+    sheet_row_date VARCHAR(32) NULL,
+    sheet_row_title VARCHAR(255) NULL,
+    sheet_consolidated_by_doc_id BIGINT NULL,
     created_at VARCHAR(32) NOT NULL,
     updated_at VARCHAR(32) NULL,
     INDEX idx_performances_date (event_date, event_time),
     INDEX idx_performances_lead_date (lead_id, event_date),
-    INDEX idx_performances_status_date (status, event_date)
+    INDEX idx_performances_status_date (status, event_date),
+    INDEX idx_performances_series (series_id, series_original_date),
+    INDEX idx_performances_payment (payment_status, event_date)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS sumit_receipts (
+    doc_id BIGINT PRIMARY KEY,
+    doc_number BIGINT NULL,
+    doc_date VARCHAR(20) NOT NULL,
+    customer_name VARCHAR(255) NOT NULL DEFAULT '',
+    customer_phone VARCHAR(100) NULL,
+    customer_email VARCHAR(255) NULL,
+    description TEXT NOT NULL,
+    total_agorot BIGINT NOT NULL,
+    doc_type INT NOT NULL DEFAULT 2,
+    is_credit TINYINT(1) NOT NULL DEFAULT 0,
+    items_json TEXT NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    matched_customer_id BIGINT NULL,
+    matched_performance_ids_json TEXT NOT NULL,
+    ai_suggestion_json TEXT NULL,
+    resolution_note TEXT NOT NULL,
+    sheet_synced_at VARCHAR(32) NULL,
+    created_at VARCHAR(32) NOT NULL,
+    resolved_at VARCHAR(32) NULL,
+    INDEX idx_sumit_receipts_status (status, doc_date)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
@@ -160,6 +256,11 @@ interface CustomerRow extends RowDataPacket {
   created_at: string;
   tags: string;
   source: string;
+  payer_name?: string;
+  lesson_default_duration?: number | null;
+  lesson_default_price_ils?: string | number | null;
+  lesson_default_location?: string;
+  prepaid_lesson_credits?: number;
 }
 
 interface ActivityRow extends RowDataPacket {
@@ -206,6 +307,9 @@ interface SettingsRow extends RowDataPacket {
   whatsapp_template: string;
   followup_subject: string;
   followup_body: string;
+  payment_link_whatsapp_template?: string | null;
+  payment_reminder_before_template?: string | null;
+  payment_reminder_after_template?: string | null;
 }
 
 interface ProductRow extends RowDataPacket {
@@ -217,6 +321,29 @@ interface ProductRow extends RowDataPacket {
   email_subject: string;
   email_body: string;
   sort_order: number;
+  kind?: string;
+  default_duration_minutes?: number | null;
+  default_price_ils?: string | number | null;
+  payment_link?: string;
+}
+
+interface RecurringSeriesRow extends RowDataPacket {
+  id: number;
+  lead_id: number;
+  customer_name: string;
+  product_key: string | null;
+  weekday: number;
+  event_time: string | null;
+  duration_minutes: number;
+  location: string;
+  price_ils: string | number | null;
+  start_date: string;
+  end_date: string | null;
+  notes: string;
+  payment_reminders_enabled: number;
+  active: number;
+  created_at: string;
+  updated_at: string | null;
 }
 
 interface PerformanceRow extends RowDataPacket {
@@ -225,7 +352,9 @@ interface PerformanceRow extends RowDataPacket {
   customer_name: string;
   customer_organization: string;
   customer_phone: string;
+  customer_payer_name?: string;
   product_key: string | null;
+  event_kind?: string;
   event_date: string;
   event_time: string | null;
   duration_minutes: number;
@@ -238,8 +367,49 @@ interface PerformanceRow extends RowDataPacket {
   reminder_sent_at: string | null;
   thank_you_sent_at: string | null;
   skip_automations: number;
+  series_id?: number | null;
+  series_original_date?: string | null;
+  series_exception?: number;
+  payment_status?: string;
+  payment_source?: string;
+  paid_at?: string | null;
+  sumit_doc_id?: number | null;
+  sumit_doc_number?: number | null;
+  payment_link_sent_at?: string | null;
+  payment_reminder_before_sent_at?: string | null;
+  payment_reminder_after_sent_at?: string | null;
+  payment_reminder_dismissed_at?: string | null;
+  payment_reminders_enabled?: number;
+  sheet_synced_at?: string | null;
+  sheet_row_tab?: string | null;
+  sheet_row_customer?: string | null;
+  sheet_row_date?: string | null;
+  sheet_row_title?: string | null;
+  sheet_consolidated_by_doc_id?: number | null;
   created_at: string;
   updated_at: string | null;
+}
+
+interface SumitReceiptRow extends RowDataPacket {
+  doc_id: number;
+  doc_number: number | null;
+  doc_date: string;
+  customer_name: string;
+  customer_phone: string | null;
+  customer_email: string | null;
+  description: string;
+  total_agorot: number;
+  doc_type: number;
+  is_credit: number;
+  items_json: string;
+  status: SumitReceiptStatus;
+  matched_customer_id: number | null;
+  matched_performance_ids_json: string;
+  ai_suggestion_json: string | null;
+  resolution_note: string;
+  sheet_synced_at: string | null;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 function parseProductsJson(raw: string | undefined | null): string[] {
@@ -283,6 +453,12 @@ export function splitLegacyBandDuoProducts(products: readonly string[]): string[
   return Array.from(new Set(products.flatMap((key) => (key === "band_duo" ? ["band", "duo"] : [key]))));
 }
 
+function parseNullableNumber(val: string | number | null | undefined): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 function rowToCustomer(row: CustomerRow): Customer {
   return {
     id: Number(row.id),
@@ -304,20 +480,21 @@ function rowToCustomer(row: CustomerRow): Customer {
     created_at: row.created_at,
     tags: row.tags,
     source: row.source,
+    payer_name: row.payer_name ?? "",
+    lesson_default_duration: parseNullableNumber(row.lesson_default_duration),
+    lesson_default_price_ils: parseNullableNumber(row.lesson_default_price_ils),
+    lesson_default_location: row.lesson_default_location ?? "",
+    prepaid_lesson_credits: Number(row.prepaid_lesson_credits ?? 0) || 0,
   };
 }
 
 function rowToActivity(row: ActivityRow): CustomerActivity {
-  const amount =
-    row.amount_ils === null || row.amount_ils === undefined || row.amount_ils === ""
-      ? null
-      : Number(row.amount_ils);
   return {
     id: Number(row.id),
     customer_id: Number(row.lead_id),
     kind: row.kind,
     content: row.content,
-    amount_ils: Number.isFinite(amount) ? amount : null,
+    amount_ils: parseNullableNumber(row.amount_ils),
     metadata: parseMetadataJson(row.metadata_json),
     created_at: row.created_at,
     updated_at: row.updated_at ?? null,
@@ -366,6 +543,7 @@ function rowToProduct(row: ProductRow): ProductConfig {
   } catch {
     videos = [];
   }
+  const kind: ProductKind = row.kind === "lesson" ? "lesson" : "performance";
   return {
     key: row.product_key,
     title: row.title,
@@ -375,26 +553,59 @@ function rowToProduct(row: ProductRow): ProductConfig {
     email_subject: row.email_subject,
     email_body: row.email_body,
     sort_order: Number(row.sort_order),
+    kind,
+    default_duration_minutes: parseNullableNumber(row.default_duration_minutes),
+    default_price_ils: parseNullableNumber(row.default_price_ils),
+    payment_link: row.payment_link ?? "",
+  };
+}
+
+function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
+  return {
+    id: Number(row.id),
+    customer_id: Number(row.lead_id),
+    customer_name: row.customer_name ?? "",
+    product_key: row.product_key ?? null,
+    weekday: Number(row.weekday),
+    event_time: row.event_time ?? null,
+    duration_minutes: Number(row.duration_minutes) || 45,
+    location: row.location ?? "",
+    price_ils: parseNullableNumber(row.price_ils),
+    start_date: row.start_date,
+    end_date: row.end_date ?? null,
+    notes: row.notes ?? "",
+    payment_reminders_enabled: Boolean(row.payment_reminders_enabled),
+    active: Boolean(row.active),
+    created_at: row.created_at,
+    updated_at: row.updated_at ?? null,
   };
 }
 
 function rowToPerformance(row: PerformanceRow): Performance {
-  const price =
-    row.price_ils === null || row.price_ils === undefined || row.price_ils === ""
-      ? null
-      : Number(row.price_ils);
+  const eventKind: EventKind = row.event_kind === "lesson" ? "lesson" : "performance";
+  const paymentStatus: PaymentStatus =
+    row.payment_status === "paid" || row.payment_status === "waived" ? row.payment_status : "unpaid";
+  const paymentSource: PaymentSource =
+    row.payment_source === "sumit" ||
+    row.payment_source === "manual" ||
+    row.payment_source === "manual_cash" ||
+    row.payment_source === "bundle"
+      ? row.payment_source
+      : "none";
   return {
     id: Number(row.id),
     customer_id: Number(row.lead_id),
     customer_name: row.customer_name ?? "",
     customer_organization: row.customer_organization ?? "",
     customer_phone: row.customer_phone ?? "",
+    customer_payer_name: row.customer_payer_name ?? "",
     product_key: row.product_key ?? null,
+    event_kind: eventKind,
     event_date: row.event_date,
     event_time: row.event_time ?? null,
     duration_minutes: Number(row.duration_minutes) || 60,
     location: row.location ?? "",
-    price_ils: Number.isFinite(price) ? price : null,
+    price_ils: parseNullableNumber(row.price_ils),
     status: row.status,
     notes: row.notes ?? "",
     google_event_id: row.google_event_id ?? null,
@@ -402,8 +613,82 @@ function rowToPerformance(row: PerformanceRow): Performance {
     reminder_sent_at: row.reminder_sent_at ?? null,
     thank_you_sent_at: row.thank_you_sent_at ?? null,
     skip_automations: Boolean(row.skip_automations),
+    series_id: row.series_id === null || row.series_id === undefined ? null : Number(row.series_id),
+    series_original_date: row.series_original_date ?? null,
+    series_exception: Boolean(row.series_exception),
+    payment_status: paymentStatus,
+    payment_source: paymentSource,
+    paid_at: row.paid_at ?? null,
+    sumit_doc_id:
+      row.sumit_doc_id === null || row.sumit_doc_id === undefined ? null : Number(row.sumit_doc_id),
+    sumit_doc_number:
+      row.sumit_doc_number === null || row.sumit_doc_number === undefined
+        ? null
+        : Number(row.sumit_doc_number),
+    payment_link_sent_at: row.payment_link_sent_at ?? null,
+    payment_reminder_before_sent_at: row.payment_reminder_before_sent_at ?? null,
+    payment_reminder_after_sent_at: row.payment_reminder_after_sent_at ?? null,
+    payment_reminder_dismissed_at: row.payment_reminder_dismissed_at ?? null,
+    payment_reminders_enabled: Boolean(row.payment_reminders_enabled),
+    sheet_synced_at: row.sheet_synced_at ?? null,
+    sheet_row_tab: row.sheet_row_tab ?? null,
+    sheet_row_customer: row.sheet_row_customer ?? null,
+    sheet_row_date: row.sheet_row_date ?? null,
+    sheet_row_title: row.sheet_row_title ?? null,
+    sheet_consolidated_by_doc_id:
+      row.sheet_consolidated_by_doc_id === null || row.sheet_consolidated_by_doc_id === undefined
+        ? null
+        : Number(row.sheet_consolidated_by_doc_id),
     created_at: row.created_at,
     updated_at: row.updated_at ?? null,
+  };
+}
+
+function rowToSumitReceipt(row: SumitReceiptRow): SumitReceiptRecord {
+  let items: SumitReceiptItem[] = [];
+  try {
+    const parsed = JSON.parse(row.items_json) as unknown;
+    if (Array.isArray(parsed)) items = parsed as SumitReceiptItem[];
+  } catch {
+    items = [];
+  }
+  let matchedPerformanceIds: number[] = [];
+  try {
+    const parsed = JSON.parse(row.matched_performance_ids_json) as unknown;
+    if (Array.isArray(parsed)) {
+      matchedPerformanceIds = parsed.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    }
+  } catch {
+    matchedPerformanceIds = [];
+  }
+  let aiSuggestion: SumitAiSuggestion | null = null;
+  if (row.ai_suggestion_json) {
+    try {
+      aiSuggestion = JSON.parse(row.ai_suggestion_json) as SumitAiSuggestion;
+    } catch {
+      aiSuggestion = null;
+    }
+  }
+  return {
+    doc_id: Number(row.doc_id),
+    doc_number: row.doc_number === null ? null : Number(row.doc_number),
+    doc_date: row.doc_date,
+    customer_name: row.customer_name ?? "",
+    customer_phone: row.customer_phone ?? null,
+    customer_email: row.customer_email ?? null,
+    description: row.description ?? "",
+    total_agorot: Number(row.total_agorot),
+    doc_type: Number(row.doc_type),
+    is_credit: Boolean(row.is_credit),
+    items,
+    status: row.status,
+    matched_customer_id: row.matched_customer_id === null ? null : Number(row.matched_customer_id),
+    matched_performance_ids: matchedPerformanceIds,
+    ai_suggestion: aiSuggestion,
+    resolution_note: row.resolution_note ?? "",
+    sheet_synced_at: row.sheet_synced_at ?? null,
+    created_at: row.created_at,
+    resolved_at: row.resolved_at ?? null,
   };
 }
 
@@ -473,6 +758,11 @@ export interface CustomerCreateData {
   next_contact_date?: string | null;
   notes?: string;
   tags?: string;
+  payer_name?: string;
+  lesson_default_duration?: number | null;
+  lesson_default_price_ils?: number | null;
+  lesson_default_location?: string;
+  prepaid_lesson_credits?: number;
 }
 
 export interface CustomerUpdateData {
@@ -491,6 +781,11 @@ export interface CustomerUpdateData {
   notes?: string;
   followup_due_at?: string | null;
   tags?: string;
+  payer_name?: string;
+  lesson_default_duration?: number | null;
+  lesson_default_price_ils?: number | null;
+  lesson_default_location?: string;
+  prepaid_lesson_credits?: number;
 }
 
 export interface ActivityCreateData {
@@ -511,6 +806,8 @@ export interface PerformanceListFilters {
   to?: string;
   customerId?: number;
   status?: PerformanceStatus;
+  eventKind?: EventKind;
+  paymentStatus?: PaymentStatus;
 }
 
 export interface PerformanceCreateData {
@@ -519,12 +816,17 @@ export interface PerformanceCreateData {
   event_time?: string | null;
   duration_minutes?: number;
   product_key?: string | null;
+  event_kind?: EventKind;
   location?: string;
   price_ils?: number | null;
   status?: PerformanceStatus;
   notes?: string;
   skip_automations?: boolean;
   activate_customer?: boolean;
+  payment_reminders_enabled?: boolean;
+  payment_status?: PaymentStatus;
+  payment_source?: PaymentSource;
+  paid_at?: string | null;
 }
 
 export interface PerformanceUpdateData {
@@ -533,16 +835,76 @@ export interface PerformanceUpdateData {
   event_time?: string | null;
   duration_minutes?: number;
   product_key?: string | null;
+  event_kind?: EventKind;
   location?: string;
   price_ils?: number | null;
   status?: PerformanceStatus;
   notes?: string;
   skip_automations?: boolean;
+  payment_reminders_enabled?: boolean;
+  payment_status?: PaymentStatus;
+  payment_source?: PaymentSource;
+  paid_at?: string | null;
+  mark_series_exception?: boolean;
+}
+
+export interface RecurringSeriesCreateData {
+  customer_id: number;
+  product_key?: string | null;
+  start_date: string;
+  end_date?: string | null;
+  weekday?: number;
+  event_time?: string | null;
+  duration_minutes?: number;
+  location?: string;
+  price_ils?: number | null;
+  notes?: string;
+  payment_reminders_enabled?: boolean;
+  activate_customer?: boolean;
+}
+
+export interface RecurringSeriesUpdateFromDateData {
+  product_key?: string | null;
+  weekday?: number;
+  event_time?: string | null;
+  duration_minutes?: number;
+  location?: string;
+  price_ils?: number | null;
+  end_date?: string | null;
+  notes?: string;
+  payment_reminders_enabled?: boolean;
+}
+
+export interface SumitReceiptInsertData {
+  doc_id: number;
+  doc_number: number | null;
+  doc_date: string;
+  customer_name: string;
+  customer_phone: string | null;
+  customer_email: string | null;
+  description: string;
+  total_agorot: number;
+  doc_type: number;
+  is_credit: boolean;
+  items: SumitReceiptItem[];
+  status: SumitReceiptStatus;
+  matched_customer_id: number | null;
+  matched_performance_ids: number[];
+  ai_suggestion: SumitAiSuggestion | null;
+  resolution_note: string;
+  sheet_synced_at: string | null;
+  resolved_at: string | null;
 }
 
 function defaultStatusKey(cfg: RuntimeConfig): string {
   if ("new" in cfg.statuses) return "new";
   return cfg.statusOrder[0] ?? "";
+}
+
+function inferEventKind(productKey: string | null | undefined, explicit: EventKind | undefined, cfg: RuntimeConfig): EventKind {
+  if (explicit === "lesson" || explicit === "performance") return explicit;
+  if (productKey && cfg.products[productKey]?.kind === "lesson") return "lesson";
+  return "performance";
 }
 
 export class CrmStore {
@@ -592,25 +954,39 @@ export class CrmStore {
     return store;
   }
 
-  private async ensureCustomerColumns(): Promise<void> {
+  private async getExistingColumns(tableName: string): Promise<Set<string>> {
     const [cols] = await this.pool.query<Array<RowDataPacket & { COLUMN_NAME: string }>>(
       `SELECT COLUMN_NAME
        FROM INFORMATION_SCHEMA.COLUMNS
-       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'leads'`,
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+      [tableName],
     );
-    const existing = new Set(cols.map((c) => c.COLUMN_NAME.toLowerCase()));
+    return new Set(cols.map((c) => c.COLUMN_NAME.toLowerCase()));
+  }
 
-    const additions: Array<[string, string]> = [
+  private async ensureColumns(tableName: string, additions: ReadonlyArray<[string, string]>): Promise<Set<string>> {
+    const existing = await this.getExistingColumns(tableName);
+    for (const [col, sql] of additions) {
+      if (!existing.has(col.toLowerCase())) {
+        await this.pool.query(sql);
+        existing.add(col.toLowerCase());
+      }
+    }
+    return existing;
+  }
+
+  private async ensureCustomerColumns(): Promise<void> {
+    const existing = await this.ensureColumns("leads", [
       ["role", "ALTER TABLE leads ADD COLUMN role VARCHAR(120) NOT NULL DEFAULT '' AFTER full_name"],
       ["id_number", "ALTER TABLE leads ADD COLUMN id_number VARCHAR(64) NOT NULL DEFAULT '' AFTER full_name"],
       ["address", "ALTER TABLE leads ADD COLUMN address VARCHAR(255) NOT NULL DEFAULT '' AFTER email"],
       ["next_contact_date", "ALTER TABLE leads ADD COLUMN next_contact_date VARCHAR(20) NULL"],
-    ];
-    for (const [col, sql] of additions) {
-      if (!existing.has(col)) {
-        await this.pool.query(sql);
-      }
-    }
+      ["payer_name", "ALTER TABLE leads ADD COLUMN payer_name VARCHAR(255) NOT NULL DEFAULT ''"],
+      ["lesson_default_duration", "ALTER TABLE leads ADD COLUMN lesson_default_duration INT NULL"],
+      ["lesson_default_price_ils", "ALTER TABLE leads ADD COLUMN lesson_default_price_ils DECIMAL(12, 2) NULL"],
+      ["lesson_default_location", "ALTER TABLE leads ADD COLUMN lesson_default_location VARCHAR(255) NOT NULL DEFAULT ''"],
+      ["prepaid_lesson_credits", "ALTER TABLE leads ADD COLUMN prepaid_lesson_credits INT NOT NULL DEFAULT 0"],
+    ]);
     if (!existing.has("products_json")) {
       await this.pool.query("ALTER TABLE leads ADD COLUMN products_json TEXT NULL");
       await this.pool.query("UPDATE leads SET products_json = '[]' WHERE products_json IS NULL");
@@ -620,6 +996,48 @@ export class CrmStore {
       await this.pool.query("ALTER TABLE leads MODIFY COLUMN product VARCHAR(64) NOT NULL DEFAULT ''");
     }
     await this.pool.query("ALTER TABLE leads MODIFY COLUMN status VARCHAR(64) NOT NULL DEFAULT 'new'");
+  }
+
+  private async ensureProductColumns(): Promise<void> {
+    await this.ensureColumns("products", [
+      ["kind", "ALTER TABLE products ADD COLUMN kind VARCHAR(32) NOT NULL DEFAULT 'performance'"],
+      ["default_duration_minutes", "ALTER TABLE products ADD COLUMN default_duration_minutes INT NULL"],
+      ["default_price_ils", "ALTER TABLE products ADD COLUMN default_price_ils DECIMAL(12, 2) NULL"],
+      ["payment_link", "ALTER TABLE products ADD COLUMN payment_link VARCHAR(1000) NOT NULL DEFAULT ''"],
+    ]);
+  }
+
+  private async ensureSettingsColumns(): Promise<void> {
+    await this.ensureColumns("app_settings", [
+      ["payment_link_whatsapp_template", "ALTER TABLE app_settings ADD COLUMN payment_link_whatsapp_template TEXT NULL"],
+      ["payment_reminder_before_template", "ALTER TABLE app_settings ADD COLUMN payment_reminder_before_template TEXT NULL"],
+      ["payment_reminder_after_template", "ALTER TABLE app_settings ADD COLUMN payment_reminder_after_template TEXT NULL"],
+    ]);
+  }
+
+  private async ensurePerformanceColumns(): Promise<void> {
+    await this.ensureColumns("performances", [
+      ["event_kind", "ALTER TABLE performances ADD COLUMN event_kind VARCHAR(32) NOT NULL DEFAULT 'performance' AFTER product_key"],
+      ["series_id", "ALTER TABLE performances ADD COLUMN series_id BIGINT NULL"],
+      ["series_original_date", "ALTER TABLE performances ADD COLUMN series_original_date VARCHAR(20) NULL"],
+      ["series_exception", "ALTER TABLE performances ADD COLUMN series_exception TINYINT(1) NOT NULL DEFAULT 0"],
+      ["payment_status", "ALTER TABLE performances ADD COLUMN payment_status VARCHAR(32) NOT NULL DEFAULT 'unpaid'"],
+      ["payment_source", "ALTER TABLE performances ADD COLUMN payment_source VARCHAR(32) NOT NULL DEFAULT 'none'"],
+      ["paid_at", "ALTER TABLE performances ADD COLUMN paid_at VARCHAR(20) NULL"],
+      ["sumit_doc_id", "ALTER TABLE performances ADD COLUMN sumit_doc_id BIGINT NULL"],
+      ["sumit_doc_number", "ALTER TABLE performances ADD COLUMN sumit_doc_number BIGINT NULL"],
+      ["payment_link_sent_at", "ALTER TABLE performances ADD COLUMN payment_link_sent_at VARCHAR(32) NULL"],
+      ["payment_reminder_before_sent_at", "ALTER TABLE performances ADD COLUMN payment_reminder_before_sent_at VARCHAR(32) NULL"],
+      ["payment_reminder_after_sent_at", "ALTER TABLE performances ADD COLUMN payment_reminder_after_sent_at VARCHAR(32) NULL"],
+      ["payment_reminder_dismissed_at", "ALTER TABLE performances ADD COLUMN payment_reminder_dismissed_at VARCHAR(32) NULL"],
+      ["payment_reminders_enabled", "ALTER TABLE performances ADD COLUMN payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0"],
+      ["sheet_synced_at", "ALTER TABLE performances ADD COLUMN sheet_synced_at VARCHAR(32) NULL"],
+      ["sheet_row_tab", "ALTER TABLE performances ADD COLUMN sheet_row_tab VARCHAR(32) NULL"],
+      ["sheet_row_customer", "ALTER TABLE performances ADD COLUMN sheet_row_customer VARCHAR(255) NULL"],
+      ["sheet_row_date", "ALTER TABLE performances ADD COLUMN sheet_row_date VARCHAR(32) NULL"],
+      ["sheet_row_title", "ALTER TABLE performances ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
+      ["sheet_consolidated_by_doc_id", "ALTER TABLE performances ADD COLUMN sheet_consolidated_by_doc_id BIGINT NULL"],
+    ]);
   }
 
   /**
@@ -638,7 +1056,8 @@ export class CrmStore {
 
     const updatedCustomers = await this.withTransaction(async (conn) => {
       const [rows] = await conn.query<ProductRow[]>(
-        `SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order
+        `SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
+                kind, default_duration_minutes, default_price_ils, payment_link
          FROM products
          WHERE product_key = 'band_duo'
          FOR UPDATE`,
@@ -684,8 +1103,9 @@ export class CrmStore {
       for (const p of toInsert) {
         await conn.execute(
           `INSERT INTO products
-            (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
+             kind, default_duration_minutes, default_price_ils, payment_link)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             p.key,
             p.title,
@@ -695,6 +1115,10 @@ export class CrmStore {
             p.email_subject,
             p.email_body,
             p.sort_order,
+            p.kind ?? "performance",
+            p.default_duration_minutes ?? null,
+            p.default_price_ils ?? null,
+            p.payment_link ?? "",
           ],
         );
       }
@@ -723,11 +1147,44 @@ export class CrmStore {
     );
   }
 
+  /** Idempotently seeds the default vocal_lesson product on existing production databases. */
+  private async ensureDefaultVocalLessonProduct(): Promise<void> {
+    const [existing] = await this.pool.query<Array<RowDataPacket & { product_key: string }>>(
+      "SELECT product_key FROM products WHERE kind = 'lesson' OR product_key = 'vocal_lesson' LIMIT 1",
+    );
+    if (existing.length > 0) return;
+
+    const p = DEFAULT_VOCAL_LESSON_PRODUCT;
+    await this.pool.execute(
+      `INSERT IGNORE INTO products
+        (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
+         kind, default_duration_minutes, default_price_ils, payment_link)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        p.key,
+        p.title,
+        p.summary,
+        JSON.stringify(p.videos),
+        p.pdf,
+        p.email_subject,
+        p.email_body,
+        p.sort_order,
+        p.kind ?? "lesson",
+        p.default_duration_minutes ?? 45,
+        p.default_price_ils ?? 180,
+        p.payment_link ?? "",
+      ],
+    );
+  }
+
   private async initSchema(): Promise<void> {
     for (const ddl of SCHEMA_STATEMENTS) {
       await this.pool.query(ddl);
     }
     await this.ensureCustomerColumns();
+    await this.ensureProductColumns();
+    await this.ensureSettingsColumns();
+    await this.ensurePerformanceColumns();
 
     // Seed default business settings if missing.
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
@@ -736,8 +1193,9 @@ export class CrmStore {
     if (settingsRows.length === 0) {
       await this.pool.execute(
         `INSERT INTO app_settings
-          (id, business_name, sender_name, followup_days, whatsapp_template, followup_subject, followup_body)
-         VALUES (1, ?, ?, ?, ?, ?, ?)`,
+          (id, business_name, sender_name, followup_days, whatsapp_template, followup_subject, followup_body,
+           payment_link_whatsapp_template, payment_reminder_before_template, payment_reminder_after_template)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           DEFAULT_SETTINGS.business_name,
           DEFAULT_SETTINGS.sender_name,
@@ -745,6 +1203,9 @@ export class CrmStore {
           DEFAULT_SETTINGS.whatsapp_template,
           DEFAULT_SETTINGS.followup_subject,
           DEFAULT_SETTINGS.followup_body,
+          DEFAULT_PAYMENT_LINK_TEMPLATE,
+          DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
+          DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
         ],
       );
     }
@@ -756,7 +1217,7 @@ export class CrmStore {
     if ((statusCount[0]?.cnt ?? 0) === 0) {
       for (const s of DEFAULT_STATUSES) {
         await this.pool.execute(
-          `INSERT INTO statuses (status_key, label, sort_order) VALUES (?, ?, ?)`,
+          `INSERT IGNORE INTO statuses (status_key, label, sort_order) VALUES (?, ?, ?)`,
           [s.key, s.label, s.sort_order],
         );
       }
@@ -769,9 +1230,10 @@ export class CrmStore {
     if ((prodCount[0]?.cnt ?? 0) === 0) {
       for (const p of DEFAULT_PRODUCTS) {
         await this.pool.execute(
-          `INSERT INTO products
-            (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT IGNORE INTO products
+            (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
+             kind, default_duration_minutes, default_price_ils, payment_link)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             p.key,
             p.title,
@@ -781,11 +1243,16 @@ export class CrmStore {
             p.email_subject,
             p.email_body,
             p.sort_order,
+            p.kind ?? "performance",
+            p.default_duration_minutes ?? null,
+            p.default_price_ils ?? null,
+            p.payment_link ?? "",
           ],
         );
       }
     } else {
       await this.migrateSplitBandDuoProduct();
+      await this.ensureDefaultVocalLessonProduct();
     }
   }
 
@@ -815,7 +1282,9 @@ export class CrmStore {
   // ------------------------------------------------------------------ config
   async loadRuntimeConfig(): Promise<RuntimeConfig> {
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
-      "SELECT business_name, sender_name, followup_days, whatsapp_template, followup_subject, followup_body FROM app_settings WHERE id = 1",
+      `SELECT business_name, sender_name, followup_days, whatsapp_template, followup_subject, followup_body,
+              payment_link_whatsapp_template, payment_reminder_before_template, payment_reminder_after_template
+       FROM app_settings WHERE id = 1`,
     );
     const sRow = settingsRows[0];
     const settings: BusinessSettings = sRow
@@ -826,11 +1295,19 @@ export class CrmStore {
           whatsapp_template: sRow.whatsapp_template,
           followup_subject: sRow.followup_subject,
           followup_body: sRow.followup_body,
+          payment_link_whatsapp_template:
+            sRow.payment_link_whatsapp_template || DEFAULT_PAYMENT_LINK_TEMPLATE,
+          payment_reminder_before_template:
+            sRow.payment_reminder_before_template || DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
+          payment_reminder_after_template:
+            sRow.payment_reminder_after_template || DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
         }
       : { ...DEFAULT_SETTINGS };
 
     const [prodRows] = await this.pool.query<ProductRow[]>(
-      "SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order FROM products ORDER BY sort_order ASC, product_key ASC",
+      `SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
+              kind, default_duration_minutes, default_price_ils, payment_link
+       FROM products ORDER BY sort_order ASC, product_key ASC`,
     );
     const products: Record<string, ProductConfig> = {};
     const productOrder: string[] = [];
@@ -855,10 +1332,19 @@ export class CrmStore {
   }
 
   async updateSettings(settings: BusinessSettings): Promise<BusinessSettings> {
+    const linkTemplate =
+      settings.payment_link_whatsapp_template?.trim() || DEFAULT_PAYMENT_LINK_TEMPLATE;
+    const beforeTemplate =
+      settings.payment_reminder_before_template?.trim() || DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE;
+    const afterTemplate =
+      settings.payment_reminder_after_template?.trim() || DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE;
     await this.pool.execute(
       `UPDATE app_settings
        SET business_name = ?, sender_name = ?, followup_days = ?,
-           whatsapp_template = ?, followup_subject = ?, followup_body = ?
+           whatsapp_template = ?, followup_subject = ?, followup_body = ?,
+           payment_link_whatsapp_template = ?,
+           payment_reminder_before_template = ?,
+           payment_reminder_after_template = ?
        WHERE id = 1`,
       [
         settings.business_name,
@@ -867,9 +1353,17 @@ export class CrmStore {
         settings.whatsapp_template,
         settings.followup_subject,
         settings.followup_body,
+        linkTemplate,
+        beforeTemplate,
+        afterTemplate,
       ],
     );
-    return settings;
+    return {
+      ...settings,
+      payment_link_whatsapp_template: linkTemplate,
+      payment_reminder_before_template: beforeTemplate,
+      payment_reminder_after_template: afterTemplate,
+    };
   }
 
   async upsertStatus(status: StatusConfig): Promise<StatusConfig> {
@@ -907,10 +1401,18 @@ export class CrmStore {
   }
 
   async upsertProduct(product: ProductConfig): Promise<ProductConfig> {
+    const normalized: ProductConfig = {
+      ...product,
+      kind: product.kind === "lesson" ? "lesson" : "performance",
+      default_duration_minutes: product.default_duration_minutes ?? null,
+      default_price_ils: product.default_price_ils ?? null,
+      payment_link: (product.payment_link ?? "").trim(),
+    };
     await this.pool.execute(
       `INSERT INTO products
-        (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
+         kind, default_duration_minutes, default_price_ils, payment_link)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
         title = VALUES(title),
         summary = VALUES(summary),
@@ -918,19 +1420,27 @@ export class CrmStore {
         pdf = VALUES(pdf),
         email_subject = VALUES(email_subject),
         email_body = VALUES(email_body),
-        sort_order = VALUES(sort_order)`,
+        sort_order = VALUES(sort_order),
+        kind = VALUES(kind),
+        default_duration_minutes = VALUES(default_duration_minutes),
+        default_price_ils = VALUES(default_price_ils),
+        payment_link = VALUES(payment_link)`,
       [
-        product.key,
-        product.title,
-        product.summary,
-        JSON.stringify(product.videos),
-        product.pdf,
-        product.email_subject,
-        product.email_body,
-        product.sort_order,
+        normalized.key,
+        normalized.title,
+        normalized.summary,
+        JSON.stringify(normalized.videos),
+        normalized.pdf,
+        normalized.email_subject,
+        normalized.email_body,
+        normalized.sort_order,
+        normalized.kind ?? "performance",
+        normalized.default_duration_minutes ?? null,
+        normalized.default_price_ils ?? null,
+        normalized.payment_link ?? "",
       ],
     );
-    return product;
+    return normalized;
   }
 
   async deleteProduct(productKey: string): Promise<void> {
@@ -949,7 +1459,14 @@ export class CrmStore {
       [productKey],
     );
     if (perfRows.length > 0) {
-      throw new ApiError("לא ניתן למחוק מופע שמשויך להופעות קיימות", 409);
+      throw new ApiError("לא ניתן למחוק מוצר שמשויך להופעות או שיעורים קיימים", 409);
+    }
+    const [seriesRows] = await this.pool.query<Array<RowDataPacket & { id: number }>>(
+      "SELECT id FROM recurring_lesson_series WHERE product_key = ? LIMIT 1",
+      [productKey],
+    );
+    if (seriesRows.length > 0) {
+      throw new ApiError("לא ניתן למחוק מוצר שמשויך לסדרת שיעורים קיימת", 409);
     }
     const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM products WHERE product_key = ?", [
       productKey,
@@ -1016,8 +1533,9 @@ export class CrmStore {
         `INSERT INTO leads
           (full_name, role, id_number, phone, email, address, city, region, organization,
            status, products_json, next_contact_date,
-           notes, tags, source, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+           notes, tags, source, payer_name, lesson_default_duration,
+           lesson_default_price_ils, lesson_default_location, prepaid_lesson_credits, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
         [
           data.full_name,
           data.role ?? "",
@@ -1033,6 +1551,11 @@ export class CrmStore {
           data.next_contact_date || null,
           data.notes ?? "",
           data.tags ?? "",
+          data.payer_name ?? "",
+          data.lesson_default_duration ?? null,
+          data.lesson_default_price_ils ?? null,
+          data.lesson_default_location ?? "",
+          Math.max(0, data.prepaid_lesson_credits ?? 0),
           nowIso(this.tz),
         ],
       );
@@ -1117,6 +1640,11 @@ export class CrmStore {
         "notes",
         "followup_due_at",
         "tags",
+        "payer_name",
+        "lesson_default_duration",
+        "lesson_default_price_ils",
+        "lesson_default_location",
+        "prepaid_lesson_credits",
       ];
       let normalizedNextContact: string | null | undefined;
       for (const col of columnMap) {
@@ -1124,7 +1652,11 @@ export class CrmStore {
           updates.push(`${col} = ?`);
           const val = data[col] ?? null;
           const normalized =
-            (col === "followup_due_at" || col === "next_contact_date") && val === "" ? null : val;
+            (col === "followup_due_at" || col === "next_contact_date") && val === ""
+              ? null
+              : col === "prepaid_lesson_credits" && typeof val === "number"
+                ? Math.max(0, Math.floor(val))
+                : val;
           values.push(normalized);
           if (col === "next_contact_date") {
             normalizedNextContact = normalized === null ? null : String(normalized);
@@ -1168,9 +1700,34 @@ export class CrmStore {
     });
   }
 
+  async adjustCustomerPrepaidCredits(
+    customerId: number,
+    delta: number,
+    conn?: PoolConnection,
+  ): Promise<number> {
+    const q = conn ?? this.pool;
+    await q.execute(
+      "UPDATE leads SET prepaid_lesson_credits = GREATEST(0, prepaid_lesson_credits + ?) WHERE id = ?",
+      [Math.trunc(delta), customerId],
+    );
+    const [rows] = await q.query<Array<RowDataPacket & { prepaid_lesson_credits: number }>>(
+      "SELECT prepaid_lesson_credits FROM leads WHERE id = ?",
+      [customerId],
+    );
+    return Number(rows[0]?.prepaid_lesson_credits ?? 0);
+  }
+
   async deleteCustomer(customerId: number): Promise<void> {
     await this.withTransaction(async (conn) => {
       await this.getCustomer(customerId, conn);
+      const [seriesRows] = await conn.query<Array<RowDataPacket & { id: number }>>(
+        "SELECT id FROM recurring_lesson_series WHERE lead_id = ?",
+        [customerId],
+      );
+      for (const s of seriesRows) {
+        await conn.execute("DELETE FROM recurring_series_skips WHERE series_id = ?", [s.id]);
+      }
+      await conn.execute("DELETE FROM recurring_lesson_series WHERE lead_id = ?", [customerId]);
       await conn.execute("DELETE FROM leads WHERE id = ?", [customerId]);
       await conn.execute("DELETE FROM message_log WHERE lead_id = ?", [customerId]);
       await conn.execute("DELETE FROM customer_activities WHERE lead_id = ?", [customerId]);
@@ -1198,12 +1755,21 @@ export class CrmStore {
       clauses.push("p.status = ?");
       params.push(filters.status);
     }
+    if (filters.eventKind) {
+      clauses.push("p.event_kind = ?");
+      params.push(filters.eventKind);
+    }
+    if (filters.paymentStatus) {
+      clauses.push("p.payment_status = ?");
+      params.push(filters.paymentStatus);
+    }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const [rows] = await this.pool.query<PerformanceRow[]>(
       `SELECT p.*,
               l.full_name AS customer_name,
               l.organization AS customer_organization,
-              l.phone AS customer_phone
+              l.phone AS customer_phone,
+              l.payer_name AS customer_payer_name
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        ${whereSql}
@@ -1219,15 +1785,40 @@ export class CrmStore {
       `SELECT p.*,
               l.full_name AS customer_name,
               l.organization AS customer_organization,
-              l.phone AS customer_phone
+              l.phone AS customer_phone,
+              l.payer_name AS customer_payer_name
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.id = ?`,
       [performanceId],
     );
     const row = rows[0];
-    if (!row) throw new ApiError("ההופעה לא נמצאה", 404);
+    if (!row) throw new ApiError("האירוע לא נמצא", 404);
     return rowToPerformance(row);
+  }
+
+  private async activateCustomerIfRequested(
+    customerId: number,
+    previous: Customer,
+    cfg: RuntimeConfig,
+    conn: PoolConnection,
+  ): Promise<void> {
+    if ("active" in cfg.statuses && previous.status !== "active") {
+      const fromLabel = cfg.statuses[previous.status]?.label ?? previous.status;
+      const toLabel = cfg.statuses.active?.label ?? "active";
+      await conn.execute("UPDATE leads SET status = ? WHERE id = ?", ["active", customerId]);
+      await this.insertActivityRow(
+        customerId,
+        "status_change",
+        `סטטוס שונה מ-"${fromLabel}" ל-"${toLabel}"`,
+        null,
+        { from: previous.status, to: "active", from_label: fromLabel, to_label: toLabel },
+        conn,
+      );
+    }
+    if (previous.followup_due_at !== null) {
+      await conn.execute("UPDATE leads SET followup_due_at = NULL WHERE id = ?", [customerId]);
+    }
   }
 
   async createPerformance(
@@ -1236,50 +1827,67 @@ export class CrmStore {
   ): Promise<{ performance: Performance; customer: Customer }> {
     const productKey = data.product_key ? data.product_key.trim() : null;
     if (productKey !== null && !(productKey in cfg.products)) {
-      throw new ApiError("מופע לא קיים במערכת", 400);
+      throw new ApiError("מוצר לא קיים במערכת", 400);
     }
+    const eventKind = inferEventKind(productKey, data.event_kind, cfg);
+    const remindersEnabled =
+      data.payment_reminders_enabled !== undefined
+        ? data.payment_reminders_enabled
+        : eventKind === "lesson";
 
     return this.withTransaction(async (conn) => {
       const previous = await this.getCustomer(data.customer_id, conn);
       const createdAt = nowIso(this.tz);
+
+      let paymentStatus: PaymentStatus = data.payment_status ?? "unpaid";
+      let paymentSource: PaymentSource = data.payment_source ?? "none";
+      let paidAt: string | null = data.paid_at ?? null;
+      let consolidatedByDocId: number | null = null;
+
+      // Auto-consume a prepaid bundle credit for newly scheduled vocal lessons when available.
+      if (
+        eventKind === "lesson" &&
+        paymentStatus === "unpaid" &&
+        (data.status ?? "scheduled") !== "canceled" &&
+        (previous.prepaid_lesson_credits ?? 0) > 0
+      ) {
+        await this.adjustCustomerPrepaidCredits(data.customer_id, -1, conn);
+        paymentStatus = "paid";
+        paymentSource = "bundle";
+        paidAt = todayIso(this.tz);
+        consolidatedByDocId = -1; // Covered by prepaid bundle row; do not emit duplicate Sheet row.
+      }
+
       const [res] = await conn.execute<ResultSetHeader>(
         `INSERT INTO performances
-          (lead_id, product_key, event_date, event_time, duration_minutes, location, price_ils,
-           status, notes, skip_automations, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          (lead_id, product_key, event_kind, event_date, event_time, duration_minutes, location, price_ils,
+           status, notes, skip_automations, payment_reminders_enabled, payment_status, payment_source,
+           paid_at, sheet_consolidated_by_doc_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         [
           data.customer_id,
           productKey,
+          eventKind,
           data.event_date,
           data.event_time ?? null,
-          data.duration_minutes ?? 60,
+          data.duration_minutes ?? (eventKind === "lesson" ? 45 : 60),
           data.location ?? "",
           data.price_ils ?? null,
           data.status ?? "scheduled",
           data.notes ?? "",
           data.skip_automations ? 1 : 0,
+          remindersEnabled ? 1 : 0,
+          paymentStatus,
+          paymentSource,
+          paidAt,
+          consolidatedByDocId,
           createdAt,
         ],
       );
       const insertedId = Number(res.insertId);
 
       if (data.activate_customer) {
-        if ("active" in cfg.statuses && previous.status !== "active") {
-          const fromLabel = cfg.statuses[previous.status]?.label ?? previous.status;
-          const toLabel = cfg.statuses.active?.label ?? "active";
-          await conn.execute("UPDATE leads SET status = ? WHERE id = ?", ["active", data.customer_id]);
-          await this.insertActivityRow(
-            data.customer_id,
-            "status_change",
-            `סטטוס שונה מ-"${fromLabel}" ל-"${toLabel}"`,
-            null,
-            { from: previous.status, to: "active", from_label: fromLabel, to_label: toLabel },
-            conn,
-          );
-        }
-        if (previous.followup_due_at !== null) {
-          await conn.execute("UPDATE leads SET followup_due_at = NULL WHERE id = ?", [data.customer_id]);
-        }
+        await this.activateCustomerIfRequested(data.customer_id, previous, cfg, conn);
       }
 
       const [performance, customer] = await Promise.all([
@@ -1297,12 +1905,12 @@ export class CrmStore {
   ): Promise<Performance> {
     if (data.product_key !== undefined && data.product_key !== null) {
       if (!(data.product_key in cfg.products)) {
-        throw new ApiError("מופע לא קיים במערכת", 400);
+        throw new ApiError("מוצר לא קיים במערכת", 400);
       }
     }
 
     return this.withTransaction(async (conn) => {
-      await this.getPerformance(performanceId, conn);
+      const existing = await this.getPerformance(performanceId, conn);
       if (data.customer_id !== undefined) {
         await this.getCustomer(data.customer_id, conn);
       }
@@ -1316,6 +1924,15 @@ export class CrmStore {
       if (data.product_key !== undefined) {
         updates.push("product_key = ?");
         values.push(data.product_key);
+        if (data.event_kind === undefined) {
+          const inferred = inferEventKind(data.product_key, undefined, cfg);
+          updates.push("event_kind = ?");
+          values.push(inferred);
+        }
+      }
+      if (data.event_kind !== undefined) {
+        updates.push("event_kind = ?");
+        values.push(data.event_kind);
       }
       if (data.event_date !== undefined) {
         updates.push("event_date = ?");
@@ -1349,6 +1966,36 @@ export class CrmStore {
         updates.push("skip_automations = ?");
         values.push(data.skip_automations ? 1 : 0);
       }
+      if (data.payment_reminders_enabled !== undefined) {
+        updates.push("payment_reminders_enabled = ?");
+        values.push(data.payment_reminders_enabled ? 1 : 0);
+      }
+      if (data.payment_status !== undefined) {
+        updates.push("payment_status = ?");
+        values.push(data.payment_status);
+      }
+      if (data.payment_source !== undefined) {
+        updates.push("payment_source = ?");
+        values.push(data.payment_source);
+      }
+      if (data.paid_at !== undefined) {
+        updates.push("paid_at = ?");
+        values.push(data.paid_at);
+      }
+
+      // Mark single occurrence as customized exception when part of a recurring series and schedule/details change.
+      const scheduleFieldChanged =
+        data.event_date !== undefined ||
+        data.event_time !== undefined ||
+        data.duration_minutes !== undefined ||
+        data.location !== undefined ||
+        data.price_ils !== undefined ||
+        data.product_key !== undefined ||
+        data.notes !== undefined;
+      if (existing.series_id && (data.mark_series_exception || scheduleFieldChanged)) {
+        updates.push("series_exception = 1");
+      }
+
       if (updates.length > 0) {
         updates.push("updated_at = ?");
         values.push(nowIso(this.tz));
@@ -1361,11 +2008,640 @@ export class CrmStore {
     });
   }
 
-  async deletePerformance(performanceId: number): Promise<void> {
-    await this.withTransaction(async (conn) => {
-      await this.getPerformance(performanceId, conn);
+  async deletePerformance(performanceId: number): Promise<Performance> {
+    return this.withTransaction(async (conn) => {
+      const existing = await this.getPerformance(performanceId, conn);
+      // Record skip so a deleted occurrence of a recurring series never regenerates.
+      if (existing.series_id && existing.series_original_date) {
+        await conn.execute(
+          "INSERT IGNORE INTO recurring_series_skips (series_id, original_date) VALUES (?, ?)",
+          [existing.series_id, existing.series_original_date],
+        );
+      }
       await conn.execute("DELETE FROM performances WHERE id = ?", [performanceId]);
+      return existing;
     });
+  }
+
+  // ------------------------------------------------ recurring lesson series
+  async listRecurringSeries(customerId?: number): Promise<RecurringLessonSeries[]> {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (customerId !== undefined) {
+      clauses.push("s.lead_id = ?");
+      params.push(customerId);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const [rows] = await this.pool.query<RecurringSeriesRow[]>(
+      `SELECT s.*, l.full_name AS customer_name
+       FROM recurring_lesson_series s
+       INNER JOIN leads l ON l.id = s.lead_id
+       ${whereSql}
+       ORDER BY s.active DESC, s.weekday ASC, COALESCE(s.event_time, '99:99') ASC, s.id ASC`,
+      params,
+    );
+    return rows.map(rowToRecurringSeries);
+  }
+
+  async getRecurringSeries(seriesId: number, conn?: PoolConnection): Promise<RecurringLessonSeries> {
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<RecurringSeriesRow[]>(
+      `SELECT s.*, l.full_name AS customer_name
+       FROM recurring_lesson_series s
+       INNER JOIN leads l ON l.id = s.lead_id
+       WHERE s.id = ?`,
+      [seriesId],
+    );
+    const row = rows[0];
+    if (!row) throw new ApiError("סדרת השיעורים לא נמצאה", 404);
+    return rowToRecurringSeries(row);
+  }
+
+  /** Materializes weekly occurrences for one series up to `horizonEndIso` (~3 months ahead). */
+  private async materializeSeriesInConn(
+    series: RecurringLessonSeries,
+    horizonStartIso: string,
+    horizonEndIso: string,
+    conn: PoolConnection,
+  ): Promise<Performance[]> {
+    if (!series.active) return [];
+    const effectiveEnd =
+      series.end_date && series.end_date < horizonEndIso ? series.end_date : horizonEndIso;
+    const effectiveStart =
+      series.start_date > horizonStartIso ? series.start_date : horizonStartIso;
+    if (effectiveStart > effectiveEnd) return [];
+
+    // Align first occurrence date on or after effectiveStart matching series.weekday.
+    const startDow = isoWeekday(effectiveStart);
+    const offset = (series.weekday - startDow + 7) % 7;
+    let cursor = shiftIsoDate(effectiveStart, offset);
+    if (cursor > effectiveEnd) return [];
+
+    const [existingRows] = await conn.query<
+      Array<RowDataPacket & { series_original_date: string | null; event_date: string }>
+    >(
+      "SELECT series_original_date, event_date FROM performances WHERE series_id = ?",
+      [series.id],
+    );
+    const existingDates = new Set<string>();
+    for (const r of existingRows) {
+      if (r.series_original_date) existingDates.add(r.series_original_date);
+      existingDates.add(r.event_date);
+    }
+
+    const [skipRows] = await conn.query<Array<RowDataPacket & { original_date: string }>>(
+      "SELECT original_date FROM recurring_series_skips WHERE series_id = ?",
+      [series.id],
+    );
+    for (const r of skipRows) {
+      existingDates.add(r.original_date);
+    }
+
+    const customer = await this.getCustomer(series.customer_id, conn);
+    let remainingCredits = customer.prepaid_lesson_credits ?? 0;
+    const createdIds: number[] = [];
+    const createdAt = nowIso(this.tz);
+    const today = todayIso(this.tz);
+
+    while (cursor <= effectiveEnd) {
+      if (!existingDates.has(cursor)) {
+        let paymentStatus: PaymentStatus = "unpaid";
+        let paymentSource: PaymentSource = "none";
+        let paidAt: string | null = null;
+        let consolidatedByDocId: number | null = null;
+
+        if (remainingCredits > 0) {
+          remainingCredits -= 1;
+          await this.adjustCustomerPrepaidCredits(series.customer_id, -1, conn);
+          paymentStatus = "paid";
+          paymentSource = "bundle";
+          paidAt = today;
+          consolidatedByDocId = -1;
+        }
+
+        const [res] = await conn.execute<ResultSetHeader>(
+          `INSERT INTO performances
+            (lead_id, product_key, event_kind, event_date, event_time, duration_minutes, location, price_ils,
+             status, notes, skip_automations, series_id, series_original_date, series_exception,
+             payment_reminders_enabled, payment_status, payment_source, paid_at,
+             sheet_consolidated_by_doc_id, created_at, updated_at)
+           VALUES (?, ?, 'lesson', ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, NULL)`,
+          [
+            series.customer_id,
+            series.product_key,
+            cursor,
+            series.event_time,
+            series.duration_minutes,
+            series.location,
+            series.price_ils,
+            series.notes,
+            series.id,
+            cursor,
+            series.payment_reminders_enabled ? 1 : 0,
+            paymentStatus,
+            paymentSource,
+            paidAt,
+            consolidatedByDocId,
+            createdAt,
+          ],
+        );
+        createdIds.push(Number(res.insertId));
+        existingDates.add(cursor);
+      }
+      cursor = shiftIsoDate(cursor, 7);
+    }
+
+    const created: Performance[] = [];
+    for (const id of createdIds) {
+      created.push(await this.getPerformance(id, conn));
+    }
+    return created;
+  }
+
+  /** Ensures all active recurring lesson series have occurrences generated ~3 months (92 days) ahead. */
+  async ensureSeriesHorizon(horizonDays = 92): Promise<Performance[]> {
+    const today = todayIso(this.tz);
+    const horizonStart = shiftIsoDate(today, -1);
+    const horizonEnd = shiftIsoDate(today, horizonDays);
+    const seriesList = await this.listRecurringSeries();
+    const activeSeries = seriesList.filter((s) => s.active);
+    if (activeSeries.length === 0) return [];
+
+    return this.withTransaction(async (conn) => {
+      const created: Performance[] = [];
+      for (const s of activeSeries) {
+        const items = await this.materializeSeriesInConn(s, horizonStart, horizonEnd, conn);
+        created.push(...items);
+      }
+      return created;
+    });
+  }
+
+  async createRecurringSeries(
+    data: RecurringSeriesCreateData,
+    cfg: RuntimeConfig,
+  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer }> {
+    const productKey = data.product_key ? data.product_key.trim() : null;
+    if (productKey !== null && !(productKey in cfg.products)) {
+      throw new ApiError("מוצר לא קיים במערכת", 400);
+    }
+    if (data.end_date && data.end_date < data.start_date) {
+      throw new ApiError("תאריך הסיום חייב להיות אחרי תאריך ההתחלה", 400);
+    }
+    const weekday = data.weekday !== undefined ? data.weekday : isoWeekday(data.start_date);
+    const horizonEnd = shiftIsoDate(todayIso(this.tz), 92);
+
+    return this.withTransaction(async (conn) => {
+      const previous = await this.getCustomer(data.customer_id, conn);
+      const createdAt = nowIso(this.tz);
+      const [res] = await conn.execute<ResultSetHeader>(
+        `INSERT INTO recurring_lesson_series
+          (lead_id, product_key, weekday, event_time, duration_minutes, location, price_ils,
+           start_date, end_date, notes, payment_reminders_enabled, active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
+        [
+          data.customer_id,
+          productKey,
+          weekday,
+          data.event_time ?? null,
+          data.duration_minutes ?? 45,
+          data.location ?? "",
+          data.price_ils ?? null,
+          data.start_date,
+          data.end_date ?? null,
+          data.notes ?? "",
+          data.payment_reminders_enabled !== false ? 1 : 0,
+          createdAt,
+        ],
+      );
+      const seriesId = Number(res.insertId);
+      if (data.activate_customer) {
+        await this.activateCustomerIfRequested(data.customer_id, previous, cfg, conn);
+      }
+      const series = await this.getRecurringSeries(seriesId, conn);
+      const effectiveHorizonEnd =
+        series.start_date > horizonEnd ? shiftIsoDate(series.start_date, 92) : horizonEnd;
+      const performances = await this.materializeSeriesInConn(
+        series,
+        series.start_date,
+        effectiveHorizonEnd,
+        conn,
+      );
+      const customer = await this.getCustomer(data.customer_id, conn);
+      return { series, performances, customer };
+    });
+  }
+
+  /**
+   * "Edit this occurrence onwards": updates series template and all unmodified future unpaid
+   * scheduled occurrences >= fromDate, while preserving past/completed/paid lessons and custom single edits.
+   */
+  async updateRecurringSeriesFromDate(
+    seriesId: number,
+    fromDate: string,
+    data: RecurringSeriesUpdateFromDateData,
+    cfg: RuntimeConfig,
+  ): Promise<{
+    series: RecurringLessonSeries;
+    updatedPerformances: Performance[];
+    previousSnapshots: Map<number, Performance>;
+    removedPerformances: Performance[];
+  }> {
+    if (data.product_key !== undefined && data.product_key !== null && !(data.product_key in cfg.products)) {
+      throw new ApiError("מוצר לא קיים במערכת", 400);
+    }
+
+    return this.withTransaction(async (conn) => {
+      const current = await this.getRecurringSeries(seriesId, conn);
+      const nextWeekday = data.weekday ?? current.weekday;
+      const nextTime = data.event_time !== undefined ? data.event_time : current.event_time;
+      const nextDuration = data.duration_minutes ?? current.duration_minutes;
+      const nextLocation = data.location !== undefined ? data.location : current.location;
+      const nextPrice = data.price_ils !== undefined ? data.price_ils : current.price_ils;
+      const nextProductKey = data.product_key !== undefined ? data.product_key : current.product_key;
+      const nextEndDate = data.end_date !== undefined ? data.end_date : current.end_date;
+      const nextNotes = data.notes !== undefined ? data.notes : current.notes;
+      const nextReminders =
+        data.payment_reminders_enabled !== undefined
+          ? data.payment_reminders_enabled
+          : current.payment_reminders_enabled;
+
+      const updatedAt = nowIso(this.tz);
+      await conn.execute(
+        `UPDATE recurring_lesson_series
+         SET product_key = ?, weekday = ?, event_time = ?, duration_minutes = ?,
+             location = ?, price_ils = ?, end_date = ?, notes = ?,
+             payment_reminders_enabled = ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          nextProductKey,
+          nextWeekday,
+          nextTime,
+          nextDuration,
+          nextLocation,
+          nextPrice,
+          nextEndDate,
+          nextNotes,
+          nextReminders ? 1 : 0,
+          updatedAt,
+          seriesId,
+        ],
+      );
+
+      // Select unmodified future unpaid scheduled occurrences from fromDate onward.
+      const [rows] = await conn.query<PerformanceRow[]>(
+        `SELECT p.*,
+                l.full_name AS customer_name,
+                l.organization AS customer_organization,
+                l.phone AS customer_phone,
+                l.payer_name AS customer_payer_name
+         FROM performances p
+         INNER JOIN leads l ON l.id = p.lead_id
+         WHERE p.series_id = ?
+           AND p.event_date >= ?
+           AND p.status = 'scheduled'
+           AND p.payment_status = 'unpaid'
+           AND p.series_exception = 0
+         ORDER BY p.event_date ASC`,
+        [seriesId, fromDate],
+      );
+
+      const previousSnapshots = new Map<number, Performance>();
+      const updatedIds: number[] = [];
+      const removedPerformances: Performance[] = [];
+      const dayDelta = nextWeekday - current.weekday;
+
+      for (const row of rows) {
+        const prev = rowToPerformance(row);
+        const shiftedDate = dayDelta !== 0 ? shiftIsoDate(prev.event_date, dayDelta) : prev.event_date;
+
+        // If new end_date truncates this occurrence, cancel it.
+        if (nextEndDate && shiftedDate > nextEndDate) {
+          await conn.execute(
+            "UPDATE performances SET status = 'canceled', updated_at = ? WHERE id = ?",
+            [updatedAt, prev.id],
+          );
+          removedPerformances.push(prev);
+          continue;
+        }
+
+        previousSnapshots.set(prev.id, prev);
+        await conn.execute(
+          `UPDATE performances
+           SET product_key = ?, event_date = ?, series_original_date = ?, event_time = ?,
+               duration_minutes = ?, location = ?, price_ils = ?, notes = ?,
+               payment_reminders_enabled = ?, updated_at = ?
+           WHERE id = ?`,
+          [
+            nextProductKey,
+            shiftedDate,
+            shiftedDate,
+            nextTime,
+            nextDuration,
+            nextLocation,
+            nextPrice,
+            nextNotes,
+            nextReminders ? 1 : 0,
+            updatedAt,
+            prev.id,
+          ],
+        );
+        updatedIds.push(prev.id);
+      }
+
+      const series = await this.getRecurringSeries(seriesId, conn);
+      const horizonEnd = shiftIsoDate(todayIso(this.tz), 92);
+      const newlyMaterialized = await this.materializeSeriesInConn(series, fromDate, horizonEnd, conn);
+      const updatedPerformances: Performance[] = [...newlyMaterialized];
+      for (const id of updatedIds) {
+        updatedPerformances.push(await this.getPerformance(id, conn));
+      }
+
+      return { series, updatedPerformances, previousSnapshots, removedPerformances };
+    });
+  }
+
+  /**
+   * "Cancel this occurrence onwards": ends the series before `fromDate` and cancels all future
+   * unpaid scheduled occurrences on or after `fromDate` (keeping paid/completed history intact).
+   */
+  async cancelRecurringSeriesFromDate(
+    seriesId: number,
+    fromDate: string,
+  ): Promise<{ series: RecurringLessonSeries; canceledPerformances: Performance[] }> {
+    return this.withTransaction(async (conn) => {
+      const current = await this.getRecurringSeries(seriesId, conn);
+      const newEndDate = shiftIsoDate(fromDate, -1);
+      const stillActive = newEndDate >= current.start_date && newEndDate >= todayIso(this.tz);
+      const updatedAt = nowIso(this.tz);
+
+      await conn.execute(
+        `UPDATE recurring_lesson_series
+         SET end_date = ?, active = ?, updated_at = ?
+         WHERE id = ?`,
+        [newEndDate, stillActive ? 1 : 0, updatedAt, seriesId],
+      );
+
+      const [rows] = await conn.query<PerformanceRow[]>(
+        `SELECT p.*,
+                l.full_name AS customer_name,
+                l.organization AS customer_organization,
+                l.phone AS customer_phone,
+                l.payer_name AS customer_payer_name
+         FROM performances p
+         INNER JOIN leads l ON l.id = p.lead_id
+         WHERE p.series_id = ?
+           AND p.event_date >= ?
+           AND p.status = 'scheduled'
+           AND p.payment_status = 'unpaid'
+         ORDER BY p.event_date ASC`,
+        [seriesId, fromDate],
+      );
+
+      const canceledPerformances: Performance[] = [];
+      for (const row of rows) {
+        await conn.execute(
+          "UPDATE performances SET status = 'canceled', updated_at = ? WHERE id = ?",
+          [updatedAt, row.id],
+        );
+        canceledPerformances.push(rowToPerformance(row));
+      }
+
+      const series = await this.getRecurringSeries(seriesId, conn);
+      return { series, canceledPerformances };
+    });
+  }
+
+  // ------------------------------------------------ payment & sheet tracking
+  async markPerformancePayment(
+    performanceId: number,
+    data: {
+      payment_status: PaymentStatus;
+      payment_source: PaymentSource;
+      paid_at: string | null;
+      sumit_doc_id?: number | null;
+      sumit_doc_number?: number | null;
+      sheet_consolidated_by_doc_id?: number | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<Performance> {
+    const q = conn ?? this.pool;
+    const updatedAt = nowIso(this.tz);
+    await q.execute(
+      `UPDATE performances
+       SET payment_status = ?,
+           payment_source = ?,
+           paid_at = ?,
+           sumit_doc_id = COALESCE(?, sumit_doc_id),
+           sumit_doc_number = COALESCE(?, sumit_doc_number),
+           sheet_consolidated_by_doc_id = COALESCE(?, sheet_consolidated_by_doc_id),
+           updated_at = ?
+       WHERE id = ?`,
+      [
+        data.payment_status,
+        data.payment_source,
+        data.paid_at,
+        data.sumit_doc_id ?? null,
+        data.sumit_doc_number ?? null,
+        data.sheet_consolidated_by_doc_id ?? null,
+        updatedAt,
+        performanceId,
+      ],
+    );
+    return this.getPerformance(performanceId, conn);
+  }
+
+  async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
+    const now = nowIso(this.tz);
+    await this.pool.execute(
+      "UPDATE performances SET payment_link_sent_at = ?, updated_at = ? WHERE id = ?",
+      [now, now, performanceId],
+    );
+    return this.getPerformance(performanceId);
+  }
+
+  async markPerformanceReminderSent(
+    performanceId: number,
+    phase: "before" | "after",
+  ): Promise<Performance> {
+    const now = nowIso(this.tz);
+    const col =
+      phase === "before" ? "payment_reminder_before_sent_at" : "payment_reminder_after_sent_at";
+    await this.pool.execute(`UPDATE performances SET ${col} = ?, updated_at = ? WHERE id = ?`, [
+      now,
+      now,
+      performanceId,
+    ]);
+    return this.getPerformance(performanceId);
+  }
+
+  async dismissPerformanceReminder(performanceId: number): Promise<Performance> {
+    const now = nowIso(this.tz);
+    await this.pool.execute(
+      "UPDATE performances SET payment_reminder_dismissed_at = ?, updated_at = ? WHERE id = ?",
+      [now, now, performanceId],
+    );
+    return this.getPerformance(performanceId);
+  }
+
+  async updatePerformanceSheetSync(
+    performanceId: number,
+    sync: {
+      sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
+      sheet_row_customer: string | null;
+      sheet_row_date: string | null;
+      sheet_row_title: string | null;
+      sheet_consolidated_by_doc_id?: number | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute(
+      `UPDATE performances
+       SET sheet_synced_at = ?,
+           sheet_row_tab = ?,
+           sheet_row_customer = ?,
+           sheet_row_date = ?,
+           sheet_row_title = ?,
+           sheet_consolidated_by_doc_id = COALESCE(?, sheet_consolidated_by_doc_id)
+       WHERE id = ?`,
+      [
+        sync.sheet_synced_at,
+        sync.sheet_row_tab ?? null,
+        sync.sheet_row_customer,
+        sync.sheet_row_date,
+        sync.sheet_row_title,
+        sync.sheet_consolidated_by_doc_id ?? null,
+        performanceId,
+      ],
+    );
+  }
+
+  /**
+   * Lists non-canceled events eligible to have their initial "טרם" row added to the Income Sheet:
+   * performances & ad-hoc lessons immediately, and repeating series lessons within the rolling window (7 days).
+   */
+  async listEventsDueForSheetSync(rollingWindowEndIso: string): Promise<Performance[]> {
+    const [rows] = await this.pool.query<PerformanceRow[]>(
+      `SELECT p.*,
+              l.full_name AS customer_name,
+              l.organization AS customer_organization,
+              l.phone AS customer_phone,
+              l.payer_name AS customer_payer_name
+       FROM performances p
+       INNER JOIN leads l ON l.id = p.lead_id
+       WHERE p.status != 'canceled'
+         AND p.payment_status = 'unpaid'
+         AND p.sheet_synced_at IS NULL
+         AND p.sheet_consolidated_by_doc_id IS NULL
+         AND (p.series_id IS NULL OR p.event_date <= ?)
+       ORDER BY p.event_date ASC, p.id ASC`,
+      [rollingWindowEndIso],
+    );
+    return rows.map(rowToPerformance);
+  }
+
+  // --------------------------------------------------------- sumit receipts
+  async getSumitReceipt(docId: number, conn?: PoolConnection): Promise<SumitReceiptRecord | null> {
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<SumitReceiptRow[]>(
+      "SELECT * FROM sumit_receipts WHERE doc_id = ?",
+      [docId],
+    );
+    const row = rows[0];
+    return row ? rowToSumitReceipt(row) : null;
+  }
+
+  async listSumitReceipts(status?: SumitReceiptStatus): Promise<SumitReceiptRecord[]> {
+    const whereSql = status ? "WHERE status = ?" : "";
+    const params = status ? [status] : [];
+    const [rows] = await this.pool.query<SumitReceiptRow[]>(
+      `SELECT * FROM sumit_receipts ${whereSql} ORDER BY doc_date DESC, doc_id DESC LIMIT 200`,
+      params,
+    );
+    return rows.map(rowToSumitReceipt);
+  }
+
+  async getMaxSumitDocId(): Promise<number> {
+    const [rows] = await this.pool.query<Array<RowDataPacket & { max_id: number | null }>>(
+      "SELECT MAX(doc_id) AS max_id FROM sumit_receipts",
+    );
+    return Number(rows[0]?.max_id ?? 0);
+  }
+
+  async insertSumitReceipt(data: SumitReceiptInsertData, conn?: PoolConnection): Promise<SumitReceiptRecord> {
+    const q = conn ?? this.pool;
+    const createdAt = nowIso(this.tz);
+    await q.execute(
+      `INSERT INTO sumit_receipts
+        (doc_id, doc_number, doc_date, customer_name, customer_phone, customer_email, description,
+         total_agorot, doc_type, is_credit, items_json, status, matched_customer_id,
+         matched_performance_ids_json, ai_suggestion_json, resolution_note, sheet_synced_at,
+         created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        data.doc_id,
+        data.doc_number,
+        data.doc_date,
+        data.customer_name,
+        data.customer_phone,
+        data.customer_email,
+        data.description,
+        data.total_agorot,
+        data.doc_type,
+        data.is_credit ? 1 : 0,
+        JSON.stringify(data.items),
+        data.status,
+        data.matched_customer_id,
+        JSON.stringify(data.matched_performance_ids),
+        data.ai_suggestion ? JSON.stringify(data.ai_suggestion) : null,
+        data.resolution_note,
+        data.sheet_synced_at,
+        createdAt,
+        data.resolved_at,
+      ],
+    );
+    const inserted = await this.getSumitReceipt(data.doc_id, conn);
+    if (!inserted) throw new ApiError("שמירת הקבלה נכשלה", 500);
+    return inserted;
+  }
+
+  async updateSumitReceiptResolution(
+    docId: number,
+    data: {
+      status: SumitReceiptStatus;
+      matched_customer_id?: number | null;
+      matched_performance_ids?: number[];
+      resolution_note?: string;
+      sheet_synced_at?: string | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<SumitReceiptRecord> {
+    const q = conn ?? this.pool;
+    const resolvedAt = nowIso(this.tz);
+    await q.execute(
+      `UPDATE sumit_receipts
+       SET status = ?,
+           matched_customer_id = ?,
+           matched_performance_ids_json = ?,
+           resolution_note = ?,
+           sheet_synced_at = COALESCE(?, sheet_synced_at),
+           resolved_at = ?
+       WHERE doc_id = ?`,
+      [
+        data.status,
+        data.matched_customer_id ?? null,
+        JSON.stringify(data.matched_performance_ids ?? []),
+        data.resolution_note ?? "",
+        data.sheet_synced_at ?? null,
+        resolvedAt,
+        docId,
+      ],
+    );
+    const updated = await this.getSumitReceipt(docId, conn);
+    if (!updated) throw new ApiError("הקבלה לא נמצאה", 404);
+    return updated;
   }
 
   // -------------------------------------------------------------- activities

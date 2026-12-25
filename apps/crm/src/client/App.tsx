@@ -3,9 +3,13 @@ import type {
   AppConfigSummary,
   AppStateResponse,
   Customer,
+  EventKind,
   NotificationItem,
+  PaymentReminderItem,
   Performance,
   ProductConfig,
+  RecurringLessonSeries,
+  SumitReceiptRecord,
 } from "../shared/types.js";
 import { api, getErrorMessage } from "./api.js";
 import { AlertsBar } from "./components/AlertsBar.js";
@@ -14,13 +18,15 @@ import { CustomerDrawer } from "./components/CustomerDrawer.js";
 import { CustomerEditDialog } from "./components/CustomerEditDialog.js";
 import { CustomerTable } from "./components/CustomerTable.js";
 import { EmailPreviewDialog } from "./components/EmailPreviewDialog.js";
-import { FilterToolbar } from "./components/FilterToolbar.js";
+import { FilterToolbar, type AudienceFilter } from "./components/FilterToolbar.js";
 import { Header } from "./components/Header.js";
 import { HelpDialog } from "./components/HelpDialog.js";
 import { ImportDialog } from "./components/ImportDialog.js";
+import { PaymentRemindersStrip } from "./components/PaymentRemindersStrip.js";
 import { PerformanceDialog } from "./components/PerformanceDialog.js";
 import { PerformancesView } from "./components/PerformancesView.js";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog.js";
+import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
 import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
@@ -32,6 +38,7 @@ import {
   type SortKey,
   type TableFilters,
 } from "./filters.js";
+import { isStudentMissingNextLesson, isVocalStudent } from "./performanceLabels.js";
 import {
   buildWorkspaceUrlSearch,
   readWorkspaceUrlState,
@@ -80,6 +87,9 @@ function CrmWorkspace() {
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [performances, setPerformances] = useState<Performance[]>([]);
+  const [recurringSeries, setRecurringSeries] = useState<RecurringLessonSeries[]>([]);
+  const [paymentReminders, setPaymentReminders] = useState<PaymentReminderItem[]>([]);
+  const [pendingSumitReceipts, setPendingSumitReceipts] = useState<SumitReceiptRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [config, setConfig] = useState<AppConfigSummary>(DEFAULT_CONFIG);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -98,6 +108,7 @@ function CrmWorkspace() {
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(
     () => initialUrl.tab ?? (hasExplicitInitialTabOrFilter ? "all" : "today"),
   );
+  const [audienceFilter, setAudienceFilter] = useState<AudienceFilter>("all");
   const [filters, setFilters] = useState<TableFilters>(() => initialUrl.filters);
   const [sortKey, setSortKey] = useState<SortKey>(() => initialUrl.sortKey);
   const [sortDir, setSortDir] = useState<SortDir>(() => initialUrl.sortDir);
@@ -112,7 +123,9 @@ function CrmWorkspace() {
     performance: Performance | null;
     initialDate?: string | null;
     initialCustomerId?: number | null;
+    initialEventKind?: EventKind;
   }>({ open: false, performance: null });
+  const [sumitDialogOpen, setSumitDialogOpen] = useState(false);
   const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -130,6 +143,9 @@ function CrmWorkspace() {
       const data = await api<AppStateResponse>("GET", "/api/state");
       setCustomers(data.customers);
       setPerformances(data.performances ?? []);
+      setRecurringSeries(data.recurring_series ?? []);
+      setPaymentReminders(data.payment_reminders ?? []);
+      setPendingSumitReceipts(data.pending_sumit_receipts ?? []);
       setNotifications(data.notifications);
       setConfig(data.config);
       const today = localTodayIso();
@@ -218,6 +234,7 @@ function CrmWorkspace() {
     drawerCustomerId !== null ||
     createDialogOpen ||
     performanceDialog.open ||
+    sumitDialogOpen ||
     emailPreviewCustomerId !== null ||
     whatsappPreviewCustomerId !== null ||
     importOpen ||
@@ -279,6 +296,14 @@ function CrmWorkspace() {
     [drawerCustomerId, performances],
   );
 
+  const drawerRecurringSeries = useMemo(
+    () =>
+      drawerCustomerId !== null
+        ? recurringSeries.filter((s) => s.customer_id === drawerCustomerId)
+        : [],
+    [drawerCustomerId, recurringSeries],
+  );
+
   // Partition customers into Today (due/overdue active), Active (non-irrelevant), and Archive (irrelevant)
   const { dueCustomers, activeCustomers, archivedCustomers } = useMemo(() => {
     const active: Customer[] = [];
@@ -297,6 +322,14 @@ function CrmWorkspace() {
     return { dueCustomers: due, activeCustomers: active, archivedCustomers: archived };
   }, [customers, todayIso]);
 
+  const missingNextLessonCount = useMemo(
+    () =>
+      activeCustomers.filter((c) =>
+        isStudentMissingNextLesson(c, performances, config.products, todayIso),
+      ).length,
+    [activeCustomers, config.products, performances, todayIso],
+  );
+
   const tabCohort = useMemo(() => {
     if (workspaceTab === "today") return dueCustomers;
     if (workspaceTab === "archive") return archivedCustomers;
@@ -314,20 +347,45 @@ function CrmWorkspace() {
   const weekEndIso = useMemo(() => addLocalDaysIso(6), [todayIso]);
 
   const visibleCustomers = useMemo(() => {
+    const audienceFiltered =
+      workspaceTab !== "all" || audienceFilter === "all"
+        ? tabCohort
+        : tabCohort.filter((c) => {
+            if (audienceFilter === "students") {
+              return isVocalStudent(c, config.products);
+            }
+            if (audienceFilter === "performances") {
+              return !isVocalStudent(c, config.products);
+            }
+            return isStudentMissingNextLesson(c, performances, config.products, todayIso);
+          });
+
     // Inside Today/Archive tabs, status/nextContact sub-filters don't hide items unexpectedly
     const effectiveFilters: TableFilters =
       workspaceTab === "all"
         ? filters
         : { ...EMPTY_FILTERS, name: filters.name };
     return filterAndSortCustomers(
-      tabCohort,
+      audienceFiltered,
       effectiveFilters,
       { key: sortKey, dir: sortDir },
       statusLabels,
       todayIso,
       weekEndIso,
     );
-  }, [tabCohort, workspaceTab, filters, sortKey, sortDir, statusLabels, todayIso, weekEndIso]);
+  }, [
+    tabCohort,
+    workspaceTab,
+    audienceFilter,
+    config.products,
+    performances,
+    filters,
+    sortKey,
+    sortDir,
+    statusLabels,
+    todayIso,
+    weekEndIso,
+  ]);
 
   const drawerCustomer = useMemo(
     () =>
@@ -388,11 +446,13 @@ function CrmWorkspace() {
   const handleSelectWorkspaceTab = (nextTab: WorkspaceTab) => {
     setWorkspaceTab(nextTab);
     if (nextTab !== "all") {
+      setAudienceFilter("all");
       setFilters((prev) => ({ ...prev, status: "", product: "", nextContact: "" }));
     }
   };
 
   const handleClearFilters = () => {
+    setAudienceFilter("all");
     setFilters(EMPTY_FILTERS);
     if (workspaceTab !== "all") {
       setWorkspaceTab("all");
@@ -555,13 +615,23 @@ function CrmWorkspace() {
   const handleProductAdded = (product: ProductConfig) => {
     setConfig((prev) => ({
       ...prev,
-      products: { ...prev.products, [product.key]: { title: product.title } },
+      products: {
+        ...prev.products,
+        [product.key]: {
+          title: product.title,
+          kind: product.kind ?? "performance",
+          default_duration_minutes: product.default_duration_minutes ?? null,
+          default_price_ils: product.default_price_ils ?? null,
+          payment_link: product.payment_link ?? "",
+        },
+      },
     }));
   };
 
   const handleFilterNeedsReview = () => {
     setImportOpen(false);
     setWorkspaceTab("all");
+    setAudienceFilter("all");
     setFilters({ ...EMPTY_FILTERS, name: "דרוש סיווג ידני" });
   };
 
@@ -572,9 +642,20 @@ function CrmWorkspace() {
     }
   };
 
+  const handleOpenLessonForCustomer = (customerId: number, defaultDate?: string) => {
+    setPerformanceDialog({
+      open: true,
+      performance: null,
+      initialDate: defaultDate ?? todayIso,
+      initialCustomerId: customerId,
+      initialEventKind: "lesson",
+    });
+  };
+
   const handleReturnHome = () => {
     setSection("customers");
     setDrawerCustomerId(null);
+    setAudienceFilter("all");
     setFilters(EMPTY_FILTERS);
     setWorkspaceTab(dueCustomers.length > 0 ? "today" : "all");
   };
@@ -586,6 +667,7 @@ function CrmWorkspace() {
         emailMode={config.email_mode}
         section={section}
         upcomingPerformancesCount={upcomingPerformances.length}
+        pendingSumitCount={pendingSumitReceipts.length}
         selectedPerformanceDate={
           section === "performances" && perfView === "calendar" ? selectedCalendarDay : null
         }
@@ -602,6 +684,7 @@ function CrmWorkspace() {
                 : null) ?? todayIso,
           })
         }
+        onOpenSumitReceipts={() => setSumitDialogOpen(true)}
         onOpenImport={() => setImportOpen(true)}
         onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
         onOpenHelp={() => setHelpOpen(true)}
@@ -609,6 +692,14 @@ function CrmWorkspace() {
 
       <div className="workspace-container">
         <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
+
+        {paymentReminders.length > 0 && (
+          <PaymentRemindersStrip
+            reminders={paymentReminders}
+            onUpdated={load}
+            onOpenCustomer={(id) => setDrawerCustomerId(id)}
+          />
+        )}
 
         {section === "performances" ? (
           <main id="tableWrap">
@@ -636,6 +727,14 @@ function CrmWorkspace() {
                   initialDate: defaultDate ?? todayIso,
                 })
               }
+              onCreateLesson={(defaultDate) =>
+                setPerformanceDialog({
+                  open: true,
+                  performance: null,
+                  initialDate: defaultDate ?? todayIso,
+                  initialEventKind: "lesson",
+                })
+              }
               onEditPerformance={(perf) =>
                 setPerformanceDialog({ open: true, performance: perf })
               }
@@ -649,6 +748,8 @@ function CrmWorkspace() {
               dueCount={dueCustomers.length}
               activeCount={activeCustomers.length}
               archivedCount={archivedCustomers.length}
+              missingNextLessonCount={missingNextLessonCount}
+              audienceFilter={audienceFilter}
               filters={filters}
               statuses={config.statuses}
               products={config.products}
@@ -658,6 +759,7 @@ function CrmWorkspace() {
               totalInTab={tabCohort.length}
               searchInputRef={searchInputRef}
               onSelectWorkspaceTab={handleSelectWorkspaceTab}
+              onChangeAudienceFilter={setAudienceFilter}
               onChangeFilters={setFilters}
               onClearFilters={handleClearFilters}
               onChangeSort={(key, dir) => {
@@ -681,11 +783,13 @@ function CrmWorkspace() {
             <main id="tableWrap">
               <CustomerTable
                 customers={visibleCustomers}
+                performances={performances}
                 totalCount={customers.length}
                 activeCount={activeCustomers.length}
                 workspaceTab={workspaceTab}
                 hasFilters={Boolean(
                   filters.name.trim() ||
+                    audienceFilter !== "all" ||
                     (workspaceTab === "all" &&
                       (filters.nextContact || filters.status || filters.product)),
                 )}
@@ -706,6 +810,7 @@ function CrmWorkspace() {
                 onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
                 onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
                 onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
+                onScheduleLesson={(customerId) => handleOpenLessonForCustomer(customerId)}
                 onCreateCustomer={() => setCreateDialogOpen(true)}
                 onOpenImport={() => setImportOpen(true)}
                 onClearFilters={handleClearFilters}
@@ -719,6 +824,7 @@ function CrmWorkspace() {
       <CustomerDrawer
         customer={drawerCustomer}
         performances={drawerPerformances}
+        recurringSeries={drawerRecurringSeries}
         statuses={config.statuses}
         products={config.products}
         todayIso={todayIso}
@@ -741,8 +847,10 @@ function CrmWorkspace() {
             performance: null,
             initialDate: todayIso,
             initialCustomerId: customerId,
+            initialEventKind: "performance",
           })
         }
+        onScheduleLesson={(customerId) => handleOpenLessonForCustomer(customerId)}
         onEditPerformance={(perf) =>
           setPerformanceDialog({ open: true, performance: perf })
         }
@@ -753,12 +861,27 @@ function CrmWorkspace() {
         performance={performanceDialog.performance}
         initialDate={performanceDialog.initialDate}
         initialCustomerId={performanceDialog.initialCustomerId}
+        initialEventKind={performanceDialog.initialEventKind}
         customers={customers}
         products={config.products}
         onClose={() => setPerformanceDialog({ open: false, performance: null })}
         onSaved={handlePerformanceSaved}
         onCustomerQuickCreated={load}
         onOpenCustomerDrawer={(id) => setDrawerCustomerId(id)}
+        onScheduleNextLesson={(customerId) =>
+          handleOpenLessonForCustomer(customerId, addLocalDaysIso(7))
+        }
+      />
+
+      <SumitReceiptsDialog
+        open={sumitDialogOpen}
+        customers={customers}
+        performances={performances}
+        initialReceipts={pendingSumitReceipts}
+        sumitSyncConfigured={Boolean(config.sumit_sync_configured)}
+        incomeSheetConfigured={Boolean(config.income_sheet_configured)}
+        onClose={() => setSumitDialogOpen(false)}
+        onChanged={load}
       />
 
       <CustomerEditDialog

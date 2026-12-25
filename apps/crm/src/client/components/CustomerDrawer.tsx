@@ -10,11 +10,13 @@ import {
   type PointerEvent,
 } from "react";
 import type {
+  AppConfigProductSummary,
   Customer,
   CustomerTimelineResponse,
   ManualActivityKind,
   Performance,
   ProductConfig,
+  RecurringLessonSeries,
   StatusConfig,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
@@ -23,14 +25,21 @@ import {
   fmtDateFull,
   fmtDayMonth,
   fmtRelativeDays,
+  HEBREW_WEEKDAYS_SHORT,
   nextContactUrgency,
 } from "../dateUtils.js";
-import { PERFORMANCE_STATUS_META, performanceTitle } from "../performanceLabels.js";
+import {
+  isVocalStudent,
+  PAYMENT_STATUS_META,
+  PERFORMANCE_STATUS_META,
+  performanceTitle,
+} from "../performanceLabels.js";
 import { statusToneClass } from "../statusTone.js";
 import { clearTimelineDraft } from "../timelineDraft.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { CustomerActivityTimeline } from "./CustomerActivityTimeline.js";
 import {
+  buildCustomerLessonPayload,
   CustomerFormFields,
   initialFormState,
   isFormStateEqual,
@@ -42,8 +51,9 @@ import { useToast } from "./Toast.js";
 export interface CustomerDrawerProps {
   customer: Customer | null;
   performances?: readonly Performance[];
+  recurringSeries?: readonly RecurringLessonSeries[];
   statuses: readonly StatusConfig[];
-  products: Record<string, { title: string }>;
+  products: Record<string, AppConfigProductSummary>;
   todayIso: string;
   timelineRefreshKey: number;
   sendingWhatsapp?: boolean;
@@ -60,6 +70,7 @@ export interface CustomerDrawerProps {
   onSendWhatsapp: (id: number) => Promise<void>;
   onSendEmail: (id: number) => Promise<void>;
   onSchedulePerformance?: (customerId: number) => void;
+  onScheduleLesson?: (customerId: number) => void;
   onEditPerformance?: (performance: Performance) => void;
 }
 
@@ -74,6 +85,7 @@ function isOutsideDrawer(clientX: number, clientY: number, dlg: HTMLDialogElemen
 export function CustomerDrawer({
   customer,
   performances = [],
+  recurringSeries = [],
   statuses,
   products,
   todayIso,
@@ -92,6 +104,7 @@ export function CustomerDrawer({
   onSendWhatsapp,
   onSendEmail,
   onSchedulePerformance,
+  onScheduleLesson,
   onEditPerformance,
 }: CustomerDrawerProps) {
   const open = customer !== null;
@@ -346,6 +359,7 @@ export function CustomerDrawer({
         followup_due_at: form.followup_due_at || null,
         tags: form.tags,
         notes: form.notes,
+        ...buildCustomerLessonPayload(form),
       });
       const synced = initialFormState(updated, statuses);
       setForm(synced);
@@ -807,7 +821,12 @@ export function CustomerDrawer({
                       )}
                     </div>
 
-                    {(customer.address || customer.city || customer.region || customer.id_number) && (
+                    {(customer.address ||
+                      customer.city ||
+                      customer.region ||
+                      customer.id_number ||
+                      customer.payer_name ||
+                      (customer.prepaid_lesson_credits ?? 0) > 0) && (
                       <div className="read-row read-row-sep read-extra-grid">
                         {(customer.address || customer.city || customer.region) && (
                           <div className="read-row-val">
@@ -816,6 +835,20 @@ export function CustomerDrawer({
                               {[customer.address, customer.city, customer.region]
                                 .filter(Boolean)
                                 .join(" · ")}
+                            </span>
+                          </div>
+                        )}
+                        {customer.payer_name && (
+                          <div className="read-row-val">
+                            <span className="read-label">שם משלם / הורה</span>
+                            <span className="read-value">{customer.payer_name}</span>
+                          </div>
+                        )}
+                        {(customer.prepaid_lesson_credits ?? 0) > 0 && (
+                          <div className="read-row-val">
+                            <span className="read-label">יתרת כרטיסייה</span>
+                            <span className="read-value tabular-nums">
+                              {customer.prepaid_lesson_credits} שיעורים
                             </span>
                           </div>
                         )}
@@ -831,9 +864,27 @@ export function CustomerDrawer({
                     )}
                   </div>
 
+                  {/* Active weekly recurring series for this student */}
+                  {recurringSeries.filter((s) => s.active).length > 0 && (
+                    <div className="read-block">
+                      <span className="read-block-title">מערכת שיעורים קבועה</span>
+                      <div className="read-tags">
+                        {recurringSeries
+                          .filter((s) => s.active)
+                          .map((s) => (
+                            <span key={s.id} className="show-pill show-pill-credit tabular-nums">
+                              כל יום {HEBREW_WEEKDAYS_SHORT[s.weekday] ?? s.weekday}
+                              {s.event_time ? ` ב-${s.event_time}` : ""}
+                              {s.price_ils !== null ? ` · ${fmtCurrencyIls(s.price_ils)}` : ""}
+                            </span>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Shows / Services */}
                   <div className="read-block">
-                    <span className="read-block-title">מופעים וסדנאות מתאימים</span>
+                    <span className="read-block-title">מופעים, סדנאות ושיעורים</span>
                     <div className="read-tags">
                       {hasOnlyGeneral ? (
                         <span className="show-pill show-pill-warn">דרוש סיווג מופע</span>
@@ -844,40 +895,54 @@ export function CustomerDrawer({
                           </span>
                         ))
                       ) : (
-                        <span className="muted-inline">טרם נבחרו מופעים</span>
+                        <span className="muted-inline">טרם נבחרו מופעים או שיעורים</span>
                       )}
                     </div>
                   </div>
 
-                  {/* Linked Performances Summary */}
+                  {/* Linked Performances & Lessons Summary */}
                   <div className="read-block">
                     <div className="read-block-head">
                       <span className="read-block-title">
-                        הופעות מתוכננות וקודמות ({performances.length})
+                        הופעות ושיעורים ({performances.length})
                       </span>
-                      {onSchedulePerformance && (
-                        <button
-                          type="button"
-                          id="scheduleCustomerPerfBtn"
-                          className="link-inline"
-                          onClick={() => onSchedulePerformance(customer.id)}
-                        >
-                          <Icon name="plus" size={13} />
-                          <span>קבע הופעה</span>
-                        </button>
-                      )}
+                      <div className="drawer-perf-head-btns">
+                        {onScheduleLesson && isVocalStudent(customer, products) && (
+                          <button
+                            type="button"
+                            id="scheduleCustomerLessonBtn"
+                            className="link-inline"
+                            onClick={() => onScheduleLesson(customer.id)}
+                          >
+                            <Icon name="plus" size={13} />
+                            <span>קבע שיעור</span>
+                          </button>
+                        )}
+                        {onSchedulePerformance && (
+                          <button
+                            type="button"
+                            id="scheduleCustomerPerfBtn"
+                            className="link-inline"
+                            onClick={() => onSchedulePerformance(customer.id)}
+                          >
+                            <Icon name="plus" size={13} />
+                            <span>קבע הופעה</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                     {performances.length === 0 ? (
                       <div className="read-card read-note-box">
-                        <p className="muted-inline">אין עדיין הופעות משויכות ללקוח זה.</p>
+                        <p className="muted-inline">אין עדיין הופעות או שיעורים משויכים.</p>
                       </div>
                     ) : (
                       <div className="drawer-perf-list">
                         {[...performances]
                           .sort((a, b) => b.event_date.localeCompare(a.event_date))
-                          .slice(0, 3)
+                          .slice(0, 5)
                           .map((p) => {
                             const meta = PERFORMANCE_STATUS_META[p.status];
+                            const payMeta = PAYMENT_STATUS_META[p.payment_status ?? "unpaid"];
                             const showName = performanceTitle(p, products);
                             return (
                               <button
@@ -887,7 +952,10 @@ export function CustomerDrawer({
                                 onClick={() => onEditPerformance?.(p)}
                               >
                                 <div className="drawer-perf-main">
-                                  <strong>{showName}</strong>
+                                  <strong>
+                                    {p.series_id ? "↻ " : ""}
+                                    {showName}
+                                  </strong>
                                   <span className="drawer-perf-when tabular-nums">
                                     {fmtDayMonth(p.event_date)}
                                     {p.event_time ? ` · ${p.event_time}` : ""}
@@ -903,6 +971,11 @@ export function CustomerDrawer({
                                   <span className={`perf-status-pill ${meta.toneClass}`}>
                                     {meta.label}
                                   </span>
+                                  {p.status !== "canceled" && (
+                                    <span className={`perf-pay-pill ${payMeta.toneClass}`}>
+                                      {payMeta.label}
+                                    </span>
+                                  )}
                                 </div>
                               </button>
                             );

@@ -18,19 +18,25 @@ import * as ingest from "./ingest.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
 import type { FollowupScheduler } from "./scheduler.js";
 import {
+  cancelRecurringSeriesFromDateSchema,
   createActivitySchema,
   createCustomerSchema,
   createPerformanceSchema,
+  createRecurringSeriesSchema,
+  internalSumitBatchSchema,
   listPerformancesQuerySchema,
   parsePositiveId,
   productSchema,
   quickProductSchema,
+  resolveSumitReceiptSchema,
   sendOfferEmailSchema,
   settingsSchema,
   statusSchema,
   updateActivitySchema,
   updateCustomerSchema,
+  updatePaymentSchema,
   updatePerformanceSchema,
+  updateRecurringSeriesFromDateSchema,
 } from "./schemas.js";
 import { CrmService } from "./service.js";
 
@@ -72,6 +78,7 @@ export interface CreateAppOptions {
   staticDir?: string;
   service?: CrmService;
   mcpHandler?: McpHttpHandler;
+  internalSumitSecret?: string;
 }
 
 export function createApp({
@@ -81,6 +88,7 @@ export function createApp({
   staticDir,
   service: providedService,
   mcpHandler: providedMcpHandler,
+  internalSumitSecret = "",
 }: CreateAppOptions): Hono {
   const app = new Hono();
   const service = providedService ?? new CrmService({ store, smtp, scheduler });
@@ -341,6 +349,8 @@ export function createApp({
       to: c.req.query("to"),
       customer_id: c.req.query("customer_id"),
       status: c.req.query("status"),
+      event_kind: c.req.query("event_kind"),
+      payment_status: c.req.query("payment_status"),
     });
     return c.json(
       await service.listPerformances({
@@ -348,6 +358,8 @@ export function createApp({
         to: query.to,
         customerId: query.customer_id,
         status: query.status,
+        eventKind: query.event_kind,
+        paymentStatus: query.payment_status,
       }),
     );
   });
@@ -373,6 +385,124 @@ export function createApp({
     const performanceId = parsePositiveId(c.req.param("id") ?? "");
     await service.deletePerformance(performanceId);
     return c.json({ ok: true });
+  });
+
+  app.put("/api/performances/:id/payment", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const data = updatePaymentSchema.parse(body);
+    return c.json(await service.updateEventPayment(performanceId, data));
+  });
+
+  app.get("/api/performances/:id/payment-link", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.previewPaymentLink(performanceId));
+  });
+
+  app.post("/api/performances/:id/payment-link/sent", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.markPaymentLinkSent(performanceId));
+  });
+
+  // ------------------------------------------------ recurring lesson series
+  app.get("/api/recurring-series", async (c) => {
+    const rawCid = c.req.query("customer_id")?.trim();
+    const customerId = rawCid ? parsePositiveId(rawCid) : undefined;
+    return c.json(await service.listRecurringSeries(customerId));
+  });
+
+  app.post("/api/recurring-series", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const data = createRecurringSeriesSchema.parse(body);
+    return c.json(await service.createRecurringSeries(data), 201);
+  });
+
+  app.put("/api/recurring-series/:id/from-date", async (c) => {
+    const seriesId = parsePositiveId(c.req.param("id") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const { from_date, ...updates } = updateRecurringSeriesFromDateSchema.parse(body);
+    return c.json(await service.updateRecurringSeriesFromDate(seriesId, from_date, updates));
+  });
+
+  app.post("/api/recurring-series/:id/cancel-from-date", async (c) => {
+    const seriesId = parsePositiveId(c.req.param("id") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const { from_date } = cancelRecurringSeriesFromDateSchema.parse(body);
+    return c.json(await service.cancelRecurringSeriesFromDate(seriesId, from_date));
+  });
+
+  // ------------------------------------------------------- payment reminders
+  app.get("/api/payment-reminders", async (c) => {
+    return c.json(await service.listPaymentReminders());
+  });
+
+  app.post("/api/payment-reminders/:id/sent", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    const body = (await c.req.json().catch(() => ({}))) as { phase?: unknown };
+    const phase = body.phase === "before" || body.phase === "after" ? body.phase : null;
+    if (!phase) throw new ApiError("יש לציין סוג תזכורת (before / after)", 400);
+    return c.json(await service.markPaymentReminderSent(performanceId, phase));
+  });
+
+  app.post("/api/payment-reminders/:id/dismiss", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.dismissPaymentReminder(performanceId));
+  });
+
+  // ---------------------------------------------------------- Sumit receipts
+  app.get("/api/sumit/receipts", async (c) => {
+    const rawStatus = c.req.query("status")?.trim();
+    const status =
+      rawStatus === "auto_matched" ||
+      rawStatus === "pending_review" ||
+      rawStatus === "approved" ||
+      rawStatus === "appended_to_sheet" ||
+      rawStatus === "ignored" ||
+      rawStatus === "refund_notice"
+        ? rawStatus
+        : undefined;
+    return c.json(await service.listSumitReceipts(status));
+  });
+
+  app.post("/api/sumit/sync", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { poll?: unknown };
+    const triggerPoll = Boolean(body.poll);
+    return c.json(await service.pullCachedSumitReceipts(triggerPoll));
+  });
+
+  app.post("/api/sumit/receipts/:docId/resolve", async (c) => {
+    const docId = parsePositiveId(c.req.param("docId") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = resolveSumitReceiptSchema.parse(body);
+    return c.json(await service.resolveSumitReceipt(docId, parsed));
+  });
+
+  // Internal Docker-network push endpoint called by budget-tracking's single Sumit poller.
+  app.post("/api/internal/sumit/receipts", async (c) => {
+    if (c.req.header("origin")) {
+      throw new ApiError("נתיב פנימי אינו נגיש מדפדפן", 403);
+    }
+    if (internalSumitSecret) {
+      const provided = c.req.header("x-internal-secret") ?? "";
+      if (provided !== internalSumitSecret) {
+        throw new ApiError("אימות פנימי נכשל", 401);
+      }
+    }
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const { receipts } = internalSumitBatchSchema.parse(body);
+    return c.json(await service.ingestSumitReceipts(receipts));
   });
 
   // ----------------------------------------------------------- notifications
@@ -428,7 +558,7 @@ export function createApp({
       throw new ApiError("JSON לא תקין");
     });
     const parsed = quickProductSchema.parse(body);
-    return c.json(await service.quickCreateProduct(parsed.title));
+    return c.json(await service.quickCreateProduct(parsed.title, parsed.kind));
   });
 
   app.put("/api/settings/products/:key", async (c) => {

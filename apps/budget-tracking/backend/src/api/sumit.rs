@@ -3,8 +3,8 @@ use super::error::{internal, ApiError};
 use super::Db;
 use crate::push;
 use crate::sumit::{self, Notice, State as SumitState};
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -228,4 +228,89 @@ pub(crate) async fn push_check(
         .await
         .map_err(internal)?;
     Ok(Json(Registered { registered }))
+}
+
+fn check_internal_access(headers: &HeaderMap) -> Result<(), ApiError> {
+    if headers.contains_key("origin") {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "internal endpoint cannot be called from a browser origin".into(),
+        ));
+    }
+    let expected = std::env::var("INTERNAL_SUMIT_SECRET")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(secret) = expected {
+        let provided = headers
+            .get("x-internal-secret")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if provided != secret {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "invalid internal secret".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct InternalReceiptsQuery {
+    since_id: Option<i64>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct InternalReceiptsResponse {
+    configured: bool,
+    last_poll_at: Option<String>,
+    calls_this_month: u32,
+    monthly_limit: u32,
+    receipts: Vec<sumit::ReceiptRecord>,
+}
+
+/// Read cached Sumit receipts directly from DB (0 Sumit API calls) for the CRM service.
+pub(crate) async fn internal_receipts(
+    State(db): State<Db>,
+    headers: HeaderMap,
+    Query(q): Query<InternalReceiptsQuery>,
+) -> Result<Json<InternalReceiptsResponse>, ApiError> {
+    check_internal_access(&headers)?;
+    let cfg = sumit::Config::from_env().ok().flatten();
+    let state: SumitState = sumit::load(db.as_ref(), sumit::STATE_KEY)
+        .await
+        .map_err(internal)?;
+    let mut receipts: Vec<sumit::ReceiptRecord> = sumit::load(db.as_ref(), sumit::RECEIPTS_KEY)
+        .await
+        .map_err(internal)?;
+    if let Some(since_id) = q.since_id {
+        receipts.retain(|r| r.doc_id > since_id);
+    }
+    receipts.sort_by_key(|r| r.doc_id);
+    let limit = q.limit.unwrap_or(200).clamp(1, 500);
+    if receipts.len() > limit {
+        let cut = receipts.len() - limit;
+        receipts.drain(..cut);
+    }
+    let now = Utc::now();
+    Ok(Json(InternalReceiptsResponse {
+        configured: cfg.is_some(),
+        last_poll_at: state.last_poll_at,
+        calls_this_month: sumit::calls_this_month(db.as_ref(), now)
+            .await
+            .map_err(internal)?,
+        monthly_limit: cfg.as_ref().map_or(0, |c| c.monthly_limit),
+        receipts,
+    }))
+}
+
+/// Trigger a quota-guarded Sumit poll on behalf of the CRM service (same single poller & budget).
+pub(crate) async fn internal_poll(
+    State(db): State<Db>,
+    headers: HeaderMap,
+) -> Result<Json<sumit::PollSummary>, ApiError> {
+    check_internal_access(&headers)?;
+    poll_now(State(db)).await
 }

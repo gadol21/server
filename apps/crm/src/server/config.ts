@@ -12,12 +12,31 @@ export interface SmtpConfig {
   reply_to: string;
 }
 
+export interface IncomeSheetConfig {
+  serviceAccountRaw: string;
+  sheetId: string;
+  tabName: string;
+}
+
+export interface GeminiConfig {
+  apiKey: string;
+  model: string;
+}
+
+export interface SumitSyncConfig {
+  budgetInternalUrl: string;
+  internalSecret: string;
+}
+
 export interface EnvConfig {
   mysqlUrl: string;
   host: string;
   port: number;
   tz: string;
   smtp: SmtpConfig;
+  incomeSheet: IncomeSheetConfig | null;
+  gemini: GeminiConfig | null;
+  sumitSync: SumitSyncConfig;
 }
 
 const envSchema = z.object({
@@ -33,6 +52,13 @@ const envSchema = z.object({
   SMTP_PASSWORD: z.string().default(""),
   SMTP_FROM_EMAIL: z.string().default(""),
   SMTP_REPLY_TO: z.string().default(""),
+  GOOGLE_SERVICE_ACCOUNT_JSON_B64: z.string().default(""),
+  INCOME_SHEET_ID: z.string().default(""),
+  INCOME_SHEET_TAB: z.string().default("Sheet1"),
+  GEMINI_API_KEY: z.string().default(""),
+  GEMINI_MODEL: z.string().default("gemini-2.5-flash-lite"),
+  BUDGET_INTERNAL_URL: z.string().default("http://budget-tracking:3000"),
+  INTERNAL_SUMIT_SECRET: z.string().default(""),
 });
 
 export function loadDotEnv(envPath = path.resolve(process.cwd(), ".env")): void {
@@ -67,6 +93,9 @@ export function parseBindAddr(
 export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   const parsed = envSchema.parse(env);
   const { host, port } = parseBindAddr(parsed.BIND_ADDR, parsed.HOST, parsed.PORT);
+  const saRaw = parsed.GOOGLE_SERVICE_ACCOUNT_JSON_B64.trim();
+  const sheetId = parsed.INCOME_SHEET_ID.trim();
+  const geminiKey = parsed.GEMINI_API_KEY.trim();
   return {
     mysqlUrl: parsed.MYSQL_URL,
     host,
@@ -80,6 +109,24 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
       password: parsed.SMTP_PASSWORD,
       from_email: parsed.SMTP_FROM_EMAIL.trim(),
       reply_to: parsed.SMTP_REPLY_TO.trim(),
+    },
+    incomeSheet:
+      saRaw && sheetId
+        ? {
+            serviceAccountRaw: saRaw,
+            sheetId,
+            tabName: parsed.INCOME_SHEET_TAB.trim() || "Sheet1",
+          }
+        : null,
+    gemini: geminiKey
+      ? {
+          apiKey: geminiKey,
+          model: parsed.GEMINI_MODEL.trim() || "gemini-2.5-flash-lite",
+        }
+      : null,
+    sumitSync: {
+      budgetInternalUrl: parsed.BUDGET_INTERNAL_URL.trim().replace(/\/+$/, ""),
+      internalSecret: parsed.INTERNAL_SUMIT_SECRET.trim(),
     },
   };
 }

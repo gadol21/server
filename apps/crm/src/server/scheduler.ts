@@ -8,10 +8,15 @@ export class FollowupScheduler {
   private readonly smtp: SmtpConfig;
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<void> | null = null;
+  private onSweepHook: (() => Promise<void>) | null = null;
 
   constructor(store: CrmStore, smtp: SmtpConfig) {
     this.store = store;
     this.smtp = smtp;
+  }
+
+  setSweepHook(hook: () => Promise<void>): void {
+    this.onSweepHook = hook;
   }
 
   /** Runs a single follow-up sweep, coalescing concurrent triggers so emails are never double-sent. */
@@ -63,6 +68,14 @@ export class FollowupScheduler {
         await this.store.markFollowupComplete(customer.id, conn);
         await this.store.notify(customer.id, "followup_sent", `נשלח מייל מעקב ל${customer.full_name}${suffix}`, conn);
       });
+    }
+
+    if (this.onSweepHook) {
+      try {
+        await this.onSweepHook();
+      } catch (err) {
+        console.warn("[scheduler] maintenance sweep failed:", err instanceof Error ? err.message : err);
+      }
     }
   }
 

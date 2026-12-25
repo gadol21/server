@@ -22,6 +22,7 @@ export function UpcomingPerformancesStrip({
 
   const visible = performances.slice(0, 3);
   const extraCount = performances.length - visible.length;
+  const hasLessons = performances.some((p) => p.event_kind === "lesson");
 
   return (
     <section
@@ -31,24 +32,27 @@ export function UpcomingPerformancesStrip({
       <div className="upcoming-perf-head">
         <div className="upcoming-perf-title">
           <Icon name="music" size={16} />
-          <span>הופעות קרובות ({performances.length})</span>
+          <span>
+            {hasLessons ? `הופעות ושיעורים קרובים (${performances.length})` : `הופעות קרובות (${performances.length})`}
+          </span>
         </div>
         <button type="button" className="link-inline" onClick={onOpenCalendar}>
           <Icon name="calendar-days" size={14} />
-          <span>ללוח ההופעות</span>
+          <span>ליומן</span>
         </button>
       </div>
 
       <div className="upcoming-perf-grid">
         {visible.map((p) => {
           const isToday = p.event_date === todayIso;
+          const isLesson = p.event_kind === "lesson";
           const dateLabel = isToday ? "היום" : fmtDayMonth(p.event_date);
           const showName = performanceTitle(p, products);
           return (
             <button
               key={p.id}
               type="button"
-              className={isToday ? "upcoming-perf-card is-today" : "upcoming-perf-card"}
+              className={`upcoming-perf-card${isToday ? " is-today" : ""}${isLesson ? " is-lesson" : ""}`}
               onClick={() => onEditPerformance(p)}
             >
               <div className="upcoming-perf-when tabular-nums">
@@ -56,6 +60,11 @@ export function UpcomingPerformancesStrip({
                   {dateLabel}
                 </span>
                 {p.event_time && <span className="upcoming-time">{p.event_time}</span>}
+                {p.series_id && (
+                  <span className="upcoming-recurring-tag" title="שיעור שבועי קבוע">
+                    קבוע
+                  </span>
+                )}
                 {p.price_ils !== null && (
                   <span className="upcoming-price">{fmtCurrencyIls(p.price_ils)}</span>
                 )}
@@ -75,7 +84,7 @@ export function UpcomingPerformancesStrip({
         })}
         {extraCount > 0 && (
           <button type="button" className="upcoming-more-card" onClick={onOpenCalendar}>
-            <span className="tabular-nums">+{extraCount} הופעות נוספות</span>
+            <span className="tabular-nums">+{extraCount} נוספים</span>
             <span className="upcoming-more-sub">צפה בלוח החודשי</span>
           </button>
         )}

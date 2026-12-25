@@ -41,6 +41,11 @@ export interface Customer {
   created_at: string;
   tags: string;
   source: string;
+  payer_name?: string;
+  lesson_default_duration?: number | null;
+  lesson_default_price_ils?: number | null;
+  lesson_default_location?: string;
+  prepaid_lesson_credits?: number;
 }
 
 export const MANUAL_ACTIVITY_KINDS = ["note", "call", "meeting", "quote"] as const;
@@ -77,8 +82,20 @@ export interface MessageLogEntry {
   sent_at: string;
 }
 
+export const PRODUCT_KINDS = ["performance", "lesson"] as const;
+export type ProductKind = (typeof PRODUCT_KINDS)[number];
+
+export const EVENT_KINDS = ["performance", "lesson"] as const;
+export type EventKind = (typeof EVENT_KINDS)[number];
+
 export const PERFORMANCE_STATUSES = ["scheduled", "completed", "canceled"] as const;
 export type PerformanceStatus = (typeof PERFORMANCE_STATUSES)[number];
+
+export const PAYMENT_STATUSES = ["unpaid", "paid", "waived"] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+
+export const PAYMENT_SOURCES = ["none", "sumit", "manual", "manual_cash", "bundle"] as const;
+export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 
 export interface Performance {
   id: number;
@@ -86,7 +103,9 @@ export interface Performance {
   customer_name: string;
   customer_organization: string;
   customer_phone: string;
+  customer_payer_name?: string;
   product_key: string | null;
+  event_kind?: EventKind;
   event_date: string;
   event_time: string | null;
   duration_minutes: number;
@@ -99,8 +118,126 @@ export interface Performance {
   reminder_sent_at: string | null;
   thank_you_sent_at: string | null;
   skip_automations: boolean;
+  series_id?: number | null;
+  series_original_date?: string | null;
+  series_exception?: boolean;
+  payment_status?: PaymentStatus;
+  payment_source?: PaymentSource;
+  paid_at?: string | null;
+  sumit_doc_id?: number | null;
+  sumit_doc_number?: number | null;
+  payment_link_sent_at?: string | null;
+  payment_reminder_before_sent_at?: string | null;
+  payment_reminder_after_sent_at?: string | null;
+  payment_reminder_dismissed_at?: string | null;
+  payment_reminders_enabled?: boolean;
+  sheet_synced_at?: string | null;
+  sheet_row_customer?: string | null;
+  sheet_row_date?: string | null;
+  sheet_row_title?: string | null;
+  sheet_consolidated_by_doc_id?: number | null;
   created_at: string;
   updated_at: string | null;
+}
+
+export interface RecurringLessonSeries {
+  id: number;
+  customer_id: number;
+  customer_name: string;
+  product_key: string | null;
+  weekday: number; // 0 = Sunday .. 6 = Saturday
+  event_time: string | null;
+  duration_minutes: number;
+  location: string;
+  price_ils: number | null;
+  start_date: string;
+  end_date: string | null;
+  notes: string;
+  payment_reminders_enabled: boolean;
+  active: boolean;
+  created_at: string;
+  updated_at: string | null;
+}
+
+export type PaymentReminderPhase = "before" | "after";
+
+export interface PaymentReminderItem {
+  performance_id: number;
+  customer_id: number;
+  customer_name: string;
+  customer_phone: string;
+  event_kind: EventKind;
+  event_title: string;
+  event_date: string;
+  event_time: string | null;
+  price_ils: number | null;
+  phase: PaymentReminderPhase;
+  payment_link: string;
+  message_text: string;
+  whatsapp_url: string | null;
+  delivery_mode: "manual_whatsapp" | "whatsapp_business_api";
+}
+
+export interface PaymentLinkPreviewResponse {
+  performance_id: number;
+  customer_id: number;
+  customer_name: string;
+  phone: string;
+  payment_link: string;
+  text: string;
+  url: string | null;
+  delivery_mode: "manual_whatsapp" | "whatsapp_business_api";
+}
+
+export interface SumitReceiptItem {
+  name: string;
+  quantity: number;
+  total: number;
+  business_id?: number | null;
+}
+
+export const SUMIT_RECEIPT_STATUSES = [
+  "auto_matched",
+  "pending_review",
+  "approved",
+  "appended_to_sheet",
+  "ignored",
+  "refund_notice",
+] as const;
+export type SumitReceiptStatus = (typeof SUMIT_RECEIPT_STATUSES)[number];
+
+export type SumitAiAction = "match_events" | "prepaid_bundle" | "append_sheet" | "ignore";
+
+export interface SumitAiSuggestion {
+  action: SumitAiAction;
+  customer_id: number | null;
+  performance_ids: number[];
+  bundle_lesson_count: number | null;
+  confidence: "high" | "medium" | "low";
+  reason: string;
+  sheet_title?: string;
+}
+
+export interface SumitReceiptRecord {
+  doc_id: number;
+  doc_number: number | null;
+  doc_date: string;
+  customer_name: string;
+  customer_phone: string | null;
+  customer_email: string | null;
+  description: string;
+  total_agorot: number;
+  doc_type: number;
+  is_credit: boolean;
+  items: SumitReceiptItem[];
+  status: SumitReceiptStatus;
+  matched_customer_id: number | null;
+  matched_performance_ids: number[];
+  ai_suggestion: SumitAiSuggestion | null;
+  resolution_note: string;
+  sheet_synced_at: string | null;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 export type CustomerTimelineItem =
@@ -126,7 +263,13 @@ export interface CustomerTimelineResponse {
   items: CustomerTimelineItem[];
 }
 
-export type NotificationKind = "followup_sent" | "followup_manual" | "error";
+export type NotificationKind =
+  | "followup_sent"
+  | "followup_manual"
+  | "error"
+  | "sumit_matched"
+  | "sumit_review"
+  | "sumit_refund";
 
 export interface NotificationItem {
   id: number;
@@ -146,6 +289,10 @@ export interface ProductConfig {
   email_subject: string;
   email_body: string;
   sort_order: number;
+  kind?: ProductKind;
+  default_duration_minutes?: number | null;
+  default_price_ils?: number | null;
+  payment_link?: string;
 }
 
 export interface BusinessSettings {
@@ -155,6 +302,9 @@ export interface BusinessSettings {
   whatsapp_template: string;
   followup_subject: string;
   followup_body: string;
+  payment_link_whatsapp_template?: string;
+  payment_reminder_before_template?: string;
+  payment_reminder_after_template?: string;
 }
 
 export interface RuntimeConfig {
@@ -167,17 +317,30 @@ export interface RuntimeConfig {
 
 export type EmailMode = "real" | "simulated";
 
+export interface AppConfigProductSummary {
+  title: string;
+  kind?: ProductKind;
+  default_duration_minutes?: number | null;
+  default_price_ils?: number | null;
+  payment_link?: string;
+}
+
 export interface AppConfigSummary {
   statuses: StatusConfig[];
-  products: Record<string, { title: string }>;
+  products: Record<string, AppConfigProductSummary>;
   followup_days: number;
   email_mode: EmailMode;
   business_name: string;
+  income_sheet_configured?: boolean;
+  sumit_sync_configured?: boolean;
 }
 
 export interface AppStateResponse {
   customers: Customer[];
   performances?: Performance[];
+  recurring_series?: RecurringLessonSeries[];
+  payment_reminders?: PaymentReminderItem[];
+  pending_sumit_receipts?: SumitReceiptRecord[];
   notifications: NotificationItem[];
   config: AppConfigSummary;
 }

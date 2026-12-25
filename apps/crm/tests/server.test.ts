@@ -704,7 +704,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       expect(cfg1.products.band?.pdf).toBe("https://drive.google.com/custom.pdf");
       expect(cfg1.products.duo?.videos).toEqual(["https://youtube.com/watch?v=custom"]);
       expect(cfg1.products.duo?.pdf).toBe("https://drive.google.com/custom.pdf");
-      expect(cfg1.productOrder).toEqual(["sing_along", "band", "duo", "general"]);
+      expect(cfg1.productOrder).toEqual(["sing_along", "band", "duo", "general", "vocal_lesson"]);
 
       const customers = await store1.listCustomers();
       expect(customers).toHaveLength(1);

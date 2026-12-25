@@ -53,6 +53,7 @@ export function filterAndSortCustomers(
     if (nameQ) {
       const textHit = [
         c.full_name,
+        c.payer_name ?? "",
         c.role,
         c.organization,
         c.id_number,

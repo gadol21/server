@@ -1,0 +1,212 @@
+import type {
+  PaymentLinkPreviewResponse,
+  PaymentReminderItem,
+  PaymentReminderPhase,
+  Performance,
+  RuntimeConfig,
+} from "../shared/types.js";
+import {
+  DEFAULT_PAYMENT_LINK_TEMPLATE,
+  DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
+  DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
+} from "./defaults.js";
+import { firstName, normalizePhoneForWa } from "./mailer.js";
+import { daysBetweenIso, formatHebrewDate } from "./time.js";
+
+export type PaymentDeliveryMode = "manual_whatsapp" | "whatsapp_business_api";
+
+export interface PreparedPaymentMessage {
+  text: string;
+  paymentLink: string;
+  whatsappUrl: string | null;
+  deliveryMode: PaymentDeliveryMode;
+}
+
+/**
+ * Clean abstraction for payment link & reminder delivery.
+ * Currently uses manual `wa.me` links; future WhatsApp Business API support plugs in here
+ * without changing templates, reminder scheduling, or API contracts.
+ */
+export interface PaymentMessageSender {
+  readonly mode: PaymentDeliveryMode;
+  prepare(phone: string, text: string, paymentLink: string): PreparedPaymentMessage;
+}
+
+export class ManualWhatsappPaymentSender implements PaymentMessageSender {
+  readonly mode: PaymentDeliveryMode = "manual_whatsapp";
+
+  prepare(phone: string, text: string, paymentLink: string): PreparedPaymentMessage {
+    const digits = normalizePhoneForWa(phone);
+    const whatsappUrl = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(text)}` : null;
+    return {
+      text,
+      paymentLink,
+      whatsappUrl,
+      deliveryMode: this.mode,
+    };
+  }
+}
+
+export const defaultPaymentSender: PaymentMessageSender = new ManualWhatsappPaymentSender();
+
+export function resolveEventTitle(
+  performance: Pick<Performance, "product_key" | "event_kind">,
+  cfg: RuntimeConfig,
+): string {
+  if (
+    performance.product_key &&
+    performance.product_key !== "general" &&
+    cfg.products[performance.product_key]?.title
+  ) {
+    return cfg.products[performance.product_key]!.title;
+  }
+  return performance.event_kind === "lesson" ? "שיעור פיתוח קול" : "הופעה";
+}
+
+export function resolvePaymentLink(
+  performance: Pick<Performance, "product_key" | "event_kind">,
+  cfg: RuntimeConfig,
+): string {
+  if (performance.product_key && cfg.products[performance.product_key]?.payment_link) {
+    return cfg.products[performance.product_key]!.payment_link!.trim();
+  }
+  if (performance.event_kind === "lesson") {
+    const fallbackLesson = cfg.productOrder
+      .map((k) => cfg.products[k])
+      .find((p) => p && p.kind === "lesson" && p.payment_link?.trim());
+    if (fallbackLesson?.payment_link) return fallbackLesson.payment_link.trim();
+  }
+  return "";
+}
+
+export function renderPaymentTemplate(
+  template: string,
+  performance: Pick<
+    Performance,
+    "customer_name" | "product_key" | "event_kind" | "event_date" | "event_time" | "price_ils"
+  >,
+  cfg: RuntimeConfig,
+): { text: string; paymentLink: string; eventTitle: string } {
+  const eventTitle = resolveEventTitle(performance, cfg);
+  const paymentLink = resolvePaymentLink(performance, cfg);
+  const formattedDate = formatHebrewDate(performance.event_date);
+  const eventTimePart = performance.event_time ? ` בשעה ${performance.event_time}` : "";
+  const priceValue =
+    performance.price_ils !== null && performance.price_ils !== undefined
+      ? `₪${Math.round(performance.price_ils * 100) / 100}`
+      : "";
+  const pricePart = priceValue ? `עלות: ${priceValue}\n` : "";
+  const pricePartShort = priceValue ? ` (${priceValue})` : "";
+  const paymentLinkPart = paymentLink ? `קישור לתשלום: ${paymentLink}\n` : "";
+
+  const values: Record<string, string> = {
+    first_name: firstName(performance.customer_name),
+    full_name: performance.customer_name,
+    event_title: eventTitle,
+    event_date: formattedDate,
+    event_time: performance.event_time ?? "",
+    event_time_part: eventTimePart,
+    price_ils: priceValue,
+    price_part: pricePart,
+    price_part_short: pricePartShort,
+    payment_link: paymentLink,
+    payment_link_part: paymentLinkPart,
+    business_name: cfg.settings.business_name,
+    sender_name: cfg.settings.sender_name,
+  };
+
+  const rendered = template
+    .replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? (values[key] ?? match) : match))
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return { text: rendered, paymentLink, eventTitle };
+}
+
+export function buildPaymentLinkPreview(
+  performance: Performance,
+  cfg: RuntimeConfig,
+  sender: PaymentMessageSender = defaultPaymentSender,
+): PaymentLinkPreviewResponse {
+  const template =
+    cfg.settings.payment_link_whatsapp_template?.trim() || DEFAULT_PAYMENT_LINK_TEMPLATE;
+  const { text, paymentLink } = renderPaymentTemplate(template, performance, cfg);
+  const prepared = sender.prepare(performance.customer_phone, text, paymentLink);
+  return {
+    performance_id: performance.id,
+    customer_id: performance.customer_id,
+    customer_name: performance.customer_name,
+    phone: performance.customer_phone,
+    payment_link: prepared.paymentLink,
+    text: prepared.text,
+    url: prepared.whatsappUrl,
+    delivery_mode: prepared.deliveryMode,
+  };
+}
+
+/**
+ * Computes actionable day-before and day-after payment reminders for unpaid, non-canceled events.
+ * Past non-canceled lessons qualify for day-after reminders even before manually clicked "התקיים".
+ */
+export function computePendingPaymentReminders(
+  performances: readonly Performance[],
+  cfg: RuntimeConfig,
+  todayIsoDate: string,
+  sender: PaymentMessageSender = defaultPaymentSender,
+): PaymentReminderItem[] {
+  const items: PaymentReminderItem[] = [];
+
+  for (const p of performances) {
+    if (p.status === "canceled") continue;
+    if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
+    if (p.skip_automations) continue;
+    if (!p.payment_reminders_enabled) continue;
+    if (p.payment_reminder_dismissed_at) continue;
+
+    // daysDiff = event_date - today: +1 means tomorrow (day-before), <= -1 means yesterday or earlier (day-after)
+    const daysDiff = daysBetweenIso(todayIsoDate, p.event_date);
+    let phase: PaymentReminderPhase | null = null;
+
+    if (daysDiff === 1 && !p.payment_reminder_before_sent_at) {
+      phase = "before";
+    } else if (daysDiff <= -1 && daysDiff >= -60 && !p.payment_reminder_after_sent_at) {
+      phase = "after";
+    }
+
+    if (!phase) continue;
+
+    const template =
+      phase === "before"
+        ? cfg.settings.payment_reminder_before_template?.trim() || DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE
+        : cfg.settings.payment_reminder_after_template?.trim() || DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE;
+
+    const { text, paymentLink, eventTitle } = renderPaymentTemplate(template, p, cfg);
+    const prepared = sender.prepare(p.customer_phone, text, paymentLink);
+
+    items.push({
+      performance_id: p.id,
+      customer_id: p.customer_id,
+      customer_name: p.customer_name,
+      customer_phone: p.customer_phone,
+      event_kind: p.event_kind ?? "performance",
+      event_title: eventTitle,
+      event_date: p.event_date,
+      event_time: p.event_time,
+      price_ils: p.price_ils,
+      phase,
+      payment_link: prepared.paymentLink,
+      message_text: prepared.text,
+      whatsapp_url: prepared.whatsappUrl,
+      delivery_mode: prepared.deliveryMode,
+    });
+  }
+
+  // Day-after overdue reminders first (oldest first), then day-before reminders
+  items.sort((a, b) => {
+    if (a.phase !== b.phase) return a.phase === "after" ? -1 : 1;
+    if (a.event_date !== b.event_date) return a.event_date.localeCompare(b.event_date);
+    return a.performance_id - b.performance_id;
+  });
+
+  return items;
+}

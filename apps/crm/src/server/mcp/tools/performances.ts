@@ -8,30 +8,35 @@ import { positiveIntIdSchema, runTool } from "../helpers.js";
 import type { McpRegistrar } from "../types.js";
 
 const updatePerformanceInputSchema = z.object({
-  id: positiveIntIdSchema.describe("Numeric performance ID to update."),
+  id: positiveIntIdSchema.describe("Numeric performance or vocal lesson ID to update."),
   customer_id: updatePerformanceSchema.shape.customer_id,
   event_date: updatePerformanceSchema.shape.event_date,
   event_time: updatePerformanceSchema.shape.event_time,
   duration_minutes: updatePerformanceSchema.shape.duration_minutes,
   product_key: updatePerformanceSchema.shape.product_key,
+  event_kind: updatePerformanceSchema.shape.event_kind,
   location: updatePerformanceSchema.shape.location,
   price_ils: updatePerformanceSchema.shape.price_ils,
   status: updatePerformanceSchema.shape.status,
   notes: updatePerformanceSchema.shape.notes,
   skip_automations: updatePerformanceSchema.shape.skip_automations,
+  payment_reminders_enabled: updatePerformanceSchema.shape.payment_reminders_enabled,
+  payment_status: updatePerformanceSchema.shape.payment_status,
+  payment_source: updatePerformanceSchema.shape.payment_source,
+  paid_at: updatePerformanceSchema.shape.paid_at,
 });
 
 const deletePerformanceInputSchema = z.object({
-  id: positiveIntIdSchema.describe("Numeric performance ID to permanently delete."),
+  id: positiveIntIdSchema.describe("Numeric performance or vocal lesson ID to permanently delete."),
 });
 
 export const registerPerformanceTools: McpRegistrar = (server, service) => {
   server.registerTool(
     "list_performances",
     {
-      title: "List Performances",
+      title: "List Performances & Vocal Lessons",
       description:
-        "List scheduled, completed, or canceled performances ordered chronologically, optionally filtered by date range (from/to YYYY-MM-DD), customer_id, or status.",
+        "List scheduled, completed, or canceled performances and vocal lessons ordered chronologically, optionally filtered by date range (from/to YYYY-MM-DD), customer_id, status, event_kind ('performance' | 'lesson'), or payment_status ('unpaid' | 'paid' | 'waived').",
       inputSchema: listPerformancesQuerySchema,
       annotations: {
         readOnlyHint: true,
@@ -40,13 +45,15 @@ export const registerPerformanceTools: McpRegistrar = (server, service) => {
         openWorldHint: false,
       },
     },
-    async ({ from, to, customer_id, status }) =>
+    async ({ from, to, customer_id, status, event_kind, payment_status }) =>
       runTool("list_performances", async () => {
         const performances = await service.listPerformances({
           from,
           to,
           customerId: customer_id,
           status,
+          eventKind: event_kind,
+          paymentStatus: payment_status,
         });
         return { total: performances.length, performances };
       }),

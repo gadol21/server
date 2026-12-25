@@ -341,10 +341,15 @@ async fn a_transaction_carries_all_its_metadata_and_source() {
         number: Some(1234),
         date: "2026-04-06".into(),
         customer: "Dana".into(),
+        customer_phone: None,
+        customer_email: None,
+        description: None,
         total_agorot: 100,
+        doc_type: 405,
+        is_credit: false,
         items: vec![],
         tx_ids: vec![receipt],
-        sheet_sent: false,
+        crm_sent: false,
     };
     db.set_setting(
         crate::sumit::RECEIPTS_KEY,

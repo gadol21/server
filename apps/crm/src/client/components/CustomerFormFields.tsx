@@ -20,6 +20,11 @@ export interface CustomerFormState {
   tags: string;
   notes: string;
   products: string[];
+  payer_name: string;
+  lesson_default_duration: string;
+  lesson_default_price_ils: string;
+  lesson_default_location: string;
+  prepaid_lesson_credits: string;
 }
 
 export const DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = [
@@ -32,6 +37,7 @@ export const DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = [
 
 export const ORG_SUGGESTIONS = [
   "לקוח פרטי",
+  "תלמיד פיתוח קול",
   "מתנ״ס",
   "ועד עובדים",
   "גן / בית ספר",
@@ -46,6 +52,7 @@ export const ROLE_SUGGESTIONS = [
   "גננ/ת",
   "ועד עובדים",
   "מפיק/ה",
+  "הורה לתלמיד",
 ] as const;
 
 export function defaultStatusKey(statuses: readonly StatusConfig[]): string {
@@ -74,6 +81,11 @@ export function initialFormState(
       tags: "",
       notes: "",
       products: [],
+      payer_name: "",
+      lesson_default_duration: "",
+      lesson_default_price_ils: "",
+      lesson_default_location: "",
+      prepaid_lesson_credits: "0",
     };
   }
   return {
@@ -92,6 +104,13 @@ export function initialFormState(
     tags: customer.tags,
     notes: customer.notes,
     products: [...customer.products],
+    payer_name: customer.payer_name ?? "",
+    lesson_default_duration:
+      customer.lesson_default_duration != null ? String(customer.lesson_default_duration) : "",
+    lesson_default_price_ils:
+      customer.lesson_default_price_ils != null ? String(customer.lesson_default_price_ils) : "",
+    lesson_default_location: customer.lesson_default_location ?? "",
+    prepaid_lesson_credits: String(customer.prepaid_lesson_credits ?? 0),
   };
 }
 
@@ -111,9 +130,34 @@ export function isFormStateEqual(a: CustomerFormState, b: CustomerFormState): bo
     a.followup_due_at === b.followup_due_at &&
     a.tags === b.tags &&
     a.notes === b.notes &&
+    a.payer_name === b.payer_name &&
+    a.lesson_default_duration === b.lesson_default_duration &&
+    a.lesson_default_price_ils === b.lesson_default_price_ils &&
+    a.lesson_default_location === b.lesson_default_location &&
+    a.prepaid_lesson_credits === b.prepaid_lesson_credits &&
     a.products.length === b.products.length &&
     a.products.every((p, idx) => p === b.products[idx])
   );
+}
+
+export function buildCustomerLessonPayload(form: CustomerFormState): Record<string, unknown> {
+  const dur = Number.parseInt(form.lesson_default_duration.trim(), 10);
+  const price = Number(form.lesson_default_price_ils.trim());
+  const credits = Number.parseInt(form.prepaid_lesson_credits.trim(), 10);
+  return {
+    payer_name: form.payer_name.trim(),
+    lesson_default_duration:
+      form.lesson_default_duration.trim() && Number.isInteger(dur) && dur >= 15 && dur <= 720
+        ? dur
+        : null,
+    lesson_default_price_ils:
+      form.lesson_default_price_ils.trim() && Number.isFinite(price) && price >= 0
+        ? price
+        : null,
+    lesson_default_location: form.lesson_default_location.trim(),
+    prepaid_lesson_credits:
+      Number.isInteger(credits) && credits >= 0 ? credits : 0,
+  };
 }
 
 export interface CustomerFormFieldsProps {
@@ -484,6 +528,72 @@ export function CustomerFormFields({
                     )}
                   </>
                 )}
+
+                <label>
+                  <span>שם משלם / הורה (אם שונה)</span>
+                  <input
+                    name="payer_name"
+                    placeholder="למשל: שם הורה שמשלם ב-Sumit"
+                    value={form.payer_name}
+                    onChange={(e) => onUpdateField("payer_name", e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  <span>מחיר ברירת מחדל לשיעור (₪)</span>
+                  <input
+                    name="lesson_default_price_ils"
+                    type="number"
+                    min={0}
+                    step="1"
+                    dir="ltr"
+                    inputMode="numeric"
+                    placeholder="למשל: 200"
+                    value={form.lesson_default_price_ils}
+                    onChange={(e) => onUpdateField("lesson_default_price_ils", e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  <span>משך שיעור ברירת מחדל (דקות)</span>
+                  <input
+                    name="lesson_default_duration"
+                    type="number"
+                    min={15}
+                    max={720}
+                    step="5"
+                    dir="ltr"
+                    inputMode="numeric"
+                    placeholder="למשל: 45"
+                    value={form.lesson_default_duration}
+                    onChange={(e) => onUpdateField("lesson_default_duration", e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  <span>מיקום שיעור קבוע</span>
+                  <input
+                    name="lesson_default_location"
+                    placeholder="סטודיו / זום / כתובת…"
+                    value={form.lesson_default_location}
+                    onChange={(e) => onUpdateField("lesson_default_location", e.target.value)}
+                  />
+                </label>
+
+                <label>
+                  <span>יתרת שיעורים בכרטיסייה</span>
+                  <input
+                    name="prepaid_lesson_credits"
+                    type="number"
+                    min={0}
+                    max={500}
+                    step="1"
+                    dir="ltr"
+                    inputMode="numeric"
+                    value={form.prepaid_lesson_credits}
+                    onChange={(e) => onUpdateField("prepaid_lesson_credits", e.target.value)}
+                  />
+                </label>
 
                 <label>
                   <span>ת&quot;ז / ח&quot;פ</span>

@@ -874,7 +874,7 @@ describe("React CRM client", () => {
     // Switch to Shows tab and create a show without typing an English system key
     await user.click(within(settingsDlg).getByRole("tab", { name: "מופעים" }));
     await user.click(within(settingsDlg).getByRole("button", { name: "מופע חדש" }));
-    await user.type(within(settingsDlg).getByLabelText("שם המופע / הסדנה לתצוגה"), "הופעה אקוסטית");
+    await user.type(within(settingsDlg).getByLabelText("שם המופע / הסדנה / השיעור לתצוגה"), "הופעה אקוסטית");
     await user.type(within(settingsDlg).getByLabelText("נושא מייל הצעה"), "הצעה להופעה אקוסטית");
     await user.click(within(settingsDlg).getByRole("button", { name: "שמור מופע" }));
 
@@ -1423,10 +1423,10 @@ describe("React CRM client", () => {
     expect(within(upcomingStrip).getByText("דנה כהן", { exact: false })).toBeTruthy();
     expect(within(upcomingStrip).getByText("אולם גילה ירושלים")).toBeTruthy();
 
-    // Switch top-level navigation to Performances ("הופעות")
+    // Switch top-level navigation to Performances ("הופעות ושיעורים")
     const navButtons = screen.getAllByRole("button", { name: /הופעות/ });
     await user.click(navButtons[0]!);
-    expect(await screen.findByRole("heading", { name: "לוח הופעות" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" })).toBeTruthy();
 
     // KPI counts only non-canceled performances in the active month (1 performance, ₪4,200)
     const kpiLine = document.querySelector(".perf-kpi-line")!;
@@ -1458,11 +1458,11 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Switch to Performances and click "+ הופעה חדשה" (or a day cell)
+    // Switch to Performances and click "+ הופעה / שיעור חדש"
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות" });
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
 
-    const newPerfBtns = screen.getAllByRole("button", { name: /הופעה חדשה/ });
+    const newPerfBtns = screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ });
     await user.click(newPerfBtns[0]!);
 
     const perfDlg = document.getElementById("performanceDlg")!;
@@ -1478,20 +1478,20 @@ describe("React CRM client", () => {
     });
 
     // Switch to existing lead דנה כהן -> pre-checked activate_customer opt-in appears
-    await user.click(within(perfDlg).getByRole("button", { name: "החלף לקוח" }));
-    const combobox = within(perfDlg).getByRole("combobox", { name: "חיפוש ובחירת לקוח להופעה" });
+    await user.click(within(perfDlg).getByRole("button", { name: /החלף/ }));
+    const combobox = within(perfDlg).getByRole("combobox", { name: /חיפוש ובחירת/ });
     await user.click(combobox);
     await user.type(combobox, "דנה");
     await user.click(await within(perfDlg).findByRole("option", { name: /דנה כהן/ }));
 
-    const activateCheckbox = within(perfDlg).getByRole("checkbox") as HTMLInputElement;
+    const activateCheckbox = within(perfDlg).getByLabelText(/סמן כפעיל/) as HTMLInputElement;
     expect(activateCheckbox.checked).toBe(true);
 
     const dateInput = within(perfDlg).getByLabelText(/תאריך ההופעה/) as HTMLInputElement;
     await user.clear(dateInput);
     await user.type(dateInput, targetIso);
     await user.type(within(perfDlg).getByLabelText("שעה (אופציונלי)"), "19:30");
-    await user.type(within(perfDlg).getByLabelText("מחיר מוסכם (₪)"), "3800");
+    await user.type(within(perfDlg).getByLabelText("מחיר (₪)"), "3800");
     await user.click(within(perfDlg).getByRole("button", { name: "קבע הופעה" }));
 
     await waitFor(() => {
@@ -1531,37 +1531,37 @@ describe("React CRM client", () => {
     await screen.findByText("הפקות מוזיקה");
 
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות" });
-    await user.click(screen.getAllByRole("button", { name: /הופעה חדשה/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
 
     const perfDlg = document.getElementById("performanceDlg")!;
     expect(perfDlg.hasAttribute("open")).toBe(true);
 
-    const combobox = within(perfDlg).getByRole("combobox", { name: "חיפוש ובחירת לקוח להופעה" });
+    const combobox = within(perfDlg).getByRole("combobox", { name: /חיפוש ובחירת/ });
     // Opening dialog focuses combobox -> dropdown is open
     await waitFor(() => {
-      expect(within(perfDlg).getByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeTruthy();
+      expect(within(perfDlg).getByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeTruthy();
     });
     expect(combobox.getAttribute("aria-expanded")).toBe("true");
 
     // 1. Clicking outside the combobox (on dialog title) closes the dropdown
     await user.click(within(perfDlg).getByRole("heading", { name: "קביעת הופעה חדשה" }));
-    expect(within(perfDlg).queryByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeNull();
+    expect(within(perfDlg).queryByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeNull();
     expect(combobox.getAttribute("aria-expanded")).toBe("false");
 
     // 2. Re-opening via click and pressing Escape closes only the dropdown, keeping dialog open
     await user.click(combobox);
-    expect(within(perfDlg).getByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeTruthy();
+    expect(within(perfDlg).getByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeTruthy();
     await user.keyboard("{Escape}");
-    expect(within(perfDlg).queryByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeNull();
+    expect(within(perfDlg).queryByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeNull();
     expect(perfDlg.hasAttribute("open")).toBe(true);
 
     // 3. Re-opening via click and clicking "לקוח חדש מהיר" closes the dropdown and shows quick-create panel
     await user.click(combobox);
-    expect(within(perfDlg).getByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeTruthy();
+    expect(within(perfDlg).getByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeTruthy();
     await user.click(document.getElementById("quickNewCustomerToggleBtn")!);
-    expect(within(perfDlg).queryByRole("listbox", { name: "רשימת לקוחות לבחירה" })).toBeNull();
-    expect(within(perfDlg).getByRole("group", { name: "יצירת לקוח מהיר" })).toBeTruthy();
+    expect(within(perfDlg).queryByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeNull();
+    expect(within(perfDlg).getByRole("group", { name: /יצירת .* מהיר/ })).toBeTruthy();
 
     // 4. Performance duration is directly visible in the main form without a collapsible section
     const durationInput = within(perfDlg).getByLabelText("משך ההופעה (דקות)") as HTMLInputElement;
@@ -1584,7 +1584,7 @@ describe("React CRM client", () => {
     await screen.findByText("הפקות מוזיקה");
 
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות" });
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
 
     const mobileCal = document.querySelector(".perf-calendar-mobile") as HTMLElement;
     const dayBtn = within(mobileCal).getByRole("button", { name: targetLabel });
@@ -1597,7 +1597,7 @@ describe("React CRM client", () => {
 
     // The single mobile bottom button reflects the selected date and pre-fills it in PerformanceDialog
     const mobileFab = document.getElementById("mobileNewPerformanceBtn")!;
-    expect(mobileFab.textContent).toContain(`קבע הופעה ל-${targetShort}`);
+    expect(mobileFab.textContent).toContain(`קבע אירוע ל-${targetShort}`);
 
     await user.click(mobileFab);
     const perfDlg = document.getElementById("performanceDlg")!;
@@ -1614,11 +1614,11 @@ describe("React CRM client", () => {
 
     // 1. Navigate to Performances section and click the business name to return home
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות" });
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
 
     await user.click(document.getElementById("bizName")!);
 
-    expect(screen.queryByRole("heading", { name: "לוח הופעות" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "לוח הופעות ושיעורים" })).toBeNull();
     expect(document.getElementById("navCustomersBtn")?.getAttribute("aria-current")).toBe("page");
 
     // 2. Switch to "כל הלקוחות", apply a search filter, open a customer drawer, then click brand icon
@@ -1635,5 +1635,82 @@ describe("React CRM client", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect((screen.getByPlaceholderText(/חיפוש לפי שם/) as HTMLInputElement).value).toBe("");
     expect(document.getElementById("navCustomersBtn")?.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("renders vocal student audience filters, PaymentRemindersStrip, and Sumit pending badge", async () => {
+    const user = userEvent.setup();
+    state.config.products.vocal_lesson = {
+      title: "שיעור פיתוח קול",
+      kind: "lesson",
+      default_duration_minutes: 45,
+      default_price_ils: 200,
+    };
+    state.customers.push(
+      makeCustomer({
+        id: 3,
+        full_name: "נועה שיר",
+        payer_name: "יעל שיר",
+        phone: "052-9990001",
+        status: "new",
+        products: ["vocal_lesson"],
+        prepaid_lesson_credits: 2,
+      }),
+    );
+    state.payment_reminders = [
+      {
+        performance_id: 801,
+        customer_id: 3,
+        customer_name: "נועה שיר",
+        customer_phone: "052-9990001",
+        event_kind: "lesson",
+        event_title: "שיעור פיתוח קול",
+        event_date: "2026-12-26",
+        event_time: "17:00",
+        price_ils: 200,
+        phase: "before",
+        payment_link: "https://app.sumit.co.il/pay/vocal",
+        message_text: "היי נועה",
+        whatsapp_url: "https://wa.me/972529990001?text=hi",
+        delivery_mode: "manual_whatsapp",
+      },
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 5001,
+        doc_number: 222,
+        doc_date: "2026-12-25",
+        customer_name: "יעל שיר",
+        customer_phone: null,
+        customer_email: null,
+        description: "כרטיסייה",
+        total_agorot: 80000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "כרטיסייה", quantity: 1, total: 80000 }],
+        status: "pending_review",
+        matched_customer_id: 3,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Payment reminders strip & Sumit pending badge visible immediately
+    expect(screen.getByLabelText("תזכורות תשלום ממתינות")).toBeTruthy();
+    expect(document.getElementById("headerSumitBadgeBtn")?.textContent).toContain("1");
+
+    // Switch to All tab and filter by vocal students missing next lesson
+    await user.click(document.getElementById("tab-all")!);
+    await user.click(screen.getByRole("button", { name: /ללא שיעור הבא/ }));
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    expect(within(agenda).getByRole("button", { name: "נועה שיר" })).toBeTruthy();
+    expect(within(agenda).getByText("כרטיסייה: 2")).toBeTruthy();
+    expect(within(agenda).queryByRole("button", { name: "דנה כהן" })).toBeNull();
   });
 });

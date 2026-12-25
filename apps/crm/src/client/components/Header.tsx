@@ -9,11 +9,13 @@ export interface HeaderProps {
   emailMode: EmailMode;
   section: AppSection;
   upcomingPerformancesCount: number;
+  pendingSumitCount?: number;
   selectedPerformanceDate?: string | null;
   onSelectSection: (section: AppSection) => void;
   onGoHome: () => void;
   onNewCustomer: () => void;
   onNewPerformance: () => void;
+  onOpenSumitReceipts?: () => void;
   onOpenImport: () => void;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
@@ -24,11 +26,13 @@ export function Header({
   emailMode,
   section,
   upcomingPerformancesCount,
+  pendingSumitCount = 0,
   selectedPerformanceDate = null,
   onSelectSection,
   onGoHome,
   onNewCustomer,
   onNewPerformance,
+  onOpenSumitReceipts,
   onOpenImport,
   onOpenSettings,
   onOpenHelp,
@@ -108,7 +112,7 @@ export function Header({
                 aria-current={section === "customers" ? "page" : undefined}
                 onClick={() => onSelectSection("customers")}
               >
-                <span>לקוחות</span>
+                <span>לקוחות ותלמידים</span>
               </button>
               <button
                 id="navPerformancesBtn"
@@ -118,7 +122,7 @@ export function Header({
                 onClick={() => onSelectSection("performances")}
               >
                 <Icon name="calendar-days" size={14} />
-                <span>הופעות</span>
+                <span>הופעות ושיעורים</span>
                 {upcomingPerformancesCount > 0 && (
                   <span className="section-nav-count tabular-nums">
                     {upcomingPerformancesCount}
@@ -142,6 +146,20 @@ export function Header({
           </div>
 
           <div className="top-actions" ref={menuWrapRef}>
+            {onOpenSumitReceipts && pendingSumitCount > 0 && (
+              <button
+                id="headerSumitBadgeBtn"
+                type="button"
+                className="sumit-header-pill"
+                title="קבלות Sumit הממתינות לאישור והתאמה"
+                onClick={onOpenSumitReceipts}
+              >
+                <Icon name="receipt" size={14} />
+                <span className="desktop-only-inline">קבלות לאישור</span>
+                <span className="sumit-pill-count tabular-nums">{pendingSumitCount}</span>
+              </button>
+            )}
+
             {onPerformances ? (
               <button
                 id="newPerformanceBtn"
@@ -152,7 +170,7 @@ export function Header({
                 <span className="icon-slot">
                   <Icon name="plus" size={16} />
                 </span>
-                <span>הופעה חדשה</span>
+                <span>הופעה / שיעור חדש</span>
               </button>
             ) : (
               <button
@@ -164,7 +182,7 @@ export function Header({
                 <span className="icon-slot">
                   <Icon name="plus" size={16} />
                 </span>
-                <span>לקוח חדש</span>
+                <span>לקוח / תלמיד חדש</span>
               </button>
             )}
 
@@ -199,6 +217,21 @@ export function Header({
                     <span>מצב תרגול (מייל לא נשלח)</span>
                   </button>
                 )}
+                {onOpenSumitReceipts && (
+                  <button
+                    id="sumitReceiptsBtn"
+                    type="button"
+                    role="menuitem"
+                    className="header-menu-item"
+                    onClick={() => handleMenuAction(onOpenSumitReceipts)}
+                  >
+                    <Icon name="receipt" size={16} />
+                    <span>קבלות Sumit והתאמות</span>
+                    {pendingSumitCount > 0 && (
+                      <span className="menu-count-badge tabular-nums">{pendingSumitCount}</span>
+                    )}
+                  </button>
+                )}
                 <button
                   id="importBtn"
                   type="button"
@@ -207,7 +240,7 @@ export function Header({
                   onClick={() => handleMenuAction(onOpenImport)}
                 >
                   <Icon name="file-up" size={16} />
-                  <span>ייבוא לקוחות מקובץ / גיליון</span>
+                  <span>ייבוא לקוחות ותלמידים מקובץ / גיליון</span>
                 </button>
                 <button
                   id="settingsBtn"
@@ -217,7 +250,7 @@ export function Header({
                   onClick={() => handleMenuAction(onOpenSettings)}
                 >
                   <Icon name="settings" size={16} />
-                  <span>הגדרות עסק, מופעים ותבניות</span>
+                  <span>הגדרות עסק, מופעים, שיעורים ותבניות</span>
                 </button>
                 <div className="header-menu-sep" role="separator" />
                 <button
@@ -243,7 +276,7 @@ export function Header({
             aria-current={section === "customers" ? "page" : undefined}
             onClick={() => onSelectSection("customers")}
           >
-            <span>לקוחות</span>
+            <span>לקוחות ותלמידים</span>
           </button>
           <button
             type="button"
@@ -252,7 +285,7 @@ export function Header({
             onClick={() => onSelectSection("performances")}
           >
             <Icon name="calendar-days" size={15} />
-            <span>הופעות</span>
+            <span>הופעות ושיעורים</span>
             {upcomingPerformancesCount > 0 && (
               <span className="section-nav-count tabular-nums">
                 {upcomingPerformancesCount}
@@ -274,8 +307,8 @@ export function Header({
             <Icon name="plus" size={18} />
             <span>
               {selectedPerformanceDate
-                ? `קבע הופעה ל-${fmtDayMonth(selectedPerformanceDate)}`
-                : "הופעה חדשה"}
+                ? `קבע אירוע ל-${fmtDayMonth(selectedPerformanceDate)}`
+                : "הופעה / שיעור חדש"}
             </span>
           </button>
         ) : (
@@ -286,7 +319,7 @@ export function Header({
             onClick={onNewCustomer}
           >
             <Icon name="plus" size={18} />
-            <span>לקוח חדש</span>
+            <span>לקוח / תלמיד חדש</span>
           </button>
         )}
       </div>

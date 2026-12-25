@@ -9,13 +9,25 @@ import {
 } from "react";
 import {
   PERFORMANCE_STATUSES,
+  type AppConfigProductSummary,
   type Customer,
+  type EventKind,
+  type PaymentLinkPreviewResponse,
+  type PaymentSource,
+  type PaymentStatus,
   type Performance,
   type PerformanceStatus,
+  type RecurringLessonSeries,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtDateWithWeekday } from "../dateUtils.js";
-import { PERFORMANCE_STATUS_META } from "../performanceLabels.js";
+import {
+  isLessonProductKey,
+  isVocalStudent,
+  PAYMENT_SOURCE_LABELS,
+  PAYMENT_STATUS_META,
+  PERFORMANCE_STATUS_META,
+} from "../performanceLabels.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { ModalDialog } from "./ModalDialog.js";
@@ -26,16 +38,19 @@ export interface PerformanceDialogProps {
   performance: Performance | null;
   initialDate?: string | null;
   initialCustomerId?: number | null;
+  initialEventKind?: EventKind | null;
   customers: readonly Customer[];
-  products: Record<string, { title: string }>;
+  products: Record<string, AppConfigProductSummary>;
   onClose: () => void;
   onSaved: (affectedCustomerId: number) => Promise<void>;
   onCustomerQuickCreated: () => Promise<void>;
   onOpenCustomerDrawer?: (customerId: number) => void;
+  onScheduleNextLesson?: (customerId: number) => void;
 }
 
 interface PerformanceFormState {
   customerId: number | null;
+  eventKind: EventKind;
   eventDate: string;
   eventTime: string;
   durationMinutes: string;
@@ -45,64 +60,131 @@ interface PerformanceFormState {
   status: PerformanceStatus;
   notes: string;
   activateCustomer: boolean;
+  isRecurringWeekly: boolean;
+  seriesEndDate: string;
+  seriesEditScope: "single" | "onwards";
+  paymentRemindersEnabled: boolean;
+  paymentStatus: PaymentStatus;
+  paymentSource: PaymentSource;
 }
 
-function defaultCustomerLocation(c: Customer | undefined): string {
+function defaultCustomerLocation(c: Customer | undefined, eventKind: EventKind): string {
   if (!c) return "";
+  if (eventKind === "lesson" && c.lesson_default_location?.trim()) {
+    return c.lesson_default_location.trim();
+  }
   return [c.organization, c.city].map((s) => s.trim()).filter(Boolean).join(", ");
 }
 
 function defaultCustomerProduct(
   c: Customer | undefined,
-  products: Record<string, { title: string }>,
+  products: Record<string, AppConfigProductSummary>,
+  preferredKind?: EventKind | null,
 ): string {
+  if (preferredKind === "lesson") {
+    const custLesson = c?.products.find((k) => isLessonProductKey(k, products));
+    if (custLesson) return custLesson;
+    const firstLesson = Object.keys(products).find((k) => isLessonProductKey(k, products));
+    if (firstLesson) return firstLesson;
+  }
   if (!c) return "";
   const match = c.products.find((k) => k !== "general" && Boolean(products[k]));
   return match ?? "";
+}
+
+function inferDefaultPrice(
+  c: Customer | undefined,
+  productKey: string,
+  eventKind: EventKind,
+  products: Record<string, AppConfigProductSummary>,
+): string {
+  if (eventKind === "lesson" && c?.lesson_default_price_ils !== null && c?.lesson_default_price_ils !== undefined) {
+    return String(c.lesson_default_price_ils);
+  }
+  const prodPrice = productKey ? products[productKey]?.default_price_ils : null;
+  return prodPrice !== null && prodPrice !== undefined ? String(prodPrice) : "";
+}
+
+function inferDefaultDuration(
+  c: Customer | undefined,
+  productKey: string,
+  eventKind: EventKind,
+  products: Record<string, AppConfigProductSummary>,
+): string {
+  if (eventKind === "lesson" && c?.lesson_default_duration) {
+    return String(c.lesson_default_duration);
+  }
+  const prodDur = productKey ? products[productKey]?.default_duration_minutes : null;
+  if (prodDur) return String(prodDur);
+  return eventKind === "lesson" ? "45" : "60";
 }
 
 function buildInitialState(
   performance: Performance | null,
   initialDate: string | null | undefined,
   initialCustomerId: number | null | undefined,
+  initialEventKind: EventKind | null | undefined,
   customers: readonly Customer[],
-  products: Record<string, { title: string }>,
+  products: Record<string, AppConfigProductSummary>,
 ): PerformanceFormState {
   if (performance) {
+    const kind: EventKind =
+      performance.event_kind ?? (isLessonProductKey(performance.product_key, products) ? "lesson" : "performance");
     return {
       customerId: performance.customer_id,
+      eventKind: kind,
       eventDate: performance.event_date,
       eventTime: performance.event_time ?? "",
-      durationMinutes: String(performance.duration_minutes || 60),
+      durationMinutes: String(performance.duration_minutes || (kind === "lesson" ? 45 : 60)),
       productKey: performance.product_key ?? "",
       location: performance.location,
       priceIls: performance.price_ils !== null ? String(performance.price_ils) : "",
       status: performance.status,
       notes: performance.notes,
       activateCustomer: false,
+      isRecurringWeekly: false,
+      seriesEndDate: "",
+      seriesEditScope: "single",
+      paymentRemindersEnabled:
+        performance.payment_reminders_enabled !== undefined
+          ? performance.payment_reminders_enabled
+          : kind === "lesson",
+      paymentStatus: performance.payment_status ?? "unpaid",
+      paymentSource: performance.payment_source ?? "none",
     };
   }
   const cust =
     initialCustomerId !== null && initialCustomerId !== undefined
       ? customers.find((c) => c.id === initialCustomerId)
       : undefined;
+  const kind: EventKind =
+    initialEventKind ?? (cust && isVocalStudent(cust, products) ? "lesson" : "performance");
+  const productKey = defaultCustomerProduct(cust, products, kind);
   return {
     customerId: cust ? cust.id : null,
+    eventKind: kind,
     eventDate: initialDate ?? "",
     eventTime: "",
-    durationMinutes: "60",
-    productKey: defaultCustomerProduct(cust, products),
-    location: defaultCustomerLocation(cust),
-    priceIls: "",
+    durationMinutes: inferDefaultDuration(cust, productKey, kind, products),
+    productKey,
+    location: defaultCustomerLocation(cust, kind),
+    priceIls: inferDefaultPrice(cust, productKey, kind, products),
     status: "scheduled",
     notes: "",
     activateCustomer: true,
+    isRecurringWeekly: false,
+    seriesEndDate: "",
+    seriesEditScope: "single",
+    paymentRemindersEnabled: kind === "lesson",
+    paymentStatus: "unpaid",
+    paymentSource: "none",
   };
 }
 
 function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean {
   return (
     a.customerId === b.customerId &&
+    a.eventKind === b.eventKind &&
     a.eventDate === b.eventDate &&
     a.eventTime === b.eventTime &&
     a.durationMinutes === b.durationMinutes &&
@@ -110,7 +192,10 @@ function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean
     a.location === b.location &&
     a.priceIls === b.priceIls &&
     a.status === b.status &&
-    a.notes === b.notes
+    a.notes === b.notes &&
+    a.isRecurringWeekly === b.isRecurringWeekly &&
+    a.seriesEndDate === b.seriesEndDate &&
+    a.paymentRemindersEnabled === b.paymentRemindersEnabled
   );
 }
 
@@ -119,12 +204,14 @@ export function PerformanceDialog({
   performance,
   initialDate,
   initialCustomerId,
+  initialEventKind = null,
   customers,
   products,
   onClose,
   onSaved,
   onCustomerQuickCreated,
   onOpenCustomerDrawer,
+  onScheduleNextLesson,
 }: PerformanceDialogProps) {
   const titleId = useId();
   const comboboxInputId = useId();
@@ -140,6 +227,7 @@ export function PerformanceDialog({
   const durationId = useId();
   const quickNameId = useId();
   const quickPhoneId = useId();
+  const seriesEndDateId = useId();
 
   const toast = useToast();
   const confirm = useConfirm();
@@ -149,10 +237,10 @@ export function PerformanceDialog({
   const quickNameRef = useRef<HTMLInputElement>(null);
 
   const [form, setForm] = useState<PerformanceFormState>(() =>
-    buildInitialState(performance, initialDate, initialCustomerId, customers, products),
+    buildInitialState(performance, initialDate, initialCustomerId, initialEventKind, customers, products),
   );
   const [baseline, setBaseline] = useState<PerformanceFormState>(() =>
-    buildInitialState(performance, initialDate, initialCustomerId, customers, products),
+    buildInitialState(performance, initialDate, initialCustomerId, initialEventKind, customers, products),
   );
 
   const [customerSearch, setCustomerSearch] = useState("");
@@ -166,8 +254,11 @@ export function PerformanceDialog({
   const [priceError, setPriceError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [paymentBusy, setPaymentBusy] = useState(false);
 
   const isEditing = performance !== null;
+  const isLesson = form.eventKind === "lesson";
+  const isSeriesOccurrence = Boolean(performance?.series_id);
   const isDirty = useMemo(() => !isStateEqual(form, baseline), [form, baseline]);
 
   useEffect(() => {
@@ -187,6 +278,7 @@ export function PerformanceDialog({
       performance,
       initialDate,
       initialCustomerId,
+      initialEventKind,
       customers,
       products,
     );
@@ -202,6 +294,7 @@ export function PerformanceDialog({
     setPriceError(null);
     setSaving(false);
     setDeleting(false);
+    setPaymentBusy(false);
 
     queueMicrotask(() => {
       if (!init.customerId) {
@@ -212,7 +305,7 @@ export function PerformanceDialog({
     });
     // Re-initialize only when dialog opens or target performance changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, performance?.id, initialDate, initialCustomerId]);
+  }, [open, performance?.id, initialDate, initialCustomerId, initialEventKind]);
 
   const selectedCustomer = useMemo(
     () => (form.customerId !== null ? customers.find((c) => c.id === form.customerId) ?? null : null),
@@ -234,7 +327,8 @@ export function PerformanceDialog({
         if (
           c.full_name.toLowerCase().includes(q) ||
           c.organization.toLowerCase().includes(q) ||
-          c.city.toLowerCase().includes(q)
+          c.city.toLowerCase().includes(q) ||
+          (c.payer_name ?? "").toLowerCase().includes(q)
         ) {
           return true;
         }
@@ -252,11 +346,11 @@ export function PerformanceDialog({
   );
 
   const requestClose = useCallback(async () => {
-    if (saving || deleting || creatingCustomer) return;
+    if (saving || deleting || creatingCustomer || paymentBusy) return;
     if (isDirty) {
       const ok = await confirm({
         title: "שינויים שלא נשמרו",
-        message: "יש פרטי הופעה שעדיין לא נשמרו.",
+        message: isLesson ? "יש פרטי שיעור שעדיין לא נשמרו." : "יש פרטי הופעה שעדיין לא נשמרו.",
         details: "יציאה עכשיו תבטל את השינויים.",
         confirmLabel: "צא בלי לשמור",
         cancelLabel: "חזור לטופס",
@@ -265,15 +359,54 @@ export function PerformanceDialog({
       if (!ok) return;
     }
     onClose();
-  }, [confirm, creatingCustomer, deleting, isDirty, onClose, saving]);
+  }, [confirm, creatingCustomer, deleting, isDirty, isLesson, onClose, paymentBusy, saving]);
+
+  const handleSelectEventKind = (nextKind: EventKind) => {
+    setForm((prev) => {
+      if (prev.eventKind === nextKind) return prev;
+      const cust = prev.customerId !== null ? customers.find((c) => c.id === prev.customerId) : undefined;
+      const nextProd =
+        nextKind === "lesson"
+          ? defaultCustomerProduct(cust, products, "lesson")
+          : isLessonProductKey(prev.productKey, products)
+            ? ""
+            : prev.productKey;
+      return {
+        ...prev,
+        eventKind: nextKind,
+        productKey: nextProd,
+        durationMinutes: inferDefaultDuration(cust, nextProd, nextKind, products),
+        priceIls: prev.priceIls.trim() ? prev.priceIls : inferDefaultPrice(cust, nextProd, nextKind, products),
+        location: prev.location.trim() ? prev.location : defaultCustomerLocation(cust, nextKind),
+        paymentRemindersEnabled: nextKind === "lesson",
+        isRecurringWeekly: nextKind === "lesson" ? prev.isRecurringWeekly : false,
+      };
+    });
+  };
 
   const handleSelectCustomer = (c: Customer) => {
-    setForm((prev) => ({
-      ...prev,
-      customerId: c.id,
-      location: prev.location.trim() ? prev.location : defaultCustomerLocation(c),
-      productKey: prev.productKey ? prev.productKey : defaultCustomerProduct(c, products),
-    }));
+    setForm((prev) => {
+      const studentDetected = isVocalStudent(c, products);
+      const nextKind: EventKind =
+        !isEditing && studentDetected && !prev.productKey ? "lesson" : prev.eventKind;
+      const nextProduct = prev.productKey || defaultCustomerProduct(c, products, nextKind);
+      return {
+        ...prev,
+        customerId: c.id,
+        eventKind: nextKind,
+        productKey: nextProduct,
+        location: prev.location.trim() ? prev.location : defaultCustomerLocation(c, nextKind),
+        durationMinutes:
+          !isEditing && nextKind === "lesson"
+            ? inferDefaultDuration(c, nextProduct, nextKind, products)
+            : prev.durationMinutes,
+        priceIls: prev.priceIls.trim()
+          ? prev.priceIls
+          : inferDefaultPrice(c, nextProduct, nextKind, products),
+        paymentRemindersEnabled:
+          !isEditing && nextKind === "lesson" ? true : prev.paymentRemindersEnabled,
+      };
+    });
     setCustomerSearch("");
     setComboboxOpen(false);
     setQuickCreateOpen(false);
@@ -284,10 +417,12 @@ export function PerformanceDialog({
     if (!trimmedName || creatingCustomer) return;
     setCreatingCustomer(true);
     try {
+      const lessonKey = Object.keys(products).find((k) => isLessonProductKey(k, products));
       const created = await api<Customer>("POST", "/api/customers", {
         full_name: trimmedName,
         phone: quickPhone.trim(),
         status: "active",
+        products: isLesson && lessonKey ? [lessonKey] : [],
       });
       setForm((prev) => ({
         ...prev,
@@ -298,7 +433,7 @@ export function PerformanceDialog({
       setQuickPhone("");
       setCustomerSearch("");
       setComboboxOpen(false);
-      toast(`נוצר לקוח חדש: ${created.full_name}`, "success");
+      toast(isLesson ? `נוצר תלמיד חדש: ${created.full_name}` : `נוצר לקוח חדש: ${created.full_name}`, "success");
       await onCustomerQuickCreated();
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -308,7 +443,7 @@ export function PerformanceDialog({
   };
 
   const validateDate = (val: string): string | null => {
-    if (!val.trim()) return "יש לבחור תאריך להופעה";
+    if (!val.trim()) return isLesson ? "יש לבחור תאריך לשיעור" : "יש לבחור תאריך להופעה";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return "תאריך לא תקין";
     return null;
   };
@@ -328,23 +463,103 @@ export function PerformanceDialog({
     const needsActivate = selectedCustomer.status !== "active";
     const hasPendingFollowup = Boolean(selectedCustomer.followup_due_at);
     if (needsActivate && hasPendingFollowup) {
-      return "סמן כלקוח פעיל ובטל מייל מעקב להצעה";
+      return "סמן כפעיל ובטל מייל מעקב להצעה";
     }
     if (needsActivate) {
-      return "סמן כלקוח פעיל";
+      return isLesson ? "סמן כתלמיד פעיל" : "סמן כלקוח פעיל";
     }
     if (hasPendingFollowup) {
       return "בטל מייל מעקב אוטומטי להצעה";
     }
     return null;
-  }, [isEditing, selectedCustomer]);
+  }, [isEditing, isLesson, selectedCustomer]);
+
+  const handleSendPaymentLink = async (perfId: number) => {
+    setPaymentBusy(true);
+    try {
+      const preview = await api<PaymentLinkPreviewResponse>(
+        "GET",
+        `/api/performances/${perfId}/payment-link`,
+      );
+      if (!preview.url) {
+        toast("אין מספר טלפון תקין לשליחת קישור בוואטסאפ", "error");
+        return;
+      }
+      window.open(preview.url, "_blank", "noopener,noreferrer");
+      await api("POST", `/api/performances/${perfId}/payment-link/sent`);
+      toast("הודעת קישור התשלום נפתחה בוואטסאפ", "success");
+      if (form.customerId) await onSaved(form.customerId);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
+
+  const handleQuickPayment = async (
+    nextStatus: PaymentStatus,
+    nextSource: PaymentSource = "manual",
+  ) => {
+    if (!performance || paymentBusy) return;
+    setPaymentBusy(true);
+    try {
+      const updated = await api<Performance>("PUT", `/api/performances/${performance.id}/payment`, {
+        payment_status: nextStatus,
+        payment_source: nextSource,
+      });
+      setForm((prev) => ({
+        ...prev,
+        paymentStatus: updated.payment_status ?? nextStatus,
+        paymentSource: updated.payment_source ?? nextSource,
+      }));
+      toast(
+        nextStatus === "paid"
+          ? "סומן כשולם (עודכן גם באקסל הכנסות)"
+          : nextStatus === "waived"
+            ? "סומן כפטור מתשלום"
+            : "סומן כטרם שולם",
+        "success",
+      );
+      await onSaved(performance.customer_id);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
+
+  const handleCancelSeriesOnwards = async () => {
+    if (!performance?.series_id || deleting || saving) return;
+    const ok = await confirm({
+      title: "ביטול שיעור זה ואילך",
+      message: `לבטל את כל השיעורים של ${performance.customer_name} מתאריך ${fmtDateWithWeekday(performance.event_date)} ואילך?`,
+      details: "שיעורים שכבר התקיימו או שולמו יישמרו. שיעורים עתידיים שטרם שולמו יבוטלו ויוסרו מאקסל ההכנסות.",
+      confirmLabel: "בטל משיעור זה ואילך",
+      tone: "danger",
+    });
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await api("POST", `/api/recurring-series/${performance.series_id}/cancel-from-date`, {
+        from_date: performance.event_date,
+      });
+      const targetCustomerId = performance.customer_id;
+      onClose();
+      toast("הסדרה בוטלה משיעור זה ואילך", "success");
+      await onSaved(targetCustomerId);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (saving || deleting) return;
 
     if (form.customerId === null) {
-      toast("יש לבחור לקוח להופעה", "error");
+      toast(isLesson ? "יש לבחור תלמיד לשיעור" : "יש לבחור לקוח להופעה", "error");
       customerSearchRef.current?.focus();
       return;
     }
@@ -359,47 +574,118 @@ export function PerformanceDialog({
     }
     if (pErr) return;
 
-    const parsedDuration = Number.parseInt(form.durationMinutes.trim() || "60", 10);
+    const fallbackDur = isLesson ? 45 : 60;
+    const parsedDuration = Number.parseInt(form.durationMinutes.trim() || String(fallbackDur), 10);
     const durationMinutes =
       Number.isInteger(parsedDuration) && parsedDuration >= 15 && parsedDuration <= 720
         ? parsedDuration
-        : 60;
+        : fallbackDur;
     const priceTrimmed = form.priceIls.trim();
     const priceValue = priceTrimmed ? Number(priceTrimmed) : null;
 
     setSaving(true);
     try {
+      const targetCustomerId = form.customerId;
+      let createdPerfId: number | null = null;
+      const markedAdhocLessonDone =
+        isEditing &&
+        performance &&
+        isLesson &&
+        !performance.series_id &&
+        performance.status !== "completed" &&
+        form.status === "completed";
+
       if (isEditing && performance) {
-        await api<Performance>("PUT", `/api/performances/${performance.id}`, {
+        if (performance.series_id && form.seriesEditScope === "onwards") {
+          const [y, m, d] = form.eventDate.trim().split("-").map(Number);
+          const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+          await api("PUT", `/api/recurring-series/${performance.series_id}/from-date`, {
+            from_date: performance.event_date,
+            product_key: form.productKey || null,
+            weekday,
+            event_time: form.eventTime.trim() || null,
+            duration_minutes: durationMinutes,
+            location: form.location.trim(),
+            price_ils: priceValue,
+            end_date: form.seriesEndDate.trim() || undefined,
+            notes: form.notes.trim(),
+            payment_reminders_enabled: form.paymentRemindersEnabled,
+          });
+          toast("הסדרה עודכנה משיעור זה ואילך", "success");
+        } else {
+          await api<Performance>("PUT", `/api/performances/${performance.id}`, {
+            customer_id: form.customerId,
+            event_kind: form.eventKind,
+            event_date: form.eventDate.trim(),
+            event_time: form.eventTime.trim() || null,
+            duration_minutes: durationMinutes,
+            product_key: form.productKey || null,
+            location: form.location.trim(),
+            price_ils: priceValue,
+            status: form.status,
+            notes: form.notes.trim(),
+            payment_reminders_enabled: form.paymentRemindersEnabled,
+          });
+          toast(isLesson ? "פרטי השיעור נשמרו" : "פרטי ההופעה נשמרו", "success");
+        }
+      } else if (isLesson && form.isRecurringWeekly) {
+        const res = await api<{
+          series: RecurringLessonSeries;
+          performances: Performance[];
+          customer: Customer;
+        }>("POST", "/api/recurring-series", {
           customer_id: form.customerId,
-          event_date: form.eventDate.trim(),
+          product_key: form.productKey || null,
+          start_date: form.eventDate.trim(),
+          end_date: form.seriesEndDate.trim() || null,
           event_time: form.eventTime.trim() || null,
           duration_minutes: durationMinutes,
-          product_key: form.productKey || null,
           location: form.location.trim(),
           price_ils: priceValue,
-          status: form.status,
           notes: form.notes.trim(),
-        });
-        toast("פרטי ההופעה נשמרו", "success");
-      } else {
-        await api<{ performance: Performance; customer: Customer }>("POST", "/api/performances", {
-          customer_id: form.customerId,
-          event_date: form.eventDate.trim(),
-          event_time: form.eventTime.trim() || null,
-          duration_minutes: durationMinutes,
-          product_key: form.productKey || null,
-          location: form.location.trim(),
-          price_ils: priceValue,
-          status: form.status,
-          notes: form.notes.trim(),
+          payment_reminders_enabled: form.paymentRemindersEnabled,
           activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
         });
-        toast("ההופעה נקבעה בהצלחה", "success");
+        createdPerfId = res.performances[0]?.id ?? null;
+        toast(`נקבעה סדרת שיעורים שבועית (${res.performances.length} מפגשים קרובים)`, "success");
+      } else {
+        const res = await api<{ performance: Performance; customer: Customer }>(
+          "POST",
+          "/api/performances",
+          {
+            customer_id: form.customerId,
+            event_kind: form.eventKind,
+            event_date: form.eventDate.trim(),
+            event_time: form.eventTime.trim() || null,
+            duration_minutes: durationMinutes,
+            product_key: form.productKey || null,
+            location: form.location.trim(),
+            price_ils: priceValue,
+            status: form.status,
+            notes: form.notes.trim(),
+            payment_reminders_enabled: form.paymentRemindersEnabled,
+            activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
+          },
+        );
+        createdPerfId = res.performance.id;
+        toast(isLesson ? "השיעור נקבע בהצלחה" : "ההופעה נקבעה בהצלחה", "success");
       }
-      const targetCustomerId = form.customerId;
+
       onClose();
       await onSaved(targetCustomerId);
+
+      // Offer immediate 1-tap WhatsApp payment link right after scheduling a vocal lesson.
+      if (createdPerfId && isLesson && selectedCustomer?.phone?.trim()) {
+        toast("לשלוח קישור תשלום בוואטסאפ?", "default", {
+          label: "שלח קישור תשלום",
+          onClick: () => handleSendPaymentLink(createdPerfId!),
+        });
+      } else if (markedAdhocLessonDone && onScheduleNextLesson) {
+        toast("השיעור סומן כהתקיים! לקבוע את השיעור הבא?", "default", {
+          label: "קבע שיעור הבא",
+          onClick: () => onScheduleNextLesson(targetCustomerId),
+        });
+      }
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
@@ -410,10 +696,14 @@ export function PerformanceDialog({
   const handleDelete = async () => {
     if (!performance || deleting || saving) return;
     const ok = await confirm({
-      title: "מחיקת הופעה",
-      message: `למחוק את ההופעה עבור ${performance.customer_name}?`,
-      details: "הופעה זו תוסר לצמיתות מהלוח ומציר הזמן של הלקוח.",
-      confirmLabel: "מחק הופעה",
+      title: isLesson ? "מחיקת שיעור" : "מחיקת הופעה",
+      message: isLesson
+        ? `למחוק את השיעור של ${performance.customer_name}?`
+        : `למחוק את ההופעה עבור ${performance.customer_name}?`,
+      details: isSeriesOccurrence
+        ? "רק מופע זה יימחק (שאר השיעורים בסדרה יישארו)."
+        : "אירוע זה יוסר לצמיתות מהלוח ומציר הזמן.",
+      confirmLabel: isLesson ? "מחק שיעור" : "מחק הופעה",
       tone: "danger",
     });
     if (!ok) return;
@@ -422,7 +712,7 @@ export function PerformanceDialog({
       await api("DELETE", `/api/performances/${performance.id}`);
       const targetCustomerId = performance.customer_id;
       onClose();
-      toast("ההופעה נמחקה", "success");
+      toast(isLesson ? "השיעור נמחק" : "ההופעה נמחקה", "success");
       await onSaved(targetCustomerId);
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -430,6 +720,16 @@ export function PerformanceDialog({
       setDeleting(false);
     }
   };
+
+  const dialogHeading = isEditing
+    ? isLesson
+      ? "עריכת שיעור פיתוח קול"
+      : "עריכת הופעה"
+    : isLesson
+      ? "קביעת שיעור פיתוח קול"
+      : "קביעת הופעה חדשה";
+
+  const paymentMeta = PAYMENT_STATUS_META[form.paymentStatus];
 
   return (
     <ModalDialog
@@ -442,12 +742,12 @@ export function PerformanceDialog({
         <div className="dlg-head">
           <h2 id={titleId} className="email-preview-title">
             <Icon name="music" size={18} />
-            <span>{isEditing ? "עריכת הופעה" : "קביעת הופעה חדשה"}</span>
+            <span>{dialogHeading}</span>
           </h2>
           <button
             type="button"
             className="icon-close"
-            aria-label="סגור חלון הופעה"
+            aria-label="סגור חלון"
             onClick={() => void requestClose()}
           >
             <Icon name="x" size={18} />
@@ -456,18 +756,77 @@ export function PerformanceDialog({
 
         <div className="dlg-scroll">
           <div className="form-sections">
-            {/* Linked Customer Picker + Inline Quick Customer Create */}
+            {/* Event Type Switcher: Performance vs Vocal Lesson */}
+            {!isSeriesOccurrence && (
+              <div className="event-kind-switcher" role="radiogroup" aria-label="סוג אירוע">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!isLesson}
+                  className={!isLesson ? "event-kind-btn active" : "event-kind-btn"}
+                  onClick={() => handleSelectEventKind("performance")}
+                >
+                  הופעה / סדנה
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isLesson}
+                  className={isLesson ? "event-kind-btn active" : "event-kind-btn"}
+                  onClick={() => handleSelectEventKind("lesson")}
+                >
+                  שיעור פיתוח קול
+                </button>
+              </div>
+            )}
+
+            {/* Series edit scope banner when editing a weekly repeating lesson */}
+            {isEditing && isSeriesOccurrence && (
+              <fieldset className="form-section series-scope-box">
+                <legend>שיעור קבוע שבועי – היקף העריכה</legend>
+                <div className="series-scope-radios" role="radiogroup" aria-label="היקף עריכת שיעור קבוע">
+                  <label className="radio-pill">
+                    <input
+                      type="radio"
+                      name="series_edit_scope"
+                      checked={form.seriesEditScope === "single"}
+                      onChange={() => setForm((prev) => ({ ...prev, seriesEditScope: "single" }))}
+                    />
+                    <span>שיעור זה בלבד</span>
+                  </label>
+                  <label className="radio-pill">
+                    <input
+                      type="radio"
+                      name="series_edit_scope"
+                      checked={form.seriesEditScope === "onwards"}
+                      onChange={() => setForm((prev) => ({ ...prev, seriesEditScope: "onwards" }))}
+                    />
+                    <span>שיעור זה ואילך (כל השיעורים העתידיים בסדרה)</span>
+                  </label>
+                </div>
+              </fieldset>
+            )}
+
+            {/* Linked Customer/Student Picker + Inline Quick Create */}
             <fieldset className="form-section">
-              <legend>לקוח *</legend>
+              <legend>{isLesson ? "תלמיד/ה *" : "לקוח *"}</legend>
 
               {selectedCustomer ? (
                 <div className="selected-customer-chip">
                   <div className="selected-customer-meta">
                     <strong>{selectedCustomer.full_name}</strong>
                     <span>
-                      {[selectedCustomer.organization, selectedCustomer.city, selectedCustomer.phone]
+                      {[
+                        selectedCustomer.payer_name ? `משלם: ${selectedCustomer.payer_name}` : "",
+                        selectedCustomer.organization,
+                        selectedCustomer.city,
+                        selectedCustomer.phone,
+                        (selectedCustomer.prepaid_lesson_credits ?? 0) > 0
+                          ? `יתרת כרטיסייה: ${selectedCustomer.prepaid_lesson_credits}`
+                          : "",
+                      ]
                         .filter(Boolean)
-                        .join(" · ") || "לקוח CRM"}
+                        .join(" · ") || (isLesson ? "תלמיד/ת פיתוח קול" : "לקוח CRM")}
                     </span>
                   </div>
                   <div className="selected-customer-actions">
@@ -492,7 +851,7 @@ export function PerformanceDialog({
                         queueMicrotask(() => customerSearchRef.current?.focus());
                       }}
                     >
-                      החלף לקוח
+                      {isLesson ? "החלף תלמיד" : "החלף לקוח"}
                     </button>
                   </div>
                 </div>
@@ -517,7 +876,7 @@ export function PerformanceDialog({
                       }}
                     >
                       <label htmlFor={comboboxInputId} className="visually-hidden">
-                        חיפוש ובחירת לקוח להופעה
+                        חיפוש ובחירת לקוח או תלמיד
                       </label>
                       <input
                         ref={customerSearchRef}
@@ -531,7 +890,11 @@ export function PerformanceDialog({
                         autoCorrect="off"
                         autoCapitalize="none"
                         spellCheck={false}
-                        placeholder="חפשי שם לקוח, ארגון, טלפון או יישוב…"
+                        placeholder={
+                          isLesson
+                            ? "חפשי שם תלמיד/ה, הורה משלם או טלפון…"
+                            : "חפשי שם לקוח, ארגון, טלפון או יישוב…"
+                        }
                         value={customerSearch}
                         onFocus={() => setComboboxOpen(true)}
                         onClick={() => setComboboxOpen(true)}
@@ -549,7 +912,7 @@ export function PerformanceDialog({
                         >
                           {matchingCustomers.length === 0 ? (
                             <div className="customer-combobox-empty">
-                              <span>לא נמצאו לקוחות תואמים</span>
+                              <span>לא נמצאו תוצאות תואמות</span>
                             </div>
                           ) : (
                             matchingCustomers.map((c) => (
@@ -589,15 +952,15 @@ export function PerformanceDialog({
                       }}
                     >
                       <Icon name="user-plus" size={15} />
-                      <span>לקוח חדש מהיר</span>
+                      <span>{isLesson ? "תלמיד חדש מהיר" : "לקוח חדש מהיר"}</span>
                     </button>
                   </div>
 
                   {quickCreateOpen && (
-                    <div className="quick-customer-panel" role="group" aria-label="יצירת לקוח מהיר">
+                    <div className="quick-customer-panel" role="group" aria-label="יצירת איש קשר מהיר">
                       <div className="quick-customer-grid">
                         <label htmlFor={quickNameId}>
-                          <span>שם איש קשר *</span>
+                          <span>{isLesson ? "שם התלמיד/ה *" : "שם איש קשר *"}</span>
                           <input
                             ref={quickNameRef}
                             id={quickNameId}
@@ -636,7 +999,7 @@ export function PerformanceDialog({
                           disabled={!quickName.trim() || creatingCustomer}
                           onClick={() => void handleQuickCreateCustomer()}
                         >
-                          {creatingCustomer ? "יוצר…" : "צור ובחר לקוח"}
+                          {creatingCustomer ? "יוצר…" : isLesson ? "צור ובחר תלמיד" : "צור ובחר לקוח"}
                         </button>
                       </div>
                     </div>
@@ -645,12 +1008,12 @@ export function PerformanceDialog({
               )}
             </fieldset>
 
-            {/* Core Performance Details */}
+            {/* Core Schedule, Location & Price */}
             <fieldset className="form-section">
               <legend>מועד, מיקום ומחיר</legend>
               <div className="grid">
                 <div className="field-group">
-                  <label htmlFor={dateInputId}>תאריך ההופעה *</label>
+                  <label htmlFor={dateInputId}>{isLesson ? "תאריך השיעור *" : "תאריך ההופעה *"}</label>
                   <input
                     ref={dateRef}
                     id={dateInputId}
@@ -680,7 +1043,7 @@ export function PerformanceDialog({
                 </div>
 
                 <label htmlFor={timeInputId}>
-                  <span>שעה (אופציונלי)</span>
+                  <span>שעה {isLesson ? "" : "(אופציונלי)"}</span>
                   <input
                     id={timeInputId}
                     name="event_time"
@@ -692,7 +1055,7 @@ export function PerformanceDialog({
                 </label>
 
                 <label htmlFor={durationId}>
-                  <span>משך ההופעה (דקות)</span>
+                  <span>{isLesson ? "משך השיעור (דקות)" : "משך ההופעה (דקות)"}</span>
                   <input
                     id={durationId}
                     name="duration_minutes"
@@ -708,14 +1071,14 @@ export function PerformanceDialog({
                 </label>
 
                 <div className="field-group">
-                  <label htmlFor={priceInputId}>מחיר מוסכם (₪)</label>
+                  <label htmlFor={priceInputId}>מחיר (₪)</label>
                   <input
                     id={priceInputId}
                     name="price_ils"
                     type="text"
                     dir="ltr"
                     inputMode="decimal"
-                    placeholder="למשל 4500"
+                    placeholder={isLesson ? "למשל 180" : "למשל 4500"}
                     aria-invalid={priceError ? "true" : undefined}
                     aria-describedby={priceError ? priceErrorId : undefined}
                     value={form.priceIls}
@@ -733,26 +1096,50 @@ export function PerformanceDialog({
                 </div>
 
                 <label htmlFor={locationInputId} className="wide">
-                  <span>מיקום / אולם</span>
+                  <span>{isLesson ? "מיקום / קישור זום" : "מיקום / אולם"}</span>
                   <input
                     id={locationInputId}
                     name="location"
                     type="text"
-                    placeholder="מתנ״ס, אולם אירועים, כתובת או עיר…"
+                    placeholder={
+                      isLesson
+                        ? "סטודיו, בית התלמיד/ה או קישור זום…"
+                        : "מתנ״ס, אולם אירועים, כתובת או עיר…"
+                    }
                     value={form.location}
                     onChange={(e) => setForm((prev) => ({ ...prev, location: e.target.value }))}
                   />
                 </label>
 
                 <label htmlFor={productSelectId}>
-                  <span>מופע / סדנה</span>
+                  <span>{isLesson ? "סוג שיעור (וקישור תשלום)" : "מופע / סדנה"}</span>
                   <select
                     id={productSelectId}
                     name="product_key"
                     value={form.productKey}
-                    onChange={(e) => setForm((prev) => ({ ...prev, productKey: e.target.value }))}
+                    onChange={(e) => {
+                      const nextKey = e.target.value;
+                      const prod = nextKey ? products[nextKey] : undefined;
+                      const nextKind: EventKind =
+                        prod?.kind === "lesson" ? "lesson" : prod ? "performance" : form.eventKind;
+                      setForm((prev) => ({
+                        ...prev,
+                        productKey: nextKey,
+                        eventKind: nextKind,
+                        durationMinutes:
+                          prod?.default_duration_minutes && !isEditing
+                            ? String(prod.default_duration_minutes)
+                            : prev.durationMinutes,
+                        priceIls:
+                          prod?.default_price_ils !== null &&
+                          prod?.default_price_ils !== undefined &&
+                          !prev.priceIls.trim()
+                            ? String(prod.default_price_ils)
+                            : prev.priceIls,
+                      }));
+                    }}
                   >
-                    <option value="">הופעה כללית (ללא שיוך לקטלוג)</option>
+                    <option value="">{isLesson ? "שיעור פיתוח קול כללי" : "הופעה כללית (ללא שיוך לקטלוג)"}</option>
                     {productOptions.map(([key, prod]) => (
                       <option key={key} value={key}>
                         {prod.title}
@@ -762,8 +1149,8 @@ export function PerformanceDialog({
                 </label>
 
                 <div className="field-group">
-                  <span className="field-label-text">סטטוס ההופעה</span>
-                  <div className="perf-status-group" role="radiogroup" aria-label="סטטוס ההופעה">
+                  <span className="field-label-text">סטטוס</span>
+                  <div className="perf-status-group" role="radiogroup" aria-label="סטטוס האירוע">
                     {PERFORMANCE_STATUSES.map((st) => {
                       const meta = PERFORMANCE_STATUS_META[st];
                       const active = form.status === st;
@@ -783,18 +1170,147 @@ export function PerformanceDialog({
                   </div>
                 </div>
 
+                {/* Weekly repeating option when creating a vocal lesson */}
+                {!isEditing && isLesson && (
+                  <div className="wide recurring-toggle-box">
+                    <label className="perf-optin-check">
+                      <input
+                        type="checkbox"
+                        checked={form.isRecurringWeekly}
+                        onChange={(e) =>
+                          setForm((prev) => ({ ...prev, isRecurringWeekly: e.target.checked }))
+                        }
+                      />
+                      <span>שיעור קבוע כל שבוע באותו יום ושעה (מוצג 3 חודשים קדימה)</span>
+                    </label>
+                    {form.isRecurringWeekly && (
+                      <label htmlFor={seriesEndDateId} className="recurring-end-field">
+                        <span>תאריך סיום (אופציונלי — השאירי ריק להמשך ללא הגבלה)</span>
+                        <input
+                          id={seriesEndDateId}
+                          type="date"
+                          dir="ltr"
+                          value={form.seriesEndDate}
+                          onChange={(e) =>
+                            setForm((prev) => ({ ...prev, seriesEndDate: e.target.value }))
+                          }
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+
                 <label htmlFor={notesId} className="wide">
-                  <span>הערות להופעה</span>
+                  <span>{isLesson ? "הערות לשיעור (שירים, תרגילים…)" : "הערות להופעה"}</span>
                   <textarea
                     id={notesId}
                     name="notes"
                     rows={3}
-                    placeholder="ציוד נדרש, איש קשר במקום, שעת הגעה להקמה…"
+                    placeholder={
+                      isLesson
+                        ? "תרגילי נשימה, רפרטואר, דגשים לשיעור הבא…"
+                        : "ציוד נדרש, איש קשר במקום, שעת הגעה להקמה…"
+                    }
                     value={form.notes}
                     onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
                   />
                 </label>
               </div>
+            </fieldset>
+
+            {/* Payment Tracking, Payment Link & Reminders */}
+            <fieldset className="form-section payment-section-box">
+              <legend>תשלום ותזכורות</legend>
+              <label className="perf-optin-check">
+                <input
+                  type="checkbox"
+                  checked={form.paymentRemindersEnabled}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, paymentRemindersEnabled: e.target.checked }))
+                  }
+                />
+                <span>הפעל תזכורות תשלום (יום לפני ויום אחרי אם טרם שולם)</span>
+              </label>
+
+              {isEditing && performance && (
+                <div className="payment-controls-wrap">
+                  <div className="payment-status-line">
+                    <span className={`pay-status-pill ${paymentMeta.toneClass}`}>
+                      {paymentMeta.label}
+                      {form.paymentStatus === "paid" && PAYMENT_SOURCE_LABELS[form.paymentSource]
+                        ? ` · ${PAYMENT_SOURCE_LABELS[form.paymentSource]}`
+                        : ""}
+                    </span>
+                    {performance.paid_at && (
+                      <span className="muted-inline tabular-nums">
+                        תאריך תשלום: {fmtDateWithWeekday(performance.paid_at)}
+                      </span>
+                    )}
+                    {performance.sumit_doc_number && (
+                      <span className="muted-inline tabular-nums">
+                        קבלה #{performance.sumit_doc_number}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="payment-action-btns">
+                    {form.paymentStatus !== "paid" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-wa-sm"
+                          disabled={paymentBusy}
+                          onClick={() => void handleSendPaymentLink(performance.id)}
+                        >
+                          <Icon name="whatsapp" size={14} />
+                          <span>שלח קישור תשלום בוואטסאפ</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost compact-btn"
+                          disabled={paymentBusy}
+                          onClick={() => void handleQuickPayment("paid", "manual")}
+                        >
+                          <Icon name="check-circle" size={14} />
+                          <span>סמן כשולם</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost compact-btn"
+                          disabled={paymentBusy}
+                          onClick={() => void handleQuickPayment("paid", "manual_cash")}
+                        >
+                          <span>שולם במזומן</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ghost compact-btn"
+                        disabled={paymentBusy}
+                        onClick={() => void handleQuickPayment("unpaid", "none")}
+                      >
+                        החזר לטרם שולם
+                      </button>
+                    )}
+
+                    {isLesson && !performance.series_id && onScheduleNextLesson && (
+                      <button
+                        type="button"
+                        className="ghost compact-btn"
+                        onClick={() => {
+                          const cid = performance.customer_id;
+                          onClose();
+                          onScheduleNextLesson(cid);
+                        }}
+                      >
+                        <Icon name="plus" size={14} />
+                        <span>קבע שיעור הבא</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </fieldset>
 
             {smartOptInLabel && (
@@ -822,7 +1338,17 @@ export function PerformanceDialog({
               onClick={() => void handleDelete()}
             >
               <Icon name="trash" size={14} />
-              <span>{deleting ? "מוחק…" : "מחק הופעה"}</span>
+              <span>{deleting ? "מוחק…" : isSeriesOccurrence ? "מחק שיעור זה" : isLesson ? "מחק שיעור" : "מחק הופעה"}</span>
+            </button>
+          )}
+          {isEditing && isSeriesOccurrence && (
+            <button
+              type="button"
+              className="danger-subtle"
+              disabled={saving || deleting}
+              onClick={() => void handleCancelSeriesOnwards()}
+            >
+              <span>בטל משיעור זה ואילך</span>
             </button>
           )}
           <div className="spacer" />
@@ -835,7 +1361,15 @@ export function PerformanceDialog({
             ביטול
           </button>
           <button type="submit" className="primary" disabled={saving || deleting}>
-            {saving ? "שומר…" : isEditing ? "שמור שינויים" : "קבע הופעה"}
+            {saving
+              ? "שומר…"
+              : isEditing
+                ? "שמור שינויים"
+                : isLesson
+                  ? form.isRecurringWeekly
+                    ? "קבע סדרה שבועית"
+                    : "קבע שיעור"
+                  : "קבע הופעה"}
           </button>
         </div>
       </form>

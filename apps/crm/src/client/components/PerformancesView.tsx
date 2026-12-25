@@ -1,5 +1,10 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { PERFORMANCE_STATUSES, type Performance, type PerformanceStatus } from "../../shared/types.js";
+import {
+  PERFORMANCE_STATUSES,
+  type AppConfigProductSummary,
+  type Performance,
+  type PerformanceStatus,
+} from "../../shared/types.js";
 import {
   buildMonthCalendarCells,
   currentMonthIso,
@@ -10,13 +15,17 @@ import {
   HEBREW_WEEKDAYS_SHORT,
   shiftMonthIso,
 } from "../dateUtils.js";
-import { PERFORMANCE_STATUS_META, performanceTitle } from "../performanceLabels.js";
+import {
+  PAYMENT_STATUS_META,
+  PERFORMANCE_STATUS_META,
+  performanceTitle,
+} from "../performanceLabels.js";
 import type { PerformanceViewMode } from "../urlState.js";
 import { Icon } from "./Icon.js";
 
 export interface PerformancesViewProps {
   performances: readonly Performance[];
-  products: Record<string, { title: string }>;
+  products: Record<string, AppConfigProductSummary>;
   todayIso: string;
   monthIso: string;
   viewMode: PerformanceViewMode;
@@ -28,11 +37,13 @@ export interface PerformancesViewProps {
   onChangeMonth: (monthIso: string) => void;
   onChangeViewMode: (mode: PerformanceViewMode) => void;
   onCreatePerformance: (defaultDate?: string) => void;
+  onCreateLesson?: (defaultDate?: string) => void;
   onEditPerformance: (performance: Performance) => void;
   onOpenCustomer: (customerId: number) => void;
 }
 
 type PerfStatusFilter = "all" | PerformanceStatus;
+type PerfKindFilter = "all" | "performance" | "lesson" | "unpaid";
 
 function comparePerformanceTime(a: Performance, b: Performance): number {
   if (a.event_date !== b.event_date) {
@@ -42,6 +53,13 @@ function comparePerformanceTime(a: Performance, b: Performance): number {
   const tb = b.event_time ?? "99:99";
   if (ta !== tb) return ta.localeCompare(tb);
   return a.id - b.id;
+}
+
+function matchesKindFilter(p: Performance, kindFilter: PerfKindFilter): boolean {
+  if (kindFilter === "all") return true;
+  if (kindFilter === "lesson") return p.event_kind === "lesson";
+  if (kindFilter === "performance") return p.event_kind !== "lesson";
+  return p.status !== "canceled" && (p.payment_status ?? "unpaid") === "unpaid";
 }
 
 export function PerformancesView({
@@ -58,10 +76,12 @@ export function PerformancesView({
   onChangeMonth,
   onChangeViewMode,
   onCreatePerformance,
+  onCreateLesson,
   onEditPerformance,
   onOpenCustomer,
 }: PerformancesViewProps) {
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
+  const [kindFilter, setKindFilter] = useState<PerfKindFilter>("all");
   const [uncontrolledSelectedDay, setUncontrolledSelectedDay] = useState<string | null>(null);
   const selectedDayIso =
     controlledSelectedDay !== undefined ? controlledSelectedDay : uncontrolledSelectedDay;
@@ -88,9 +108,12 @@ export function PerformancesView({
   );
 
   const filteredMonthPerformances = useMemo(() => {
-    if (statusFilter === "all") return monthPerformancesAll;
-    return monthPerformancesAll.filter((p) => p.status === statusFilter);
-  }, [monthPerformancesAll, statusFilter]);
+    return monthPerformancesAll.filter(
+      (p) =>
+        (statusFilter === "all" || p.status === statusFilter) &&
+        matchesKindFilter(p, kindFilter),
+    );
+  }, [kindFilter, monthPerformancesAll, statusFilter]);
 
   const byDate = useMemo(() => {
     const map = new Map<string, Performance[]>();
@@ -102,16 +125,18 @@ export function PerformancesView({
     return map;
   }, [filteredMonthPerformances]);
 
-  // Subtle monthly KPI excludes canceled performances
+  // Subtle monthly KPI excludes canceled events
   const monthStats = useMemo(() => {
-    let count = 0;
+    let perfCount = 0;
+    let lessonCount = 0;
     let totalIls = 0;
     for (const p of monthPerformancesAll) {
       if (p.status === "canceled") continue;
-      count += 1;
+      if (p.event_kind === "lesson") lessonCount += 1;
+      else perfCount += 1;
       if (p.price_ils !== null) totalIls += p.price_ils;
     }
-    return { count, totalIls };
+    return { count: perfCount + lessonCount, perfCount, lessonCount, totalIls };
   }, [monthPerformancesAll]);
 
   const mobileShownPerformances = useMemo(() => {
@@ -189,12 +214,15 @@ export function PerformancesView({
     best.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
 
-  // List view shows all filtered performances grouped into Upcoming vs Past/Canceled
+  // List view shows all filtered performances & lessons grouped into Upcoming vs Past/Canceled
   const { upcomingList, pastOrCanceledList } = useMemo(() => {
-    const allFiltered =
-      statusFilter === "all"
-        ? [...performances].sort(comparePerformanceTime)
-        : performances.filter((p) => p.status === statusFilter).sort(comparePerformanceTime);
+    const allFiltered = performances
+      .filter(
+        (p) =>
+          (statusFilter === "all" || p.status === statusFilter) &&
+          matchesKindFilter(p, kindFilter),
+      )
+      .sort(comparePerformanceTime);
     const upcoming: Performance[] = [];
     const past: Performance[] = [];
     for (const p of allFiltered) {
@@ -208,12 +236,12 @@ export function PerformancesView({
       upcomingList: upcoming,
       pastOrCanceledList: past.reverse(),
     };
-  }, [performances, statusFilter, todayIso]);
+  }, [kindFilter, performances, statusFilter, todayIso]);
 
   if (loading) {
     return (
-      <section className="perf-workspace" aria-label="לוח הופעות">
-        <div className="agenda-skeleton" aria-busy="true" aria-label="טוען הופעות">
+      <section className="perf-workspace" aria-label="יומן הופעות ושיעורים">
+        <div className="agenda-skeleton" aria-busy="true" aria-label="טוען יומן">
           {[0, 1, 2].map((i) => (
             <div key={i} className="agenda-skeleton-row">
               <div className="skeleton-block sk-line-lg" />
@@ -227,10 +255,10 @@ export function PerformancesView({
 
   if (loadError) {
     return (
-      <section className="perf-workspace" aria-label="לוח הופעות">
+      <section className="perf-workspace" aria-label="יומן הופעות ושיעורים">
         <div className="load-error-card" role="alert">
           <Icon name="alert-triangle" size={24} />
-          <div className="empty-title">לא ניתן לטעון את לוח ההופעות</div>
+          <div className="empty-title">לא ניתן לטעון את יומן ההופעות והשיעורים</div>
           <p className="empty-sub">{loadError}</p>
           {onRetryLoad && (
             <button type="button" className="primary" onClick={onRetryLoad}>
@@ -244,9 +272,16 @@ export function PerformancesView({
 
   const renderPerformanceCard = (p: Performance) => {
     const statusMeta = PERFORMANCE_STATUS_META[p.status];
+    const payStatus = p.payment_status ?? "unpaid";
+    const payMeta = PAYMENT_STATUS_META[payStatus];
+    const isLesson = p.event_kind === "lesson";
     const title = performanceTitle(p, products);
     return (
-      <article key={p.id} data-performance-id={p.id} className={`perf-list-card ${statusMeta.toneClass}`}>
+      <article
+        key={p.id}
+        data-performance-id={p.id}
+        className={`perf-list-card ${statusMeta.toneClass}${isLesson ? " is-lesson" : ""}`}
+      >
         <div className="perf-card-main">
           <div className="perf-card-top">
             <span className="perf-card-date tabular-nums">
@@ -254,7 +289,18 @@ export function PerformancesView({
               <span>{fmtDateWithWeekday(p.event_date)}</span>
               {p.event_time && <span className="perf-card-time">{p.event_time}</span>}
             </span>
-            <span className={`perf-status-pill ${statusMeta.toneClass}`}>{statusMeta.label}</span>
+            <div className="perf-card-pills">
+              {isLesson && <span className="perf-kind-pill">פיתוח קול</span>}
+              {p.series_id && (
+                <span className="perf-recurring-pill" title="שיעור שבועי קבוע">
+                  שבועי
+                </span>
+              )}
+              <span className={`perf-status-pill ${statusMeta.toneClass}`}>{statusMeta.label}</span>
+              {p.status !== "canceled" && (
+                <span className={`perf-pay-pill ${payMeta.toneClass}`}>{payMeta.label}</span>
+              )}
+            </div>
           </div>
 
           <div className="perf-card-title-row">
@@ -301,12 +347,21 @@ export function PerformancesView({
   };
 
   return (
-    <section className="perf-workspace" aria-label="לוח הופעות">
+    <section className="perf-workspace" aria-label="לוח הופעות ושיעורים">
       <div className="workspace-head">
         <div className="workspace-greeting">
-          <h2 id="perfHeading">לוח הופעות</h2>
+          <h2 id="perfHeading">לוח הופעות ושיעורים</h2>
           <p className="workspace-sub perf-kpi-line tabular-nums">
-            {fmtMonthYearHebrew(monthIso)}: <strong>{monthStats.count} הופעות</strong>
+            {fmtMonthYearHebrew(monthIso)}:{" "}
+            {monthStats.lessonCount > 0 ? (
+              <>
+                <strong>{monthStats.perfCount} הופעות</strong>
+                {" · "}
+                <strong>{monthStats.lessonCount} שיעורים</strong>
+              </>
+            ) : (
+              <strong>{monthStats.perfCount} הופעות</strong>
+            )}
             {monthStats.totalIls > 0 && (
               <>
                 {" · "}
@@ -317,7 +372,18 @@ export function PerformancesView({
         </div>
 
         <div className="perf-head-controls">
-          <div className="seg-tabs perf-view-toggle" role="tablist" aria-label="תצוגת הופעות">
+          {onCreateLesson && (
+            <button
+              id="newLessonQuickBtn"
+              type="button"
+              className="ghost compact-btn desktop-only-inline"
+              onClick={() => onCreateLesson(selectedDayIso ?? todayIso)}
+            >
+              <Icon name="plus" size={14} />
+              <span>שיעור חדש</span>
+            </button>
+          )}
+          <div className="seg-tabs perf-view-toggle" role="tablist" aria-label="תצוגת יומן">
             <button
               id="perfViewCalendarBtn"
               type="button"
@@ -344,7 +410,7 @@ export function PerformancesView({
         </div>
       </div>
 
-      {/* Month Navigator & Status Filter Chips */}
+      {/* Month Navigator, Kind Filter & Status Filter Chips */}
       <div className="perf-toolbar">
         {viewMode === "calendar" && (
           <div className="perf-month-nav" role="group" aria-label="ניווט בין חודשים">
@@ -389,14 +455,49 @@ export function PerformancesView({
           </div>
         )}
 
-        <div className="status-chips-row" role="group" aria-label="סינון לפי סטטוס הופעה">
+        <div className="status-chips-row" role="group" aria-label="סינון לפי סוג אירוע ותשלום">
+          <button
+            type="button"
+            className={kindFilter === "all" ? "filter-chip active" : "filter-chip"}
+            aria-pressed={kindFilter === "all"}
+            onClick={() => setKindFilter("all")}
+          >
+            הכל
+          </button>
+          <button
+            type="button"
+            className={kindFilter === "performance" ? "filter-chip active" : "filter-chip"}
+            aria-pressed={kindFilter === "performance"}
+            onClick={() => setKindFilter(kindFilter === "performance" ? "all" : "performance")}
+          >
+            הופעות
+          </button>
+          <button
+            type="button"
+            className={kindFilter === "lesson" ? "filter-chip active" : "filter-chip"}
+            aria-pressed={kindFilter === "lesson"}
+            onClick={() => setKindFilter(kindFilter === "lesson" ? "all" : "lesson")}
+          >
+            שיעורי פיתוח קול
+          </button>
+          <button
+            type="button"
+            className={kindFilter === "unpaid" ? "filter-chip active filter-chip-warn" : "filter-chip filter-chip-warn"}
+            aria-pressed={kindFilter === "unpaid"}
+            onClick={() => setKindFilter(kindFilter === "unpaid" ? "all" : "unpaid")}
+          >
+            טרם שולם
+          </button>
+        </div>
+
+        <div className="status-chips-row" role="group" aria-label="סינון לפי סטטוס אירוע">
           <button
             type="button"
             className={statusFilter === "all" ? "filter-chip active" : "filter-chip"}
             aria-pressed={statusFilter === "all"}
             onClick={() => setStatusFilter("all")}
           >
-            הכל
+            כל הסטטוסים
           </button>
           {PERFORMANCE_STATUSES.map((st) => (
             <button
@@ -427,7 +528,7 @@ export function PerformancesView({
               ref={gridRef}
               className="perf-cal-grid"
               role="grid"
-              aria-label={`לוח הופעות לחודש ${fmtMonthYearHebrew(monthIso)}`}
+              aria-label={`לוח הופעות ושיעורים לחודש ${fmtMonthYearHebrew(monthIso)}`}
               onKeyDown={handleGridKeyDown}
             >
               {cells.map((cell, idx) => {
@@ -449,7 +550,7 @@ export function PerformancesView({
                         type="button"
                         className="perf-cal-cell"
                         tabIndex={isToday || (idx === 0 && !monthIso.startsWith(todayIso.slice(0, 7))) ? 0 : -1}
-                        aria-label={`קבע הופעה לתאריך ${fmtDateFull(cell.iso)}`}
+                        aria-label={`קבע אירוע לתאריך ${fmtDateFull(cell.iso)}`}
                         onClick={() => onCreatePerformance(cell.iso)}
                       >
                         <span className={isToday ? "perf-day-num is-today" : "perf-day-num"}>
@@ -464,19 +565,29 @@ export function PerformancesView({
                     <div className="perf-cal-events">
                       {shown.map((p) => {
                         const meta = PERFORMANCE_STATUS_META[p.status];
+                        const isLesson = p.event_kind === "lesson";
+                        const isPaid = p.payment_status === "paid";
                         const show = performanceTitle(p, products);
                         return (
                           <button
                             key={p.id}
                             type="button"
-                            className={`perf-event-chip ${meta.toneClass}`}
-                            title={`${p.event_time ? `${p.event_time} · ` : ""}${show} – ${p.customer_name}`}
+                            className={`perf-event-chip ${meta.toneClass}${isLesson ? " is-lesson" : ""}`}
+                            title={`${p.event_time ? `${p.event_time} · ` : ""}${show} – ${p.customer_name}${
+                              isPaid ? " (שולם)" : ""
+                            }`}
                             onClick={() => onEditPerformance(p)}
                           >
                             {p.event_time && (
                               <span className="perf-ev-time tabular-nums">{p.event_time}</span>
                             )}
-                            <span className="perf-ev-label">{p.customer_name || show}</span>
+                            <span className="perf-ev-label">
+                              {p.series_id ? "↻ " : ""}
+                              {p.customer_name || show}
+                            </span>
+                            {isPaid && (
+                              <span className="perf-ev-paid-dot" aria-label="שולם" title="שולם" />
+                            )}
                           </button>
                         );
                       })}
@@ -486,7 +597,7 @@ export function PerformancesView({
                           className="perf-event-more tabular-nums"
                           onClick={() => onChangeViewMode("list")}
                         >
-                          +{overflow} נוספות
+                          +{overflow} נוספים
                         </button>
                       )}
                     </div>
@@ -517,7 +628,7 @@ export function PerformancesView({
                         isToday ? " is-today" : ""
                       }${isSelected ? " is-selected" : ""}`}
                       aria-label={`${fmtDateFull(cell.iso)}${
-                        dayPerfs.length > 0 ? ` (${dayPerfs.length} הופעות)` : ""
+                        dayPerfs.length > 0 ? ` (${dayPerfs.length} אירועים)` : ""
                       }`}
                       onClick={() =>
                         setSelectedDayIso((prev) => (prev === cell.iso ? null : cell.iso))
@@ -529,7 +640,9 @@ export function PerformancesView({
                           {dayPerfs.slice(0, 3).map((p) => (
                             <span
                               key={p.id}
-                              className={`perf-mobile-dot ${PERFORMANCE_STATUS_META[p.status].toneClass}`}
+                              className={`perf-mobile-dot ${PERFORMANCE_STATUS_META[p.status].toneClass}${
+                                p.event_kind === "lesson" ? " is-lesson" : ""
+                              }`}
                             />
                           ))}
                         </span>
@@ -544,8 +657,8 @@ export function PerformancesView({
               <div className="perf-mobile-agenda-head">
                 <strong>
                   {selectedDayIso && selectedDayIso.startsWith(monthIso)
-                    ? `הופעות ב-${fmtDateFull(selectedDayIso)}`
-                    : `הופעות ב-${fmtMonthYearHebrew(monthIso)} (${mobileShownPerformances.length})`}
+                    ? `אירועים ב-${fmtDateFull(selectedDayIso)}`
+                    : `אירועים ב-${fmtMonthYearHebrew(monthIso)} (${mobileShownPerformances.length})`}
                 </strong>
                 {selectedDayIso && (
                   <button
@@ -561,9 +674,9 @@ export function PerformancesView({
               {mobileShownPerformances.length === 0 ? (
                 <div className="empty-state-card">
                   <div className="empty-title">
-                    {selectedDayIso ? "אין הופעות בתאריך זה" : "אין הופעות בחודש זה"}
+                    {selectedDayIso ? "אין הופעות או שיעורים בתאריך זה" : "אין הופעות או שיעורים בחודש זה"}
                   </div>
-                  <p className="empty-sub">אפשר לקבוע הופעה חדשה ישירות ללוח ולשייך ללקוח.</p>
+                  <p className="empty-sub">אפשר לקבוע הופעה או שיעור ישירות ללוח ולשייך ללקוח או תלמיד.</p>
                 </div>
               ) : (
                 <div className="perf-list-cards">
@@ -578,23 +691,30 @@ export function PerformancesView({
           <div className="empty-icon">
             <Icon name="music" size={28} />
           </div>
-          <div className="empty-title">עדיין לא נקבעו הופעות</div>
+          <div className="empty-title">עדיין לא נקבעו הופעות או שיעורים</div>
           <p className="empty-sub">
-            הוסיפי את ההופעה הראשונה עם תאריך, שעה, מיקום ומחיר — והיא תופיע גם כאן בלוח וגם בתיק הלקוח.
+            הוסיפי הופעה או שיעור פיתוח קול (חד-פעמי או שבועי קבוע) — והם יופיעו בלוח, בכרטיס איש הקשר ובאקסל ההכנסות.
           </p>
           <div className="empty-actions">
             <button type="button" className="primary" onClick={() => onCreatePerformance()}>
               <Icon name="plus" size={16} />
-              <span>הופעה חדשה</span>
+              <span>הופעה / שיעור חדש</span>
             </button>
           </div>
         </div>
       ) : upcomingList.length === 0 && pastOrCanceledList.length === 0 ? (
         <div className="no-results-box">
-          <div className="empty-title">אין הופעות בסטטוס הנבחר</div>
+          <div className="empty-title">אין אירועים התואמים לסינון הנבחר</div>
           <div className="empty-actions">
-            <button type="button" className="ghost" onClick={() => setStatusFilter("all")}>
-              הצג את כל ההופעות
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                setStatusFilter("all");
+                setKindFilter("all");
+              }}
+            >
+              הצג את כל האירועים
             </button>
           </div>
         </div>
@@ -602,13 +722,13 @@ export function PerformancesView({
         <div className="perf-list-sections">
           {upcomingList.length > 0 && (
             <div className="perf-list-group">
-              <h3>הופעות קרובות ({upcomingList.length})</h3>
+              <h3>קרובים ({upcomingList.length})</h3>
               <div className="perf-list-cards">{upcomingList.map(renderPerformanceCard)}</div>
             </div>
           )}
           {pastOrCanceledList.length > 0 && (
             <div className="perf-list-group">
-              <h3>הופעות שהתקיימו / בוטלו ({pastOrCanceledList.length})</h3>
+              <h3>התקיימו / בוטלו ({pastOrCanceledList.length})</h3>
               <div className="perf-list-cards">{pastOrCanceledList.map(renderPerformanceCard)}</div>
             </div>
           )}

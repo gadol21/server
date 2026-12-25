@@ -6,6 +6,7 @@ import {
   type SortKey,
 } from "../shared/filters.js";
 import type {
+  AppConfigProductSummary,
   AppStateResponse,
   BusinessSettings,
   Customer,
@@ -15,13 +16,23 @@ import type {
   EmailPreviewResponse,
   MessageLogEntry,
   NotificationItem,
+  PaymentLinkPreviewResponse,
+  PaymentReminderItem,
+  PaymentSource,
+  PaymentStatus,
   Performance,
   ProductConfig,
+  ProductKind,
+  RecurringLessonSeries,
+  RuntimeConfig,
   SettingsResponse,
   StatusConfig,
+  SumitAiAction,
+  SumitReceiptRecord,
+  SumitReceiptStatus,
   WhatsappPreviewResponse,
 } from "../shared/types.js";
-import type { SmtpConfig } from "./config.js";
+import type { SmtpConfig, SumitSyncConfig } from "./config.js";
 import {
   ApiError,
   type ActivityCreateData,
@@ -32,10 +43,30 @@ import {
   type PerformanceCreateData,
   type PerformanceListFilters,
   type PerformanceUpdateData,
+  type RecurringSeriesCreateData,
+  type RecurringSeriesUpdateFromDateData,
 } from "./db.js";
+import {
+  buildSheetRowDescriptor,
+  NoopIncomeSheetClient,
+  type IncomeSheetClient,
+  type SheetRowLocator,
+} from "./incomeSheet.js";
 import { normalizePhoneForWa, offerEmail, sendMail, whatsappMessage } from "./mailer.js";
+import {
+  buildPaymentLinkPreview,
+  computePendingPaymentReminders,
+  defaultPaymentSender,
+  type PaymentMessageSender,
+} from "./messaging.js";
 import { KEY_RE } from "./schemas.js";
-import { addDaysIso, todayIso } from "./time.js";
+import {
+  findDeterministicMatch,
+  NoopReceiptAiCorrelator,
+  type IncomingSumitReceipt,
+  type ReceiptAiCorrelator,
+} from "./sumitCorrelator.js";
+import { addDaysIso, formatSheetDate, nowIso, shiftIsoDate, todayIso } from "./time.js";
 
 export type CrmStorePort = Pick<
   CrmStore,
@@ -55,6 +86,7 @@ export type CrmStorePort = Pick<
   | "createCustomer"
   | "updateCustomer"
   | "deleteCustomer"
+  | "adjustCustomerPrepaidCredits"
   | "listActivities"
   | "createActivity"
   | "updateActivity"
@@ -64,12 +96,31 @@ export type CrmStorePort = Pick<
   | "createPerformance"
   | "updatePerformance"
   | "deletePerformance"
+  | "listRecurringSeries"
+  | "getRecurringSeries"
+  | "ensureSeriesHorizon"
+  | "createRecurringSeries"
+  | "updateRecurringSeriesFromDate"
+  | "cancelRecurringSeriesFromDate"
+  | "markPerformancePayment"
+  | "markPerformancePaymentLinkSent"
+  | "markPerformanceReminderSent"
+  | "dismissPerformanceReminder"
+  | "updatePerformanceSheetSync"
+  | "listEventsDueForSheetSync"
+  | "getSumitReceipt"
+  | "listSumitReceipts"
+  | "getMaxSumitDocId"
+  | "insertSumitReceipt"
+  | "updateSumitReceiptResolution"
   | "logMessage"
   | "getMessageLog"
+  | "notify"
   | "markNotificationRead"
 >;
 
 const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
+const REPEATING_SHEET_ROLLING_DAYS = 7;
 
 export function computeLastContactAt(
   activities: readonly CustomerActivity[],
@@ -97,6 +148,10 @@ export interface CrmServiceDeps {
   store: CrmStorePort;
   smtp: SmtpConfig;
   scheduler: FollowupRunner;
+  incomeSheet?: IncomeSheetClient;
+  aiCorrelator?: ReceiptAiCorrelator;
+  sumitSync?: SumitSyncConfig;
+  paymentSender?: PaymentMessageSender;
 }
 
 export interface ListCustomersOptions {
@@ -123,28 +178,65 @@ export class CrmService {
   readonly store: CrmStorePort;
   readonly smtp: SmtpConfig;
   readonly scheduler: FollowupRunner;
+  readonly incomeSheet: IncomeSheetClient;
+  readonly aiCorrelator: ReceiptAiCorrelator;
+  readonly sumitSync: SumitSyncConfig;
+  readonly paymentSender: PaymentMessageSender;
 
-  constructor({ store, smtp, scheduler }: CrmServiceDeps) {
+  constructor({
+    store,
+    smtp,
+    scheduler,
+    incomeSheet,
+    aiCorrelator,
+    sumitSync,
+    paymentSender,
+  }: CrmServiceDeps) {
     this.store = store;
     this.smtp = smtp;
     this.scheduler = scheduler;
+    this.incomeSheet = incomeSheet ?? new NoopIncomeSheetClient();
+    this.aiCorrelator = aiCorrelator ?? new NoopReceiptAiCorrelator();
+    this.sumitSync = sumitSync ?? { budgetInternalUrl: "", internalSecret: "" };
+    this.paymentSender = paymentSender ?? defaultPaymentSender;
   }
 
   async getState(): Promise<AppStateResponse> {
-    const [cfg, customers, performances, notifications] = await Promise.all([
-      this.store.loadRuntimeConfig(),
-      this.store.listCustomers(),
-      this.store.listPerformances(),
-      this.store.listUnreadNotifications(),
-    ]);
-    const productsSummary: Record<string, { title: string }> = {};
+    await this.store.ensureSeriesHorizon();
+    const [cfg, customers, performances, recurringSeries, pendingSumitReceipts, notifications] =
+      await Promise.all([
+        this.store.loadRuntimeConfig(),
+        this.store.listCustomers(),
+        this.store.listPerformances(),
+        this.store.listRecurringSeries(),
+        this.store.listSumitReceipts("pending_review"),
+        this.store.listUnreadNotifications(),
+      ]);
+    const productsSummary: Record<string, AppConfigProductSummary> = {};
     for (const key of cfg.productOrder) {
       const p = cfg.products[key];
-      if (p) productsSummary[key] = { title: p.title };
+      if (p) {
+        productsSummary[key] = {
+          title: p.title,
+          kind: p.kind ?? "performance",
+          default_duration_minutes: p.default_duration_minutes ?? null,
+          default_price_ils: p.default_price_ils ?? null,
+          payment_link: p.payment_link ?? "",
+        };
+      }
     }
+    const paymentReminders = computePendingPaymentReminders(
+      performances,
+      cfg,
+      todayIso(this.store.tz),
+      this.paymentSender,
+    );
     return {
       customers,
       performances,
+      recurring_series: recurringSeries,
+      payment_reminders: paymentReminders,
+      pending_sumit_receipts: pendingSumitReceipts,
       notifications,
       config: {
         statuses: cfg.statusOrder.map((k) => cfg.statuses[k]!),
@@ -152,6 +244,8 @@ export class CrmService {
         followup_days: cfg.settings.followup_days,
         email_mode: this.smtp.host ? "real" : "simulated",
         business_name: cfg.settings.business_name,
+        income_sheet_configured: this.incomeSheet.enabled,
+        sumit_sync_configured: Boolean(this.sumitSync.budgetInternalUrl),
       },
     };
   }
@@ -315,7 +409,171 @@ export class CrmService {
     await this.store.deleteActivity(customerId, activityId);
   }
 
+  // --------------------------------------------------- Income Sheet helpers
+  private locatorOf(p: Performance, cfg: RuntimeConfig): SheetRowLocator | null {
+    if (!p.sheet_synced_at) return null;
+    const desc = buildSheetRowDescriptor(p, cfg);
+    return {
+      customer: p.sheet_row_customer || desc.customer,
+      date: p.sheet_row_date || desc.date,
+      title: p.sheet_row_title || desc.title,
+    };
+  }
+
+  private async syncNewUnpaidEventToSheet(p: Performance, cfg: RuntimeConfig): Promise<void> {
+    if (!this.incomeSheet.enabled) return;
+    if (p.status === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid") return;
+    if (p.sheet_synced_at || p.sheet_consolidated_by_doc_id) return;
+    const desc = buildSheetRowDescriptor(p, cfg);
+    try {
+      await this.incomeSheet.appendUnpaidRow({
+        customer: desc.customer,
+        grossAmount: desc.amount,
+        netAmount: desc.amount,
+        title: desc.title,
+        eventDate: desc.date,
+      });
+      await this.store.updatePerformanceSheetSync(p.id, {
+        sheet_synced_at: nowIso(this.store.tz),
+        sheet_row_customer: desc.customer,
+        sheet_row_date: desc.date,
+        sheet_row_title: desc.title,
+      });
+    } catch (err) {
+      console.warn(`[sheets] failed to append unpaid row for event ${p.id}:`, err instanceof Error ? err.message : err);
+    }
+  }
+
+  private async syncEditedEventToSheet(prev: Performance, next: Performance, cfg: RuntimeConfig): Promise<void> {
+    if (!this.incomeSheet.enabled) return;
+    const locator = this.locatorOf(prev, cfg);
+
+    // If an unpaid synced event was canceled, delete its "טרם" row from the Sheet.
+    if (next.status === "canceled") {
+      if (locator && (prev.payment_status ?? "unpaid") === "unpaid") {
+        try {
+          await this.incomeSheet.deleteMatchingRows([locator]);
+          await this.store.updatePerformanceSheetSync(next.id, {
+            sheet_synced_at: null,
+            sheet_row_customer: null,
+            sheet_row_date: null,
+            sheet_row_title: null,
+          });
+        } catch (err) {
+          console.warn(`[sheets] failed to delete canceled event ${next.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+      return;
+    }
+
+    // If unpaid synced event was rescheduled or price/title changed, update in place.
+    if (locator && (next.payment_status ?? "unpaid") === "unpaid") {
+      const desc = buildSheetRowDescriptor(next, cfg);
+      const changed =
+        desc.customer !== locator.customer ||
+        desc.date !== locator.date ||
+        desc.title !== locator.title ||
+        next.price_ils !== prev.price_ils;
+      if (changed) {
+        try {
+          const updated = await this.incomeSheet.updateUnpaidRow(locator, {
+            customer: desc.customer,
+            grossAmount: desc.amount,
+            netAmount: desc.amount,
+            title: desc.title,
+            eventDate: desc.date,
+          });
+          if (updated) {
+            await this.store.updatePerformanceSheetSync(next.id, {
+              sheet_synced_at: nowIso(this.store.tz),
+              sheet_row_customer: desc.customer,
+              sheet_row_date: desc.date,
+              sheet_row_title: desc.title,
+            });
+          }
+        } catch (err) {
+          console.warn(`[sheets] failed to update event ${next.id}:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+  }
+
+  private async syncPaidEventToSheet(
+    p: Performance,
+    cfg: RuntimeConfig,
+    opts: {
+      paidDateIso: string;
+      source: PaymentSource;
+      grossAmount?: number | null;
+      customerOverride?: string;
+    },
+  ): Promise<boolean> {
+    if (!this.incomeSheet.enabled) return false;
+    const desc = buildSheetRowDescriptor(p, cfg);
+    const formattedPaidDate = formatSheetDate(opts.paidDateIso);
+    const receivedText =
+      opts.source === "sumit"
+        ? formattedPaidDate
+        : opts.source === "manual_cash"
+          ? `שולם במזומן ${formattedPaidDate}`
+          : `שולם ${formattedPaidDate}`;
+    const receiptIssued = opts.source === "sumit" ? "כן" : "להנפיק קבלה";
+    const amount = opts.grossAmount ?? desc.amount;
+    const customer = opts.customerOverride?.trim() || desc.customer;
+    const locator = this.locatorOf(p, cfg);
+
+    try {
+      let updated = false;
+      if (locator) {
+        updated = await this.incomeSheet.markRowPaid(locator, {
+          receivedText,
+          receiptIssued,
+          grossAmount: amount,
+          netAmount: amount,
+          customer,
+        });
+      }
+      if (!updated) {
+        await this.incomeSheet.appendPaidRow({
+          receivedText,
+          customer,
+          grossAmount: amount,
+          netAmount: amount,
+          receiptIssued,
+          title: desc.title,
+          eventDate: desc.date,
+        });
+      }
+      await this.store.updatePerformanceSheetSync(p.id, {
+        sheet_synced_at: nowIso(this.store.tz),
+        sheet_row_customer: customer,
+        sheet_row_date: desc.date,
+        sheet_row_title: desc.title,
+      });
+      return true;
+    } catch (err) {
+      console.warn(`[sheets] failed to mark event ${p.id} paid:`, err instanceof Error ? err.message : err);
+      return false;
+    }
+  }
+
+  /** Sweeps eligible unpaid events (ad-hoc/performances + repeating lessons within 7 days) to the Sheet. */
+  async syncDueEventsToIncomeSheet(): Promise<number> {
+    if (!this.incomeSheet.enabled) return 0;
+    const cfg = await this.store.loadRuntimeConfig();
+    const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
+    const due = await this.store.listEventsDueForSheetSync(rollingEnd);
+    let synced = 0;
+    for (const p of due) {
+      await this.syncNewUnpaidEventToSheet(p, cfg);
+      synced += 1;
+    }
+    return synced;
+  }
+
+  // ------------------------------------------------------------ performances
   async listPerformances(filters: PerformanceListFilters = {}): Promise<Performance[]> {
+    await this.store.ensureSeriesHorizon();
     return this.store.listPerformances(filters);
   }
 
@@ -327,16 +585,632 @@ export class CrmService {
     data: PerformanceCreateData,
   ): Promise<{ performance: Performance; customer: Customer }> {
     const cfg = await this.store.loadRuntimeConfig();
-    return this.store.createPerformance(data, cfg);
+    const result = await this.store.createPerformance(data, cfg);
+    // Performances & ad-hoc lessons sync immediately to the Income Sheet as unpaid ("טרם").
+    if (
+      result.performance.status !== "canceled" &&
+      (result.performance.payment_status ?? "unpaid") === "unpaid"
+    ) {
+      await this.syncNewUnpaidEventToSheet(result.performance, cfg);
+    }
+    return {
+      performance: await this.store.getPerformance(result.performance.id),
+      customer: result.customer,
+    };
   }
 
   async updatePerformance(id: number, data: PerformanceUpdateData): Promise<Performance> {
-    const cfg = await this.store.loadRuntimeConfig();
-    return this.store.updatePerformance(id, data, cfg);
+    const [cfg, prev] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getPerformance(id),
+    ]);
+    const next = await this.store.updatePerformance(id, data, cfg);
+    await this.syncEditedEventToSheet(prev, next, cfg);
+    if (
+      (prev.payment_status ?? "unpaid") !== "paid" &&
+      next.payment_status === "paid" &&
+      next.payment_source !== "bundle"
+    ) {
+      await this.syncPaidEventToSheet(next, cfg, {
+        paidDateIso: next.paid_at || todayIso(this.store.tz),
+        source: next.payment_source ?? "manual",
+      });
+    }
+    return this.store.getPerformance(id);
   }
 
   async deletePerformance(id: number): Promise<void> {
-    await this.store.deletePerformance(id);
+    const cfg = await this.store.loadRuntimeConfig();
+    const deleted = await this.store.deletePerformance(id);
+    const locator = this.locatorOf(deleted, cfg);
+    if (this.incomeSheet.enabled && locator && (deleted.payment_status ?? "unpaid") === "unpaid") {
+      try {
+        await this.incomeSheet.deleteMatchingRows([locator]);
+      } catch (err) {
+        console.warn(`[sheets] failed to delete removed event ${id}:`, err instanceof Error ? err.message : err);
+      }
+    }
+  }
+
+  // ------------------------------------------------ recurring lesson series
+  async listRecurringSeries(customerId?: number): Promise<RecurringLessonSeries[]> {
+    return this.store.listRecurringSeries(customerId);
+  }
+
+  async createRecurringSeries(
+    data: RecurringSeriesCreateData,
+  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer }> {
+    const cfg = await this.store.loadRuntimeConfig();
+    const defaultLessonKey =
+      data.product_key ??
+      (cfg.products.vocal_lesson
+        ? "vocal_lesson"
+        : cfg.productOrder.find((k) => cfg.products[k]?.kind === "lesson") ?? null);
+    const result = await this.store.createRecurringSeries(
+      { ...data, product_key: defaultLessonKey },
+      cfg,
+    );
+    await this.syncDueEventsToIncomeSheet();
+    return result;
+  }
+
+  async updateRecurringSeriesFromDate(
+    seriesId: number,
+    fromDate: string,
+    data: RecurringSeriesUpdateFromDateData,
+  ): Promise<{ series: RecurringLessonSeries; updatedCount: number }> {
+    const cfg = await this.store.loadRuntimeConfig();
+    const { series, updatedPerformances, previousSnapshots, removedPerformances } =
+      await this.store.updateRecurringSeriesFromDate(seriesId, fromDate, data, cfg);
+
+    for (const next of updatedPerformances) {
+      const prev = previousSnapshots.get(next.id);
+      if (prev) {
+        await this.syncEditedEventToSheet(prev, next, cfg);
+      }
+    }
+    if (this.incomeSheet.enabled && removedPerformances.length > 0) {
+      const locators = removedPerformances
+        .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
+        .map((p) => this.locatorOf(p, cfg))
+        .filter((l): l is SheetRowLocator => l !== null);
+      if (locators.length > 0) {
+        try {
+          await this.incomeSheet.deleteMatchingRows(locators);
+        } catch (err) {
+          console.warn(`[sheets] failed to delete truncated series rows:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+    await this.syncDueEventsToIncomeSheet();
+    return { series, updatedCount: updatedPerformances.length };
+  }
+
+  async cancelRecurringSeriesFromDate(
+    seriesId: number,
+    fromDate: string,
+  ): Promise<{ series: RecurringLessonSeries; canceledCount: number }> {
+    const cfg = await this.store.loadRuntimeConfig();
+    const { series, canceledPerformances } = await this.store.cancelRecurringSeriesFromDate(
+      seriesId,
+      fromDate,
+    );
+    if (this.incomeSheet.enabled && canceledPerformances.length > 0) {
+      const locators = canceledPerformances
+        .map((p) => this.locatorOf(p, cfg))
+        .filter((l): l is SheetRowLocator => l !== null);
+      if (locators.length > 0) {
+        try {
+          await this.incomeSheet.deleteMatchingRows(locators);
+          for (const p of canceledPerformances) {
+            if (p.sheet_synced_at) {
+              await this.store.updatePerformanceSheetSync(p.id, {
+                sheet_synced_at: null,
+                sheet_row_customer: null,
+                sheet_row_date: null,
+                sheet_row_title: null,
+              });
+            }
+          }
+        } catch (err) {
+          console.warn(`[sheets] failed to delete canceled series rows:`, err instanceof Error ? err.message : err);
+        }
+      }
+    }
+    return { series, canceledCount: canceledPerformances.length };
+  }
+
+  // ------------------------------------------------- payments & reminders
+  async updateEventPayment(
+    id: number,
+    input: { payment_status: PaymentStatus; payment_source?: PaymentSource; paid_at?: string | null },
+  ): Promise<Performance> {
+    const [cfg, prev] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getPerformance(id),
+    ]);
+    const paidAt =
+      input.payment_status === "paid"
+        ? input.paid_at || todayIso(this.store.tz)
+        : null;
+    const source: PaymentSource =
+      input.payment_status === "paid"
+        ? input.payment_source && input.payment_source !== "none"
+          ? input.payment_source
+          : "manual"
+        : "none";
+
+    await this.store.markPerformancePayment(id, {
+      payment_status: input.payment_status,
+      payment_source: source,
+      paid_at: paidAt,
+    });
+
+    if (input.payment_status === "paid" && source !== "bundle") {
+      await this.syncPaidEventToSheet(prev, cfg, {
+        paidDateIso: paidAt!,
+        source,
+      });
+    }
+    return this.store.getPerformance(id);
+  }
+
+  async previewPaymentLink(performanceId: number): Promise<PaymentLinkPreviewResponse> {
+    const [cfg, performance] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getPerformance(performanceId),
+    ]);
+    return buildPaymentLinkPreview(performance, cfg, this.paymentSender);
+  }
+
+  async markPaymentLinkSent(performanceId: number): Promise<Performance> {
+    return this.store.markPerformancePaymentLinkSent(performanceId);
+  }
+
+  async listPaymentReminders(): Promise<PaymentReminderItem[]> {
+    const [cfg, performances] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.listPerformances(),
+    ]);
+    return computePendingPaymentReminders(
+      performances,
+      cfg,
+      todayIso(this.store.tz),
+      this.paymentSender,
+    );
+  }
+
+  async markPaymentReminderSent(
+    performanceId: number,
+    phase: "before" | "after",
+  ): Promise<Performance> {
+    return this.store.markPerformanceReminderSent(performanceId, phase);
+  }
+
+  async dismissPaymentReminder(performanceId: number): Promise<Performance> {
+    return this.store.dismissPerformanceReminder(performanceId);
+  }
+
+  // ------------------------------------ Sumit receipt ingestion & correlation
+  async listSumitReceipts(status?: SumitReceiptStatus): Promise<SumitReceiptRecord[]> {
+    return this.store.listSumitReceipts(status);
+  }
+
+  async ingestSumitReceipts(
+    receipts: readonly IncomingSumitReceipt[],
+  ): Promise<{
+    ingested: number;
+    skipped: number;
+    auto_matched: number;
+    pending_review: number;
+    refunds: number;
+  }> {
+    await this.store.ensureSeriesHorizon();
+    const [cfg, customers] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.listCustomers(),
+    ]);
+
+    let ingested = 0;
+    let skipped = 0;
+    let autoMatched = 0;
+    let pendingReview = 0;
+    let refunds = 0;
+
+    for (const receipt of receipts) {
+      const existing = await this.store.getSumitReceipt(receipt.doc_id);
+      if (existing) {
+        skipped += 1;
+        continue;
+      }
+
+      const amountShekels = Math.abs(receipt.total_agorot) / 100;
+      const receiptLabel = receipt.number ? `#${receipt.number}` : `#${receipt.doc_id}`;
+
+      if (receipt.is_credit || receipt.total_agorot < 0) {
+        await this.store.insertSumitReceipt({
+          doc_id: receipt.doc_id,
+          doc_number: receipt.number ?? null,
+          doc_date: receipt.date,
+          customer_name: receipt.customer,
+          customer_phone: receipt.customer_phone ?? null,
+          customer_email: receipt.customer_email ?? null,
+          description: receipt.description ?? "",
+          total_agorot: receipt.total_agorot,
+          doc_type: receipt.doc_type,
+          is_credit: true,
+          items: receipt.items,
+          status: "refund_notice",
+          matched_customer_id: null,
+          matched_performance_ids: [],
+          ai_suggestion: null,
+          resolution_note: "זיכוי מ-Sumit – לטיפול ידני",
+          sheet_synced_at: null,
+          resolved_at: null,
+        });
+        await this.store.notify(
+          null,
+          "sumit_refund",
+          `התקבל זיכוי מ-Sumit (${receiptLabel}) על סך ₪${amountShekels} מ-${receipt.customer || "לקוח"} – לטיפול ידני`,
+        );
+        ingested += 1;
+        refunds += 1;
+        continue;
+      }
+
+      const openUnpaid = await this.store.listPerformances({ paymentStatus: "unpaid" });
+      const det = findDeterministicMatch(receipt, customers, openUnpaid);
+
+      if (det.matched && det.performance) {
+        const target = det.performance;
+        await this.store.markPerformancePayment(target.id, {
+          payment_status: "paid",
+          payment_source: "sumit",
+          paid_at: receipt.date,
+          sumit_doc_id: receipt.doc_id,
+          sumit_doc_number: receipt.number ?? null,
+        });
+        const sheetOk = await this.syncPaidEventToSheet(target, cfg, {
+          paidDateIso: receipt.date,
+          source: "sumit",
+          grossAmount: amountShekels,
+          customerOverride: receipt.customer || target.customer_payer_name || target.customer_name,
+        });
+        await this.store.insertSumitReceipt({
+          doc_id: receipt.doc_id,
+          doc_number: receipt.number ?? null,
+          doc_date: receipt.date,
+          customer_name: receipt.customer,
+          customer_phone: receipt.customer_phone ?? null,
+          customer_email: receipt.customer_email ?? null,
+          description: receipt.description ?? "",
+          total_agorot: receipt.total_agorot,
+          doc_type: receipt.doc_type,
+          is_credit: false,
+          items: receipt.items,
+          status: "auto_matched",
+          matched_customer_id: target.customer_id,
+          matched_performance_ids: [target.id],
+          ai_suggestion: null,
+          resolution_note: `הותאם אוטומטית (${det.reason})`,
+          sheet_synced_at: sheetOk ? nowIso(this.store.tz) : null,
+          resolved_at: nowIso(this.store.tz),
+        });
+        await this.store.notify(
+          target.customer_id,
+          "sumit_matched",
+          `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || target.customer_name}) הותאמה אוטומטית וסומנה כשולמה`,
+        );
+        ingested += 1;
+        autoMatched += 1;
+        continue;
+      }
+
+      // Ambiguous, bundle/כרטיסייה, parent-name variant, or unmatched -> ask Gemini AI and queue for approval.
+      const aiSuggestion = await this.aiCorrelator.suggest(receipt, customers, openUnpaid, cfg);
+      await this.store.insertSumitReceipt({
+        doc_id: receipt.doc_id,
+        doc_number: receipt.number ?? null,
+        doc_date: receipt.date,
+        customer_name: receipt.customer,
+        customer_phone: receipt.customer_phone ?? null,
+        customer_email: receipt.customer_email ?? null,
+        description: receipt.description ?? "",
+        total_agorot: receipt.total_agorot,
+        doc_type: receipt.doc_type,
+        is_credit: false,
+        items: receipt.items,
+        status: "pending_review",
+        matched_customer_id: aiSuggestion?.customer_id ?? det.customer_id,
+        matched_performance_ids: aiSuggestion?.performance_ids ?? [],
+        ai_suggestion: aiSuggestion,
+        resolution_note: "",
+        sheet_synced_at: null,
+        resolved_at: null,
+      });
+      await this.store.notify(
+        aiSuggestion?.customer_id ?? det.customer_id,
+        "sumit_review",
+        `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || "לקוח"}) ממתינה לאישור התאמה`,
+      );
+      ingested += 1;
+      pendingReview += 1;
+    }
+
+    return {
+      ingested,
+      skipped,
+      auto_matched: autoMatched,
+      pending_review: pendingReview,
+      refunds,
+    };
+  }
+
+  async resolveSumitReceipt(
+    docId: number,
+    input: {
+      action: SumitAiAction;
+      customer_id?: number | null;
+      performance_ids?: number[];
+      bundle_lesson_count?: number | null;
+      sheet_title?: string;
+      note?: string;
+    },
+  ): Promise<SumitReceiptRecord> {
+    const [cfg, receipt] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getSumitReceipt(docId),
+    ]);
+    if (!receipt) throw new ApiError("הקבלה לא נמצאה", 404);
+
+    const amountShekels = Math.abs(receipt.total_agorot) / 100;
+    const paidDateFormatted = formatSheetDate(receipt.doc_date);
+    const defaultItemTitle =
+      input.sheet_title?.trim() ||
+      receipt.items.map((i) => i.name).filter(Boolean).join(" + ") ||
+      receipt.description ||
+      "הכנסה מ-Sumit";
+
+    if (input.action === "ignore") {
+      return this.store.updateSumitReceiptResolution(docId, {
+        status: "ignored",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        resolution_note: input.note?.trim() || "סומן כהתעלם",
+      });
+    }
+
+    if (input.action === "append_sheet") {
+      let sheetSyncedAt: string | null = null;
+      if (this.incomeSheet.enabled) {
+        await this.incomeSheet.appendPaidRow({
+          receivedText: paidDateFormatted,
+          customer: receipt.customer_name,
+          grossAmount: amountShekels,
+          netAmount: amountShekels,
+          receiptIssued: "כן",
+          title: defaultItemTitle,
+          eventDate: paidDateFormatted,
+        });
+        sheetSyncedAt = nowIso(this.store.tz);
+      }
+      return this.store.updateSumitReceiptResolution(docId, {
+        status: "appended_to_sheet",
+        matched_customer_id: input.customer_id ?? null,
+        matched_performance_ids: [],
+        resolution_note: input.note?.trim() || "נוסף כשורה חדשה באקסל הכנסות",
+        sheet_synced_at: sheetSyncedAt,
+      });
+    }
+
+    if (input.action === "match_events") {
+      const ids = Array.from(new Set(input.performance_ids ?? []));
+      if (ids.length === 0) {
+        throw new ApiError("יש לבחור לפחות אירוע או שיעור אחד להתאמה", 400);
+      }
+      const events: Performance[] = [];
+      for (const pid of ids) {
+        events.push(await this.store.getPerformance(pid));
+      }
+
+      if (events.length === 1) {
+        const single = events[0]!;
+        await this.store.markPerformancePayment(single.id, {
+          payment_status: "paid",
+          payment_source: "sumit",
+          paid_at: receipt.doc_date,
+          sumit_doc_id: receipt.doc_id,
+          sumit_doc_number: receipt.doc_number,
+        });
+        const ok = await this.syncPaidEventToSheet(single, cfg, {
+          paidDateIso: receipt.doc_date,
+          source: "sumit",
+          grossAmount: amountShekels,
+          customerOverride: receipt.customer_name || single.customer_payer_name || single.customer_name,
+        });
+        return this.store.updateSumitReceiptResolution(docId, {
+          status: "approved",
+          matched_customer_id: single.customer_id,
+          matched_performance_ids: [single.id],
+          resolution_note: input.note?.trim() || "הותאם ואושר ידנית",
+          sheet_synced_at: ok ? nowIso(this.store.tz) : null,
+        });
+      }
+
+      // Multi-lesson payment: replace N unpaid "טרם" rows with 1 consolidated paid row matching receipt total.
+      const locators = events
+        .map((e) => this.locatorOf(e, cfg))
+        .filter((l): l is SheetRowLocator => l !== null);
+      let sheetSyncedAt: string | null = null;
+      const firstEvent = events[0]!;
+      const consolidatedCustomer =
+        receipt.customer_name || firstEvent.customer_payer_name || firstEvent.customer_name;
+      const consolidatedTitle =
+        input.sheet_title?.trim() ||
+        `${defaultItemTitle} (${events.length} מפגשים – ${firstEvent.customer_name})`;
+
+      if (this.incomeSheet.enabled) {
+        if (locators.length > 0) {
+          await this.incomeSheet.deleteMatchingRows(locators);
+        }
+        await this.incomeSheet.appendPaidRow({
+          receivedText: paidDateFormatted,
+          customer: consolidatedCustomer,
+          grossAmount: amountShekels,
+          netAmount: amountShekels,
+          receiptIssued: "כן",
+          title: consolidatedTitle,
+          eventDate: paidDateFormatted,
+        });
+        sheetSyncedAt = nowIso(this.store.tz);
+      }
+
+      for (const e of events) {
+        await this.store.markPerformancePayment(e.id, {
+          payment_status: "paid",
+          payment_source: "sumit",
+          paid_at: receipt.doc_date,
+          sumit_doc_id: receipt.doc_id,
+          sumit_doc_number: receipt.doc_number,
+          sheet_consolidated_by_doc_id: receipt.doc_id,
+        });
+      }
+
+      return this.store.updateSumitReceiptResolution(docId, {
+        status: "approved",
+        matched_customer_id: firstEvent.customer_id,
+        matched_performance_ids: events.map((e) => e.id),
+        resolution_note:
+          input.note?.trim() || `אוחד ל-${events.length} שיעורים בשורה מרוכזת אחת באקסל`,
+        sheet_synced_at: sheetSyncedAt,
+      });
+    }
+
+    // action === "prepaid_bundle"
+    const customerId = input.customer_id ?? receipt.matched_customer_id;
+    if (!customerId) {
+      throw new ApiError("יש לבחור תלמיד עבור כרטיסייה", 400);
+    }
+    const customer = await this.store.getCustomer(customerId);
+    const totalCount = input.bundle_lesson_count ?? Math.max(1, input.performance_ids?.length ?? 1);
+
+    // Gather explicitly selected events first, then upcoming unpaid scheduled lessons of this student.
+    const selectedIds = new Set<number>(input.performance_ids ?? []);
+    const toCover: Performance[] = [];
+    for (const pid of selectedIds) {
+      const ev = await this.store.getPerformance(pid);
+      if (ev.status !== "canceled" && (ev.payment_status ?? "unpaid") === "unpaid") {
+        toCover.push(ev);
+      }
+    }
+    if (toCover.length < totalCount) {
+      const studentUnpaid = await this.store.listPerformances({
+        customerId,
+        paymentStatus: "unpaid",
+      });
+      for (const ev of studentUnpaid) {
+        if (toCover.length >= totalCount) break;
+        if (ev.status === "canceled" || selectedIds.has(ev.id)) continue;
+        toCover.push(ev);
+        selectedIds.add(ev.id);
+      }
+    }
+
+    const covered = toCover.slice(0, totalCount);
+    const remainingCredits = Math.max(0, totalCount - covered.length);
+
+    // Delete any existing unpaid "טרם" rows for the covered lessons and append 1 consolidated paid row.
+    const locators = covered
+      .map((e) => this.locatorOf(e, cfg))
+      .filter((l): l is SheetRowLocator => l !== null);
+    let sheetSyncedAt: string | null = null;
+    const bundleTitle =
+      input.sheet_title?.trim() ||
+      `${customer.full_name} – כרטיסיית ${totalCount} שיעורי פיתוח קול`;
+
+    if (this.incomeSheet.enabled) {
+      if (locators.length > 0) {
+        await this.incomeSheet.deleteMatchingRows(locators);
+      }
+      await this.incomeSheet.appendPaidRow({
+        receivedText: paidDateFormatted,
+        customer: receipt.customer_name || customer.payer_name || customer.full_name,
+        grossAmount: amountShekels,
+        netAmount: amountShekels,
+        receiptIssued: "כן",
+        title: bundleTitle,
+        eventDate: paidDateFormatted,
+      });
+      sheetSyncedAt = nowIso(this.store.tz);
+    }
+
+    for (const ev of covered) {
+      await this.store.markPerformancePayment(ev.id, {
+        payment_status: "paid",
+        payment_source: "bundle",
+        paid_at: receipt.doc_date,
+        sumit_doc_id: receipt.doc_id,
+        sumit_doc_number: receipt.doc_number,
+        sheet_consolidated_by_doc_id: receipt.doc_id,
+      });
+    }
+    if (remainingCredits > 0) {
+      await this.store.adjustCustomerPrepaidCredits(customerId, remainingCredits);
+    }
+
+    return this.store.updateSumitReceiptResolution(docId, {
+      status: "approved",
+      matched_customer_id: customerId,
+      matched_performance_ids: covered.map((e) => e.id),
+      resolution_note:
+        input.note?.trim() ||
+        `כרטיסייה (${totalCount} שיעורים): ${covered.length} סומנו כשולמו, ${remainingCredits} יתרת שיעורים מראש`,
+      sheet_synced_at: sheetSyncedAt,
+    });
+  }
+
+  /** Pulls cached receipts from budget-tracking over the internal Docker network (0 Sumit API calls). */
+  async pullCachedSumitReceipts(triggerPoll = false): Promise<{
+    polled: boolean;
+    ingested: number;
+    skipped: number;
+    auto_matched: number;
+    pending_review: number;
+    refunds: number;
+  }> {
+    if (!this.sumitSync.budgetInternalUrl) {
+      throw new ApiError("סנכרון Sumit מול אפליקציית התקציב לא מוגדר (BUDGET_INTERNAL_URL)", 503);
+    }
+    const headers: Record<string, string> = {};
+    if (this.sumitSync.internalSecret) {
+      headers["X-Internal-Secret"] = this.sumitSync.internalSecret;
+    }
+
+    if (triggerPoll) {
+      const pollResp = await fetch(`${this.sumitSync.budgetInternalUrl}/api/internal/sumit/poll`, {
+        method: "POST",
+        headers,
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!pollResp.ok) {
+        const body = await pollResp.text().catch(() => "");
+        throw new ApiError(`רענון Sumit נכשל (${pollResp.status}): ${body.slice(0, 200)}`, 502);
+      }
+    }
+
+    const sinceId = await this.store.getMaxSumitDocId();
+    const url = `${this.sumitSync.budgetInternalUrl}/api/internal/sumit/receipts?since_id=${sinceId}&limit=200`;
+    const resp = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => "");
+      throw new ApiError(`משיכת קבלות מאפליקציית התקציב נכשלה (${resp.status}): ${body.slice(0, 200)}`, 502);
+    }
+    const data = (await resp.json()) as { receipts?: IncomingSumitReceipt[] };
+    const summary = await this.ingestSumitReceipts(data.receipts ?? []);
+    return { polled: triggerPoll, ...summary };
   }
 
   async prepareWhatsappMessage(
@@ -509,7 +1383,7 @@ export class CrmService {
     await this.store.deleteStatus(rawKey.trim());
   }
 
-  async quickCreateProduct(title: string): Promise<ProductConfig> {
+  async quickCreateProduct(title: string, kind: ProductKind = "performance"): Promise<ProductConfig> {
     const cfg = await this.store.loadRuntimeConfig();
     const existing = Object.values(cfg.products).find((p) => p.title === title);
     if (existing) {
@@ -527,6 +1401,10 @@ export class CrmService {
       email_body:
         "היי {first_name},\n\nמצורפים הפרטים על {product_title}:\n{summary}\n\n{links}\n\nבברכה,\n{business_name}",
       sort_order: maxOrder + 1,
+      kind,
+      default_duration_minutes: kind === "lesson" ? 45 : 60,
+      default_price_ils: null,
+      payment_link: "",
     });
   }
 

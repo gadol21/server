@@ -1213,7 +1213,7 @@ export class CrmStore {
     if ((statusCount[0]?.cnt ?? 0) === 0) {
       for (const s of DEFAULT_STATUSES) {
         await this.pool.execute(
-          `INSERT INTO statuses (status_key, label, sort_order) VALUES (?, ?, ?)`,
+          `INSERT IGNORE INTO statuses (status_key, label, sort_order) VALUES (?, ?, ?)`,
           [s.key, s.label, s.sort_order],
         );
       }
@@ -1226,7 +1226,7 @@ export class CrmStore {
     if ((prodCount[0]?.cnt ?? 0) === 0) {
       for (const p of DEFAULT_PRODUCTS) {
         await this.pool.execute(
-          `INSERT INTO products
+          `INSERT IGNORE INTO products
             (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
              kind, default_duration_minutes, default_price_ils, payment_link)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,

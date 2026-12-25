@@ -4061,17 +4061,25 @@ dialog.drawer-dialog::backdrop {
 }
 
 /* Sumit Receipts Review Dialog */
-.sumit-dlg-head-actions {
+.sumit-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+}
+.sumit-toolbar-actions,
+.sumit-sync-btns {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.sumit-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 14px;
+.sumit-body {
+  padding: 16px 20px;
 }
 .sumit-receipt-list {
   display: grid;
@@ -4081,9 +4089,9 @@ dialog.drawer-dialog::backdrop {
   background: var(--card);
   border: 1px solid var(--line-soft);
   border-radius: 12px;
-  padding: 14px;
+  padding: 14px 16px;
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 .sumit-receipt-card.is-credit {
   border-color: var(--err-border);
@@ -4092,48 +4100,96 @@ dialog.drawer-dialog::backdrop {
 .sumit-receipt-top {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
 }
 .sumit-receipt-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 14px;
+  gap: 6px 12px;
   font-size: 13px;
   color: var(--muted);
+  margin-top: 3px;
 }
-.sumit-ai-banner {
+.sumit-ai-banner,
+.sumit-ai-box {
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
-  border-radius: 9px;
-  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
   font-size: 13px;
-  display: grid;
-  gap: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  line-height: 1.45;
+}
+.sumit-ai-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 .sumit-credit-banner {
   color: var(--err-ink);
   font-size: 13px;
   font-weight: 600;
 }
-.sumit-resolve-controls {
+.sumit-resolve-controls,
+.sumit-resolve-form {
   display: grid;
-  gap: 10px;
-  padding-top: 8px;
+  gap: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--line-soft);
 }
-.sumit-events-checklist {
+.sumit-action-radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.radio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.radio-pill:has(input:checked) {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border-color: var(--accent);
+}
+.sumit-resolve-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+}
+.sumit-events-checklist,
+.sumit-event-checklist {
+  grid-column: 1 / -1;
   display: grid;
   gap: 6px;
   max-height: 180px;
   overflow-y: auto;
-  padding: 8px;
-  border-radius: 9px;
+  padding: 10px 12px;
+  border-radius: 10px;
   background: var(--surface-subtle);
   border: 1px solid var(--line-soft);
 }
-.sumit-event-check-row {
+.sumit-event-check-row,
+.sumit-event-checklist .check-row {
   display: flex;
   align-items: center;
   gap: 8px;

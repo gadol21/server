@@ -15,6 +15,7 @@ export interface SumitReceiptsDialogProps {
   open: boolean;
   customers: readonly Customer[];
   performances: readonly Performance[];
+  initialReceipts?: readonly SumitReceiptRecord[];
   sumitSyncConfigured: boolean;
   incomeSheetConfigured: boolean;
   onClose: () => void;
@@ -58,6 +59,7 @@ export function SumitReceiptsDialog({
   open,
   customers,
   performances,
+  initialReceipts = [],
   sumitSyncConfigured,
   incomeSheetConfigured,
   onClose,
@@ -65,35 +67,48 @@ export function SumitReceiptsDialog({
 }: SumitReceiptsDialogProps) {
   const titleId = useId();
   const toast = useToast();
-  const [receipts, setReceipts] = useState<SumitReceiptRecord[]>([]);
+  const [receipts, setReceipts] = useState<SumitReceiptRecord[]>(() => [...initialReceipts]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [resolvingDocId, setResolvingDocId] = useState<number | null>(null);
   const [tab, setTab] = useState<"pending" | "history">("pending");
-  const [drafts, setDrafts] = useState<Record<number, ReceiptDraft>>({});
+  const [drafts, setDrafts] = useState<Record<number, ReceiptDraft>>(() => {
+    const init: Record<number, ReceiptDraft> = {};
+    for (const r of initialReceipts) init[r.doc_id] = defaultDraft(r);
+    return init;
+  });
+
+  const mergeDrafts = useCallback((list: readonly SumitReceiptRecord[]) => {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const r of list) {
+        if (!next[r.doc_id]) next[r.doc_id] = defaultDraft(r);
+      }
+      return next;
+    });
+  }, []);
 
   const loadReceipts = useCallback(async () => {
     setLoading(true);
     try {
       const list = await api<SumitReceiptRecord[]>("GET", "/api/sumit/receipts");
       setReceipts(list);
-      setDrafts((prev) => {
-        const next = { ...prev };
-        for (const r of list) {
-          if (!next[r.doc_id]) next[r.doc_id] = defaultDraft(r);
-        }
-        return next;
-      });
+      mergeDrafts(list);
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [mergeDrafts, toast]);
 
   useEffect(() => {
-    if (open) void loadReceipts();
-  }, [open, loadReceipts]);
+    if (!open) return;
+    if (initialReceipts.length > 0) {
+      setReceipts((prev) => (prev.length > 0 ? prev : [...initialReceipts]));
+      mergeDrafts(initialReceipts);
+    }
+    void loadReceipts();
+  }, [open, initialReceipts, loadReceipts, mergeDrafts]);
 
   const pendingReceipts = useMemo(
     () => receipts.filter((r) => r.status === "pending_review" || r.status === "refund_notice"),
@@ -183,7 +198,7 @@ export function SumitReceiptsDialog({
       open={open}
       onClose={onClose}
       labelledBy={titleId}
-      className="sumit-modal-card"
+      className="wide sumit-modal-card"
     >
       <div className="dlg-form">
         <div className="dlg-head">

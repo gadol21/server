@@ -877,6 +877,7 @@ function CrmWorkspace() {
         open={sumitDialogOpen}
         customers={customers}
         performances={performances}
+        initialReceipts={pendingSumitReceipts}
         sumitSyncConfigured={Boolean(config.sumit_sync_configured)}
         incomeSheetConfigured={Boolean(config.income_sheet_configured)}
         onClose={() => setSumitDialogOpen(false)}

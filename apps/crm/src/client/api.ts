@@ -17,9 +17,14 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
     throw new Error(`תגובה לא צפויה מהשרת (${res.status})`);
   }
 
-  const data = (await res.json()) as T & { error?: string };
+  let data: T & { error?: string };
+  try {
+    data = (await res.json()) as T & { error?: string };
+  } catch {
+    throw new Error(`שגיאה בפענוח תגובת השרת (${res.status})`);
+  }
   if (!res.ok) {
-    throw new Error(data.error || "שגיאה");
+    throw new Error(data.error || `שגיאת שרת (${res.status})`);
   }
   return data;
 }

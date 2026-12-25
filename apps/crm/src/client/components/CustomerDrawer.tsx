@@ -418,8 +418,15 @@ export function CustomerDrawer({
     if (!ok) return;
     setDeleting(true);
     try {
-      await api("DELETE", `/api/customers/${customer.id}`);
-      toast("הלקוח נמחק", "success");
+      const res = await api<{ ok: boolean; sheet_warning?: string }>(
+        "DELETE",
+        `/api/customers/${customer.id}`,
+      );
+      if (res.sheet_warning) {
+        toast(`הלקוח נמחק, אך ${res.sheet_warning}`, "error");
+      } else {
+        toast("הלקוח נמחק", "success");
+      }
       onClose();
       await onSaved();
     } catch (err) {

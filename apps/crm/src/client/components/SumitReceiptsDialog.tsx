@@ -135,12 +135,23 @@ export function SumitReceiptsDialog({
         auto_matched: number;
         pending_review: number;
         refunds: number;
+        errors?: number;
       }>("POST", "/api/sumit/sync", { poll });
-      toast(
-        res.ingested === 0
-          ? "אין קבלות חדשות מ-Sumit"
-          : `יובאו ${res.ingested} קבלות (${res.auto_matched} הותאמו אוטומטית, ${res.pending_review} לאישור)`,
-      );
+      const errCount = res.errors ?? 0;
+      if (res.ingested === 0 && errCount === 0) {
+        toast("אין קבלות חדשות מ-Sumit", "default");
+      } else {
+        const parts: string[] = [];
+        if (res.auto_matched > 0) parts.push(`${res.auto_matched} הותאמו אוטומטית`);
+        if (res.pending_review > 0) parts.push(`${res.pending_review} לאישור`);
+        if (res.refunds > 0) parts.push(`${res.refunds} זיכויים`);
+        if (errCount > 0) parts.push(`${errCount} שגיאות – ראי התראות למעלה`);
+        const detail = parts.length > 0 ? ` (${parts.join(", ")})` : "";
+        toast(
+          res.ingested > 0 ? `יובאו ${res.ingested} קבלות${detail}` : `סנכרון Sumit הסתיים עם ${errCount} שגיאות – ראי התראות למעלה`,
+          errCount > 0 ? "error" : "success",
+        );
+      }
       await loadReceipts();
       await onChanged();
     } catch (err) {
@@ -170,17 +181,33 @@ export function SumitReceiptsDialog({
   const handleResolve = async (receipt: SumitReceiptRecord, overrideAction?: SumitAiAction) => {
     const draft = drafts[receipt.doc_id] ?? defaultDraft(receipt);
     const action = overrideAction ?? draft.action;
+    if (action === "match_events" && draft.performanceIds.length === 0) {
+      toast("יש לבחור לפחות אירוע או שיעור אחד להתאמה", "error");
+      return;
+    }
+    if (action === "prepaid_bundle" && !draft.customerId) {
+      toast("יש לבחור תלמיד/ה עבור כרטיסייה", "error");
+      return;
+    }
     setResolvingDocId(receipt.doc_id);
     try {
-      await api("POST", `/api/sumit/receipts/${receipt.doc_id}/resolve`, {
-        action,
-        customer_id: draft.customerId,
-        performance_ids: action === "match_events" || action === "prepaid_bundle" ? draft.performanceIds : [],
-        bundle_lesson_count:
-          action === "prepaid_bundle" ? Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1) : null,
-        sheet_title: draft.sheetTitle,
-      });
-      toast("הקבלה טופלה בהצלחה");
+      const res = await api<SumitReceiptRecord & { sheet_warning?: string }>(
+        "POST",
+        `/api/sumit/receipts/${receipt.doc_id}/resolve`,
+        {
+          action,
+          customer_id: draft.customerId,
+          performance_ids: action === "match_events" || action === "prepaid_bundle" ? draft.performanceIds : [],
+          bundle_lesson_count:
+            action === "prepaid_bundle" ? Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1) : null,
+          sheet_title: draft.sheetTitle,
+        },
+      );
+      if (res.sheet_warning) {
+        toast(`הקבלה טופלה ב-CRM, אך ${res.sheet_warning}`, "error");
+      } else {
+        toast("הקבלה טופלה בהצלחה", "success");
+      }
       await loadReceipts();
       await onChanged();
     } catch (err) {
@@ -279,9 +306,17 @@ export function SumitReceiptsDialog({
                 const draft = drafts[r.doc_id] ?? defaultDraft(r);
                 const amountIls = Math.abs(r.total_agorot) / 100;
                 const isBusy = resolvingDocId === r.doc_id;
+                const docDateMs = Date.parse(`${r.doc_date}T00:00:00Z`) || 0;
+                const sortByProximity = (list: readonly Performance[]) =>
+                  [...list].sort((a, b) => {
+                    const da = Math.abs((Date.parse(`${a.event_date}T00:00:00Z`) || 0) - docDateMs);
+                    const db = Math.abs((Date.parse(`${b.event_date}T00:00:00Z`) || 0) - docDateMs);
+                    return da - db || a.event_date.localeCompare(b.event_date);
+                  });
                 const filteredEvents = draft.customerId
                   ? openUnpaidEvents.filter((e) => e.customer_id === draft.customerId)
-                  : openUnpaidEvents.slice(0, 30);
+                  : sortByProximity(openUnpaidEvents).slice(0, 30);
+                const isTruncatedList = !draft.customerId && openUnpaidEvents.length > 30;
 
                 return (
                   <article key={r.doc_id} className="sumit-receipt-card">
@@ -299,11 +334,19 @@ export function SumitReceiptsDialog({
                       <span className="pill">{STATUS_LABELS[r.status]}</span>
                     </div>
 
-                    {r.ai_suggestion && (
+                    {r.ai_suggestion ? (
                       <div className="sumit-ai-box">
                         <span className="sumit-ai-badge">הצעת AI ({r.ai_suggestion.confidence})</span>
                         <span>{r.ai_suggestion.reason}</span>
                       </div>
+                    ) : (
+                      r.status === "pending_review" &&
+                      r.resolution_note && (
+                        <div className="sumit-ai-box">
+                          <span className="sumit-ai-badge">הערת מערכת</span>
+                          <span>{r.resolution_note}</span>
+                        </div>
+                      )
                     )}
 
                     {r.status === "refund_notice" ? (
@@ -379,13 +422,18 @@ export function SumitReceiptsDialog({
                               </label>
                             )}
 
-                            {filteredEvents.length > 0 && (
+                            {filteredEvents.length > 0 ? (
                               <div className="sumit-event-checklist">
                                 <span className="field-hint">
                                   {draft.action === "prepaid_bundle"
                                     ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
                                     : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תאחד לשורה אחת באקסל):"}
                                 </span>
+                                {isTruncatedList && (
+                                  <span className="field-hint">
+                                    מוצגים 30 האירועים הקרובים ביותר לתאריך הקבלה – בחרי לקוח/תלמיד לסינון מלא
+                                  </span>
+                                )}
                                 {filteredEvents.map((ev) => (
                                   <label key={ev.id} className="check-row">
                                     <input
@@ -401,6 +449,12 @@ export function SumitReceiptsDialog({
                                   </label>
                                 ))}
                               </div>
+                            ) : (
+                              <p className="field-hint">
+                                {draft.action === "prepaid_bundle"
+                                  ? `אין שיעורים פתוחים כרגע — כל ${Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)} השיעורים יישמרו כיתרת כרטיסייה לשיעורים הבאים.`
+                                  : "אין אירועים או שיעורים פתוחים שטרם שולמו עבור הבחירה הנוכחית. בחרי לקוח אחר או 'שורה חדשה באקסל'."}
+                              </p>
                             )}
                           </div>
                         )}

@@ -696,6 +696,7 @@ function CrmWorkspace() {
         {paymentReminders.length > 0 && (
           <PaymentRemindersStrip
             reminders={paymentReminders}
+            incomeSheetConfigured={Boolean(config.income_sheet_configured)}
             onUpdated={load}
             onOpenCustomer={(id) => setDrawerCustomerId(id)}
           />
@@ -858,12 +859,18 @@ function CrmWorkspace() {
 
       <PerformanceDialog
         open={performanceDialog.open}
-        performance={performanceDialog.performance}
+        performance={
+          performanceDialog.performance
+            ? performances.find((p) => p.id === performanceDialog.performance!.id) ??
+              performanceDialog.performance
+            : null
+        }
         initialDate={performanceDialog.initialDate}
         initialCustomerId={performanceDialog.initialCustomerId}
         initialEventKind={performanceDialog.initialEventKind}
         customers={customers}
         products={config.products}
+        incomeSheetConfigured={Boolean(config.income_sheet_configured)}
         onClose={() => setPerformanceDialog({ open: false, performance: null })}
         onSaved={handlePerformanceSaved}
         onCustomerQuickCreated={load}

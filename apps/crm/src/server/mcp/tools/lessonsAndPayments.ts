@@ -17,6 +17,7 @@ const listRecurringSeriesInputSchema = z.object({
 const updateSeriesFromDateInputSchema = z.object({
   series_id: positiveIntIdSchema.describe("Recurring lesson series ID."),
   from_date: updateRecurringSeriesFromDateSchema.shape.from_date,
+  target_date: updateRecurringSeriesFromDateSchema.shape.target_date,
   product_key: updateRecurringSeriesFromDateSchema.shape.product_key,
   weekday: updateRecurringSeriesFromDateSchema.shape.weekday,
   event_time: updateRecurringSeriesFromDateSchema.shape.event_time,

@@ -268,6 +268,10 @@ fn doc_type_of(v: &Value) -> i64 {
             "InvoiceAndReceipt" => 1,
             "Receipt" => 2,
             "DonationReceipt" => 4,
+            "CreditInvoice" => 5,
+            "CreditReceipt" => 6,
+            "CreditInvoiceAndReceipt" => 7,
+            "DonationReceiptCredit" => 14,
             other => other.parse().unwrap_or(-1),
         },
         _ => -1,
@@ -853,7 +857,7 @@ pub async fn push_receipts_to_crm(
         crm_url.trim_end_matches('/')
     );
     let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(60))
         .build()
         .context("building CRM http client")?;
     let mut req = http.post(&url).json(&json!({ "receipts": batch }));
@@ -864,8 +868,17 @@ pub async fn push_receipts_to_crm(
         .send()
         .await
         .map_err(|e| anyhow!("CRM push failed: {}", e.without_url()))?;
-    if !resp.status().is_success() {
-        bail!("CRM returned HTTP {}", resp.status());
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .unwrap_or_else(|| body.chars().take(200).collect());
+        if detail.is_empty() {
+            bail!("CRM returned HTTP {status}");
+        }
+        bail!("CRM returned HTTP {status}: {detail}");
     }
     Ok(true)
 }
@@ -1027,22 +1040,29 @@ async fn run_poll(
     let mut notices: Vec<Notice> = load(db, NOTICES_KEY).await?;
     let mut failed: Option<anyhow::Error> = None;
     for doc in fresh {
-        let details = {
-            spend_call(db, cfg.monthly_limit, now).await?;
-            summary.calls += 1;
-            match api.details(doc.id).await {
-                Ok(d) => d,
-                Err(e) => {
-                    *state.failures.entry(doc.id).or_default() += 1;
-                    failed = Some(e.context(format!("details of receipt {}", doc.id)));
-                    break;
-                }
+        if let Err(e) = spend_call(db, cfg.monthly_limit, now).await {
+            failed = Some(e);
+            break;
+        }
+        summary.calls += 1;
+        let details = match api.details(doc.id).await {
+            Ok(d) => d,
+            Err(e) => {
+                *state.failures.entry(doc.id).or_default() += 1;
+                failed = Some(e.context(format!("details of receipt {}", doc.id)));
+                break;
             }
         };
         state.failures.remove(&doc.id);
         let id = doc.id;
         let credit = is_credit(&doc);
-        let done = settle_doc(db, state, doc, details, now, &mut recs, &mut notices).await?;
+        let done = match settle_doc(db, state, doc, details, now, &mut recs, &mut notices).await {
+            Ok(d) => d,
+            Err(e) => {
+                failed = Some(e.context(format!("settling receipt {id}")));
+                break;
+            }
+        };
         // Looked at (imported or held): the next poll starts after it.
         state.watermark = state.watermark.max(Some(id));
         if done.is_none() {
@@ -1884,5 +1904,46 @@ mod tests {
         assert_eq!(rec.doc_id, 12);
         assert!(rec.crm_sent);
         assert!(!rec.is_credit);
+    }
+
+    #[tokio::test]
+    async fn mid_batch_call_limit_still_persists_earlier_settled_receipts_for_crm() {
+        let db = crate::testdb::fresh().await;
+        armed(&db).await;
+        let now: DateTime<Utc> = "2026-11-05T11:00:00Z".parse().unwrap();
+        // 2 calls allowed: 1 for list + 1 for doc 92 details -> doc 93 hits monthly limit.
+        let mut c = cfg();
+        c.monthly_limit = 2;
+        let api = Fake {
+            docs: vec![
+                DocSummary {
+                    id: 92,
+                    number: Some(4002),
+                    date: NaiveDate::from_ymd_opt(2026, 11, 5).unwrap(),
+                    customer: "מאיה".into(),
+                    total: 200.0,
+                    doc_type: 2,
+                },
+                DocSummary {
+                    id: 93,
+                    number: Some(4003),
+                    date: NaiveDate::from_ymd_opt(2026, 11, 5).unwrap(),
+                    customer: "נועה".into(),
+                    total: 200.0,
+                    doc_type: 2,
+                },
+            ],
+            lists: Mutex::new(0),
+            details: Mutex::new(0),
+        };
+        let err = poll_once(&db, &api, &c, now).await.unwrap_err();
+        assert!(err.to_string().contains("monthly call limit"));
+
+        // Doc 92 was settled before doc 93 hit the call limit and MUST still be cached for CRM.
+        let recs: Vec<ReceiptRecord> = load(&db, RECEIPTS_KEY).await.unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].doc_id, 92);
+        let state: State = load(&db, STATE_KEY).await.unwrap();
+        assert_eq!(state.watermark, Some(92));
     }
 }

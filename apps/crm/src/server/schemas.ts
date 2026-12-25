@@ -420,37 +420,50 @@ export const createRecurringSeriesSchema = z.object({
   start_date: requiredIsoDateSchema.describe("First lesson date (YYYY-MM-DD)."),
   end_date: nullableIsoDateSchema.optional().describe("Optional last date (YYYY-MM-DD), or null for ongoing."),
   weekday: z.coerce
-    .number()
+    .number({ message: "יום בשבוע לא תקין (0-6)" })
     .int()
-    .min(0)
-    .max(6)
+    .min(0, "יום בשבוע לא תקין (0-6)")
+    .max(6, "יום בשבוע לא תקין (0-6)")
     .optional()
     .describe("Weekday 0 (Sunday) .. 6 (Saturday); defaults to start_date weekday."),
   event_time: nullableEventTimeSchema.optional().describe("Weekly lesson time (HH:MM)."),
   duration_minutes: z.coerce
-    .number()
+    .number({ message: "משך שיעור לא תקין" })
     .int()
-    .min(15)
-    .max(720)
+    .min(15, "משך מינימלי 15 דקות")
+    .max(720, "משך מקסימלי 12 שעות")
     .default(45)
     .describe("Lesson duration in minutes (default 45)."),
-  location: trimmedString.max(255).default("").describe("Lesson location or Zoom link."),
+  location: trimmedString.max(255, "המיקום ארוך מדי").default("").describe("Lesson location or Zoom link."),
   price_ils: nullableAmountSchema.optional().describe("Price per lesson in ILS."),
-  notes: trimmedString.max(5000).default("").describe("Series notes."),
+  notes: trimmedString.max(5000, "ההערה ארוכה מדי").default("").describe("Series notes."),
   payment_reminders_enabled: z.boolean().default(true).describe("Enable day-before/day-after unpaid reminders."),
   activate_customer: z.boolean().default(true).describe("Mark student as active."),
 });
 
 export const updateRecurringSeriesFromDateSchema = z.object({
   from_date: requiredIsoDateSchema.describe("First occurrence date (YYYY-MM-DD) to apply changes from onward."),
+  target_date: requiredIsoDateSchema
+    .optional()
+    .describe("Optional new date (YYYY-MM-DD) for the anchor occurrence; shifts all future occurrences by the exact delta."),
   product_key: nullableProductKeySchema.optional(),
-  weekday: z.coerce.number().int().min(0).max(6).optional(),
+  weekday: z.coerce
+    .number({ message: "יום בשבוע לא תקין (0-6)" })
+    .int()
+    .min(0, "יום בשבוע לא תקין (0-6)")
+    .max(6, "יום בשבוע לא תקין (0-6)")
+    .optional(),
   event_time: nullableEventTimeSchema.optional(),
-  duration_minutes: z.coerce.number().int().min(15).max(720).optional(),
-  location: trimmedString.max(255).optional(),
+  duration_minutes: z.coerce
+    .number({ message: "משך שיעור לא תקין" })
+    .int()
+    .min(15, "משך מינימלי 15 דקות")
+    .max(720, "משך מקסימלי 12 שעות")
+    .optional(),
+  location: trimmedString.max(255, "המיקום ארוך מדי").optional(),
   price_ils: nullableAmountSchema.optional(),
   end_date: nullableIsoDateSchema.optional(),
-  notes: trimmedString.max(5000).optional(),
+  notes: trimmedString.max(5000, "ההערה ארוכה מדי").optional(),
   payment_reminders_enabled: z.boolean().optional(),
 });
 
@@ -493,11 +506,11 @@ export const internalSumitReceiptItemSchema = z.object({
 });
 
 export const internalSumitReceiptSchema = z.object({
-  doc_id: z.coerce.number().int().positive(),
+  doc_id: z.coerce.number({ message: "מזהה מסמך Sumit לא תקין" }).int().positive("מזהה מסמך Sumit לא תקין"),
   number: z.coerce.number().int().nullable().optional(),
   date: requiredIsoDateSchema,
   customer: z.string().default(""),
-  total_agorot: z.coerce.number().int(),
+  total_agorot: z.coerce.number({ message: "סכום קבלה לא תקין" }).int(),
   doc_type: z.coerce.number().int().default(2),
   is_credit: z.boolean().default(false),
   customer_phone: z.string().nullable().optional(),
@@ -507,14 +520,29 @@ export const internalSumitReceiptSchema = z.object({
 });
 
 export const internalSumitBatchSchema = z.object({
-  receipts: z.array(internalSumitReceiptSchema).max(500),
+  receipts: z.array(internalSumitReceiptSchema).max(500, "ניתן לשלוח עד 500 קבלות בקריאה אחת"),
 });
 
 export const resolveSumitReceiptSchema = z.object({
-  action: z.enum(["match_events", "prepaid_bundle", "append_sheet", "ignore"]),
-  customer_id: z.coerce.number().int().positive().nullable().optional(),
-  performance_ids: z.array(z.coerce.number().int().positive()).default([]),
-  bundle_lesson_count: z.coerce.number().int().min(1).max(100).nullable().optional(),
-  sheet_title: trimmedString.max(255).optional(),
-  note: trimmedString.max(1000).optional(),
+  action: z.enum(["match_events", "prepaid_bundle", "append_sheet", "ignore"], {
+    message: "פעולה לא תקינה לטיפול בקבלה",
+  }),
+  customer_id: z.coerce
+    .number({ message: "מזהה לקוח/תלמיד לא תקין" })
+    .int()
+    .positive("מזהה לקוח/תלמיד לא תקין")
+    .nullable()
+    .optional(),
+  performance_ids: z
+    .array(z.coerce.number({ message: "מזהה אירוע לא תקין" }).int().positive("מזהה אירוע לא תקין"))
+    .default([]),
+  bundle_lesson_count: z.coerce
+    .number({ message: "מספר שיעורים בכרטיסייה חייב להיות בין 1 ל-100" })
+    .int("מספר שיעורים בכרטיסייה חייב להיות מספר שלם")
+    .min(1, "מספר שיעורים בכרטיסייה חייב להיות לפחות 1")
+    .max(100, "מספר שיעורים בכרטיסייה לא יכול לעלות על 100")
+    .nullable()
+    .optional(),
+  sheet_title: trimmedString.max(255, "תיאור השורה ארוך מדי (עד 255 תווים)").optional(),
+  note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
 });

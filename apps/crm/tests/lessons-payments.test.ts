@@ -9,6 +9,7 @@ import {
   findDynamicRowIndex,
   GoogleIncomeSheetClient,
   pickTemplateYearTab,
+  sanitizeSheetText,
   type IncomeSheetClient,
   type SheetMarkPaidInput,
   type SheetPaidRowInput,
@@ -20,6 +21,8 @@ import type { FollowupScheduler } from "../src/server/scheduler.js";
 import { CrmService } from "../src/server/service.js";
 import {
   findDeterministicMatch,
+  GeminiReceiptAiCorrelator,
+  runReceiptAiCorrelator,
   type IncomingSumitReceipt,
   type ReceiptAiCorrelator,
 } from "../src/server/sumitCorrelator.js";
@@ -60,10 +63,20 @@ class RecordingIncomeSheet implements IncomeSheetClient {
   readonly enabled = true;
   tabs = new Map<string, RecordedSheetRow[]>();
   createdTabs: string[] = [];
+  failNextError: string | null = null;
 
   reset() {
     this.tabs = new Map();
     this.createdTabs = [];
+    this.failNextError = null;
+  }
+
+  private consumeFailureIfArmed() {
+    if (this.failNextError) {
+      const msg = this.failNextError;
+      this.failNextError = null;
+      throw new Error(msg);
+    }
   }
 
   get rows(): RecordedSheetRow[] {
@@ -101,19 +114,12 @@ class RecordingIncomeSheet implements IncomeSheetClient {
         r.eventDateI,
       ]),
     ];
-    const exclude = new Set<number>();
-    if (unpaidOnly) {
-      for (let i = 0; i < list.length; i += 1) {
-        if (list[i]!.dateA.trim() !== "טרם") {
-          exclude.add(i + 1);
-        }
-      }
-    }
-    const rowIdx = findDynamicRowIndex(matrix, locator, exclude);
+    const rowIdx = findDynamicRowIndex(matrix, locator, new Set(), { unpaidOnly });
     return rowIdx < 1 ? -1 : rowIdx - 1;
   }
 
   async appendUnpaidRow(row: SheetUnpaidRowInput): Promise<void> {
+    this.consumeFailureIfArmed();
     this.ensureTab(row.tab).push({
       tab: row.tab,
       dateA: "טרם",
@@ -128,6 +134,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
   }
 
   async appendPaidRow(row: SheetPaidRowInput): Promise<void> {
+    this.consumeFailureIfArmed();
     this.ensureTab(row.tab).push({
       tab: row.tab,
       dateA: row.receivedText,
@@ -142,6 +149,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
   }
 
   async updateUnpaidRow(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean> {
+    this.consumeFailureIfArmed();
     const srcIdx = this.findIdx(locator.tab, locator, true);
     if (locator.tab === next.tab) {
       if (srcIdx < 0) return false;
@@ -180,8 +188,9 @@ class RecordingIncomeSheet implements IncomeSheetClient {
   }
 
   async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean> {
+    this.consumeFailureIfArmed();
     if (locator.tab === paid.targetTab) {
-      const idx = this.findIdx(paid.targetTab, locator, false);
+      const idx = this.findIdx(paid.targetTab, locator, true);
       if (idx < 0) return false;
       const target = this.tabs.get(paid.targetTab)![idx]!;
       target.dateA = paid.receivedText;
@@ -193,8 +202,8 @@ class RecordingIncomeSheet implements IncomeSheetClient {
       return true;
     }
 
-    const srcIdx = this.findIdx(locator.tab, locator, false);
-    const destIdx = this.findIdx(paid.targetTab, locator, false);
+    const srcIdx = this.findIdx(locator.tab, locator, true);
+    const destIdx = this.findIdx(paid.targetTab, locator, true);
     if (destIdx >= 0) {
       const target = this.tabs.get(paid.targetTab)![destIdx]!;
       target.dateA = paid.receivedText;
@@ -225,7 +234,32 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     return true;
   }
 
+  async revertRowToUnpaid(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean> {
+    this.consumeFailureIfArmed();
+    const srcIdx = this.findIdx(locator.tab, locator, false);
+    if (srcIdx < 0) return false;
+    if (locator.tab === next.tab) {
+      const list = this.tabs.get(locator.tab)!;
+      list[srcIdx] = {
+        ...list[srcIdx]!,
+        dateA: "טרם",
+        customerB: next.customer,
+        grossD: next.grossAmount,
+        netE: next.netAmount,
+        receiptG: "",
+        titleH: next.title,
+        eventDateI: next.eventDate,
+        boldRed: true,
+      };
+      return true;
+    }
+    await this.appendUnpaidRow(next);
+    this.tabs.get(locator.tab)!.splice(srcIdx, 1);
+    return true;
+  }
+
   async deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number> {
+    this.consumeFailureIfArmed();
     let removed = 0;
     for (const loc of locators) {
       const idx = this.findIdx(loc.tab, loc, true);
@@ -279,10 +313,22 @@ function makeTestConfig(): RuntimeConfig {
   };
 }
 
+function createEphemeralSaJson(email = "crm-test@example.iam.gserviceaccount.com"): string {
+  const { privateKey } = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  return JSON.stringify({ client_email: email, private_key: privateKey });
+}
+
 describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation (unit)", () => {
-  it("formats Income Sheet dates as D.M.YY and finds dynamic rows without touching unrelated rows", () => {
+  it("formats Income Sheet dates as D.M.YY, sanitizes formula prefixes, and protects paid rows from unpaid-only lookup", () => {
     expect(formatSheetDate("2026-04-06")).toBe("6.4.26");
     expect(formatSheetDate("2026-12-25")).toBe("25.12.26");
+    expect(sanitizeSheetText("=SUM(A1:A5)")).toBe("'=SUM(A1:A5)");
+    expect(sanitizeSheetText("+052-1234567")).toBe("'+052-1234567");
+    expect(sanitizeSheetText("מאיה לוי")).toBe("מאיה לוי");
 
     const sheetRows: string[][] = [
       ["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "", "הנפקתי קבלה?", "שם המופע", "תאריך המופע"],
@@ -300,6 +346,16 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
       }),
     ).toBe(3);
 
+    // unpaidOnly=true NEVER matches settled row 2 (Col A = "5.4.26")
+    expect(
+      findDynamicRowIndex(
+        sheetRows,
+        { customer: "מאיה לוי", date: "5.4.26", title: "שיעור פיתוח קול מאיה לוי" },
+        new Set(),
+        { unpaidOnly: true },
+      ),
+    ).toBe(-1);
+
     // Never matches unrelated manually typed customer row
     expect(
       findDynamicRowIndex(sheetRows, {
@@ -309,7 +365,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     ).toBe(-1);
   });
 
-  it("extracts calendar years, picks latest year template tab, creates missing year tabs dynamically, and moves settled rows across years safely", async () => {
+  it("creates missing year tabs dynamically, protects K2:L2 totals on Row 2 delete, expands grid capacity, serializes concurrent writes, and reverts cross-year paid rows", async () => {
     expect(extractSheetYear("2026-12-28")).toBe("2026");
     expect(extractSheetYear("2027-01-03T10:15:00")).toBe("2027");
     expect(extractSheetYear("8.12.26")).toBe("2026");
@@ -318,26 +374,22 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
 
     expect(
       pickTemplateYearTab([
-        { sheetId: 0, title: "2026", rightToLeft: false },
-        { sheetId: 1496140444, title: "2027", rightToLeft: false },
-        { sheetId: 99, title: "Notes", rightToLeft: false },
+        { sheetId: 0, title: "2026", rightToLeft: false, rowCount: 1000 },
+        { sheetId: 1496140444, title: "2027", rightToLeft: false, rowCount: 1000 },
+        { sheetId: 99, title: "Notes", rightToLeft: false, rowCount: 1000 },
       ])?.title,
     ).toBe("2027");
 
-    // Ephemeral RSA key for testing JWT signing + Sheets API requests in GoogleIncomeSheetClient.
-    const { privateKey } = crypto.generateKeyPairSync("rsa", {
-      modulusLength: 2048,
-      privateKeyEncoding: { type: "pkcs8", format: "pem" },
-      publicKeyEncoding: { type: "spki", format: "pem" },
-    });
-    const saJson = JSON.stringify({
-      client_email: "crm-test@example.iam.gserviceaccount.com",
-      private_key: privateKey,
-    });
+    const saJson = createEphemeralSaJson();
 
-    const tabsMeta: Array<{ sheetId: number; title: string; rightToLeft?: boolean }> = [
-      { sheetId: 0, title: "2026" },
-      { sheetId: 1496140444, title: "2027" },
+    const tabsMeta: Array<{
+      sheetId: number;
+      title: string;
+      rightToLeft?: boolean;
+      gridProperties: { rowCount: number };
+    }> = [
+      { sheetId: 0, title: "2026", gridProperties: { rowCount: 3 } },
+      { sheetId: 1496140444, title: "2027", gridProperties: { rowCount: 1000 } },
     ];
     const tabGrids: Record<string, string[][]> = {
       "2026": [
@@ -348,12 +400,17 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
         ["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "הנפקתי דרישת תשלום?", "הנפקתי קבלה?", "שם המופע", "תאריך המופע"],
       ],
     };
+    const tabTotals: Record<string, [string, string]> = {
+      "2026": ["=Sum(D2:D)", "=SUM(E2:E)"],
+      "2027": ["=Sum(D2:D)", "=SUM(E2:E)"],
+    };
     const recordedBatchRequests: Array<Record<string, unknown>> = [];
-    const recordedAppendUrls: string[] = [];
+    const recordedPutRanges: string[] = [];
     let nextSheetId = 2000;
 
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
       if (url.includes("oauth2.googleapis.com/token")) {
         return new Response(JSON.stringify({ access_token: "test-token", expires_in: 3600 }), {
           status: 200,
@@ -381,22 +438,45 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
             const props = (req.addSheet as { properties: { title: string; rightToLeft?: boolean } })
               .properties;
             const createdId = nextSheetId++;
-            tabsMeta.push({ sheetId: createdId, title: props.title, rightToLeft: props.rightToLeft });
+            tabsMeta.push({
+              sheetId: createdId,
+              title: props.title,
+              rightToLeft: props.rightToLeft,
+              gridProperties: { rowCount: 1000 },
+            });
             tabGrids[props.title] = [[...tabGrids["2027"]![0]!]];
-            replies.push({ addSheet: { properties: { sheetId: createdId, title: props.title } } });
+            tabTotals[props.title] = ["=Sum(D2:D)", "=SUM(E2:E)"];
+            replies.push({
+              addSheet: {
+                properties: {
+                  sheetId: createdId,
+                  title: props.title,
+                  gridProperties: { rowCount: 1000 },
+                },
+              },
+            });
+          } else if ("appendDimension" in req) {
+            const ad = req.appendDimension as { sheetId: number; length: number };
+            const tab = tabsMeta.find((s) => s.sheetId === ad.sheetId)!;
+            tab.gridProperties.rowCount += ad.length;
+            replies.push({});
           } else if ("deleteRange" in req) {
             const dr = req.deleteRange as {
               range: {
                 sheetId: number;
                 startRowIndex: number;
                 endRowIndex: number;
-                startColumnIndex: number;
-                endColumnIndex: number;
               };
-              shiftDimension: string;
             };
             const tab = tabsMeta.find((s) => s.sheetId === dr.range.sheetId)!;
-            tabGrids[tab.title]!.splice(dr.range.startRowIndex, dr.range.endRowIndex - dr.range.startRowIndex);
+            tabGrids[tab.title]!.splice(
+              dr.range.startRowIndex,
+              dr.range.endRowIndex - dr.range.startRowIndex,
+            );
+            // Simulate Google Sheets shifting/corrupting K2:L2 when Row 2 (index 1) is deleted!
+            if (dr.range.startRowIndex <= 1 && dr.range.endRowIndex > 1) {
+              tabTotals[tab.title] = ["=Sum(D3:D)", "=SUM(E3:E)"];
+            }
             replies.push({});
           } else {
             replies.push({});
@@ -408,25 +488,45 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
         });
       }
 
-      if (url.includes(":append")) {
-        recordedAppendUrls.push(url);
-        const match = /\/values\/([^:]+):append/.exec(url);
-        const decodedRange = decodeURIComponent(match![1]!);
-        const tabMatch = /^'([^']+)'!A(\d+)/.exec(decodedRange);
-        const tab = tabMatch![1]!;
-        const body = JSON.parse(String(init?.body ?? "{}")) as { values: Array<Array<string | number>> };
-        const grid = tabGrids[tab]!;
-        const rowNum = grid.length + 1;
-        grid.push(body.values[0]!.map((v) => String(v)));
-        return new Response(
-          JSON.stringify({ updates: { updatedRange: `'${tab}'!A${rowNum}:I${rowNum}` } }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-
-      if (url.includes("/values/") && (!init?.method || init.method === "GET")) {
+      if (url.includes("/values/") && method === "PUT") {
         const match = /\/values\/([^?]+)/.exec(url);
         const decodedRange = decodeURIComponent(match![1]!);
+        recordedPutRanges.push(decodedRange);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          values: Array<Array<string | number>>;
+        };
+        const totalsMatch = /^'([^']+)'!K2:L2$/.exec(decodedRange);
+        if (totalsMatch) {
+          const tab = totalsMatch[1]!;
+          tabTotals[tab] = [String(body.values[0]![0] ?? ""), String(body.values[0]![1] ?? "")];
+          return new Response(JSON.stringify({ updatedRange: decodedRange }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const rowMatch = /^'([^']+)'!A(\d+):I(\d+)$/.exec(decodedRange);
+        const tab = rowMatch![1]!;
+        const rowNum = Number(rowMatch![2]!);
+        const grid = tabGrids[tab]!;
+        while (grid.length < rowNum) grid.push([]);
+        grid[rowNum - 1] = body.values[0]!.map((v) => String(v));
+        return new Response(JSON.stringify({ updatedRange: decodedRange }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.includes("/values/") && method === "GET") {
+        const match = /\/values\/([^?]+)/.exec(url);
+        const decodedRange = decodeURIComponent(match![1]!);
+        const totalsMatch = /^'([^']+)'!K2:L2$/.exec(decodedRange);
+        if (totalsMatch) {
+          const tab = totalsMatch[1]!;
+          return new Response(JSON.stringify({ values: [tabTotals[tab] ?? ["", ""]] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         const tabMatch = /^'([^']+)'!/.exec(decodedRange);
         const tab = tabMatch![1]!;
         return new Response(JSON.stringify({ values: tabGrids[tab] ?? [] }), {
@@ -435,7 +535,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
         });
       }
 
-      throw new Error(`Unexpected mockFetch call: ${init?.method ?? "GET"} ${url}`);
+      throw new Error(`Unexpected mockFetch call: ${method} ${url}`);
     };
 
     const client = new GoogleIncomeSheetClient(
@@ -445,7 +545,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
 
     // 1. Cross-year settlement: Dec 2026 unpaid row settles on 5.1.28 -> dynamically creates "2028"
     //    cloned from highest year tab "2027", preserves Col C & F, writes paid row into "2028" at A2:I2,
-    //    and deletes row 2 from "2026" using A:I-scoped deleteRange (preserving K1:M2 totals!).
+    //    deletes row 2 from "2026" using A:I-scoped deleteRange, AND restores K2:L2 totals formulas!
     const moved = await client.markRowPaid(
       { tab: "2026", customer: "בית אקשטיין", date: "28.12.26", title: "מועדון אביב" },
       {
@@ -469,9 +569,10 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
       ),
     ).toBe(true);
 
-    // Verify append used OVERWRITE on A2:I2 (never shifting K2:M2 totals!).
-    expect(recordedAppendUrls[0]).toContain("insertDataOption=OVERWRITE");
-    expect(decodeURIComponent(recordedAppendUrls[0]!)).toContain("'2028'!A2:I2");
+    // Verify deterministic PUT on '2028'!A2:I2 and K2:L2 formula restore on '2026'!
+    expect(recordedPutRanges).toContain("'2028'!A2:I2");
+    expect(recordedPutRanges).toContain("'2026'!K2:L2");
+    expect(tabTotals["2026"]).toEqual(["=Sum(D2:D)", "=SUM(E2:E)"]);
 
     // Verify source row was removed from "2026" using A:I-scoped deleteRange (NOT full-row deleteDimension).
     const deleteRanges = recordedBatchRequests.filter((r) => "deleteRange" in r);
@@ -502,6 +603,139 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
       "מועדון אביב",
       "28.12.26",
     ]);
+
+    // 2. Paid-row immunity: deleteMatchingRows must NEVER delete settled row in "2028"!
+    const deletedCount = await client.deleteMatchingRows([
+      { tab: "2028", customer: "בית אקשטיין", date: "28.12.26", title: "מועדון אביב" },
+    ]);
+    expect(deletedCount).toBe(0);
+    expect(tabGrids["2028"]).toHaveLength(2);
+
+    // 3. revertRowToUnpaid moves the cross-year paid row back to "2026" as "טרם" and preserves Col C & F!
+    const reverted = await client.revertRowToUnpaid(
+      { tab: "2028", customer: "בית אקשטיין", date: "28.12.26", title: "מועדון אביב" },
+      {
+        tab: "2026",
+        customer: "בית אקשטיין",
+        grossAmount: 1100,
+        netAmount: 1100,
+        title: "מועדון אביב",
+        eventDate: "28.12.26",
+      },
+    );
+    expect(reverted).toBe(true);
+    expect(tabGrids["2028"]).toHaveLength(1);
+    expect(tabGrids["2026"]).toHaveLength(2);
+    expect(tabGrids["2026"]![1]).toEqual([
+      "טרם",
+      "בית אקשטיין",
+      "קבלה-1",
+      "1100",
+      "1100",
+      "כן",
+      "",
+      "מועדון אביב",
+      "28.12.26",
+    ]);
+
+    // 4. Concurrent writes serialize via writeLock AND auto-expand rowCount (> 3 triggers appendDimension)!
+    await Promise.all([
+      client.appendUnpaidRow({
+        tab: "2026",
+        customer: "תלמיד א",
+        grossAmount: 200,
+        netAmount: 200,
+        title: "=שיעור 1",
+        eventDate: "1.3.26",
+      }),
+      client.appendUnpaidRow({
+        tab: "2026",
+        customer: "תלמיד ב",
+        grossAmount: 200,
+        netAmount: 200,
+        title: "+שיעור 2",
+        eventDate: "2.3.26",
+      }),
+    ]);
+    // Header + reverted row + 2 concurrent appended rows = 4 rows (none overwritten!)
+    expect(tabGrids["2026"]).toHaveLength(4);
+    expect(tabGrids["2026"]![2]![1]).toBe("תלמיד א");
+    expect(tabGrids["2026"]![2]![7]).toBe("'=שיעור 1"); // formula injection sanitized!
+    expect(tabGrids["2026"]![3]![1]).toBe("תלמיד ב");
+    expect(tabGrids["2026"]![3]![7]).toBe("'+שיעור 2");
+    expect(recordedBatchRequests.some((r) => "appendDimension" in r)).toBe(true);
+  });
+
+  it("formats actionable Hebrew errors for Google Sheets HTTP 403/404/429 and Gemini AI failures", async () => {
+    const saEmail = "crm-sheets@my-proj.iam.gserviceaccount.com";
+    const saJson = createEphemeralSaJson(saEmail);
+
+    const makeErrorClient = (status: number, body: string) =>
+      new GoogleIncomeSheetClient({ serviceAccountRaw: saJson, sheetId: "sheet-123" }, async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("oauth2.googleapis.com/token")) {
+          return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 });
+        }
+        return new Response(body, { status });
+      });
+
+    await expect(
+      makeErrorClient(403, JSON.stringify({ error: { message: "The caller does not have permission" } })).appendUnpaidRow({
+        tab: "2026",
+        customer: "דנה",
+        grossAmount: 200,
+        netAmount: 200,
+        title: "שיעור",
+        eventDate: "1.5.26",
+      }),
+    ).rejects.toThrow(saEmail);
+
+    await expect(
+      makeErrorClient(404, JSON.stringify({ error: { message: "Requested entity was not found." } })).appendUnpaidRow({
+        tab: "2026",
+        customer: "דנה",
+        grossAmount: 200,
+        netAmount: 200,
+        title: "שיעור",
+        eventDate: "1.5.26",
+      }),
+    ).rejects.toThrow("INCOME_SHEET_ID");
+
+    await expect(
+      makeErrorClient(429, JSON.stringify({ error: { message: "Quota exceeded" } })).appendUnpaidRow({
+        tab: "2026",
+        customer: "דנה",
+        grossAmount: 200,
+        netAmount: 200,
+        title: "שיעור",
+        eventDate: "1.5.26",
+      }),
+    ).rejects.toThrow("429");
+
+    // Gemini AI failure returns descriptive Hebrew diagnostics instead of crashing or silently hiding cause
+    const failingGemini = new GeminiReceiptAiCorrelator(
+      { apiKey: "bad-key", model: "gemini-2.5-flash" },
+      async () =>
+        new Response(JSON.stringify({ error: { message: "API key not valid" } }), { status: 403 }),
+    );
+    const diag = await runReceiptAiCorrelator(
+      failingGemini,
+      {
+        doc_id: 1,
+        number: 1,
+        date: "2026-05-01",
+        customer: "לקוח",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [],
+      },
+      [],
+      [],
+      makeTestConfig(),
+    );
+    expect(diag.suggestion).toBeNull();
+    expect(diag.error).toContain("GEMINI_API_KEY");
   });
 
   it("renders payment link WhatsApp preview and computes day-before / day-after unpaid reminders", () => {
@@ -573,7 +807,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(reminders.find((r) => r.performance_id === 2)?.phase).toBe("after");
   });
 
-  it("matches deterministic 1:1 Sumit receipts (including parent payer_name) and defers bundles/ambiguities to AI", () => {
+  it("matches deterministic 1:1 Sumit receipts (including parent payer_name and mixed-price events) and defers bundles/ambiguities to AI", () => {
     const cfg = makeTestConfig();
     const customers: Customer[] = [
       {
@@ -641,6 +875,28 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(matched.matched).toBe(true);
     expect(matched.performance?.id).toBe(50);
 
+    // Mixed-price events (200 ILS lesson + 1100 ILS performance): 1100 ILS receipt MUST still auto-match performance!
+    const perfEvent: Performance = {
+      ...unpaidPerf,
+      id: 52,
+      event_kind: "performance",
+      event_date: "2026-05-14",
+      price_ils: 1100,
+    };
+    const perfReceipt: IncomingSumitReceipt = {
+      doc_id: 1003,
+      number: 503,
+      date: "2026-05-14",
+      customer: "שרה אברהמי",
+      total_agorot: 110000,
+      doc_type: 405,
+      is_credit: false,
+      items: [{ name: "הופעה", quantity: 1, total: 110000 }],
+    };
+    const mixedMatch = findDeterministicMatch(perfReceipt, customers, [unpaidPerf, perfEvent]);
+    expect(mixedMatch.matched).toBe(true);
+    expect(mixedMatch.performance?.id).toBe(52);
+
     // Bundle/multi-lesson receipt (800 ILS for 4 lessons) must NOT auto-match deterministically
     const bundleReceipt: IncomingSumitReceipt = {
       doc_id: 1002,
@@ -676,12 +932,16 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
   let service: CrmService;
   let app: ReturnType<typeof createApp>;
   let nextAiSuggestion: SumitAiSuggestion | null = null;
+  let nextAiError: string | null = null;
   let baseDbName = "";
   let rootConn: mysql.Connection;
 
   const mockAiCorrelator: ReceiptAiCorrelator = {
     async suggest() {
       return nextAiSuggestion;
+    },
+    async suggestWithDiagnostics() {
+      return { suggestion: nextAiSuggestion, error: nextAiError };
     },
   };
 
@@ -724,6 +984,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
   beforeEach(async () => {
     sheet.reset();
     nextAiSuggestion = null;
+    nextAiError = null;
     await rootConn.query(`DELETE FROM \`${baseDbName}\`.sumit_receipts`);
     await rootConn.query(`DELETE FROM \`${baseDbName}\`.recurring_series_skips`);
     await rootConn.query(`DELETE FROM \`${baseDbName}\`.performances`);
@@ -1244,5 +1505,500 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       receiptG: "כן",
       titleH: "2 שיעורי פיתוח קול דצמבר-ינואר",
     });
+  });
+
+  it("refunds prepaid bundle credits on cancel, delete, payment revert, and cancel-from-date without losing credits", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "נועם רז",
+        phone: "054-2223344",
+        products: ["vocal_lesson"],
+      }),
+    });
+    const student = (await custRes.json()) as Customer;
+    await store.adjustCustomerPrepaidCredits(student.id, 3);
+
+    // 1. Create 1st lesson -> auto-consumes 1 credit (2 remaining)
+    const l1Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-06-10",
+        price_ils: 200,
+      }),
+    });
+    const { performance: l1 } = (await l1Res.json()) as { performance: Performance };
+    expect(l1.payment_status).toBe("paid");
+    expect(l1.payment_source).toBe("bundle");
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
+
+    // Cancel l1 -> refunds +1 credit (back to 3), resets payment_status to unpaid so double-refund cannot happen
+    const cancelL1Res = await app.request(`/api/performances/${l1.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "canceled" }),
+    });
+    expect(cancelL1Res.status).toBe(200);
+    const canceledL1 = (await cancelL1Res.json()) as Performance & { refunded_credit?: boolean };
+    expect(canceledL1.refunded_credit).toBe(true);
+    expect(canceledL1.payment_status).toBe("unpaid");
+    expect(canceledL1.payment_source).toBe("none");
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
+
+    // Deleting already-canceled l1 must NOT double-refund!
+    const delCanceledRes = await app.request(`/api/performances/${l1.id}`, { method: "DELETE" });
+    expect(delCanceledRes.status).toBe(200);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
+
+    // 2. Create l2 (consumes 1 -> 2 left) and delete directly -> refunds +1 (back to 3)
+    const l2Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-06-12",
+        price_ils: 200,
+      }),
+    });
+    const { performance: l2 } = (await l2Res.json()) as { performance: Performance };
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
+
+    const delL2Res = await app.request(`/api/performances/${l2.id}`, { method: "DELETE" });
+    const delL2Body = (await delL2Res.json()) as { ok: boolean; refunded_credit?: boolean };
+    expect(delL2Body.refunded_credit).toBe(true);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
+
+    // 3. Create l3 (consumes 1 -> 2 left) and revert payment to unpaid -> refunds +1 (back to 3) and adds "טרם" row to Sheet
+    const l3Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-06-15",
+        price_ils: 200,
+      }),
+    });
+    const { performance: l3 } = (await l3Res.json()) as { performance: Performance };
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
+    expect(sheet.rows).toHaveLength(0);
+
+    const revertL3Res = await app.request(`/api/performances/${l3.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: "unpaid" }),
+    });
+    const revertL3Body = (await revertL3Res.json()) as Performance & { refunded_credit?: boolean };
+    expect(revertL3Body.refunded_credit).toBe(true);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
+    expect(sheet.rows).toHaveLength(1);
+    expect(sheet.rows[0]?.dateA).toBe("טרם");
+
+    // 4. Create weekly series while student has 3 credits -> first 3 occurrences consume bundle credits;
+    //    cancel-from-date cancels them AND refunds all 3 credits!
+    const seriesRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        start_date: "2026-07-05",
+        end_date: "2026-07-26",
+        event_time: "17:00",
+        price_ils: 200,
+      }),
+    });
+    const createdSeries = (await seriesRes.json()) as {
+      series: { id: number };
+      performances: Performance[];
+    };
+    expect(createdSeries.performances).toHaveLength(4);
+    expect(createdSeries.performances.filter((p) => p.payment_source === "bundle")).toHaveLength(3);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(0);
+
+    const cancelSeriesRes = await app.request(
+      `/api/recurring-series/${createdSeries.series.id}/cancel-from-date`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from_date: "2026-07-05" }),
+      },
+    );
+    expect(cancelSeriesRes.status).toBe(200);
+    const cancelSeriesBody = (await cancelSeriesRes.json()) as {
+      canceledCount: number;
+      refundedCredits: number;
+    };
+    expect(cancelSeriesBody.canceledCount).toBe(4);
+    expect(cancelSeriesBody.refundedCredits).toBe(3);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
+  });
+
+  it("handles full Sheet transition matrix (paid->unpaid cross-year revert, unpaid->waived->unpaid, deleteCustomer unpaid cleanup)", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "אביטל אור",
+        phone: "052-9991100",
+        products: ["vocal_lesson"],
+      }),
+    });
+    const customer = (await custRes.json()) as Customer;
+
+    // Dec 2026 event -> paid in Jan 2027 -> reverted back to unpaid -> moves back to "2026" as "טרם"!
+    const p1Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-28",
+        price_ils: 200,
+      }),
+    });
+    const { performance: p1 } = (await p1Res.json()) as { performance: Performance };
+    expect(sheet.rowsIn("2026")).toHaveLength(1);
+
+    await app.request(`/api/performances/${p1.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: "paid", payment_source: "manual", paid_at: "2027-01-03" }),
+    });
+    expect(sheet.rowsIn("2026")).toHaveLength(0);
+    expect(sheet.rowsIn("2027")).toHaveLength(1);
+
+    await app.request(`/api/performances/${p1.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: "unpaid" }),
+    });
+    expect(sheet.rowsIn("2027")).toHaveLength(0);
+    expect(sheet.rowsIn("2026")).toHaveLength(1);
+    expect(sheet.rowsIn("2026")[0]?.dateA).toBe("טרם");
+    expect(sheet.rowsIn("2026")[0]?.receiptG).toBe("");
+
+    // unpaid -> waived deletes "טרם" row; waived -> unpaid re-adds it
+    await app.request(`/api/performances/${p1.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: "waived" }),
+    });
+    expect(sheet.rowsIn("2026")).toHaveLength(0);
+
+    await app.request(`/api/performances/${p1.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: "unpaid" }),
+    });
+    expect(sheet.rowsIn("2026")).toHaveLength(1);
+
+    // Add a second PAID lesson for the same customer, then delete customer:
+    // unpaid "טרם" row is removed from Sheet, while settled/paid row is preserved!
+    const p2Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-20",
+        price_ils: 200,
+      }),
+    });
+    const { performance: p2 } = (await p2Res.json()) as { performance: Performance };
+    await app.request(`/api/performances/${p2.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: "paid", payment_source: "manual", paid_at: "2026-12-20" }),
+    });
+    expect(sheet.rowsIn("2026")).toHaveLength(2);
+
+    const delCustRes = await app.request(`/api/customers/${customer.id}`, { method: "DELETE" });
+    expect(delCustRes.status).toBe(200);
+    expect(sheet.rowsIn("2026")).toHaveLength(1);
+    expect(sheet.rowsIn("2026")[0]?.dateA).toContain("שולם");
+  });
+
+  it("shifts recurring series forward (Sat->Sun +1 day, target_date), updates customized anchor occurrence, and validates dates", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: "גיא מלמד", products: ["vocal_lesson"] }),
+    });
+    const student = (await custRes.json()) as Customer;
+
+    // Invalid end_date < start_date rejected with descriptive Hebrew 400 error
+    const badSeriesRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        start_date: "2026-08-15",
+        end_date: "2026-08-01",
+      }),
+    });
+    expect(badSeriesRes.status).toBe(400);
+    expect(((await badSeriesRes.json()) as { error: string }).error).toContain("תאריך הסיום");
+
+    // 2026-08-01 is Saturday (weekday 6)
+    const seriesRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        start_date: "2026-08-01",
+        end_date: "2026-08-29",
+        event_time: "10:00",
+        price_ils: 200,
+      }),
+    });
+    expect(seriesRes.status).toBe(201);
+    const { series, performances } = (await seriesRes.json()) as {
+      series: { id: number; weekday: number };
+      performances: Performance[];
+    };
+    expect(series.weekday).toBe(6);
+    expect(performances.map((p) => p.event_date)).toEqual([
+      "2026-08-01",
+      "2026-08-08",
+      "2026-08-15",
+      "2026-08-22",
+      "2026-08-29",
+    ]);
+
+    // Customize occurrence #2 (2026-08-08) AND occurrence #3 (2026-08-15) as single exceptions
+    await app.request(`/api/performances/${performances[1]!.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_time: "11:30" }),
+    });
+    await app.request(`/api/performances/${performances[2]!.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_time: "12:45" }),
+    });
+
+    // Move "this occurrence onwards" from Sat 2026-08-08 -> Sun 2026-08-09 via target_date (weekday 0):
+    // Must shift +1 day forward (NOT -6 days backward), MUST update anchor occ #2 despite prior exception,
+    // and MUST preserve later custom exception occ #3!
+    const shiftRes = await app.request(`/api/recurring-series/${series.id}/from-date`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from_date: "2026-08-08",
+        target_date: "2026-08-09",
+        weekday: 0,
+        event_time: "16:00",
+        end_date: "2026-09-06",
+      }),
+    });
+    expect(shiftRes.status).toBe(200);
+
+    const after = await store.listPerformances({ customerId: student.id });
+    const byId = new Map(after.map((p) => [p.id, p]));
+    expect(byId.get(performances[0]!.id)?.event_date).toBe("2026-08-01"); // earlier unchanged
+    expect(byId.get(performances[1]!.id)?.event_date).toBe("2026-08-09"); // anchor shifted +1 to Sunday!
+    expect(byId.get(performances[1]!.id)?.event_time).toBe("16:00");
+    expect(byId.get(performances[2]!.id)?.event_date).toBe("2026-08-15"); // later exception untouched!
+    expect(byId.get(performances[2]!.id)?.event_time).toBe("12:45");
+    expect(byId.get(performances[3]!.id)?.event_date).toBe("2026-08-23"); // shifted +1 to Sunday!
+  });
+
+  it("enforces Sumit resolution guards, prevents data loss on Sheet outages, surfaces sheet_warning + alerts, and counts refund_notice in state", async () => {
+    const cust1Res = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: "עדי לוי", products: ["vocal_lesson"] }),
+    });
+    const cust1 = (await cust1Res.json()) as Customer;
+    const cust2Res = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ full_name: "יעל כהן", products: ["vocal_lesson"] }),
+    });
+    const cust2 = (await cust2Res.json()) as Customer;
+
+    // 1. Sheet failure during createPerformance saves DB row, returns sheet_warning, and adds unread error alert!
+    sheet.failNextError = "אין הרשאת עריכה (HTTP 403)";
+    const createFailSheetRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust1.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-09-01",
+        price_ils: 200,
+      }),
+    });
+    expect(createFailSheetRes.status).toBe(201);
+    const createdFail = (await createFailSheetRes.json()) as {
+      performance: Performance;
+      sheet_warning?: string;
+    };
+    expect(createdFail.sheet_warning).toContain("HTTP 403");
+    const alertsAfterFail = await store.listUnreadNotifications();
+    expect(alertsAfterFail.some((n) => n.kind === "error" && n.text.includes("HTTP 403"))).toBe(true);
+
+    // Create 2 normal synced unpaid lessons for cust1 and 1 for cust2
+    const p1Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust1.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-09-08",
+        price_ils: 200,
+      }),
+    });
+    const { performance: p1 } = (await p1Res.json()) as { performance: Performance };
+    const p2Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust1.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-09-15",
+        price_ils: 200,
+      }),
+    });
+    const { performance: p2 } = (await p2Res.json()) as { performance: Performance };
+    const pOtherRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust2.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-09-10",
+        price_ils: 200,
+      }),
+    });
+    const { performance: pOther } = (await pOtherRes.json()) as { performance: Performance };
+
+    // 2. Gemini AI failure during ingest records descriptive resolution_note on pending_review receipt
+    nextAiError = "מפתח Gemini לא תקין (HTTP 403)";
+    await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9801,
+            number: 801,
+            date: "2026-09-15",
+            customer: "עדי לוי",
+            total_agorot: 40000,
+            doc_type: 405,
+            is_credit: false,
+            items: [{ name: "2 שיעורים", quantity: 1, total: 40000 }],
+          },
+          {
+            doc_id: 9802,
+            number: 802,
+            date: "2026-09-15",
+            customer: "עדי לוי",
+            total_agorot: 20000,
+            doc_type: 330,
+            is_credit: true,
+            items: [{ name: "זיכוי", quantity: 1, total: 20000 }],
+          },
+        ],
+      }),
+    });
+
+    const pendingReceipt = (await store.getSumitReceipt(9801))!;
+    expect(pendingReceipt.status).toBe("pending_review");
+    expect(pendingReceipt.resolution_note).toContain("מפתח Gemini לא תקין");
+
+    // GET /api/state includes BOTH pending_review AND refund_notice in pending_sumit_receipts!
+    const stateRes = await app.request("/api/state");
+    const stateBody = (await stateRes.json()) as { pending_sumit_receipts: SumitReceiptRecord[] };
+    expect(stateBody.pending_sumit_receipts.map((r) => r.doc_id).sort()).toEqual([9801, 9802]);
+
+    // 3. Guard: refund_notice rejects non-ignore action (400)
+    const badRefundAction = await app.request("/api/sumit/receipts/9802/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "append_sheet" }),
+    });
+    expect(badRefundAction.status).toBe(400);
+
+    // 4. Guard: prepaid_bundle rejects events belonging to another student (400)
+    const crossStudentBundle = await app.request("/api/sumit/receipts/9801/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "prepaid_bundle",
+        customer_id: cust1.id,
+        performance_ids: [pOther.id],
+        bundle_lesson_count: 2,
+      }),
+    });
+    expect(crossStudentBundle.status).toBe(400);
+
+    // 5. ZERO DATA LOSS: if Google Sheets appendPaidRow fails during multi-lesson resolve,
+    //    returns HTTP 502, keeps receipt pending_review, does NOT delete old "טרם" rows or mark lessons paid!
+    expect(sheet.rowsIn("2026")).toHaveLength(3); // p1, p2, pOther
+    sheet.failNextError = "חריגה זמנית (HTTP 429)";
+    const failResolveRes = await app.request("/api/sumit/receipts/9801/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "match_events",
+        performance_ids: [p1.id, p2.id],
+        sheet_title: "2 שיעורים לעדי",
+      }),
+    });
+    expect(failResolveRes.status).toBe(502);
+    expect(((await failResolveRes.json()) as { error: string }).error).toContain("HTTP 429");
+    expect((await store.getSumitReceipt(9801))?.status).toBe("pending_review");
+    expect((await store.getPerformance(p1.id)).payment_status).toBe("unpaid");
+    expect(sheet.rowsIn("2026")).toHaveLength(3); // NO rows deleted!
+
+    // Retrying after Sheet recovers succeeds cleanly!
+    const okResolveRes = await app.request("/api/sumit/receipts/9801/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "match_events",
+        performance_ids: [p1.id, p2.id],
+        sheet_title: "2 שיעורים לעדי",
+      }),
+    });
+    expect(okResolveRes.status).toBe(200);
+    expect((await store.getSumitReceipt(9801))?.status).toBe("approved");
+    expect(sheet.rowsIn("2026")).toHaveLength(2); // pOther (unpaid) + consolidated 400 ILS paid row
+
+    // 6. Guard: double-resolve returns HTTP 409!
+    const dupResolveRes = await app.request("/api/sumit/receipts/9801/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "match_events",
+        performance_ids: [pOther.id],
+      }),
+    });
+    expect(dupResolveRes.status).toBe(409);
+
+    // 7. Guard: DELETE /api/performances/:id forwards sheet_warning if Sheet cleanup fails
+    sheet.failNextError = "שגיאת רשת זמנית";
+    const delWarnRes = await app.request(`/api/performances/${pOther.id}`, { method: "DELETE" });
+    expect(delWarnRes.status).toBe(200);
+    const delWarnBody = (await delWarnRes.json()) as { ok: boolean; sheet_warning?: string };
+    expect(delWarnBody.sheet_warning).toContain("שגיאת רשת זמנית");
   });
 });

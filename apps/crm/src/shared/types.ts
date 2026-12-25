@@ -132,6 +132,7 @@ export interface Performance {
   payment_reminder_dismissed_at?: string | null;
   payment_reminders_enabled?: boolean;
   sheet_synced_at?: string | null;
+  sheet_row_tab?: string | null;
   sheet_row_customer?: string | null;
   sheet_row_date?: string | null;
   sheet_row_title?: string | null;

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
@@ -6,7 +7,10 @@ import { CrmStore } from "../src/server/db.js";
 import {
   buildSheetRowDescriptor,
   findDynamicRowIndex,
+  GoogleIncomeSheetClient,
+  pickTemplateYearTab,
   type IncomeSheetClient,
+  type SheetMarkPaidInput,
   type SheetPaidRowInput,
   type SheetRowLocator,
   type SheetUnpaidRowInput,
@@ -19,7 +23,7 @@ import {
   type IncomingSumitReceipt,
   type ReceiptAiCorrelator,
 } from "../src/server/sumitCorrelator.js";
-import { formatSheetDate, shiftIsoDate, todayIso } from "../src/server/time.js";
+import { extractSheetYear, formatSheetDate, shiftIsoDate, todayIso } from "../src/server/time.js";
 import type {
   Customer,
   Performance,
@@ -40,27 +44,52 @@ const SIMULATED_SMTP: SmtpConfig = {
   reply_to: "",
 };
 
+interface RecordedSheetRow {
+  tab: string;
+  dateA: string;
+  customerB: string;
+  grossD: number | null;
+  netE: number | null;
+  receiptG: string;
+  titleH: string;
+  eventDateI: string;
+  boldRed: boolean;
+}
+
 class RecordingIncomeSheet implements IncomeSheetClient {
   readonly enabled = true;
-  rows: Array<{
-    dateA: string;
-    customerB: string;
-    grossD: number | null;
-    netE: number | null;
-    receiptG: string;
-    titleH: string;
-    eventDateI: string;
-    boldRed: boolean;
-  }> = [];
+  tabs = new Map<string, RecordedSheetRow[]>();
+  createdTabs: string[] = [];
 
   reset() {
-    this.rows = [];
+    this.tabs = new Map();
+    this.createdTabs = [];
   }
 
-  private findIdx(locator: SheetRowLocator, unpaidOnly: boolean): number {
+  get rows(): RecordedSheetRow[] {
+    return Array.from(this.tabs.values()).flat();
+  }
+
+  rowsIn(tab: string): RecordedSheetRow[] {
+    return this.tabs.get(tab) ?? [];
+  }
+
+  private ensureTab(tab: string): RecordedSheetRow[] {
+    let list = this.tabs.get(tab);
+    if (!list) {
+      list = [];
+      this.tabs.set(tab, list);
+      this.createdTabs.push(tab);
+    }
+    return list;
+  }
+
+  private findIdx(tab: string, locator: SheetRowLocator, unpaidOnly: boolean): number {
+    const list = this.tabs.get(tab);
+    if (!list || list.length === 0) return -1;
     const matrix: string[][] = [
       ["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "דרישה", "קבלה", "שם המופע", "תאריך המופע"],
-      ...this.rows.map((r) => [
+      ...list.map((r) => [
         r.dateA,
         r.customerB,
         "",
@@ -74,8 +103,8 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     ];
     const exclude = new Set<number>();
     if (unpaidOnly) {
-      for (let i = 0; i < this.rows.length; i += 1) {
-        if (this.rows[i]!.dateA.trim() !== "טרם") {
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i]!.dateA.trim() !== "טרם") {
           exclude.add(i + 1);
         }
       }
@@ -85,12 +114,13 @@ class RecordingIncomeSheet implements IncomeSheetClient {
   }
 
   async appendUnpaidRow(row: SheetUnpaidRowInput): Promise<void> {
-    this.rows.push({
+    this.ensureTab(row.tab).push({
+      tab: row.tab,
       dateA: "טרם",
       customerB: row.customer,
       grossD: row.grossAmount,
       netE: row.netAmount,
-      receiptG: "",
+      receiptG: row.preservedColG ?? "",
       titleH: row.title,
       eventDateI: row.eventDate,
       boldRed: true,
@@ -98,7 +128,8 @@ class RecordingIncomeSheet implements IncomeSheetClient {
   }
 
   async appendPaidRow(row: SheetPaidRowInput): Promise<void> {
-    this.rows.push({
+    this.ensureTab(row.tab).push({
+      tab: row.tab,
       dateA: row.receivedText,
       customerB: row.customer,
       grossD: row.grossAmount,
@@ -111,47 +142,95 @@ class RecordingIncomeSheet implements IncomeSheetClient {
   }
 
   async updateUnpaidRow(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean> {
-    const idx = this.findIdx(locator, true);
-    if (idx < 0) return false;
-    this.rows[idx] = {
-      ...this.rows[idx]!,
-      customerB: next.customer,
-      grossD: next.grossAmount,
-      netE: next.netAmount,
-      titleH: next.title,
-      eventDateI: next.eventDate,
-    };
+    const srcIdx = this.findIdx(locator.tab, locator, true);
+    if (locator.tab === next.tab) {
+      if (srcIdx < 0) return false;
+      const list = this.tabs.get(locator.tab)!;
+      list[srcIdx] = {
+        ...list[srcIdx]!,
+        customerB: next.customer,
+        grossD: next.grossAmount,
+        netE: next.netAmount,
+        titleH: next.title,
+        eventDateI: next.eventDate,
+      };
+      return true;
+    }
+
+    const destIdx = this.findIdx(next.tab, locator, true);
+    if (destIdx >= 0) {
+      const destList = this.tabs.get(next.tab)!;
+      destList[destIdx] = {
+        ...destList[destIdx]!,
+        customerB: next.customer,
+        grossD: next.grossAmount,
+        netE: next.netAmount,
+        titleH: next.title,
+        eventDateI: next.eventDate,
+      };
+    } else if (srcIdx >= 0) {
+      await this.appendUnpaidRow(next);
+    } else {
+      return false;
+    }
+    if (srcIdx >= 0) {
+      this.tabs.get(locator.tab)!.splice(srcIdx, 1);
+    }
     return true;
   }
 
-  async markRowPaid(
-    locator: SheetRowLocator,
-    paid: {
-      receivedText: string;
-      receiptIssued: string;
-      grossAmount?: number | null;
-      netAmount?: number | null;
-      customer?: string;
-    },
-  ): Promise<boolean> {
-    const idx = this.findIdx(locator, true);
-    if (idx < 0) return false;
-    const target = this.rows[idx]!;
-    target.dateA = paid.receivedText;
-    target.receiptG = paid.receiptIssued;
-    target.boldRed = false;
-    if (paid.grossAmount !== undefined) target.grossD = paid.grossAmount;
-    if (paid.netAmount !== undefined) target.netE = paid.netAmount;
-    if (paid.customer !== undefined) target.customerB = paid.customer;
+  async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean> {
+    if (locator.tab === paid.targetTab) {
+      const idx = this.findIdx(paid.targetTab, locator, false);
+      if (idx < 0) return false;
+      const target = this.tabs.get(paid.targetTab)![idx]!;
+      target.dateA = paid.receivedText;
+      target.receiptG = paid.receiptIssued;
+      target.boldRed = false;
+      if (paid.grossAmount !== undefined) target.grossD = paid.grossAmount;
+      if (paid.netAmount !== undefined) target.netE = paid.netAmount;
+      if (paid.customer !== undefined) target.customerB = paid.customer;
+      return true;
+    }
+
+    const srcIdx = this.findIdx(locator.tab, locator, false);
+    const destIdx = this.findIdx(paid.targetTab, locator, false);
+    if (destIdx >= 0) {
+      const target = this.tabs.get(paid.targetTab)![destIdx]!;
+      target.dateA = paid.receivedText;
+      target.receiptG = paid.receiptIssued;
+      target.boldRed = false;
+      if (paid.grossAmount !== undefined) target.grossD = paid.grossAmount;
+      if (paid.netAmount !== undefined) target.netE = paid.netAmount;
+      if (paid.customer !== undefined) target.customerB = paid.customer;
+    } else if (srcIdx >= 0) {
+      const src = this.tabs.get(locator.tab)![srcIdx]!;
+      await this.appendPaidRow({
+        tab: paid.targetTab,
+        receivedText: paid.receivedText,
+        customer: paid.customer ?? src.customerB,
+        grossAmount: paid.grossAmount !== undefined ? paid.grossAmount : src.grossD,
+        netAmount: paid.netAmount !== undefined ? paid.netAmount : src.netE,
+        receiptIssued: paid.receiptIssued || src.receiptG,
+        title: paid.title ?? src.titleH,
+        eventDate: paid.eventDate ?? src.eventDateI,
+      });
+    } else {
+      return false;
+    }
+
+    if (srcIdx >= 0) {
+      this.tabs.get(locator.tab)!.splice(srcIdx, 1);
+    }
     return true;
   }
 
   async deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number> {
     let removed = 0;
     for (const loc of locators) {
-      const idx = this.findIdx(loc, true);
+      const idx = this.findIdx(loc.tab, loc, true);
       if (idx >= 0) {
-        this.rows.splice(idx, 1);
+        this.tabs.get(loc.tab)!.splice(idx, 1);
         removed += 1;
       }
     }
@@ -228,6 +307,201 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
         date: "5.4.26",
       }),
     ).toBe(-1);
+  });
+
+  it("extracts calendar years, picks latest year template tab, creates missing year tabs dynamically, and moves settled rows across years safely", async () => {
+    expect(extractSheetYear("2026-12-28")).toBe("2026");
+    expect(extractSheetYear("2027-01-03T10:15:00")).toBe("2027");
+    expect(extractSheetYear("8.12.26")).toBe("2026");
+    expect(extractSheetYear("26.3.2027")).toBe("2027");
+    expect(extractSheetYear("invalid")).toBeNull();
+
+    expect(
+      pickTemplateYearTab([
+        { sheetId: 0, title: "2026", rightToLeft: false },
+        { sheetId: 1496140444, title: "2027", rightToLeft: false },
+        { sheetId: 99, title: "Notes", rightToLeft: false },
+      ])?.title,
+    ).toBe("2027");
+
+    // Ephemeral RSA key for testing JWT signing + Sheets API requests in GoogleIncomeSheetClient.
+    const { privateKey } = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    const saJson = JSON.stringify({
+      client_email: "crm-test@example.iam.gserviceaccount.com",
+      private_key: privateKey,
+    });
+
+    const tabsMeta: Array<{ sheetId: number; title: string; rightToLeft?: boolean }> = [
+      { sheetId: 0, title: "2026" },
+      { sheetId: 1496140444, title: "2027" },
+    ];
+    const tabGrids: Record<string, string[][]> = {
+      "2026": [
+        ["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "הנפקתי דרישת תשלום?", "הנפקתי קבלה?", "שם המופע", "תאריך המופע"],
+        ["טרם", "בית אקשטיין", "קבלה-1", "1100", "1100", "כן", "", "מועדון אביב", "28.12.26"],
+      ],
+      "2027": [
+        ["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "הנפקתי דרישת תשלום?", "הנפקתי קבלה?", "שם המופע", "תאריך המופע"],
+      ],
+    };
+    const recordedBatchRequests: Array<Record<string, unknown>> = [];
+    const recordedAppendUrls: string[] = [];
+    let nextSheetId = 2000;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return new Response(JSON.stringify({ access_token: "test-token", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.includes("?fields=sheets.properties")) {
+        return new Response(
+          JSON.stringify({
+            sheets: tabsMeta.map((s) => ({ properties: s })),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes(":batchUpdate")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          requests: Array<Record<string, unknown>>;
+        };
+        const replies: Array<Record<string, unknown>> = [];
+        for (const req of body.requests) {
+          recordedBatchRequests.push(req);
+          if ("addSheet" in req) {
+            const props = (req.addSheet as { properties: { title: string; rightToLeft?: boolean } })
+              .properties;
+            const createdId = nextSheetId++;
+            tabsMeta.push({ sheetId: createdId, title: props.title, rightToLeft: props.rightToLeft });
+            tabGrids[props.title] = [[...tabGrids["2027"]![0]!]];
+            replies.push({ addSheet: { properties: { sheetId: createdId, title: props.title } } });
+          } else if ("deleteRange" in req) {
+            const dr = req.deleteRange as {
+              range: {
+                sheetId: number;
+                startRowIndex: number;
+                endRowIndex: number;
+                startColumnIndex: number;
+                endColumnIndex: number;
+              };
+              shiftDimension: string;
+            };
+            const tab = tabsMeta.find((s) => s.sheetId === dr.range.sheetId)!;
+            tabGrids[tab.title]!.splice(dr.range.startRowIndex, dr.range.endRowIndex - dr.range.startRowIndex);
+            replies.push({});
+          } else {
+            replies.push({});
+          }
+        }
+        return new Response(JSON.stringify({ replies }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.includes(":append")) {
+        recordedAppendUrls.push(url);
+        const match = /\/values\/([^:]+):append/.exec(url);
+        const decodedRange = decodeURIComponent(match![1]!);
+        const tabMatch = /^'([^']+)'!A(\d+)/.exec(decodedRange);
+        const tab = tabMatch![1]!;
+        const body = JSON.parse(String(init?.body ?? "{}")) as { values: Array<Array<string | number>> };
+        const grid = tabGrids[tab]!;
+        const rowNum = grid.length + 1;
+        grid.push(body.values[0]!.map((v) => String(v)));
+        return new Response(
+          JSON.stringify({ updates: { updatedRange: `'${tab}'!A${rowNum}:I${rowNum}` } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/values/") && (!init?.method || init.method === "GET")) {
+        const match = /\/values\/([^?]+)/.exec(url);
+        const decodedRange = decodeURIComponent(match![1]!);
+        const tabMatch = /^'([^']+)'!/.exec(decodedRange);
+        const tab = tabMatch![1]!;
+        return new Response(JSON.stringify({ values: tabGrids[tab] ?? [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      throw new Error(`Unexpected mockFetch call: ${init?.method ?? "GET"} ${url}`);
+    };
+
+    const client = new GoogleIncomeSheetClient(
+      { serviceAccountRaw: saJson, sheetId: "sheet-123" },
+      mockFetch,
+    );
+
+    // 1. Cross-year settlement: Dec 2026 unpaid row settles on 5.1.28 -> dynamically creates "2028"
+    //    cloned from highest year tab "2027", preserves Col C & F, writes paid row into "2028" at A2:I2,
+    //    and deletes row 2 from "2026" using A:I-scoped deleteRange (preserving K1:M2 totals!).
+    const moved = await client.markRowPaid(
+      { tab: "2026", customer: "בית אקשטיין", date: "28.12.26", title: "מועדון אביב" },
+      {
+        targetTab: "2028",
+        receivedText: "5.1.28",
+        receiptIssued: "כן",
+        grossAmount: 1100,
+        netAmount: 1100,
+      },
+    );
+    expect(moved).toBe(true);
+    expect(tabsMeta.map((s) => s.title)).toContain("2028");
+
+    // Verify "2028" cloned row 1 headers, K2:M2 totals, and column widths from "2027" (sheetId 1496140444).
+    const copyPastes = recordedBatchRequests.filter((r) => "copyPaste" in r);
+    expect(copyPastes).toHaveLength(3);
+    expect(
+      copyPastes.every(
+        (r) =>
+          (r.copyPaste as { source: { sheetId: number } }).source.sheetId === 1496140444,
+      ),
+    ).toBe(true);
+
+    // Verify append used OVERWRITE on A2:I2 (never shifting K2:M2 totals!).
+    expect(recordedAppendUrls[0]).toContain("insertDataOption=OVERWRITE");
+    expect(decodeURIComponent(recordedAppendUrls[0]!)).toContain("'2028'!A2:I2");
+
+    // Verify source row was removed from "2026" using A:I-scoped deleteRange (NOT full-row deleteDimension).
+    const deleteRanges = recordedBatchRequests.filter((r) => "deleteRange" in r);
+    expect(deleteRanges).toHaveLength(1);
+    expect(deleteRanges[0]!.deleteRange).toMatchObject({
+      range: {
+        sheetId: 0,
+        startRowIndex: 1,
+        endRowIndex: 2,
+        startColumnIndex: 0,
+        endColumnIndex: 9,
+      },
+      shiftDimension: "ROWS",
+    });
+    expect(recordedBatchRequests.some((r) => "deleteDimension" in r)).toBe(false);
+
+    // Verify final grids: "2026" has only header row left; "2028" has the paid row with preserved Col C & F!
+    expect(tabGrids["2026"]).toHaveLength(1);
+    expect(tabGrids["2028"]).toHaveLength(2);
+    expect(tabGrids["2028"]![1]).toEqual([
+      "5.1.28",
+      "בית אקשטיין",
+      "קבלה-1",
+      "1100",
+      "1100",
+      "כן",
+      "כן",
+      "מועדון אביב",
+      "28.12.26",
+    ]);
   });
 
   it("renders payment link WhatsApp preview and computes day-before / day-after unpaid reminders", () => {
@@ -790,5 +1064,185 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     const savedRefund = (await store.getSumitReceipt(9003)) as SumitReceiptRecord;
     expect(savedRefund.status).toBe("refund_notice");
     expect(sheet.rows).toHaveLength(2);
+  });
+
+  it("routes Income Sheet rows by payment/receipt calendar year and moves entries across year tabs when settled or rescheduled", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "מרכז קהילתי הרצליה",
+        phone: "054-1112233",
+        products: ["vocal_lesson"],
+      }),
+    });
+    expect(custRes.status).toBe(200);
+    const customer = (await custRes.json()) as Customer;
+
+    // 1. Dec 2026 event starts unpaid ("טרם") in tab "2026", then settles via Jan 2027 Sumit receipt -> moves to "2027"
+    const decPerfRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "performance",
+        event_date: "2026-12-28",
+        price_ils: 1100,
+        location: "הרצליה",
+      }),
+    });
+    const { performance: decPerf } = (await decPerfRes.json()) as { performance: Performance };
+    expect(decPerf.sheet_row_tab).toBe("2026");
+    expect(sheet.rowsIn("2026")).toHaveLength(1);
+    expect(sheet.rowsIn("2027")).toHaveLength(0);
+
+    const janReceiptRes = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9501,
+            number: 501,
+            date: "2027-01-05",
+            customer: "מרכז קהילתי הרצליה",
+            total_agorot: 110000,
+            doc_type: 405,
+            is_credit: false,
+            items: [{ name: "הופעה", quantity: 1, total: 110000 }],
+          },
+        ],
+      }),
+    });
+    expect(janReceiptRes.status).toBe(200);
+    expect(((await janReceiptRes.json()) as { auto_matched: number }).auto_matched).toBe(1);
+
+    const decPerfAfter = await store.getPerformance(decPerf.id);
+    expect(decPerfAfter.sheet_row_tab).toBe("2027");
+    expect(sheet.rowsIn("2026")).toHaveLength(0);
+    expect(sheet.rowsIn("2027")).toHaveLength(1);
+    expect(sheet.rowsIn("2027")[0]?.dateA).toBe("5.1.27");
+    expect(sheet.rowsIn("2027")[0]?.eventDateI).toBe("28.12.26");
+    expect(sheet.rowsIn("2027")[0]?.receiptG).toBe("כן");
+
+    // 2. Jan 2027 lesson starts unpaid in "2027", then pre-paid in cash on 2026-12-29 -> moves back to "2026"
+    const janLessonRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2027-01-04",
+        price_ils: 200,
+      }),
+    });
+    const { performance: janLesson } = (await janLessonRes.json()) as { performance: Performance };
+    expect(janLesson.sheet_row_tab).toBe("2027");
+    expect(sheet.rowsIn("2027")).toHaveLength(2);
+
+    const cashPrepayRes = await app.request(`/api/performances/${janLesson.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_status: "paid",
+        payment_source: "manual_cash",
+        paid_at: "2026-12-29",
+      }),
+    });
+    expect(cashPrepayRes.status).toBe(200);
+    const janLessonAfter = await store.getPerformance(janLesson.id);
+    expect(janLessonAfter.sheet_row_tab).toBe("2026");
+    expect(sheet.rowsIn("2027")).toHaveLength(1); // only decPerf remains in 2027
+    expect(sheet.rowsIn("2026")).toHaveLength(1); // janLesson moved to 2026!
+    expect(sheet.rowsIn("2026")[0]?.dateA).toBe("שולם במזומן 29.12.26");
+    expect(sheet.rowsIn("2026")[0]?.eventDateI).toBe("4.1.27");
+
+    // 3. Unpaid Dec 2026 lesson rescheduled to Jan 2027 -> moves unpaid "טרם" row from "2026" to "2027"
+    const reschedRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-30",
+        price_ils: 200,
+      }),
+    });
+    const { performance: reschedLesson } = (await reschedRes.json()) as { performance: Performance };
+    expect(reschedLesson.sheet_row_tab).toBe("2026");
+    expect(sheet.rowsIn("2026")).toHaveLength(2);
+
+    const moveDateRes = await app.request(`/api/performances/${reschedLesson.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_date: "2027-01-08" }),
+    });
+    expect(moveDateRes.status).toBe(200);
+    const reschedAfter = await store.getPerformance(reschedLesson.id);
+    expect(reschedAfter.sheet_row_tab).toBe("2027");
+    expect(sheet.rowsIn("2026")).toHaveLength(1);
+    expect(sheet.rowsIn("2027")).toHaveLength(2);
+    expect(sheet.rowsIn("2027")[1]?.dateA).toBe("טרם");
+    expect(sheet.rowsIn("2027")[1]?.eventDateI).toBe("8.1.27");
+
+    // 4. Multi-lesson Sumit receipt dated Jan 2027 covering 1 unpaid lesson in "2026" + 1 unpaid lesson in "2027"
+    //    deletes unpaid rows from BOTH tabs and appends 1 consolidated paid row into "2027"!
+    const decLesson2Res = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-31",
+        price_ils: 200,
+      }),
+    });
+    const { performance: decLesson2 } = (await decLesson2Res.json()) as { performance: Performance };
+    expect(sheet.rowsIn("2026")).toHaveLength(2); // janLesson (paid) + decLesson2 (unpaid)
+    expect(sheet.rowsIn("2027")).toHaveLength(2); // decPerf (paid) + reschedLesson (unpaid)
+
+    await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9502,
+            number: 502,
+            date: "2027-01-12",
+            customer: "מרכז קהילתי הרצליה",
+            total_agorot: 40000,
+            doc_type: 405,
+            is_credit: false,
+            items: [{ name: "2 שיעורי פיתוח קול", quantity: 1, total: 40000 }],
+          },
+        ],
+      }),
+    });
+
+    const multiResolveRes = await app.request("/api/sumit/receipts/9502/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "match_events",
+        performance_ids: [decLesson2.id, reschedLesson.id],
+        sheet_title: "2 שיעורי פיתוח קול דצמבר-ינואר",
+      }),
+    });
+    expect(multiResolveRes.status).toBe(200);
+
+    // Unpaid rows removed from BOTH "2026" and "2027", and 1 consolidated paid row added to "2027"!
+    expect(sheet.rowsIn("2026")).toHaveLength(1); // only janLesson (paid)
+    expect(sheet.rowsIn("2027")).toHaveLength(2); // decPerf (paid) + consolidated 400 ILS row (paid)
+    expect(sheet.rowsIn("2027")[1]).toMatchObject({
+      tab: "2027",
+      dateA: "12.1.27",
+      grossD: 400,
+      receiptG: "כן",
+      titleH: "2 שיעורי פיתוח קול דצמבר-ינואר",
+    });
   });
 });

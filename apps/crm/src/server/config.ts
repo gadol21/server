@@ -15,7 +15,8 @@ export interface SmtpConfig {
 export interface IncomeSheetConfig {
   serviceAccountRaw: string;
   sheetId: string;
-  tabName: string;
+  /** Optional legacy/template tab override if no 4-digit year tabs exist yet. */
+  templateTabName?: string;
 }
 
 export interface GeminiConfig {
@@ -54,7 +55,7 @@ const envSchema = z.object({
   SMTP_REPLY_TO: z.string().default(""),
   GOOGLE_SERVICE_ACCOUNT_JSON_B64: z.string().default(""),
   INCOME_SHEET_ID: z.string().default(""),
-  INCOME_SHEET_TAB: z.string().default("Sheet1"),
+  INCOME_SHEET_TAB: z.string().default(""),
   GEMINI_API_KEY: z.string().default(""),
   GEMINI_MODEL: z.string().default("gemini-2.5-flash-lite"),
   BUDGET_INTERNAL_URL: z.string().default("http://budget-tracking:3000"),
@@ -95,6 +96,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   const { host, port } = parseBindAddr(parsed.BIND_ADDR, parsed.HOST, parsed.PORT);
   const saRaw = parsed.GOOGLE_SERVICE_ACCOUNT_JSON_B64.trim();
   const sheetId = parsed.INCOME_SHEET_ID.trim();
+  const templateTab = parsed.INCOME_SHEET_TAB.trim();
   const geminiKey = parsed.GEMINI_API_KEY.trim();
   return {
     mysqlUrl: parsed.MYSQL_URL,
@@ -115,7 +117,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
         ? {
             serviceAccountRaw: saRaw,
             sheetId,
-            tabName: parsed.INCOME_SHEET_TAB.trim() || "Sheet1",
+            ...(templateTab ? { templateTabName: templateTab } : {}),
           }
         : null,
     gemini: geminiKey

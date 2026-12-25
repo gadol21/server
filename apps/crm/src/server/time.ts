@@ -90,3 +90,20 @@ export function formatHebrewDate(isoDate: string): string {
   if (!m) return isoDate;
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
+
+/**
+ * Extracts a 4-digit calendar year string (e.g. "2026") from an ISO date/timestamp
+ * (`YYYY-MM-DD...`) or sheet date (`D.M.YY` / `D.M.YYYY`).
+ */
+export function extractSheetYear(dateStr: string | null | undefined): string | null {
+  if (!dateStr) return null;
+  const trimmed = dateStr.trim();
+  const isoMatch = /^(\d{4})-\d{2}-\d{2}/.exec(trimmed);
+  if (isoMatch) return isoMatch[1]!;
+  const dotMatch = /^\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})$/.exec(trimmed);
+  if (dotMatch) {
+    const yr = dotMatch[1]!;
+    return yr.length === 2 ? `20${yr}` : yr;
+  }
+  return null;
+}

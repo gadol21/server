@@ -772,6 +772,7 @@ class InMemoryCrmStore implements CrmStorePort {
     performanceId: number,
     sync: {
       sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
       sheet_row_customer: string | null;
       sheet_row_date: string | null;
       sheet_row_title: string | null;
@@ -781,6 +782,7 @@ class InMemoryCrmStore implements CrmStorePort {
     const p = this.performances.find((x) => x.id === performanceId);
     if (!p) return;
     p.sheet_synced_at = sync.sheet_synced_at;
+    p.sheet_row_tab = sync.sheet_row_tab ?? null;
     p.sheet_row_customer = sync.sheet_row_customer;
     p.sheet_row_date = sync.sheet_row_date;
     p.sheet_row_title = sync.sheet_row_title;

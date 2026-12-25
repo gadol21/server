@@ -199,6 +199,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     payment_reminder_dismissed_at VARCHAR(32) NULL,
     payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0,
     sheet_synced_at VARCHAR(32) NULL,
+    sheet_row_tab VARCHAR(32) NULL,
     sheet_row_customer VARCHAR(255) NULL,
     sheet_row_date VARCHAR(32) NULL,
     sheet_row_title VARCHAR(255) NULL,
@@ -380,6 +381,7 @@ interface PerformanceRow extends RowDataPacket {
   payment_reminder_dismissed_at?: string | null;
   payment_reminders_enabled?: number;
   sheet_synced_at?: string | null;
+  sheet_row_tab?: string | null;
   sheet_row_customer?: string | null;
   sheet_row_date?: string | null;
   sheet_row_title?: string | null;
@@ -629,6 +631,7 @@ function rowToPerformance(row: PerformanceRow): Performance {
     payment_reminder_dismissed_at: row.payment_reminder_dismissed_at ?? null,
     payment_reminders_enabled: Boolean(row.payment_reminders_enabled),
     sheet_synced_at: row.sheet_synced_at ?? null,
+    sheet_row_tab: row.sheet_row_tab ?? null,
     sheet_row_customer: row.sheet_row_customer ?? null,
     sheet_row_date: row.sheet_row_date ?? null,
     sheet_row_title: row.sheet_row_title ?? null,
@@ -1029,6 +1032,7 @@ export class CrmStore {
       ["payment_reminder_dismissed_at", "ALTER TABLE performances ADD COLUMN payment_reminder_dismissed_at VARCHAR(32) NULL"],
       ["payment_reminders_enabled", "ALTER TABLE performances ADD COLUMN payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0"],
       ["sheet_synced_at", "ALTER TABLE performances ADD COLUMN sheet_synced_at VARCHAR(32) NULL"],
+      ["sheet_row_tab", "ALTER TABLE performances ADD COLUMN sheet_row_tab VARCHAR(32) NULL"],
       ["sheet_row_customer", "ALTER TABLE performances ADD COLUMN sheet_row_customer VARCHAR(255) NULL"],
       ["sheet_row_date", "ALTER TABLE performances ADD COLUMN sheet_row_date VARCHAR(32) NULL"],
       ["sheet_row_title", "ALTER TABLE performances ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
@@ -2484,6 +2488,7 @@ export class CrmStore {
     performanceId: number,
     sync: {
       sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
       sheet_row_customer: string | null;
       sheet_row_date: string | null;
       sheet_row_title: string | null;
@@ -2495,6 +2500,7 @@ export class CrmStore {
     await q.execute(
       `UPDATE performances
        SET sheet_synced_at = ?,
+           sheet_row_tab = ?,
            sheet_row_customer = ?,
            sheet_row_date = ?,
            sheet_row_title = ?,
@@ -2502,6 +2508,7 @@ export class CrmStore {
        WHERE id = ?`,
       [
         sync.sheet_synced_at,
+        sync.sheet_row_tab ?? null,
         sync.sheet_row_customer,
         sync.sheet_row_date,
         sync.sheet_row_title,

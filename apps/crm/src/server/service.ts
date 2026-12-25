@@ -66,7 +66,7 @@ import {
   type IncomingSumitReceipt,
   type ReceiptAiCorrelator,
 } from "./sumitCorrelator.js";
-import { addDaysIso, formatSheetDate, nowIso, shiftIsoDate, todayIso } from "./time.js";
+import { addDaysIso, extractSheetYear, formatSheetDate, nowIso, shiftIsoDate, todayIso } from "./time.js";
 
 export type CrmStorePort = Pick<
   CrmStore,
@@ -410,10 +410,21 @@ export class CrmService {
   }
 
   // --------------------------------------------------- Income Sheet helpers
+  private resolveYearTab(dateStr: string | null | undefined): string {
+    return extractSheetYear(dateStr) || todayIso(this.store.tz).slice(0, 4);
+  }
+
   private locatorOf(p: Performance, cfg: RuntimeConfig): SheetRowLocator | null {
     if (!p.sheet_synced_at) return null;
     const desc = buildSheetRowDescriptor(p, cfg);
+    const tab =
+      p.sheet_row_tab ||
+      extractSheetYear(p.paid_at) ||
+      extractSheetYear(p.sheet_row_date) ||
+      desc.year ||
+      todayIso(this.store.tz).slice(0, 4);
     return {
+      tab,
       customer: p.sheet_row_customer || desc.customer,
       date: p.sheet_row_date || desc.date,
       title: p.sheet_row_title || desc.title,
@@ -425,8 +436,10 @@ export class CrmService {
     if (p.status === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid") return;
     if (p.sheet_synced_at || p.sheet_consolidated_by_doc_id) return;
     const desc = buildSheetRowDescriptor(p, cfg);
+    const tab = desc.year || this.resolveYearTab(p.event_date);
     try {
       await this.incomeSheet.appendUnpaidRow({
+        tab,
         customer: desc.customer,
         grossAmount: desc.amount,
         netAmount: desc.amount,
@@ -435,6 +448,7 @@ export class CrmService {
       });
       await this.store.updatePerformanceSheetSync(p.id, {
         sheet_synced_at: nowIso(this.store.tz),
+        sheet_row_tab: tab,
         sheet_row_customer: desc.customer,
         sheet_row_date: desc.date,
         sheet_row_title: desc.title,
@@ -455,6 +469,7 @@ export class CrmService {
           await this.incomeSheet.deleteMatchingRows([locator]);
           await this.store.updatePerformanceSheetSync(next.id, {
             sheet_synced_at: null,
+            sheet_row_tab: null,
             sheet_row_customer: null,
             sheet_row_date: null,
             sheet_row_title: null,
@@ -466,10 +481,12 @@ export class CrmService {
       return;
     }
 
-    // If unpaid synced event was rescheduled or price/title changed, update in place.
+    // If unpaid synced event was rescheduled or price/title changed, update in place (or move across years).
     if (locator && (next.payment_status ?? "unpaid") === "unpaid") {
       const desc = buildSheetRowDescriptor(next, cfg);
+      const targetTab = desc.year || this.resolveYearTab(next.event_date);
       const changed =
+        targetTab !== locator.tab ||
         desc.customer !== locator.customer ||
         desc.date !== locator.date ||
         desc.title !== locator.title ||
@@ -477,6 +494,7 @@ export class CrmService {
       if (changed) {
         try {
           const updated = await this.incomeSheet.updateUnpaidRow(locator, {
+            tab: targetTab,
             customer: desc.customer,
             grossAmount: desc.amount,
             netAmount: desc.amount,
@@ -486,6 +504,7 @@ export class CrmService {
           if (updated) {
             await this.store.updatePerformanceSheetSync(next.id, {
               sheet_synced_at: nowIso(this.store.tz),
+              sheet_row_tab: targetTab,
               sheet_row_customer: desc.customer,
               sheet_row_date: desc.date,
               sheet_row_title: desc.title,
@@ -510,6 +529,7 @@ export class CrmService {
   ): Promise<boolean> {
     if (!this.incomeSheet.enabled) return false;
     const desc = buildSheetRowDescriptor(p, cfg);
+    const targetTab = this.resolveYearTab(opts.paidDateIso);
     const formattedPaidDate = formatSheetDate(opts.paidDateIso);
     const receivedText =
       opts.source === "sumit"
@@ -526,15 +546,19 @@ export class CrmService {
       let updated = false;
       if (locator) {
         updated = await this.incomeSheet.markRowPaid(locator, {
+          targetTab,
           receivedText,
           receiptIssued,
           grossAmount: amount,
           netAmount: amount,
           customer,
+          title: desc.title,
+          eventDate: desc.date,
         });
       }
       if (!updated) {
         await this.incomeSheet.appendPaidRow({
+          tab: targetTab,
           receivedText,
           customer,
           grossAmount: amount,
@@ -546,6 +570,7 @@ export class CrmService {
       }
       await this.store.updatePerformanceSheetSync(p.id, {
         sheet_synced_at: nowIso(this.store.tz),
+        sheet_row_tab: targetTab,
         sheet_row_customer: customer,
         sheet_row_date: desc.date,
         sheet_row_title: desc.title,
@@ -706,6 +731,7 @@ export class CrmService {
             if (p.sheet_synced_at) {
               await this.store.updatePerformanceSheetSync(p.id, {
                 sheet_synced_at: null,
+                sheet_row_tab: null,
                 sheet_row_customer: null,
                 sheet_row_date: null,
                 sheet_row_title: null,
@@ -965,6 +991,7 @@ export class CrmService {
 
     const amountShekels = Math.abs(receipt.total_agorot) / 100;
     const paidDateFormatted = formatSheetDate(receipt.doc_date);
+    const receiptTab = this.resolveYearTab(receipt.doc_date);
     const defaultItemTitle =
       input.sheet_title?.trim() ||
       receipt.items.map((i) => i.name).filter(Boolean).join(" + ") ||
@@ -984,6 +1011,7 @@ export class CrmService {
       let sheetSyncedAt: string | null = null;
       if (this.incomeSheet.enabled) {
         await this.incomeSheet.appendPaidRow({
+          tab: receiptTab,
           receivedText: paidDateFormatted,
           customer: receipt.customer_name,
           grossAmount: amountShekels,
@@ -1037,7 +1065,8 @@ export class CrmService {
         });
       }
 
-      // Multi-lesson payment: replace N unpaid "טרם" rows with 1 consolidated paid row matching receipt total.
+      // Multi-lesson payment: replace N unpaid "טרם" rows (possibly across multiple year tabs)
+      // with 1 consolidated paid row in the receipt's calendar year tab.
       const locators = events
         .map((e) => this.locatorOf(e, cfg))
         .filter((l): l is SheetRowLocator => l !== null);
@@ -1054,6 +1083,7 @@ export class CrmService {
           await this.incomeSheet.deleteMatchingRows(locators);
         }
         await this.incomeSheet.appendPaidRow({
+          tab: receiptTab,
           receivedText: paidDateFormatted,
           customer: consolidatedCustomer,
           grossAmount: amountShekels,
@@ -1119,7 +1149,8 @@ export class CrmService {
     const covered = toCover.slice(0, totalCount);
     const remainingCredits = Math.max(0, totalCount - covered.length);
 
-    // Delete any existing unpaid "טרם" rows for the covered lessons and append 1 consolidated paid row.
+    // Delete any existing unpaid "טרם" rows for the covered lessons (across year tabs if needed)
+    // and append 1 consolidated paid row in the receipt's calendar year tab.
     const locators = covered
       .map((e) => this.locatorOf(e, cfg))
       .filter((l): l is SheetRowLocator => l !== null);
@@ -1133,6 +1164,7 @@ export class CrmService {
         await this.incomeSheet.deleteMatchingRows(locators);
       }
       await this.incomeSheet.appendPaidRow({
+        tab: receiptTab,
         receivedText: paidDateFormatted,
         customer: receipt.customer_name || customer.payer_name || customer.full_name,
         grossAmount: amountShekels,

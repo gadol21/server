@@ -4,6 +4,7 @@ import type {
   AppStateResponse,
   Customer,
   EventKind,
+  GoogleCalendarSyncResult,
   NotificationItem,
   PaymentReminderItem,
   Performance,
@@ -146,6 +147,7 @@ function CrmWorkspace() {
     tab: "general",
   });
   const [runningFollowups, setRunningFollowups] = useState(false);
+  const [syncingGoogleCalendar, setSyncingGoogleCalendar] = useState(false);
   const [updatingStatusId, setUpdatingStatusId] = useState<number | null>(null);
   const [snoozingId, setSnoozingId] = useState<number | null>(null);
   const [markingPaidId, setMarkingPaidId] = useState<number | null>(null);
@@ -575,6 +577,34 @@ function CrmWorkspace() {
     }
   };
 
+  const handleSyncGoogleCalendar = async (options?: { force?: boolean }) => {
+    if (syncingGoogleCalendar) return;
+    setSyncingGoogleCalendar(true);
+    try {
+      const res = await api<GoogleCalendarSyncResult>("POST", "/api/calendar/sync", {
+        force: Boolean(options?.force),
+      });
+      await load();
+      if (res.warning) {
+        toast(res.warning, "error");
+      } else {
+        const parts: string[] = [];
+        if (res.created > 0) parts.push(`נוספו ${res.created}`);
+        if (res.updated > 0) parts.push(`עודכנו ${res.updated}`);
+        if (res.deleted > 0) parts.push(`הוסרו ${res.deleted}`);
+        if (parts.length === 0) {
+          toast("כל ההופעות והשיעורים כבר מעודכנים ביומן Google", "success");
+        } else {
+          toast(`יומן Google סונכרן: ${parts.join(" · ")}`, "success");
+        }
+      }
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSyncingGoogleCalendar(false);
+    }
+  };
+
   const handleOpenWhatsappPreview = async (id: number) => {
     const target = customers.find((c) => c.id === id);
     if (!target?.phone) {
@@ -863,6 +893,10 @@ function CrmWorkspace() {
                 setPerformanceDialog({ open: true, performance: perf })
               }
               onOpenCustomer={(id) => setDrawerCustomerId(id)}
+              googleCalendarConfigured={Boolean(config.google_calendar_configured)}
+              googleCalendarTarget={config.google_calendar_target ?? ""}
+              syncingGoogleCalendar={syncingGoogleCalendar}
+              onSyncGoogleCalendar={handleSyncGoogleCalendar}
             />
           </main>
         ) : (

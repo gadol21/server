@@ -326,6 +326,16 @@ export interface AppConfigProductSummary {
   payment_link?: string;
 }
 
+export interface GoogleCalendarSyncResult {
+  created: number;
+  updated: number;
+  deleted: number;
+  failed: number;
+  total_active: number;
+  synced_total: number;
+  warning?: string;
+}
+
 export interface AppConfigSummary {
   statuses: StatusConfig[];
   products: Record<string, AppConfigProductSummary>;
@@ -334,6 +344,8 @@ export interface AppConfigSummary {
   business_name: string;
   income_sheet_configured?: boolean;
   sumit_sync_configured?: boolean;
+  google_calendar_configured?: boolean;
+  google_calendar_target?: string;
 }
 
 export interface AppStateResponse {

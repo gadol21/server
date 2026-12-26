@@ -406,6 +406,11 @@ export function createApp({
     return c.json(await service.markPaymentLinkSent(performanceId));
   });
 
+  app.post("/api/calendar/sync", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { force?: unknown };
+    return c.json(await service.syncGoogleCalendarNow({ force: Boolean(body.force) }));
+  });
+
   // ------------------------------------------------ recurring lesson series
   app.get("/api/recurring-series", async (c) => {
     const rawCid = c.req.query("customer_id")?.trim();

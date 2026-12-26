@@ -1,6 +1,10 @@
-import crypto from "node:crypto";
 import type { Performance, RuntimeConfig } from "../shared/types.js";
 import type { IncomeSheetConfig } from "./config.js";
+import {
+  extractGoogleErrorDetail,
+  GoogleServiceAccountTokenProvider,
+  type ServiceAccountKey,
+} from "./googleAuth.js";
 import { resolveEventTitle } from "./messaging.js";
 import { extractSheetYear, formatSheetDate } from "./time.js";
 
@@ -22,12 +26,6 @@ export const DEFAULT_INCOME_SHEET_HEADERS = [
   "ברוטו",
   "נטו",
 ] as const;
-
-interface ServiceAccountKey {
-  client_email: string;
-  private_key: string;
-  token_uri?: string;
-}
 
 export interface SheetTabMeta {
   sheetId: number;
@@ -209,44 +207,6 @@ export function findDynamicRowIndex(
   return unpaidCandidate ?? candidates[candidates.length - 1]!;
 }
 
-function parseServiceAccount(raw: string): ServiceAccountKey {
-  const trimmed = raw.trim();
-  let parsed: Partial<ServiceAccountKey>;
-  try {
-    const jsonText = trimmed.startsWith("{")
-      ? trimmed
-      : Buffer.from(trimmed, "base64").toString("utf8");
-    parsed = JSON.parse(jsonText) as Partial<ServiceAccountKey>;
-  } catch (err) {
-    throw new Error(
-      `Invalid GOOGLE_SERVICE_ACCOUNT_JSON_B64: failed to decode/parse JSON (${
-        err instanceof Error ? err.message : String(err)
-      })`,
-    );
-  }
-  if (!parsed.client_email || !parsed.private_key) {
-    throw new Error("Invalid GOOGLE_SERVICE_ACCOUNT_JSON_B64: missing client_email or private_key");
-  }
-  return {
-    client_email: parsed.client_email,
-    private_key: parsed.private_key,
-    token_uri: parsed.token_uri || "https://oauth2.googleapis.com/token",
-  };
-}
-
-function extractGoogleErrorDetail(body: string): string {
-  try {
-    const parsed = JSON.parse(body) as { error?: { message?: string } | string };
-    if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error.trim();
-    if (parsed.error && typeof parsed.error === "object" && parsed.error.message) {
-      return parsed.error.message.trim();
-    }
-  } catch {
-    // Not JSON; fall through to trimmed text.
-  }
-  return body.trim().slice(0, 220);
-}
-
 function formatGoogleSheetsHttpError(status: number, body: string, serviceAccountEmail: string): string {
   const detail = extractGoogleErrorDetail(body);
   if (status === 403) {
@@ -264,14 +224,6 @@ function formatGoogleSheetsHttpError(status: number, body: string, serviceAccoun
   return detail
     ? `שגיאת Google Sheets (HTTP ${status}): ${detail}`
     : `שגיאת Google Sheets (HTTP ${status})`;
-}
-
-function base64Url(input: string | Buffer): string {
-  return Buffer.from(input)
-    .toString("base64")
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
 }
 
 function quoteTab(tabName: string): string {
@@ -300,15 +252,20 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
   readonly enabled = true;
   private readonly cfg: IncomeSheetConfig;
   private readonly sa: ServiceAccountKey;
+  private readonly tokenProvider: GoogleServiceAccountTokenProvider;
   private readonly fetchImpl: typeof fetch;
-  private cachedToken: { token: string; expiresAtMs: number } | null = null;
   private sheetMetaCache: Map<string, SheetTabMeta> | null = null;
   private ensureTabInFlight = new Map<string, Promise<SheetTabMeta>>();
   private writeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(cfg: IncomeSheetConfig, fetchImpl: typeof fetch = fetch) {
     this.cfg = cfg;
-    this.sa = parseServiceAccount(cfg.serviceAccountRaw);
+    this.tokenProvider = new GoogleServiceAccountTokenProvider(
+      cfg.serviceAccountRaw,
+      SHEETS_SCOPE,
+      fetchImpl,
+    );
+    this.sa = this.tokenProvider.serviceAccount;
     this.fetchImpl = fetchImpl;
   }
 
@@ -322,74 +279,8 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
     return next;
   }
 
-  private async getAccessToken(): Promise<string> {
-    const now = Date.now();
-    if (this.cachedToken && this.cachedToken.expiresAtMs - 60_000 > now) {
-      return this.cachedToken.token;
-    }
-    const iat = Math.floor(now / 1000);
-    const exp = iat + 3600;
-    const tokenUri = this.sa.token_uri || "https://oauth2.googleapis.com/token";
-    const header = base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-    const payload = base64Url(
-      JSON.stringify({
-        iss: this.sa.client_email,
-        scope: SHEETS_SCOPE,
-        aud: tokenUri,
-        iat,
-        exp,
-      }),
-    );
-    const signingInput = `${header}.${payload}`;
-    let signature: string;
-    try {
-      const signer = crypto.createSign("RSA-SHA256");
-      signer.update(signingInput);
-      signature = base64Url(signer.sign(this.sa.private_key));
-    } catch (err) {
-      throw new Error(
-        `חתימת מפתח Google Service Account נכשלה – בדוק את GOOGLE_SERVICE_ACCOUNT_JSON_B64 (${
-          err instanceof Error ? err.message : String(err)
-        })`,
-      );
-    }
-    const assertion = `${signingInput}.${signature}`;
-
-    let resp: Response;
-    try {
-      resp = await this.fetchImpl(tokenUri, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-          assertion,
-        }),
-        signal: AbortSignal.timeout(15_000),
-      });
-    } catch (err) {
-      throw new Error(
-        `לא ניתן להתחבר לשרת האימות של Google (רשת או פסק זמן): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    const data = (await resp.json().catch(() => ({}))) as {
-      access_token?: string;
-      expires_in?: number;
-      error?: string;
-      error_description?: string;
-    };
-    if (!resp.ok || !data.access_token) {
-      const reason = data.error_description || data.error || `HTTP ${resp.status}`;
-      throw new Error(
-        `אימות מול Google Service Account (${this.sa.client_email}) נכשל: ${reason}`,
-      );
-    }
-    this.cachedToken = {
-      token: data.access_token,
-      expiresAtMs: now + (data.expires_in ?? 3600) * 1000,
-    };
-    return data.access_token;
+  private getAccessToken(): Promise<string> {
+    return this.tokenProvider.getAccessToken();
   }
 
   private async sheetsRequest<T>(pathSuffix: string, init: RequestInit = {}): Promise<T> {

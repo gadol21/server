@@ -216,6 +216,13 @@ export function CustomerFormFields({
     form.address,
     form.region,
     form.tags,
+    form.payer_name,
+    form.lesson_default_duration,
+    form.lesson_default_price_ils,
+    form.lesson_default_location,
+    form.prepaid_lesson_credits && form.prepaid_lesson_credits.trim() !== "0"
+      ? form.prepaid_lesson_credits
+      : "",
     isEditing ? form.followup_due_at : "",
   ].filter((v) => v.trim() !== "").length;
 
@@ -458,8 +465,8 @@ export function CustomerFormFields({
               <summary>
                 <span>
                   {quickCapture
-                    ? "פרטים נוספים (מייל, יישוב, סטטוס, כתובת…)"
-                    : "פרטים נוספים (ת״ז, כתובת, תגיות, מייל מעקב)"}
+                    ? "פרטים נוספים (מייל, יישוב, הורה משלם, שיעורי פיתוח קול…)"
+                    : "פרטים נוספים (הורה משלם, שיעורי פיתוח קול, כתובת, תגיות)"}
                 </span>
                 {filledExtraCount > 0 && (
                   <span className="extra-count-pill tabular-nums">{filledExtraCount} מלאים</span>

@@ -537,6 +537,38 @@ describe("React CRM client", () => {
       if (method === "GET" && url.startsWith("/api/performances")) {
         return jsonResponse(state.performances ?? []);
       }
+      if (method === "POST" && /^\/api\/payment-reminders\/\d+\/sent$/.test(url)) {
+        const perfId = Number(url.split("/")[3]);
+        state = {
+          ...state,
+          payment_reminders: (state.payment_reminders ?? []).filter(
+            (r) => r.performance_id !== perfId,
+          ),
+        };
+        return jsonResponse({ ok: true });
+      }
+      if (method === "GET" && url === "/api/sumit/receipts") {
+        return jsonResponse(state.pending_sumit_receipts ?? []);
+      }
+      if (method === "POST" && /^\/api\/sumit\/receipts\/\d+\/resolve$/.test(url)) {
+        const docId = Number(url.split("/")[4]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        const target = (state.pending_sumit_receipts ?? []).find((r) => r.doc_id === docId);
+        if (!target) {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        const updated = {
+          ...target,
+          status: body.action === "ignore" ? ("ignored" as const) : ("approved" as const),
+        };
+        state = {
+          ...state,
+          pending_sumit_receipts: (state.pending_sumit_receipts ?? []).map((r) =>
+            r.doc_id === docId ? updated : r,
+          ),
+        };
+        return jsonResponse(updated);
+      }
       if (method === "POST" && url === "/api/performances") {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           customer_id: number;
@@ -1712,5 +1744,230 @@ describe("React CRM client", () => {
     expect(within(agenda).getByRole("button", { name: "נועה שיר" })).toBeTruthy();
     expect(within(agenda).getByText("כרטיסייה: 2")).toBeTruthy();
     expect(within(agenda).queryByRole("button", { name: "דנה כהן" })).toBeNull();
+  });
+
+  it("searches across all active customers from Today tab (Option A), surfaces archive hits, clears with X, and toggles More Filters popover", async () => {
+    const user = userEvent.setup();
+    state.customers.push(
+      makeCustomer({
+        id: 10,
+        full_name: "איתי לוי",
+        phone: "054-1112233",
+        status: "active",
+        next_contact_date: "2027-06-01", // Not due today!
+      }),
+      makeCustomer({
+        id: 11,
+        full_name: "איתי ארכיון",
+        phone: "054-9998877",
+        status: "irrelevant",
+        next_contact_date: null,
+      }),
+    );
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Starts on Today tab; typing finds non-due active customer + shows scope & archive hit
+    const searchInput = document.getElementById("filterName") as HTMLInputElement;
+    await user.type(searchInput, "איתי");
+    expect(screen.getByText("מחפש בכל הלקוחות והתלמידים הפעילים")).toBeTruthy();
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    expect(within(agenda).getByRole("button", { name: "איתי לוי" })).toBeTruthy();
+
+    // Clicking the archive match hint jumps to Archive keeping the search text
+    const archiveHint = screen.getByRole("button", { name: /נמצאו גם 1 בארכיון/ });
+    await user.click(archiveHint);
+    expect(within(agenda).getByRole("button", { name: "איתי ארכיון" })).toBeTruthy();
+
+    // Explicit X clear button clears the search input
+    await user.click(screen.getByRole("button", { name: "נקה חיפוש" }));
+    expect(searchInput.value).toBe("");
+
+    // On All tab, More Filters popover houses status & product filters and displays active filter tags
+    await user.click(document.getElementById("tab-all")!);
+    expect(document.getElementById("moreFiltersPopover")).toBeNull();
+    await user.click(document.getElementById("moreFiltersBtn")!);
+    const popover = document.getElementById("moreFiltersPopover")!;
+    expect(popover).toBeTruthy();
+    await user.click(within(popover).getByRole("button", { name: "לקוח חם" }));
+    await user.click(within(popover).getByRole("button", { name: "סיום" }));
+    expect(document.getElementById("moreFiltersPopover")).toBeNull();
+    expect(screen.getByText("סטטוס: לקוח חם")).toBeTruthy();
+  });
+
+  it("opens PaymentWhatsappDialog preview before wa.me and allows collapsing PaymentRemindersStrip", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    state.payment_reminders = [
+      {
+        performance_id: 901,
+        customer_id: 1,
+        customer_name: "דנה כהן",
+        customer_phone: "052-1112233",
+        event_kind: "lesson",
+        event_title: "שיעור פיתוח קול",
+        event_date: "2026-12-27",
+        event_time: "18:00",
+        price_ils: 200,
+        phase: "before",
+        payment_link: "",
+        message_text: "היי דנה, תזכורת לשיעור מחר",
+        whatsapp_url: "https://wa.me/972521112233?text=orig",
+        delivery_mode: "manual_whatsapp",
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Collapsing and re-expanding reminders strip
+    await user.click(screen.getByRole("button", { name: "כווץ" }));
+    expect(screen.queryByRole("button", { name: "תזכורת וואטסאפ" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "הצג תזכורות" }));
+
+    // Clicking WhatsApp opens preview modal WITHOUT immediately opening wa.me
+    await user.click(screen.getByRole("button", { name: "תזכורת וואטסאפ" }));
+    expect(openSpy).not.toHaveBeenCalled();
+
+    const waDlg = document.getElementById("paymentWhatsappDlg")!;
+    expect(waDlg.hasAttribute("open")).toBe(true);
+    // Missing payment link warning is visible inside the modal
+    expect(waDlg.textContent).toContain("לא הוגדר קישור תשלום");
+
+    const textarea = within(waDlg).getByRole("textbox") as HTMLTextAreaElement;
+    await user.clear(textarea);
+    await user.type(textarea, "הודעה ערוכה");
+    await user.click(within(waDlg).getByRole("button", { name: "פתח ב-WhatsApp" }));
+
+    expect(openSpy).toHaveBeenCalledWith(
+      `https://wa.me/972521112233?text=${encodeURIComponent("הודעה ערוכה")}`,
+      "_blank",
+      "noopener,noreferrer",
+    );
+    openSpy.mockRestore();
+  });
+
+  it("supports calendar search, orthogonal unpaid+lesson filter, and anchored +N day agenda panel", async () => {
+    const user = userEvent.setup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const dayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-15`;
+    const makePerf = (id: number, name: string, kind: "lesson" | "performance", paid: "paid" | "unpaid"): Performance => ({
+      id,
+      customer_id: 1,
+      customer_name: name,
+      customer_organization: "",
+      customer_phone: "052-1112233",
+      product_key: null,
+      event_kind: kind,
+      event_date: dayIso,
+      event_time: `1${id}:00`,
+      duration_minutes: 45,
+      location: "סטודיו",
+      price_ils: 200,
+      status: "scheduled",
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status: paid,
+      payment_source: paid === "paid" ? "manual" : "none",
+      created_at: "2026-12-01T10:00:00",
+      updated_at: null,
+    });
+    state.performances = [
+      makePerf(1, "נועה אלון", "lesson", "unpaid"),
+      makePerf(2, "יעל בר", "lesson", "paid"),
+      makePerf(3, "תמר גל", "lesson", "unpaid"),
+      makePerf(4, "מתנ״ס צפון", "performance", "unpaid"),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+
+    // 4 events on day 15 -> "+1 נוספים" opens anchored day panel WITHOUT leaving Calendar view
+    await user.click(screen.getByRole("button", { name: "+1 נוספים" }));
+    expect(document.querySelector(".perf-day-panel")).toBeTruthy();
+    expect(document.getElementById("perfViewCalendarBtn")?.getAttribute("aria-selected")).toBe("true");
+
+    // Orthogonal filter: vocal lessons + unpaid shows only 2 unpaid lessons
+    await user.click(screen.getByRole("button", { name: "שיעורי פיתוח קול" }));
+    await user.click(document.getElementById("perfUnpaidToggle")!);
+    const dayPanel = document.querySelector(".perf-day-panel") as HTMLElement;
+    expect(within(dayPanel).getByText("נועה אלון")).toBeTruthy();
+    expect(within(dayPanel).getByText("תמר גל")).toBeTruthy();
+    expect(within(dayPanel).queryByText("יעל בר")).toBeNull();
+    expect(within(dayPanel).queryByText("מתנ״ס צפון")).toBeNull();
+
+    // Search narrows down to a single student
+    await user.type(document.getElementById("perfSearchInput")!, "תמר");
+    expect(within(dayPanel).queryByText("נועה אלון")).toBeNull();
+    expect(within(dayPanel).getByText("תמר גל")).toBeTruthy();
+  });
+
+  it("uses plain Hebrew, searchable combobox, and confirmation before ignoring in SumitReceiptsDialog", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7001,
+        doc_number: 410,
+        doc_date: "2026-12-25",
+        customer_name: "יעל שיר",
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: {
+          action: "match_events",
+          customer_id: null,
+          performance_ids: [],
+          bundle_lesson_count: null,
+          confidence: "medium",
+          reason: "נמצאו שתי אפשרויות",
+        },
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerSumitBadgeBtn")!);
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+    expect(dlg.hasAttribute("open")).toBe(true);
+
+    // Plain Hebrew copy (no dev jargon or English confidence)
+    expect(within(dlg).getByRole("button", { name: /סנכרון מהיר/ })).toBeTruthy();
+    expect(within(dlg).getByText(/ביטחון בינוני/)).toBeTruthy();
+    expect(dlg.textContent).not.toContain("משוך מהמטמון");
+    expect(dlg.textContent).not.toContain("(medium)");
+
+    // Searchable CustomerCombobox is rendered inside the Sumit card
+    expect(within(dlg).getByRole("combobox", { name: "לקוח / תלמיד" })).toBeTruthy();
+
+    // Clicking "התעלם מקבלה" prompts confirmation dialog instead of silently ignoring
+    await user.click(within(dlg).getByRole("button", { name: "התעלם מקבלה" }));
+    const confirmDlg = screen.getByRole("dialog", { name: /להתעלם מהקבלה/ });
+    expect(confirmDlg).toBeTruthy();
+    await user.click(within(confirmDlg).getByRole("button", { name: "כן, התעלם מקבלה" }));
+    await waitFor(() => {
+      expect(within(dlg).getByText("אין קבלות שממתינות לאישור כרגע.")).toBeTruthy();
+    });
   });
 });

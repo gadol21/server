@@ -129,6 +129,7 @@ export function CustomerDrawer({
   const [deleting, setDeleting] = useState(false);
   const [changingStatus, setChangingStatus] = useState(false);
   const [timelineHasDraft, setTimelineHasDraft] = useState(false);
+  const [showAllPerformances, setShowAllPerformances] = useState(false);
   const [mobileTab, setMobileTab] = useState<DrawerMobileTab>("timeline");
   const [focusRequest, setFocusRequest] = useState<{
     kind: ManualActivityKind;
@@ -141,6 +142,28 @@ export function CustomerDrawer({
     | { status: "loaded"; data: CustomerTimelineResponse }
     | { status: "error"; data: CustomerTimelineResponse | null }
   >({ status: "idle", data: null });
+
+  const sortedPerformances = useMemo(() => {
+    const upcoming = performances
+      .filter((p) => p.status !== "canceled" && p.event_date >= todayIso)
+      .sort(
+        (a, b) =>
+          a.event_date.localeCompare(b.event_date) ||
+          (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99"),
+      );
+    const pastOrCanceled = performances
+      .filter((p) => p.status === "canceled" || p.event_date < todayIso)
+      .sort(
+        (a, b) =>
+          b.event_date.localeCompare(a.event_date) ||
+          (b.event_time ?? "").localeCompare(a.event_time ?? ""),
+      );
+    return [...upcoming, ...pastOrCanceled];
+  }, [performances, todayIso]);
+
+  useEffect(() => {
+    setShowAllPerformances(false);
+  }, [customer?.id]);
 
   const isDirty = useMemo(
     () => editMode && !isFormStateEqual(form, baseline),
@@ -944,10 +967,10 @@ export function CustomerDrawer({
                       </div>
                     ) : (
                       <div className="drawer-perf-list">
-                        {[...performances]
-                          .sort((a, b) => b.event_date.localeCompare(a.event_date))
-                          .slice(0, 5)
-                          .map((p) => {
+                        {(showAllPerformances
+                          ? sortedPerformances
+                          : sortedPerformances.slice(0, 5)
+                        ).map((p) => {
                             const meta = PERFORMANCE_STATUS_META[p.status];
                             const payMeta = PAYMENT_STATUS_META[p.payment_status ?? "unpaid"];
                             const showName = performanceTitle(p, products);
@@ -987,6 +1010,17 @@ export function CustomerDrawer({
                               </button>
                             );
                           })}
+                        {sortedPerformances.length > 5 && (
+                          <button
+                            type="button"
+                            className="link-inline drawer-perf-more-btn"
+                            onClick={() => setShowAllPerformances((v) => !v)}
+                          >
+                            {showAllPerformances
+                              ? "הצג פחות"
+                              : `הצג את כל ${sortedPerformances.length} השיעורים וההופעות`}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

@@ -460,7 +460,7 @@ export function SettingsDialog({
         { to: testEmailTo.trim() },
       );
       if (res.mode === "simulated") {
-        toast(`מצב הדגמה: מייל בדיקה ל-${res.to} דולג (SMTP לא מוגדר)`);
+        toast(`מצב תרגול: מייל הבדיקה ל-${res.to} נרשם בהיסטוריה (תיבת המייל לא מחוברת)`);
       } else {
         toast(`מייל בדיקה נשלח בהצלחה ל-${res.to}`, "success");
       }

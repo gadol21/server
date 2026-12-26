@@ -136,11 +136,11 @@ export function Header({
                 id="mailMode"
                 type="button"
                 className="pill pill-demo desktop-only-inline"
-                title="לחץ להסבר על מצב התרגול וחיבור מייל פעיל"
+                title="מצב תרגול — מיילים נרשמים בהיסטוריה ולא נשלחים בפועל. לחצי להסבר."
                 onClick={onOpenHelp}
               >
                 <Icon name="info" size={14} />
-                <span>מצב תרגול (מייל לא נשלח)</span>
+                <span>מצב תרגול</span>
               </button>
             )}
           </div>
@@ -155,7 +155,8 @@ export function Header({
                 onClick={onOpenSumitReceipts}
               >
                 <Icon name="receipt" size={14} />
-                <span className="desktop-only-inline">קבלות לאישור</span>
+                <span className="sumit-pill-label-full">קבלות לאישור</span>
+                <span className="sumit-pill-label-short">קבלות</span>
                 <span className="sumit-pill-count tabular-nums">{pendingSumitCount}</span>
               </button>
             )}

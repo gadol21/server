@@ -556,7 +556,7 @@ describe("Google Calendar event formatting & timezone math", () => {
     const perfBody = buildGoogleCalendarEventBody(perfInput);
     expect(perfBody.summary).toBe("מופע שירה בציבור – דנה לוי (מתנ\"ס רעננה)");
     expect(perfBody.location).toBe("רעננה");
-    expect(perfBody.colorId).toBe("9");
+    expect(perfBody.colorId).toBe("5");
     expect(perfBody.start).toEqual({
       dateTime: "2026-07-10T19:30:00+03:00",
       timeZone: "Asia/Jerusalem",
@@ -588,7 +588,7 @@ describe("Google Calendar event formatting & timezone math", () => {
       buildCalendarEventInput(allDayLesson, cfg, "Asia/Jerusalem"),
     );
     expect(lessonBody.summary).toBe("שיעור פיתוח קול – דנה לוי");
-    expect(lessonBody.colorId).toBe("7");
+    expect(lessonBody.colorId).toBe("5");
     expect(lessonBody.start).toEqual({ date: "2026-07-11" });
     expect(lessonBody.end).toEqual({ date: "2026-07-12" });
     expect(String(lessonBody.description)).toContain("שולם");

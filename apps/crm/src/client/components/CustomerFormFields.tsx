@@ -21,11 +21,18 @@ export interface CustomerFormState {
   notes: string;
   products: string[];
   payer_name: string;
+  payer_phone: string;
+  payer_email: string;
   lesson_default_duration: string;
   lesson_default_price_ils: string;
   lesson_default_location: string;
   prepaid_lesson_credits: string;
   trusted_student: boolean;
+}
+
+export function isValidOptionalEmail(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length === 0 || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
 }
 
 export const DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = [
@@ -83,6 +90,8 @@ export function initialFormState(
       notes: "",
       products: [],
       payer_name: "",
+      payer_phone: "",
+      payer_email: "",
       lesson_default_duration: "",
       lesson_default_price_ils: "",
       lesson_default_location: "",
@@ -107,6 +116,8 @@ export function initialFormState(
     notes: customer.notes,
     products: [...customer.products],
     payer_name: customer.payer_name ?? "",
+    payer_phone: customer.payer_phone ?? "",
+    payer_email: customer.payer_email ?? "",
     lesson_default_duration:
       customer.lesson_default_duration != null ? String(customer.lesson_default_duration) : "",
     lesson_default_price_ils:
@@ -134,6 +145,8 @@ export function isFormStateEqual(a: CustomerFormState, b: CustomerFormState): bo
     a.tags === b.tags &&
     a.notes === b.notes &&
     a.payer_name === b.payer_name &&
+    a.payer_phone === b.payer_phone &&
+    a.payer_email === b.payer_email &&
     a.lesson_default_duration === b.lesson_default_duration &&
     a.lesson_default_price_ils === b.lesson_default_price_ils &&
     a.lesson_default_location === b.lesson_default_location &&
@@ -150,6 +163,8 @@ export function buildCustomerLessonPayload(form: CustomerFormState): Record<stri
   const credits = Number.parseInt(form.prepaid_lesson_credits.trim(), 10);
   return {
     payer_name: form.payer_name.trim(),
+    payer_phone: form.payer_phone.trim(),
+    payer_email: form.payer_email.trim(),
     lesson_default_duration:
       form.lesson_default_duration.trim() && Number.isInteger(dur) && dur >= 15 && dur <= 720
         ? dur
@@ -209,6 +224,7 @@ export function CustomerFormFields({
 }: CustomerFormFieldsProps) {
   const statusSelectId = useId();
   const emailErrorId = useId();
+  const payerEmailErrorId = useId();
   const trustedStudentId = useId();
   const trustedStudentHintId = useId();
   // Exclude internal import-fallback bucket from regular show selection
@@ -219,11 +235,13 @@ export function CustomerFormFields({
   const filledExtraCount = [
     quickCapture ? form.email : "",
     quickCapture ? form.city : "",
+    quickCapture ? form.payer_name : "",
+    quickCapture ? form.payer_phone : "",
+    quickCapture ? form.payer_email : "",
     form.id_number,
     form.address,
     form.region,
     form.tags,
-    form.payer_name,
     form.lesson_default_duration,
     form.lesson_default_price_ils,
     form.lesson_default_location,
@@ -234,9 +252,57 @@ export function CustomerFormFields({
     isEditing ? form.followup_due_at : "",
   ].filter((v) => v.trim() !== "").length;
 
-  const emailTrimmed = form.email.trim();
-  const emailInvalid =
-    emailTrimmed.length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed);
+  const emailInvalid = !isValidOptionalEmail(form.email);
+  const payerEmailInvalid = !isValidOptionalEmail(form.payer_email);
+
+  const payerInputs = (
+    <>
+      <label>
+        <span>שם משלם</span>
+        <input
+          name="payer_name"
+          placeholder="שם מלא של המשלם (למשל בחשבונית ובהודעות)"
+          value={form.payer_name}
+          onChange={(e) => onUpdateField("payer_name", e.target.value)}
+        />
+      </label>
+
+      <label>
+        <span>טלפון משלם</span>
+        <input
+          name="payer_phone"
+          dir="ltr"
+          inputMode="tel"
+          placeholder="052-0000000"
+          value={form.payer_phone}
+          onChange={(e) => onUpdateField("payer_phone", e.target.value)}
+        />
+      </label>
+
+      <label className="wide">
+        <span>כתובת מייל משלם</span>
+        <input
+          name="payer_email"
+          type="email"
+          dir="ltr"
+          placeholder="payer@example.com"
+          aria-invalid={payerEmailInvalid ? "true" : "false"}
+          aria-describedby={payerEmailInvalid ? payerEmailErrorId : undefined}
+          value={form.payer_email}
+          onChange={(e) => onUpdateField("payer_email", e.target.value)}
+        />
+        {payerEmailInvalid && (
+          <span id={payerEmailErrorId} className="field-error">
+            הזן כתובת מייל תקינה למשלם, למשל name@example.com
+          </span>
+        )}
+      </label>
+
+      <p className="wide field-hint form-payer-hint">
+        אם מולאו פרטי משלם, כל ההודעות (וואטסאפ, מייל ותזכורות תשלום) יישלחו אל המשלם.
+      </p>
+    </>
+  );
 
   return (
     <>
@@ -333,6 +399,13 @@ export function CustomerFormFields({
             )}
           </div>
         </fieldset>
+
+        {!quickCapture && (
+          <fieldset className="form-section">
+            <legend>משלם (אם שונה מהלקוח)</legend>
+            <div className="grid">{payerInputs}</div>
+          </fieldset>
+        )}
 
         <fieldset className="form-section">
           <legend>מופעים ותזכורת שיחה</legend>
@@ -473,8 +546,8 @@ export function CustomerFormFields({
               <summary>
                 <span>
                   {quickCapture
-                    ? "פרטים נוספים (מייל, יישוב, הורה משלם, שיעורי פיתוח קול…)"
-                    : "פרטים נוספים (הורה משלם, שיעורי פיתוח קול, כתובת, תגיות)"}
+                    ? "פרטים נוספים (מייל, יישוב, משלם, שיעורי פיתוח קול…)"
+                    : "פרטים נוספים (שיעורי פיתוח קול, כתובת, תגיות)"}
                 </span>
                 {filledExtraCount > 0 && (
                   <span className="extra-count-pill tabular-nums">{filledExtraCount} מלאים</span>
@@ -541,18 +614,10 @@ export function CustomerFormFields({
                         </div>
                       </div>
                     )}
+
+                    {payerInputs}
                   </>
                 )}
-
-                <label>
-                  <span>שם משלם / הורה (אם שונה)</span>
-                  <input
-                    name="payer_name"
-                    placeholder="למשל: שם הורה שמשלם ב-Sumit"
-                    value={form.payer_name}
-                    onChange={(e) => onUpdateField("payer_name", e.target.value)}
-                  />
-                </label>
 
                 <label>
                   <span>מחיר ברירת מחדל לשיעור (₪)</span>

@@ -42,6 +42,8 @@ export interface Customer {
   tags: string;
   source: string;
   payer_name?: string;
+  payer_phone?: string;
+  payer_email?: string;
   lesson_default_duration?: number | null;
   lesson_default_price_ils?: number | null;
   lesson_default_location?: string;
@@ -105,6 +107,8 @@ export interface Performance {
   customer_organization: string;
   customer_phone: string;
   customer_payer_name?: string;
+  customer_payer_phone?: string;
+  customer_payer_email?: string;
   product_key: string | null;
   event_kind?: EventKind;
   event_date: string;

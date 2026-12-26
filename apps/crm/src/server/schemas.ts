@@ -55,7 +55,15 @@ export const createCustomerSchema = z.object({
   payer_name: trimmedString
     .max(255, "שם המשלם ארוך מדי")
     .optional()
-    .describe("Optional payer/parent full name when someone else pays on Sumit (e.g., parent paying for child)."),
+    .describe("Optional payer full name when someone else pays or receives communications (all WhatsApp/email messages route to the payer)."),
+  payer_phone: trimmedString
+    .max(100, "טלפון המשלם ארוך מדי")
+    .optional()
+    .describe("Optional payer phone number (used for calls, WhatsApp, and payment reminders when set)."),
+  payer_email: trimmedString
+    .max(255, "אימייל המשלם ארוך מדי")
+    .optional()
+    .describe("Optional payer email address (used for offer and follow-up emails when set)."),
   lesson_default_duration: nullableDurationSchema
     .optional()
     .describe("Optional default vocal lesson duration in minutes for this student."),
@@ -109,7 +117,15 @@ export const updateCustomerSchema = z.object({
   payer_name: trimmedString
     .max(255, "שם המשלם ארוך מדי")
     .optional()
-    .describe("Optional payer/parent full name."),
+    .describe("Optional payer full name."),
+  payer_phone: trimmedString
+    .max(100, "טלפון המשלם ארוך מדי")
+    .optional()
+    .describe("Optional payer phone number."),
+  payer_email: trimmedString
+    .max(255, "אימייל המשלם ארוך מדי")
+    .optional()
+    .describe("Optional payer email address."),
   lesson_default_duration: nullableDurationSchema
     .optional()
     .describe("Optional default vocal lesson duration in minutes."),

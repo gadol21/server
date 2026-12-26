@@ -55,6 +55,7 @@ export function filterAndSortCustomers(
       const textHit = [
         c.full_name,
         c.payer_name ?? "",
+        c.payer_email ?? "",
         c.role,
         c.organization,
         c.id_number,
@@ -67,11 +68,24 @@ export function filterAndSortCustomers(
         .join(" ")
         .toLowerCase()
         .includes(nameQ);
-      const phoneHit = matchesPhoneQuery(c.phone, nameQ);
+      const phoneHit =
+        matchesPhoneQuery(c.phone, nameQ) || matchesPhoneQuery(c.payer_phone ?? "", nameQ);
       if (!textHit && !phoneHit) return false;
     }
-    if (phoneQ && !matchesPhoneQuery(c.phone, phoneQ)) return false;
-    if (emailQ && !c.email.toLowerCase().includes(emailQ)) return false;
+    if (
+      phoneQ &&
+      !matchesPhoneQuery(c.phone, phoneQ) &&
+      !matchesPhoneQuery(c.payer_phone ?? "", phoneQ)
+    ) {
+      return false;
+    }
+    if (
+      emailQ &&
+      !c.email.toLowerCase().includes(emailQ) &&
+      !(c.payer_email ?? "").toLowerCase().includes(emailQ)
+    ) {
+      return false;
+    }
     if (filters.status && c.status !== filters.status) return false;
     if (filters.product && !c.products.includes(filters.product)) return false;
 

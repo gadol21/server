@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { resolveCustomerContact } from "../shared/contact.js";
 import type {
   AppConfigSummary,
   AppStateResponse,
@@ -687,7 +688,7 @@ function CrmWorkspace() {
 
   const handleOpenWhatsappPreview = async (id: number) => {
     const target = customers.find((c) => c.id === id);
-    if (!target?.phone) {
+    if (!target || !resolveCustomerContact(target).phone) {
       toast("ללקוח הזה אין מספר טלפון – הוסיפי בעריכה", "error");
       return;
     }
@@ -707,7 +708,7 @@ function CrmWorkspace() {
 
   const handleOpenEmailPreview = async (id: number) => {
     const target = customers.find((c) => c.id === id);
-    if (!target?.email) {
+    if (!target || !resolveCustomerContact(target).email) {
       toast("ללקוח הזה אין כתובת מייל – הוסיפי בעריכה", "error");
       return;
     }

@@ -2180,6 +2180,88 @@ describe("React CRM client", () => {
     expect(within(perfDlg).getByRole("alert").textContent).toContain("24 שעות");
   });
 
+  it("displays payer name, phone, and email on customer card, routes actions to payer, and saves payer edits", async () => {
+    const user = userEvent.setup();
+    state.customers.push(
+      makeCustomer({
+        id: 42,
+        full_name: "תמר תלמידה",
+        phone: "",
+        email: "",
+        payer_name: "דנה משלמת",
+        payer_phone: "053-4445566",
+        payer_email: "dana.payer@example.com",
+        status: "active",
+        products: ["sing_along"],
+      }),
+    );
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Search by payer_email finds the student from Today tab
+    const searchInput = screen.getByPlaceholderText(/חיפוש לפי שם, משלם/);
+    await user.type(searchInput, "dana.payer");
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    const row = within(agenda).getByRole("button", { name: "תמר תלמידה" }).closest("article")!;
+    expect(row).toBeTruthy();
+
+    // Even though student phone/email are blank, WhatsApp & Email buttons are enabled via payer contact
+    const waBtn = within(row).getAllByRole("button", { name: /וואטסאפ/ })[0] as HTMLButtonElement;
+    const mailBtn = within(row).getByRole("button", {
+      name: /תצוגה מקדימה ושליחת מייל לדנה משלמת/,
+    }) as HTMLButtonElement;
+    expect(waBtn.disabled).toBe(false);
+    expect(mailBtn.disabled).toBe(false);
+
+    // Open customer card drawer
+    await user.click(within(row).getByRole("button", { name: "תמר תלמידה" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    expect(drawer.hasAttribute("open")).toBe(true);
+
+    // Header Call, WhatsApp, and Email route to payer
+    const callLink = drawer.querySelector("a.btn-call") as HTMLAnchorElement | null;
+    expect(callLink?.getAttribute("href")).toBe("tel:0534445566");
+    const drawerWa = drawer.querySelector("button.btn-wa") as HTMLButtonElement;
+    const drawerMail = drawer.querySelector("button.btn-mail") as HTMLButtonElement;
+    expect(drawerWa.disabled).toBe(false);
+    expect(drawerMail.disabled).toBe(false);
+
+    // Dedicated "פרטי משלם" block renders all 3 fields + routing note (no "הורה" payer label)
+    expect(within(drawer).getByText("פרטי משלם")).toBeTruthy();
+    expect(within(drawer).getByText("כל ההודעות והמיילים נשלחים למשלם")).toBeTruthy();
+    expect(within(drawer).getByText("דנה משלמת")).toBeTruthy();
+    expect(within(drawer).getByText("053-4445566")).toBeTruthy();
+    expect(within(drawer).getByText("dana.payer@example.com")).toBeTruthy();
+    expect(drawer.textContent).not.toContain("שם משלם / הורה");
+
+    // Enter Edit mode and verify payer inputs are directly visible and persist on save
+    await user.click(document.getElementById("editProfileBtn")!);
+    const payerNameInput = drawer.querySelector('input[name="payer_name"]') as HTMLInputElement;
+    const payerPhoneInput = drawer.querySelector('input[name="payer_phone"]') as HTMLInputElement;
+    const payerEmailInput = drawer.querySelector('input[name="payer_email"]') as HTMLInputElement;
+    expect(payerNameInput.value).toBe("דנה משלמת");
+    expect(payerPhoneInput.value).toBe("053-4445566");
+    expect(payerEmailInput.value).toBe("dana.payer@example.com");
+
+    await user.clear(payerPhoneInput);
+    await user.type(payerPhoneInput, "054-9998877");
+    await user.clear(payerEmailInput);
+    await user.type(payerEmailInput, "new.payer@example.com");
+    await user.click(within(drawer).getByRole("button", { name: "שמור שינויים" }));
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(
+        ([url, init]) => String(url) === "/api/customers/42" && init?.method === "PUT",
+      );
+      expect(putCall).toBeTruthy();
+      const body = JSON.parse(String(putCall?.[1]?.body)) as Record<string, unknown>;
+      expect(body.payer_name).toBe("דנה משלמת");
+      expect(body.payer_phone).toBe("054-9998877");
+      expect(body.payer_email).toBe("new.payer@example.com");
+    });
+  });
+
   it("shows unpaid vocal students in Today after their lesson ends until payment is settled (with 1-click mark paid & undo)", async () => {
     const user = userEvent.setup();
     state.config.products.vocal_lesson = {

@@ -1,3 +1,4 @@
+import { resolveCustomerContact } from "../../shared/contact.js";
 import type {
   AppConfigProductSummary,
   Customer,
@@ -240,6 +241,7 @@ export function CustomerTable({
           const studentFlag = isVocalStudent(c, products);
           const missingNextLesson = isStudentMissingNextLesson(c, performances, products, todayIso);
           const credits = c.prepaid_lesson_credits ?? 0;
+          const contact = resolveCustomerContact(c);
 
           const dueBadgeText =
             urgency === "is-overdue"
@@ -299,7 +301,9 @@ export function CustomerTable({
                   </p>
                 ) : (
                   <p className="agenda-note agenda-note-empty">
-                    {c.phone ? `טלפון: ${c.phone}` : "אין הערה נעוצה עדיין — לחצי לפתיחת הכרטיס"}
+                    {contact.phone
+                      ? `${c.payer_phone?.trim() ? "טלפון משלם" : "טלפון"}: ${contact.phone}`
+                      : "אין הערה נעוצה עדיין — לחצי לפתיחת הכרטיס"}
                   </p>
                 )}
 
@@ -411,7 +415,7 @@ export function CustomerTable({
                                 סמן כשולם
                               </button>
                             )}
-                            {onOpenPaymentLink && c.phone && (
+                            {onOpenPaymentLink && contact.phone && (
                               <button
                                 type="button"
                                 className="snooze-btn"
@@ -494,10 +498,10 @@ export function CustomerTable({
                   <button
                     type="button"
                     className="btn-wa-row"
-                    disabled={!c.phone}
+                    disabled={!contact.phone}
                     title={
-                      c.phone
-                        ? `תצוגה מקדימה ושליחת וואטסאפ ל${c.full_name}`
+                      contact.phone
+                        ? `תצוגה מקדימה ושליחת וואטסאפ ל${contact.name}`
                         : "אין מספר טלפון ללקוח"
                     }
                     onClick={() => onOpenWhatsappPreview(c.id)}
@@ -509,13 +513,13 @@ export function CustomerTable({
                   <button
                     type="button"
                     className="btn-icon-row"
-                    disabled={!c.email}
+                    disabled={!contact.email}
                     aria-label={
-                      c.email
-                        ? `תצוגה מקדימה ושליחת מייל ל${c.full_name}`
+                      contact.email
+                        ? `תצוגה מקדימה ושליחת מייל ל${contact.name}`
                         : `אין כתובת מייל ל${c.full_name}`
                     }
-                    title={c.email ? `תצוגה מקדימה למייל (${c.email})` : "אין כתובת מייל ללקוח"}
+                    title={contact.email ? `תצוגה מקדימה למייל (${contact.email})` : "אין כתובת מייל ללקוח"}
                     onClick={() => onOpenEmailPreview(c.id)}
                   >
                     <Icon name="mail" size={16} />
@@ -533,11 +537,11 @@ export function CustomerTable({
 
                 {/* Mobile 44px thumb-friendly 3-action grid */}
                 <div className="agenda-actions-mobile">
-                  {c.phone ? (
+                  {contact.phone ? (
                     <a
-                      href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}
+                      href={`tel:${contact.phone.replace(/[^\d+]/g, "")}`}
                       className="m-act-btn m-act-ghost"
-                      aria-label={`התקשר אל ${c.full_name}`}
+                      aria-label={`התקשר אל ${contact.name}`}
                     >
                       <Icon name="phone" size={16} />
                       <span>התקשר</span>
@@ -552,7 +556,7 @@ export function CustomerTable({
                   <button
                     type="button"
                     className="m-act-btn m-act-wa"
-                    disabled={!c.phone}
+                    disabled={!contact.phone}
                     onClick={() => onOpenWhatsappPreview(c.id)}
                   >
                     <Icon name="whatsapp" size={16} />
@@ -586,7 +590,7 @@ export function CustomerTable({
                     >
                       <span>תשלומים</span>
                     </button>
-                  ) : c.email ? (
+                  ) : contact.email ? (
                     <button
                       type="button"
                       className="m-act-btn m-act-ghost"

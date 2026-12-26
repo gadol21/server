@@ -96,7 +96,13 @@ export function renderPaymentTemplate(
   template: string,
   performance: Pick<
     Performance,
-    "customer_name" | "product_key" | "event_kind" | "event_date" | "event_time" | "price_ils"
+    | "customer_name"
+    | "customer_payer_name"
+    | "product_key"
+    | "event_kind"
+    | "event_date"
+    | "event_time"
+    | "price_ils"
   > &
     Partial<Pick<Performance, "duration_minutes">>,
   cfg: RuntimeConfig,
@@ -112,10 +118,12 @@ export function renderPaymentTemplate(
   const pricePart = priceValue ? `עלות: ${priceValue}\n` : "";
   const pricePartShort = priceValue ? ` (${priceValue})` : "";
   const paymentLinkPart = paymentLink ? `קישור לתשלום: ${paymentLink}\n` : "";
+  const recipientName =
+    (performance.customer_payer_name ?? "").trim() || performance.customer_name;
 
   const values: Record<string, string> = {
-    first_name: firstName(performance.customer_name),
-    full_name: performance.customer_name,
+    first_name: firstName(recipientName),
+    full_name: recipientName,
     event_title: eventTitle,
     event_date: formattedDate,
     event_time: performance.event_time ?? "",
@@ -144,13 +152,17 @@ export function buildPaymentLinkPreview(
 ): PaymentLinkPreviewResponse {
   const template =
     cfg.settings.payment_link_whatsapp_template?.trim() || DEFAULT_PAYMENT_LINK_TEMPLATE;
+  const recipientName =
+    (performance.customer_payer_name ?? "").trim() || performance.customer_name;
+  const recipientPhone =
+    (performance.customer_payer_phone ?? "").trim() || performance.customer_phone;
   const { text, paymentLink } = renderPaymentTemplate(template, performance, cfg);
-  const prepared = sender.prepare(performance.customer_phone, text, paymentLink);
+  const prepared = sender.prepare(recipientPhone, text, paymentLink);
   return {
     performance_id: performance.id,
     customer_id: performance.customer_id,
-    customer_name: performance.customer_name,
-    phone: performance.customer_phone,
+    customer_name: recipientName,
+    phone: recipientPhone,
     payment_link: prepared.paymentLink,
     text: prepared.text,
     url: prepared.whatsappUrl,
@@ -203,14 +215,16 @@ export function computePendingPaymentReminders(
         ? cfg.settings.payment_reminder_before_template?.trim() || DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE
         : cfg.settings.payment_reminder_after_template?.trim() || DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE;
 
+    const recipientName = (p.customer_payer_name ?? "").trim() || p.customer_name;
+    const recipientPhone = (p.customer_payer_phone ?? "").trim() || p.customer_phone;
     const { text, paymentLink, eventTitle } = renderPaymentTemplate(template, p, cfg);
-    const prepared = sender.prepare(p.customer_phone, text, paymentLink);
+    const prepared = sender.prepare(recipientPhone, text, paymentLink);
 
     items.push({
       performance_id: p.id,
       customer_id: p.customer_id,
-      customer_name: p.customer_name,
-      customer_phone: p.customer_phone,
+      customer_name: recipientName,
+      customer_phone: recipientPhone,
       event_kind: p.event_kind ?? "performance",
       event_title: eventTitle,
       event_date: p.event_date,

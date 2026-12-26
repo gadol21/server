@@ -54,11 +54,16 @@ function matchesCustomer(c: Customer, q: string, qDigits: string): boolean {
     c.full_name.toLowerCase().includes(q) ||
     c.organization.toLowerCase().includes(q) ||
     c.city.toLowerCase().includes(q) ||
-    (c.payer_name ?? "").toLowerCase().includes(q)
+    (c.payer_name ?? "").toLowerCase().includes(q) ||
+    (c.payer_email ?? "").toLowerCase().includes(q)
   ) {
     return true;
   }
-  if (qDigits && c.phone.replace(/\D/g, "").includes(qDigits)) {
+  if (
+    qDigits &&
+    (c.phone.replace(/\D/g, "").includes(qDigits) ||
+      (c.payer_phone ?? "").replace(/\D/g, "").includes(qDigits))
+  ) {
     return true;
   }
   return false;
@@ -72,7 +77,7 @@ export function CustomerCombobox({
   inputRef,
   id,
   label,
-  placeholder = "חיפוש לפי שם, הורה משלם, טלפון או ארגון…",
+  placeholder = "חיפוש לפי שם, משלם, טלפון או ארגון…",
   disabled = false,
   prioritizeStudents = false,
   allOptionLabel,

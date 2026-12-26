@@ -44,6 +44,7 @@ export function filterAndSortCustomers(
   statusLabels: Record<string, string>,
   todayIso: string,
   weekEndIso: string,
+  effectiveUrgencyDateByCustomerId?: ReadonlyMap<number, string>,
 ): Customer[] {
   const nameQ = filters.name.trim().toLowerCase();
   const phoneQ = filters.phone.trim();
@@ -101,8 +102,8 @@ export function filterAndSortCustomers(
       return sa.localeCompare(sb, "he") * dir;
     }
     if (sort.key === "next_contact_date") {
-      const da = a.next_contact_date;
-      const db = b.next_contact_date;
+      const da = effectiveUrgencyDateByCustomerId?.get(a.id) ?? a.next_contact_date;
+      const db = effectiveUrgencyDateByCustomerId?.get(b.id) ?? b.next_contact_date;
       if (!da && !db) return b.id - a.id;
       if (!da) return 1;
       if (!db) return -1;

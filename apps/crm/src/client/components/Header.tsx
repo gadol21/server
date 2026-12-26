@@ -19,6 +19,8 @@ export interface HeaderProps {
   onOpenImport: () => void;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
 }
 
 export function Header({
@@ -36,6 +38,8 @@ export function Header({
   onOpenImport,
   onOpenSettings,
   onOpenHelp,
+  canInstallPwa = false,
+  onInstallPwa,
 }: HeaderProps) {
   const isReal = emailMode === "real";
   const [menuOpen, setMenuOpen] = useState(false);
@@ -253,6 +257,18 @@ export function Header({
                   <Icon name="settings" size={16} />
                   <span>הגדרות עסק, מופעים, שיעורים ותבניות</span>
                 </button>
+                {canInstallPwa && onInstallPwa && (
+                  <button
+                    id="installPwaMenuBtn"
+                    type="button"
+                    role="menuitem"
+                    className="header-menu-item"
+                    onClick={() => handleMenuAction(onInstallPwa)}
+                  >
+                    <Icon name="download" size={16} />
+                    <span>התקן כאפליקציה</span>
+                  </button>
+                )}
                 <div className="header-menu-sep" role="separator" />
                 <button
                   id="helpBtn"

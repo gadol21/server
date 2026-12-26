@@ -1,0 +1,280 @@
+import { useCallback, useEffect, useState } from "react";
+
+export interface BeforeInstallPromptEvent extends Event {
+  readonly platforms: string[];
+  readonly userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+  prompt(): Promise<void>;
+}
+
+export type InstallGuideMode = "ios" | "desktop";
+export type StartupShortcutAction = "new-customer" | "new-performance" | null;
+
+const INSTALL_DISMISSED_KEY = "crm-pwa-install-dismissed";
+
+export function isStandaloneMode(): boolean {
+  if (typeof window === "undefined") return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  if (nav.standalone === true) return true;
+  if (typeof window.matchMedia === "function") {
+    return window.matchMedia("(display-mode: standalone)").matches;
+  }
+  return false;
+}
+
+export function isIosDevice(
+  userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "",
+  maxTouchPoints = typeof navigator !== "undefined" ? navigator.maxTouchPoints ?? 0 : 0,
+): boolean {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return true;
+  return /Macintosh/i.test(userAgent) && maxTouchPoints > 1;
+}
+
+/** Build a URL that bypasses the service worker so an auth proxy (Cloudflare Access) can sign in again. */
+export function reauthUrl(href: string): string {
+  const url = new URL(href);
+  url.searchParams.set("reauth", "1");
+  return url.href;
+}
+
+export function reauthenticate(): void {
+  if (typeof window === "undefined") return;
+  window.location.assign(reauthUrl(window.location.href));
+}
+
+/** Extract transient PWA launch params (?action=..., ?reauth=1) and return the cleaned query string. */
+export function parseStartupParams(search: string): {
+  action: StartupShortcutAction;
+  cleanedSearch: string;
+  hadTransientParam: boolean;
+} {
+  const params = new URLSearchParams(search);
+  const rawAction = params.get("action");
+  const action: StartupShortcutAction =
+    rawAction === "new-customer" || rawAction === "new-performance" ? rawAction : null;
+  let hadTransientParam = false;
+  if (params.has("action")) {
+    params.delete("action");
+    hadTransientParam = true;
+  }
+  if (params.has("reauth")) {
+    params.delete("reauth");
+    hadTransientParam = true;
+  }
+  const qs = params.toString();
+  return {
+    action,
+    cleanedSearch: qs ? `?${qs}` : "",
+    hadTransientParam,
+  };
+}
+
+function readInstallDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(INSTALL_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeInstallDismissed(dismissed: boolean): void {
+  try {
+    if (dismissed) {
+      window.localStorage.setItem(INSTALL_DISMISSED_KEY, "1");
+    } else {
+      window.localStorage.removeItem(INSTALL_DISMISSED_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted browsing modes
+  }
+}
+
+export interface ServiceWorkerCallbacks {
+  onUpdateAvailable?: () => void;
+  onAuthRequired?: () => void;
+}
+
+export function registerServiceWorker(callbacks: ServiceWorkerCallbacks = {}): () => void {
+  if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
+    return () => {};
+  }
+
+  let disposed = false;
+  const sw = navigator.serviceWorker;
+  let hadController = Boolean(sw.controller);
+
+  const onMessage = (event: MessageEvent) => {
+    if (disposed) return;
+    const data = event.data as { type?: string } | null | undefined;
+    if (data?.type === "shell-updated") {
+      callbacks.onUpdateAvailable?.();
+    } else if (data?.type === "auth-required") {
+      callbacks.onAuthRequired?.();
+    }
+  };
+
+  const onControllerChange = () => {
+    if (disposed) return;
+    if (hadController) {
+      callbacks.onUpdateAvailable?.();
+    } else {
+      hadController = true;
+    }
+  };
+
+  sw.addEventListener("message", onMessage);
+  sw.addEventListener("controllerchange", onControllerChange);
+
+  const register = () => {
+    if (disposed) return;
+    void sw
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        if (disposed) return;
+        if (reg.waiting && sw.controller) {
+          callbacks.onUpdateAvailable?.();
+        }
+        reg.addEventListener("updatefound", () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener("statechange", () => {
+            if (disposed) return;
+            if (installing.state === "installed" && sw.controller) {
+              callbacks.onUpdateAvailable?.();
+            }
+          });
+        });
+      })
+      .catch(() => {
+        // Registration may fail in non-secure contexts or dev environments without HTTPS
+      });
+  };
+
+  if (document.readyState === "complete") {
+    register();
+  } else {
+    window.addEventListener("load", register, { once: true });
+  }
+
+  return () => {
+    disposed = true;
+    window.removeEventListener("load", register);
+    sw.removeEventListener("message", onMessage);
+    sw.removeEventListener("controllerchange", onControllerChange);
+  };
+}
+
+export interface PwaInstallState {
+  isInstalled: boolean;
+  canPromptInstall: boolean;
+  bannerVisible: boolean;
+  installGuideMode: InstallGuideMode;
+  promptInstall: () => Promise<"accepted" | "dismissed" | "unavailable">;
+  dismissBanner: () => void;
+}
+
+export function usePwaInstall(onInstalled?: () => void): PwaInstallState {
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => isStandaloneMode());
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [bannerDismissed, setBannerDismissed] = useState<boolean>(() =>
+    typeof window !== "undefined" ? readInstallDismissed() : false,
+  );
+  const [installGuideMode] = useState<InstallGuideMode>(() =>
+    isIosDevice() ? "ios" : "desktop",
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const handleBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setDeferredPrompt(event as BeforeInstallPromptEvent);
+    };
+
+    const handleAppInstalled = () => {
+      setDeferredPrompt(null);
+      setIsInstalled(true);
+      writeInstallDismissed(false);
+      onInstalled?.();
+    };
+
+    window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+    window.addEventListener("appinstalled", handleAppInstalled);
+
+    let mq: MediaQueryList | null = null;
+    const handleDisplayModeChange = (e: MediaQueryListEvent) => {
+      if (e.matches) {
+        setIsInstalled(true);
+        setDeferredPrompt(null);
+      }
+    };
+    if (typeof window.matchMedia === "function") {
+      mq = window.matchMedia("(display-mode: standalone)");
+      if (typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", handleDisplayModeChange);
+      }
+    }
+
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", handleAppInstalled);
+      if (mq && typeof mq.removeEventListener === "function") {
+        mq.removeEventListener("change", handleDisplayModeChange);
+      }
+    };
+  }, [onInstalled]);
+
+  const promptInstall = useCallback(async (): Promise<
+    "accepted" | "dismissed" | "unavailable"
+  > => {
+    if (!deferredPrompt) return "unavailable";
+    try {
+      await deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      setDeferredPrompt(null);
+      if (outcome === "accepted") {
+        setIsInstalled(true);
+        return "accepted";
+      }
+      return "dismissed";
+    } catch {
+      setDeferredPrompt(null);
+      return "unavailable";
+    }
+  }, [deferredPrompt]);
+
+  const dismissBanner = useCallback(() => {
+    setBannerDismissed(true);
+    writeInstallDismissed(true);
+  }, []);
+
+  const canPromptInstall = deferredPrompt !== null && !isInstalled;
+
+  return {
+    isInstalled,
+    canPromptInstall,
+    bannerVisible: canPromptInstall && !bannerDismissed,
+    installGuideMode,
+    promptInstall,
+    dismissBanner,
+  };
+}
+
+export function useOnlineStatus(): boolean {
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine !== false : true,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const goOnline = () => setIsOnline(true);
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
+    return () => {
+      window.removeEventListener("online", goOnline);
+      window.removeEventListener("offline", goOffline);
+    };
+  }, []);
+
+  return isOnline;
+}

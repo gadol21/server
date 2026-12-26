@@ -856,6 +856,7 @@ export function CustomerDrawer({
                       customer.region ||
                       customer.id_number ||
                       customer.payer_name ||
+                      customer.trusted_student ||
                       (customer.prepaid_lesson_credits ?? 0) > 0) && (
                       <div className="read-row read-row-sep read-extra-grid">
                         {(customer.address || customer.city || customer.region) && (
@@ -879,6 +880,16 @@ export function CustomerDrawer({
                             <span className="read-label">יתרת כרטיסייה</span>
                             <span className="read-value tabular-nums">
                               {customer.prepaid_lesson_credits} שיעורים
+                            </span>
+                          </div>
+                        )}
+                        {customer.trusted_student && (
+                          <div className="read-row-val">
+                            <span className="read-label">תזכורות תשלום</span>
+                            <span className="read-value">
+                              <span className="show-pill show-pill-trusted">
+                                תלמיד/ה מהימן/ת — ללא תזכורת לפני שיעור
+                              </span>
                             </span>
                           </div>
                         )}

@@ -80,6 +80,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     lesson_default_price_ils DECIMAL(12, 2) NULL,
     lesson_default_location VARCHAR(255) NOT NULL DEFAULT '',
     prepaid_lesson_credits INT NOT NULL DEFAULT 0,
+    trusted_student TINYINT(1) NOT NULL DEFAULT 0,
     INDEX idx_leads_followup (followup_sent_at, followup_due_at),
     INDEX idx_leads_next_contact (next_contact_date)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -158,6 +159,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     end_date VARCHAR(20) NULL,
     notes TEXT NOT NULL,
     payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    payment_reminder_before_enabled TINYINT(1) NOT NULL DEFAULT 1,
+    payment_reminder_after_enabled TINYINT(1) NOT NULL DEFAULT 1,
     active TINYINT(1) NOT NULL DEFAULT 1,
     created_at VARCHAR(32) NOT NULL,
     updated_at VARCHAR(32) NULL,
@@ -198,6 +201,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     payment_reminder_after_sent_at VARCHAR(32) NULL,
     payment_reminder_dismissed_at VARCHAR(32) NULL,
     payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    payment_reminder_before_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    payment_reminder_after_enabled TINYINT(1) NOT NULL DEFAULT 0,
     sheet_synced_at VARCHAR(32) NULL,
     sheet_row_tab VARCHAR(32) NULL,
     sheet_row_customer VARCHAR(255) NULL,
@@ -261,6 +266,7 @@ interface CustomerRow extends RowDataPacket {
   lesson_default_price_ils?: string | number | null;
   lesson_default_location?: string;
   prepaid_lesson_credits?: number;
+  trusted_student?: number;
 }
 
 interface ActivityRow extends RowDataPacket {
@@ -341,6 +347,8 @@ interface RecurringSeriesRow extends RowDataPacket {
   end_date: string | null;
   notes: string;
   payment_reminders_enabled: number;
+  payment_reminder_before_enabled?: number;
+  payment_reminder_after_enabled?: number;
   active: number;
   created_at: string;
   updated_at: string | null;
@@ -380,6 +388,8 @@ interface PerformanceRow extends RowDataPacket {
   payment_reminder_after_sent_at?: string | null;
   payment_reminder_dismissed_at?: string | null;
   payment_reminders_enabled?: number;
+  payment_reminder_before_enabled?: number;
+  payment_reminder_after_enabled?: number;
   sheet_synced_at?: string | null;
   sheet_row_tab?: string | null;
   sheet_row_customer?: string | null;
@@ -485,6 +495,7 @@ function rowToCustomer(row: CustomerRow): Customer {
     lesson_default_price_ils: parseNullableNumber(row.lesson_default_price_ils),
     lesson_default_location: row.lesson_default_location ?? "",
     prepaid_lesson_credits: Number(row.prepaid_lesson_credits ?? 0) || 0,
+    trusted_student: Boolean(row.trusted_student),
   };
 }
 
@@ -561,6 +572,15 @@ function rowToProduct(row: ProductRow): ProductConfig {
 }
 
 function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
+  const legacyEnabled = Boolean(row.payment_reminders_enabled);
+  const beforeEnabled =
+    row.payment_reminder_before_enabled !== undefined
+      ? Boolean(row.payment_reminder_before_enabled)
+      : legacyEnabled;
+  const afterEnabled =
+    row.payment_reminder_after_enabled !== undefined
+      ? Boolean(row.payment_reminder_after_enabled)
+      : legacyEnabled;
   return {
     id: Number(row.id),
     customer_id: Number(row.lead_id),
@@ -574,7 +594,9 @@ function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
     start_date: row.start_date,
     end_date: row.end_date ?? null,
     notes: row.notes ?? "",
-    payment_reminders_enabled: Boolean(row.payment_reminders_enabled),
+    payment_reminders_enabled: beforeEnabled || afterEnabled,
+    payment_reminder_before_enabled: beforeEnabled,
+    payment_reminder_after_enabled: afterEnabled,
     active: Boolean(row.active),
     created_at: row.created_at,
     updated_at: row.updated_at ?? null,
@@ -592,6 +614,15 @@ function rowToPerformance(row: PerformanceRow): Performance {
     row.payment_source === "bundle"
       ? row.payment_source
       : "none";
+  const legacyReminders = Boolean(row.payment_reminders_enabled);
+  const beforeEnabled =
+    row.payment_reminder_before_enabled !== undefined
+      ? Boolean(row.payment_reminder_before_enabled)
+      : legacyReminders;
+  const afterEnabled =
+    row.payment_reminder_after_enabled !== undefined
+      ? Boolean(row.payment_reminder_after_enabled)
+      : legacyReminders;
   return {
     id: Number(row.id),
     customer_id: Number(row.lead_id),
@@ -629,7 +660,9 @@ function rowToPerformance(row: PerformanceRow): Performance {
     payment_reminder_before_sent_at: row.payment_reminder_before_sent_at ?? null,
     payment_reminder_after_sent_at: row.payment_reminder_after_sent_at ?? null,
     payment_reminder_dismissed_at: row.payment_reminder_dismissed_at ?? null,
-    payment_reminders_enabled: Boolean(row.payment_reminders_enabled),
+    payment_reminders_enabled: beforeEnabled || afterEnabled,
+    payment_reminder_before_enabled: beforeEnabled,
+    payment_reminder_after_enabled: afterEnabled,
     sheet_synced_at: row.sheet_synced_at ?? null,
     sheet_row_tab: row.sheet_row_tab ?? null,
     sheet_row_customer: row.sheet_row_customer ?? null,
@@ -763,6 +796,7 @@ export interface CustomerCreateData {
   lesson_default_price_ils?: number | null;
   lesson_default_location?: string;
   prepaid_lesson_credits?: number;
+  trusted_student?: boolean;
 }
 
 export interface CustomerUpdateData {
@@ -786,6 +820,7 @@ export interface CustomerUpdateData {
   lesson_default_price_ils?: number | null;
   lesson_default_location?: string;
   prepaid_lesson_credits?: number;
+  trusted_student?: boolean;
 }
 
 export interface ActivityCreateData {
@@ -824,6 +859,8 @@ export interface PerformanceCreateData {
   skip_automations?: boolean;
   activate_customer?: boolean;
   payment_reminders_enabled?: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
   paid_at?: string | null;
@@ -842,6 +879,8 @@ export interface PerformanceUpdateData {
   notes?: string;
   skip_automations?: boolean;
   payment_reminders_enabled?: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
   paid_at?: string | null;
@@ -860,6 +899,8 @@ export interface RecurringSeriesCreateData {
   price_ils?: number | null;
   notes?: string;
   payment_reminders_enabled?: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
   activate_customer?: boolean;
 }
 
@@ -874,6 +915,8 @@ export interface RecurringSeriesUpdateFromDateData {
   end_date?: string | null;
   notes?: string;
   payment_reminders_enabled?: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
 }
 
 export interface SumitReceiptInsertData {
@@ -906,6 +949,25 @@ function inferEventKind(productKey: string | null | undefined, explicit: EventKi
   if (explicit === "lesson" || explicit === "performance") return explicit;
   if (productKey && cfg.products[productKey]?.kind === "lesson") return "lesson";
   return "performance";
+}
+
+interface ReminderFlagInput {
+  payment_reminders_enabled?: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
+}
+
+function resolveReminderFlags(
+  input: ReminderFlagInput,
+  defaults: { before: boolean; after: boolean },
+): { before: boolean; after: boolean; combined: boolean } {
+  const fallbackBefore =
+    input.payment_reminders_enabled !== undefined ? input.payment_reminders_enabled : defaults.before;
+  const fallbackAfter =
+    input.payment_reminders_enabled !== undefined ? input.payment_reminders_enabled : defaults.after;
+  const before = input.payment_reminder_before_enabled ?? fallbackBefore;
+  const after = input.payment_reminder_after_enabled ?? fallbackAfter;
+  return { before, after, combined: before || after };
 }
 
 export class CrmStore {
@@ -988,6 +1050,7 @@ export class CrmStore {
       ["lesson_default_price_ils", "ALTER TABLE leads ADD COLUMN lesson_default_price_ils DECIMAL(12, 2) NULL"],
       ["lesson_default_location", "ALTER TABLE leads ADD COLUMN lesson_default_location VARCHAR(255) NOT NULL DEFAULT ''"],
       ["prepaid_lesson_credits", "ALTER TABLE leads ADD COLUMN prepaid_lesson_credits INT NOT NULL DEFAULT 0"],
+      ["trusted_student", "ALTER TABLE leads ADD COLUMN trusted_student TINYINT(1) NOT NULL DEFAULT 0"],
     ]);
     if (!existing.has("products_json")) {
       await this.pool.query("ALTER TABLE leads ADD COLUMN products_json TEXT NULL");
@@ -1018,7 +1081,7 @@ export class CrmStore {
   }
 
   private async ensurePerformanceColumns(): Promise<void> {
-    await this.ensureColumns("performances", [
+    const existing = await this.ensureColumns("performances", [
       ["event_kind", "ALTER TABLE performances ADD COLUMN event_kind VARCHAR(32) NOT NULL DEFAULT 'performance' AFTER product_key"],
       ["series_id", "ALTER TABLE performances ADD COLUMN series_id BIGINT NULL"],
       ["series_original_date", "ALTER TABLE performances ADD COLUMN series_original_date VARCHAR(20) NULL"],
@@ -1040,6 +1103,43 @@ export class CrmStore {
       ["sheet_row_title", "ALTER TABLE performances ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
       ["sheet_consolidated_by_doc_id", "ALTER TABLE performances ADD COLUMN sheet_consolidated_by_doc_id BIGINT NULL"],
     ]);
+    // Backfill newly split before/after reminder flags from legacy combined column so existing lessons keep reminders.
+    if (!existing.has("payment_reminder_before_enabled")) {
+      await this.pool.query(
+        "ALTER TABLE performances ADD COLUMN payment_reminder_before_enabled TINYINT(1) NOT NULL DEFAULT 0",
+      );
+      await this.pool.query(
+        "UPDATE performances SET payment_reminder_before_enabled = payment_reminders_enabled",
+      );
+    }
+    if (!existing.has("payment_reminder_after_enabled")) {
+      await this.pool.query(
+        "ALTER TABLE performances ADD COLUMN payment_reminder_after_enabled TINYINT(1) NOT NULL DEFAULT 0",
+      );
+      await this.pool.query(
+        "UPDATE performances SET payment_reminder_after_enabled = payment_reminders_enabled",
+      );
+    }
+  }
+
+  private async ensureRecurringSeriesColumns(): Promise<void> {
+    const existing = await this.getExistingColumns("recurring_lesson_series");
+    if (!existing.has("payment_reminder_before_enabled")) {
+      await this.pool.query(
+        "ALTER TABLE recurring_lesson_series ADD COLUMN payment_reminder_before_enabled TINYINT(1) NOT NULL DEFAULT 1",
+      );
+      await this.pool.query(
+        "UPDATE recurring_lesson_series SET payment_reminder_before_enabled = payment_reminders_enabled",
+      );
+    }
+    if (!existing.has("payment_reminder_after_enabled")) {
+      await this.pool.query(
+        "ALTER TABLE recurring_lesson_series ADD COLUMN payment_reminder_after_enabled TINYINT(1) NOT NULL DEFAULT 1",
+      );
+      await this.pool.query(
+        "UPDATE recurring_lesson_series SET payment_reminder_after_enabled = payment_reminders_enabled",
+      );
+    }
   }
 
   /**
@@ -1187,6 +1287,7 @@ export class CrmStore {
     await this.ensureProductColumns();
     await this.ensureSettingsColumns();
     await this.ensurePerformanceColumns();
+    await this.ensureRecurringSeriesColumns();
 
     // Seed default business settings if missing.
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
@@ -1536,8 +1637,8 @@ export class CrmStore {
           (full_name, role, id_number, phone, email, address, city, region, organization,
            status, products_json, next_contact_date,
            notes, tags, source, payer_name, lesson_default_duration,
-           lesson_default_price_ils, lesson_default_location, prepaid_lesson_credits, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
+           lesson_default_price_ils, lesson_default_location, prepaid_lesson_credits, trusted_student, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
         [
           data.full_name,
           data.role ?? "",
@@ -1558,6 +1659,7 @@ export class CrmStore {
           data.lesson_default_price_ils ?? null,
           data.lesson_default_location ?? "",
           Math.max(0, data.prepaid_lesson_credits ?? 0),
+          data.trusted_student ? 1 : 0,
           nowIso(this.tz),
         ],
       );
@@ -1647,18 +1749,23 @@ export class CrmStore {
         "lesson_default_price_ils",
         "lesson_default_location",
         "prepaid_lesson_credits",
+        "trusted_student",
       ];
       let normalizedNextContact: string | null | undefined;
       for (const col of columnMap) {
         if (col in data && data[col] !== undefined) {
           updates.push(`${col} = ?`);
           const val = data[col] ?? null;
-          const normalized =
+          const normalized: string | number | null =
             (col === "followup_due_at" || col === "next_contact_date") && val === ""
               ? null
               : col === "prepaid_lesson_credits" && typeof val === "number"
                 ? Math.max(0, Math.floor(val))
-                : val;
+                : col === "trusted_student"
+                  ? val
+                    ? 1
+                    : 0
+                  : (val as string | number | null);
           values.push(normalized);
           if (col === "next_contact_date") {
             normalizedNextContact = normalized === null ? null : String(normalized);
@@ -1846,13 +1953,13 @@ export class CrmStore {
       throw new ApiError("מוצר לא קיים במערכת", 400);
     }
     const eventKind = inferEventKind(productKey, data.event_kind, cfg);
-    const remindersEnabled =
-      data.payment_reminders_enabled !== undefined
-        ? data.payment_reminders_enabled
-        : eventKind === "lesson";
 
     return this.withTransaction(async (conn) => {
       const previous = await this.getCustomer(data.customer_id, conn);
+      const reminderFlags = resolveReminderFlags(data, {
+        before: eventKind === "lesson" ? !previous.trusted_student : false,
+        after: eventKind === "lesson",
+      });
       const createdAt = nowIso(this.tz);
 
       let paymentStatus: PaymentStatus = data.payment_status ?? "unpaid";
@@ -1878,9 +1985,10 @@ export class CrmStore {
       const [res] = await conn.execute<ResultSetHeader>(
         `INSERT INTO performances
           (lead_id, product_key, event_kind, event_date, event_time, duration_minutes, location, price_ils,
-           status, notes, skip_automations, payment_reminders_enabled, payment_status, payment_source,
-           paid_at, sheet_consolidated_by_doc_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           status, notes, skip_automations, payment_reminders_enabled,
+           payment_reminder_before_enabled, payment_reminder_after_enabled,
+           payment_status, payment_source, paid_at, sheet_consolidated_by_doc_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         [
           data.customer_id,
           productKey,
@@ -1893,7 +2001,9 @@ export class CrmStore {
           data.status ?? "scheduled",
           data.notes ?? "",
           data.skip_automations ? 1 : 0,
-          remindersEnabled ? 1 : 0,
+          reminderFlags.combined ? 1 : 0,
+          reminderFlags.before ? 1 : 0,
+          reminderFlags.after ? 1 : 0,
           paymentStatus,
           paymentSource,
           paidAt,
@@ -1983,9 +2093,22 @@ export class CrmStore {
         updates.push("skip_automations = ?");
         values.push(data.skip_automations ? 1 : 0);
       }
-      if (data.payment_reminders_enabled !== undefined) {
+      if (
+        data.payment_reminders_enabled !== undefined ||
+        data.payment_reminder_before_enabled !== undefined ||
+        data.payment_reminder_after_enabled !== undefined
+      ) {
+        const currentLegacy = Boolean(existing.payment_reminders_enabled);
+        const nextFlags = resolveReminderFlags(data, {
+          before: existing.payment_reminder_before_enabled ?? currentLegacy,
+          after: existing.payment_reminder_after_enabled ?? currentLegacy,
+        });
         updates.push("payment_reminders_enabled = ?");
-        values.push(data.payment_reminders_enabled ? 1 : 0);
+        values.push(nextFlags.combined ? 1 : 0);
+        updates.push("payment_reminder_before_enabled = ?");
+        values.push(nextFlags.before ? 1 : 0);
+        updates.push("payment_reminder_after_enabled = ?");
+        values.push(nextFlags.after ? 1 : 0);
       }
 
       // Refund prepaid bundle credit when canceling a bundle-paid lesson so credits are never lost.
@@ -2182,13 +2305,24 @@ export class CrmStore {
           consolidatedByDocId = -1;
         }
 
+        const beforeEnabled =
+          series.payment_reminder_before_enabled !== undefined
+            ? series.payment_reminder_before_enabled
+            : series.payment_reminders_enabled;
+        const afterEnabled =
+          series.payment_reminder_after_enabled !== undefined
+            ? series.payment_reminder_after_enabled
+            : series.payment_reminders_enabled;
+        const combinedEnabled = beforeEnabled || afterEnabled;
+
         const [res] = await conn.execute<ResultSetHeader>(
           `INSERT INTO performances
             (lead_id, product_key, event_kind, event_date, event_time, duration_minutes, location, price_ils,
              status, notes, skip_automations, series_id, series_original_date, series_exception,
-             payment_reminders_enabled, payment_status, payment_source, paid_at,
+             payment_reminders_enabled, payment_reminder_before_enabled, payment_reminder_after_enabled,
+             payment_status, payment_source, paid_at,
              sheet_consolidated_by_doc_id, created_at, updated_at)
-           VALUES (?, ?, 'lesson', ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, NULL)`,
+           VALUES (?, ?, 'lesson', ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           [
             series.customer_id,
             series.product_key,
@@ -2200,7 +2334,9 @@ export class CrmStore {
             series.notes,
             series.id,
             cursor,
-            series.payment_reminders_enabled ? 1 : 0,
+            combinedEnabled ? 1 : 0,
+            beforeEnabled ? 1 : 0,
+            afterEnabled ? 1 : 0,
             paymentStatus,
             paymentSource,
             paidAt,
@@ -2272,12 +2408,18 @@ export class CrmStore {
 
     return this.withTransaction(async (conn) => {
       const previous = await this.getCustomer(data.customer_id, conn);
+      const reminderFlags = resolveReminderFlags(data, {
+        before: !previous.trusted_student,
+        after: true,
+      });
       const createdAt = nowIso(this.tz);
       const [res] = await conn.execute<ResultSetHeader>(
         `INSERT INTO recurring_lesson_series
           (lead_id, product_key, weekday, event_time, duration_minutes, location, price_ils,
-           start_date, end_date, notes, payment_reminders_enabled, active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
+           start_date, end_date, notes, payment_reminders_enabled,
+           payment_reminder_before_enabled, payment_reminder_after_enabled,
+           active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
         [
           data.customer_id,
           productKey,
@@ -2289,7 +2431,9 @@ export class CrmStore {
           data.start_date,
           data.end_date ?? null,
           data.notes ?? "",
-          data.payment_reminders_enabled !== false ? 1 : 0,
+          reminderFlags.combined ? 1 : 0,
+          reminderFlags.before ? 1 : 0,
+          reminderFlags.after ? 1 : 0,
           createdAt,
         ],
       );
@@ -2363,17 +2507,18 @@ export class CrmStore {
           ? data.target_date
           : current.start_date;
       const nextNotes = data.notes !== undefined ? data.notes : current.notes;
-      const nextReminders =
-        data.payment_reminders_enabled !== undefined
-          ? data.payment_reminders_enabled
-          : current.payment_reminders_enabled;
+      const nextReminders = resolveReminderFlags(data, {
+        before: current.payment_reminder_before_enabled ?? current.payment_reminders_enabled,
+        after: current.payment_reminder_after_enabled ?? current.payment_reminders_enabled,
+      });
 
       const updatedAt = nowIso(this.tz);
       await conn.execute(
         `UPDATE recurring_lesson_series
          SET product_key = ?, weekday = ?, event_time = ?, duration_minutes = ?,
              location = ?, price_ils = ?, start_date = ?, end_date = ?, notes = ?,
-             payment_reminders_enabled = ?, updated_at = ?
+             payment_reminders_enabled = ?, payment_reminder_before_enabled = ?,
+             payment_reminder_after_enabled = ?, updated_at = ?
          WHERE id = ?`,
         [
           nextProductKey,
@@ -2385,7 +2530,9 @@ export class CrmStore {
           nextStartDate,
           nextEndDate,
           nextNotes,
-          nextReminders ? 1 : 0,
+          nextReminders.combined ? 1 : 0,
+          nextReminders.before ? 1 : 0,
+          nextReminders.after ? 1 : 0,
           updatedAt,
           seriesId,
         ],
@@ -2433,7 +2580,8 @@ export class CrmStore {
           `UPDATE performances
            SET product_key = ?, event_date = ?, series_original_date = ?, series_exception = 0,
                event_time = ?, duration_minutes = ?, location = ?, price_ils = ?, notes = ?,
-               payment_reminders_enabled = ?, updated_at = ?
+               payment_reminders_enabled = ?, payment_reminder_before_enabled = ?,
+               payment_reminder_after_enabled = ?, updated_at = ?
            WHERE id = ?`,
           [
             nextProductKey,
@@ -2444,7 +2592,9 @@ export class CrmStore {
             nextLocation,
             nextPrice,
             nextNotes,
-            nextReminders ? 1 : 0,
+            nextReminders.combined ? 1 : 0,
+            nextReminders.before ? 1 : 0,
+            nextReminders.after ? 1 : 0,
             updatedAt,
             prev.id,
           ],

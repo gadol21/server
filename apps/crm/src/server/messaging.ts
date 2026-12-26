@@ -160,16 +160,25 @@ export function computePendingPaymentReminders(
     if (p.status === "canceled") continue;
     if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
     if (p.skip_automations) continue;
-    if (!p.payment_reminders_enabled) continue;
     if (p.payment_reminder_dismissed_at) continue;
+
+    const beforeEnabled =
+      p.payment_reminder_before_enabled !== undefined
+        ? p.payment_reminder_before_enabled
+        : Boolean(p.payment_reminders_enabled);
+    const afterEnabled =
+      p.payment_reminder_after_enabled !== undefined
+        ? p.payment_reminder_after_enabled
+        : Boolean(p.payment_reminders_enabled);
+    if (!beforeEnabled && !afterEnabled) continue;
 
     // daysDiff = event_date - today: +1 means tomorrow (day-before), <= -1 means yesterday or earlier (day-after)
     const daysDiff = daysBetweenIso(todayIsoDate, p.event_date);
     let phase: PaymentReminderPhase | null = null;
 
-    if (daysDiff === 1 && !p.payment_reminder_before_sent_at) {
+    if (daysDiff === 1 && beforeEnabled && !p.payment_reminder_before_sent_at) {
       phase = "before";
-    } else if (daysDiff <= -1 && daysDiff >= -60 && !p.payment_reminder_after_sent_at) {
+    } else if (daysDiff <= -1 && daysDiff >= -60 && afterEnabled && !p.payment_reminder_after_sent_at) {
       phase = "after";
     }
 

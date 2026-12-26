@@ -573,6 +573,7 @@ describe("React CRM client", () => {
       if (method === "POST" && url === "/api/performances") {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           customer_id: number;
+          event_kind?: Performance["event_kind"];
           event_date: string;
           event_time?: string | null;
           duration_minutes?: number;
@@ -582,6 +583,9 @@ describe("React CRM client", () => {
           status?: Performance["status"];
           notes?: string;
           activate_customer?: boolean;
+          payment_reminders_enabled?: boolean;
+          payment_reminder_before_enabled?: boolean;
+          payment_reminder_after_enabled?: boolean;
         };
         let targetCustomer = state.customers.find((c) => c.id === body.customer_id)!;
         if (body.activate_customer) {
@@ -602,6 +606,7 @@ describe("React CRM client", () => {
           customer_name: targetCustomer.full_name,
           customer_phone: targetCustomer.phone,
           customer_organization: targetCustomer.organization,
+          event_kind: body.event_kind ?? "performance",
           event_date: body.event_date,
           event_time: body.event_time ?? null,
           duration_minutes: body.duration_minutes ?? 60,
@@ -615,6 +620,9 @@ describe("React CRM client", () => {
           reminder_sent_at: null,
           thank_you_sent_at: null,
           skip_automations: false,
+          payment_reminders_enabled: body.payment_reminders_enabled,
+          payment_reminder_before_enabled: body.payment_reminder_before_enabled,
+          payment_reminder_after_enabled: body.payment_reminder_after_enabled,
           created_at: "2026-12-15T12:00:00",
           updated_at: null,
         };
@@ -2008,5 +2016,165 @@ describe("React CRM client", () => {
     await user.type(timeInput, "25:00");
     await user.tab();
     expect(within(perfDlg).getByRole("alert").textContent).toContain("24 שעות");
+  });
+
+  it("lets users mark a vocal student as trusted and pre-populates after-only payment reminders when scheduling", async () => {
+    const user = userEvent.setup();
+    state.config.products = {
+      ...state.config.products,
+      vocal_lesson: {
+        title: "שיעור פיתוח קול",
+        kind: "lesson",
+        default_duration_minutes: 45,
+        default_price_ils: 200,
+      },
+    };
+    state.customers = [
+      {
+        ...state.customers[0]!,
+        id: 1,
+        full_name: "נועה לוי",
+        phone: "052-1112233",
+        products: ["vocal_lesson"],
+        trusted_student: false,
+      },
+      {
+        ...state.customers[0]!,
+        id: 2,
+        full_name: "אורי כהן",
+        phone: "054-2223344",
+        products: ["vocal_lesson"],
+        trusted_student: true,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. Trusted student badge is visible in the customer list
+    await user.click(document.getElementById("tabAllBtn")!);
+    const orisRow = document.querySelector('[data-customer-id="2"]') as HTMLElement;
+    expect(orisRow.textContent).toContain("תלמיד/ה מהימן/ת");
+
+    // 2. Open non-trusted student drawer -> edit -> toggle trusted_student -> save
+    await user.click(screen.getByRole("button", { name: "נועה לוי" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    expect(drawer.hasAttribute("open")).toBe(true);
+    await user.click(within(drawer).getByRole("button", { name: "ערוך פרטים" }));
+    const extraSummary = drawer.querySelector(".form-extra-details > summary") as HTMLElement;
+    await user.click(extraSummary);
+    const trustedCheckbox = within(drawer).getByRole("checkbox", {
+      name: /תלמיד\/ה מהימן\/ת/,
+    }) as HTMLInputElement;
+    expect(trustedCheckbox.checked).toBe(false);
+    await user.click(trustedCheckbox);
+    expect(trustedCheckbox.checked).toBe(true);
+    await user.click(within(drawer).getByRole("button", { name: "שמור שינויים" }));
+
+    await waitFor(() => {
+      expect(state.customers.find((c) => c.id === 1)?.trusted_student).toBe(true);
+    });
+    expect(drawer.textContent).toContain("תלמיד/ה מהימן/ת — ללא תזכורת לפני שיעור");
+    await user.click(drawer.querySelector("button.icon-close") as HTMLElement);
+
+    // 3. Reset student #1 to non-trusted so we can test BOTH trusted (#2) and regular (#1) in PerformanceDialog
+    state.customers[0]!.trusted_student = false;
+
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+
+    const perfDlg = document.getElementById("performanceDlg")!;
+    await user.click(within(perfDlg).getByRole("radio", { name: "שיעור פיתוח קול" }));
+
+    const beforeCheck = within(perfDlg).getByRole("checkbox", {
+      name: "תזכורת יום לפני השיעור",
+    }) as HTMLInputElement;
+    const afterCheck = within(perfDlg).getByRole("checkbox", {
+      name: "תזכורת יום אחרי השיעור",
+    }) as HTMLInputElement;
+
+    // Default with no student selected -> both checked for a vocal lesson
+    expect(beforeCheck.checked).toBe(true);
+    expect(afterCheck.checked).toBe(true);
+
+    // Select trusted student (#2 אורי כהן) -> before auto-unchecked, after stays checked!
+    const combo = within(perfDlg).getByPlaceholderText(/חפשי שם תלמיד/);
+    await user.click(combo);
+    await user.type(combo, "אורי");
+    await user.click(within(perfDlg).getByRole("option", { name: /אורי כהן/ }));
+
+    expect(beforeCheck.checked).toBe(false);
+    expect(afterCheck.checked).toBe(true);
+    expect(perfDlg.textContent).toContain("תלמיד/ה מהימן/ת");
+
+    // Fill date and save -> persists before=false, after=true and does NOT prompt to send pre-lesson payment link
+    const dateInput = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-12-28");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור" }));
+
+    await waitFor(() => {
+      expect(state.performances).toHaveLength(1);
+    });
+    const savedTrustedLesson = state.performances![0]!;
+    expect(savedTrustedLesson.payment_reminder_before_enabled).toBe(false);
+    expect(savedTrustedLesson.payment_reminder_after_enabled).toBe(true);
+    expect(savedTrustedLesson.payment_reminders_enabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "שלח קישור תשלום" })).toBeNull();
+
+    // 4. Schedule a lesson for non-trusted student (#1 נועה לוי) -> both pre-checked, user can set after-only manually
+    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+    await user.click(within(perfDlg).getByRole("radio", { name: "שיעור פיתוח קול" }));
+    const combo2 = within(perfDlg).getByPlaceholderText(/חפשי שם תלמיד/);
+    await user.click(combo2);
+    await user.type(combo2, "נועה");
+    await user.click(within(perfDlg).getByRole("option", { name: /נועה לוי/ }));
+
+    const beforeCheck2 = within(perfDlg).getByRole("checkbox", {
+      name: "תזכורת יום לפני השיעור",
+    }) as HTMLInputElement;
+    const afterCheck2 = within(perfDlg).getByRole("checkbox", {
+      name: "תזכורת יום אחרי השיעור",
+    }) as HTMLInputElement;
+    expect(beforeCheck2.checked).toBe(true);
+    expect(afterCheck2.checked).toBe(true);
+
+    // Uncheck only "before" -> after-only notification
+    await user.click(beforeCheck2);
+    expect(beforeCheck2.checked).toBe(false);
+    expect(afterCheck2.checked).toBe(true);
+
+    const dateInput2 = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    await user.clear(dateInput2);
+    await user.type(dateInput2, "2026-12-29");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור" }));
+
+    await waitFor(() => {
+      expect(state.performances).toHaveLength(2);
+    });
+    const savedManualAfterOnly = state.performances![1]!;
+    expect(savedManualAfterOnly.payment_reminder_before_enabled).toBe(false);
+    expect(savedManualAfterOnly.payment_reminder_after_enabled).toBe(true);
+
+    // 5. Edit existing lesson -> Payment tab displays independent before/after checkboxes and saves changes
+    await user.click(document.getElementById("perfViewListBtn")!);
+    const noaCard = screen.getByText("נועה לוי").closest("article") as HTMLElement;
+    await user.click(within(noaCard).getByRole("button", { name: "ערוך" }));
+    await user.click(within(perfDlg).getByRole("tab", { name: /תשלום ותזכורות/ }));
+    const editBefore = within(perfDlg).getByRole("checkbox", {
+      name: "תזכורת יום לפני השיעור",
+    }) as HTMLInputElement;
+    const editAfter = within(perfDlg).getByRole("checkbox", {
+      name: "תזכורת יום אחרי השיעור",
+    }) as HTMLInputElement;
+    expect(editBefore.checked).toBe(false);
+    expect(editAfter.checked).toBe(true);
+
+    await user.click(editBefore);
+    await user.click(within(perfDlg).getByRole("button", { name: "שמור שינויים" }));
+    await waitFor(() => {
+      expect(state.performances![1]!.payment_reminder_before_enabled).toBe(true);
+    });
   });
 });

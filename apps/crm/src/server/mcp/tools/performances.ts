@@ -21,6 +21,8 @@ const updatePerformanceInputSchema = z.object({
   notes: updatePerformanceSchema.shape.notes,
   skip_automations: updatePerformanceSchema.shape.skip_automations,
   payment_reminders_enabled: updatePerformanceSchema.shape.payment_reminders_enabled,
+  payment_reminder_before_enabled: updatePerformanceSchema.shape.payment_reminder_before_enabled,
+  payment_reminder_after_enabled: updatePerformanceSchema.shape.payment_reminder_after_enabled,
   payment_status: updatePerformanceSchema.shape.payment_status,
   payment_source: updatePerformanceSchema.shape.payment_source,
   paid_at: updatePerformanceSchema.shape.paid_at,

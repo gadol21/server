@@ -205,6 +205,29 @@ describe("React CRM client", () => {
       if (method === "POST" && url === "/api/run-followups") {
         return jsonResponse({ ok: true });
       }
+      if (method === "POST" && url === "/api/calendar/sync") {
+        let created = 0;
+        const syncedAt = "2026-12-26T12:00:00";
+        state = {
+          ...state,
+          performances: (state.performances ?? []).map((p) => {
+            if (p.status !== "canceled" && !p.google_event_id) {
+              created += 1;
+              return { ...p, google_event_id: `evt_${p.id}`, google_synced_at: syncedAt };
+            }
+            return p;
+          }),
+        };
+        const activeCount = (state.performances ?? []).filter((p) => p.status !== "canceled").length;
+        return jsonResponse({
+          created,
+          updated: 0,
+          deleted: 0,
+          failed: 0,
+          total_active: activeCount,
+          synced_total: activeCount,
+        });
+      }
       if (method === "POST" && url === "/api/customers") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Partial<Customer>;
         const created = makeCustomer({
@@ -2201,5 +2224,83 @@ describe("React CRM client", () => {
     expect(document.getElementById("tab-all")?.getAttribute("aria-selected")).toBe("true");
     await user.click(document.getElementById("brandHomeBtn")!);
     expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("displays Google Calendar sync status and triggers manual sync in PerformancesView", async () => {
+    const user = userEvent.setup();
+    state.config.google_calendar_configured = true;
+    state.config.google_calendar_target = "owner@gmail.com";
+    state.performances = [
+      {
+        id: 801,
+        customer_id: 1,
+        customer_name: "איתי לוי",
+        customer_organization: "",
+        customer_phone: "050-1112233",
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2026-12-28",
+        event_time: "20:00",
+        duration_minutes: 60,
+        location: "תל אביב",
+        price_ils: 2000,
+        status: "scheduled",
+        notes: "",
+        google_event_id: "evt_801",
+        google_synced_at: "2026-12-26T09:00:00",
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        created_at: "2026-12-25T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 802,
+        customer_id: 2,
+        customer_name: "נועה גל",
+        customer_organization: "",
+        customer_phone: "052-4445566",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2026-12-29",
+        event_time: "17:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 180,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        created_at: "2026-12-25T11:00:00",
+        updated_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Navigate to performances & lessons calendar
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await waitFor(() => {
+      expect(document.getElementById("googleCalendarSyncStatus")?.textContent).toContain(
+        "1 ממתינים לסנכרון ליומן",
+      );
+    });
+
+    const syncBtn = document.getElementById("syncGoogleCalendarBtn") as HTMLButtonElement;
+    expect(syncBtn).toBeTruthy();
+    await user.click(syncBtn);
+
+    await waitFor(() => {
+      expect(document.getElementById("googleCalendarSyncStatus")?.textContent).toContain(
+        "מסונכרן ליומן Google (2)",
+      );
+    });
+    expect(await screen.findByText(/יומן Google סונכרן: נוספו 1/)).toBeTruthy();
   });
 });

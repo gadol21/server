@@ -460,12 +460,13 @@ export function CustomerDrawer({
     if (!ok) return;
     setDeleting(true);
     try {
-      const res = await api<{ ok: boolean; sheet_warning?: string }>(
+      const res = await api<{ ok: boolean; sheet_warning?: string; calendar_warning?: string }>(
         "DELETE",
         `/api/customers/${customer.id}`,
       );
-      if (res.sheet_warning) {
-        toast(`הלקוח נמחק, אך ${res.sheet_warning}`, "error");
+      const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
+      if (syncWarning) {
+        toast(`הלקוח נמחק, אך ${syncWarning}`, "error");
       } else {
         toast("הלקוח נמחק", "success");
       }

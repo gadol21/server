@@ -19,6 +19,12 @@ export interface IncomeSheetConfig {
   templateTabName?: string;
 }
 
+export interface GoogleCalendarConfig {
+  serviceAccountRaw: string;
+  calendarId: string;
+  timeZone: string;
+}
+
 export interface GeminiConfig {
   apiKey: string;
   model: string;
@@ -36,6 +42,7 @@ export interface EnvConfig {
   tz: string;
   smtp: SmtpConfig;
   incomeSheet: IncomeSheetConfig | null;
+  googleCalendar: GoogleCalendarConfig | null;
   gemini: GeminiConfig | null;
   sumitSync: SumitSyncConfig;
 }
@@ -56,6 +63,7 @@ const envSchema = z.object({
   GOOGLE_SERVICE_ACCOUNT_JSON_B64: z.string().default(""),
   INCOME_SHEET_ID: z.string().default(""),
   INCOME_SHEET_TAB: z.string().default(""),
+  GOOGLE_CALENDAR_ID: z.string().default(""),
   GEMINI_API_KEY: z.string().default(""),
   GEMINI_MODEL: z.string().default("gemini-2.5-flash-lite"),
   BUDGET_INTERNAL_URL: z.string().default("http://budget-tracking:3000"),
@@ -97,12 +105,14 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   const saRaw = parsed.GOOGLE_SERVICE_ACCOUNT_JSON_B64.trim();
   const sheetId = parsed.INCOME_SHEET_ID.trim();
   const templateTab = parsed.INCOME_SHEET_TAB.trim();
+  const calendarId = parsed.GOOGLE_CALENDAR_ID.trim();
+  const tz = parsed.TZ || "Asia/Jerusalem";
   const geminiKey = parsed.GEMINI_API_KEY.trim();
   return {
     mysqlUrl: parsed.MYSQL_URL,
     host,
     port,
-    tz: parsed.TZ || "Asia/Jerusalem",
+    tz,
     smtp: {
       host: parsed.SMTP_HOST.trim(),
       port: parsed.SMTP_PORT,
@@ -118,6 +128,14 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
             serviceAccountRaw: saRaw,
             sheetId,
             ...(templateTab ? { templateTabName: templateTab } : {}),
+          }
+        : null,
+    googleCalendar:
+      saRaw && calendarId
+        ? {
+            serviceAccountRaw: saRaw,
+            calendarId,
+            timeZone: tz,
           }
         : null,
     gemini: geminiKey

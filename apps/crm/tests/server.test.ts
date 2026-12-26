@@ -1001,5 +1001,73 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     const okProdDel = await app.request(`/api/settings/products/${customProd.key}`, { method: "DELETE" });
     expect(okProdDel.status).toBe(200);
   });
+
+  it("tracks Google Calendar sync state and stale/due queries in MySQL", async () => {
+    const cfg = await store.loadRuntimeConfig();
+    const customer = await store.createCustomer(
+      { full_name: "בדיקת יומן גוגל", phone: "050-8887766", products: ["vocal_lesson"] },
+      cfg,
+    );
+    const created = await store.createPerformance(
+      {
+        customer_id: customer.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2027-05-01",
+        event_time: "17:00",
+        duration_minutes: 45,
+      },
+      cfg,
+    );
+
+    // Newly created performance is due for Google Calendar sync
+    let due = await store.listEventsDueForGoogleCalendarSync();
+    expect(due.some((p) => p.id === created.performance.id)).toBe(true);
+
+    // After marking synced, it disappears from due list
+    await store.updatePerformanceGoogleSync(created.performance.id, {
+      google_event_id: "gcal_mysql_1",
+      google_synced_at: "2099-01-01T00:00:00",
+    });
+    due = await store.listEventsDueForGoogleCalendarSync();
+    expect(due.some((p) => p.id === created.performance.id)).toBe(false);
+
+    // Marking customer performances stale puts it back in due list while keeping google_event_id
+    const staleByCustomer = await store.markCustomerPerformancesCalendarStale(customer.id);
+    expect(staleByCustomer).toBe(1);
+    due = await store.listEventsDueForGoogleCalendarSync();
+    const found = due.find((p) => p.id === created.performance.id);
+    expect(found?.google_event_id).toBe("gcal_mysql_1");
+    expect(found?.google_synced_at).toBeNull();
+
+    // Mark synced again, then mark stale by product key
+    await store.updatePerformanceGoogleSync(created.performance.id, {
+      google_event_id: "gcal_mysql_1",
+      google_synced_at: "2099-01-01T00:00:00",
+    });
+    const staleByProduct = await store.markProductPerformancesCalendarStale("vocal_lesson");
+    expect(staleByProduct).toBeGreaterThanOrEqual(1);
+    due = await store.listEventsDueForGoogleCalendarSync();
+    expect(due.some((p) => p.id === created.performance.id)).toBe(true);
+
+    // Canceled performance with google_event_id stays due until cleared
+    await store.updatePerformanceGoogleSync(created.performance.id, {
+      google_event_id: "gcal_mysql_1",
+      google_synced_at: "2099-01-01T00:00:00",
+    });
+    await store.updatePerformance(created.performance.id, { status: "canceled" }, cfg);
+    due = await store.listEventsDueForGoogleCalendarSync();
+    expect(due.some((p) => p.id === created.performance.id)).toBe(true);
+
+    // Clearing google_event_id removes canceled event from due list
+    await store.updatePerformanceGoogleSync(created.performance.id, {
+      google_event_id: null,
+      google_synced_at: null,
+    });
+    due = await store.listEventsDueForGoogleCalendarSync();
+    expect(due.some((p) => p.id === created.performance.id)).toBe(false);
+
+    await store.deleteCustomer(customer.id);
+  });
 });
 

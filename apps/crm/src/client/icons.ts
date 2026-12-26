@@ -59,7 +59,8 @@ export type IconName =
   | "music"
   | "clock"
   | "list"
-  | "calendar-days";
+  | "calendar-days"
+  | "refresh-cw";
 
 export type SvgPrimitive =
   | { tag: "path"; d: string; fill?: string }
@@ -472,6 +473,16 @@ export const ICONS: Record<IconName, IconSpec> = {
       { tag: "path", d: "M8 18h.01" },
       { tag: "path", d: "M12 18h.01" },
       { tag: "path", d: "M16 18h.01" },
+    ],
+  },
+  "refresh-cw": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" },
+      { tag: "path", d: "M21 3v5h-5" },
+      { tag: "path", d: "M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" },
+      { tag: "path", d: "M8 16H3v5" },
     ],
   },
 };

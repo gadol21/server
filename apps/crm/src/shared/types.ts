@@ -46,6 +46,7 @@ export interface Customer {
   lesson_default_price_ils?: number | null;
   lesson_default_location?: string;
   prepaid_lesson_credits?: number;
+  trusted_student?: boolean;
 }
 
 export const MANUAL_ACTIVITY_KINDS = ["note", "call", "meeting", "quote"] as const;
@@ -131,6 +132,8 @@ export interface Performance {
   payment_reminder_after_sent_at?: string | null;
   payment_reminder_dismissed_at?: string | null;
   payment_reminders_enabled?: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
   sheet_synced_at?: string | null;
   sheet_row_tab?: string | null;
   sheet_row_customer?: string | null;
@@ -155,6 +158,8 @@ export interface RecurringLessonSeries {
   end_date: string | null;
   notes: string;
   payment_reminders_enabled: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
   active: boolean;
   created_at: string;
   updated_at: string | null;

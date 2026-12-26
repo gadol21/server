@@ -25,6 +25,7 @@ export interface CustomerFormState {
   lesson_default_price_ils: string;
   lesson_default_location: string;
   prepaid_lesson_credits: string;
+  trusted_student: boolean;
 }
 
 export const DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = [
@@ -86,6 +87,7 @@ export function initialFormState(
       lesson_default_price_ils: "",
       lesson_default_location: "",
       prepaid_lesson_credits: "0",
+      trusted_student: false,
     };
   }
   return {
@@ -111,6 +113,7 @@ export function initialFormState(
       customer.lesson_default_price_ils != null ? String(customer.lesson_default_price_ils) : "",
     lesson_default_location: customer.lesson_default_location ?? "",
     prepaid_lesson_credits: String(customer.prepaid_lesson_credits ?? 0),
+    trusted_student: Boolean(customer.trusted_student),
   };
 }
 
@@ -135,6 +138,7 @@ export function isFormStateEqual(a: CustomerFormState, b: CustomerFormState): bo
     a.lesson_default_price_ils === b.lesson_default_price_ils &&
     a.lesson_default_location === b.lesson_default_location &&
     a.prepaid_lesson_credits === b.prepaid_lesson_credits &&
+    a.trusted_student === b.trusted_student &&
     a.products.length === b.products.length &&
     a.products.every((p, idx) => p === b.products[idx])
   );
@@ -157,6 +161,7 @@ export function buildCustomerLessonPayload(form: CustomerFormState): Record<stri
     lesson_default_location: form.lesson_default_location.trim(),
     prepaid_lesson_credits:
       Number.isInteger(credits) && credits >= 0 ? credits : 0,
+    trusted_student: form.trusted_student,
   };
 }
 
@@ -204,6 +209,8 @@ export function CustomerFormFields({
 }: CustomerFormFieldsProps) {
   const statusSelectId = useId();
   const emailErrorId = useId();
+  const trustedStudentId = useId();
+  const trustedStudentHintId = useId();
   // Exclude internal import-fallback bucket from regular show selection
   const productEntries = Object.entries(products).filter(([key]) => key !== "general");
   const hasUnknownStatus =
@@ -223,6 +230,7 @@ export function CustomerFormFields({
     form.prepaid_lesson_credits && form.prepaid_lesson_credits.trim() !== "0"
       ? form.prepaid_lesson_credits
       : "",
+    form.trusted_student ? "1" : "",
     isEditing ? form.followup_due_at : "",
   ].filter((v) => v.trim() !== "").length;
 
@@ -601,6 +609,25 @@ export function CustomerFormFields({
                     onChange={(e) => onUpdateField("prepaid_lesson_credits", e.target.value)}
                   />
                 </label>
+
+                <div className="wide trusted-student-field">
+                  <label htmlFor={trustedStudentId} className="perf-optin-check">
+                    <input
+                      id={trustedStudentId}
+                      name="trusted_student"
+                      type="checkbox"
+                      checked={form.trusted_student}
+                      aria-describedby={trustedStudentHintId}
+                      onChange={(e) => onUpdateField("trusted_student", e.target.checked)}
+                    />
+                    <span>תלמיד/ה מהימן/ת — ללא תזכורת תשלום לפני השיעור</span>
+                  </label>
+                  <small id={trustedStudentHintId} className="field-hint">
+                    מתאים לתלמידים קבועים או כאלה שמשלמים במזומן. בקביעת שיעור חדש תזכורת &quot;לפני
+                    השיעור&quot; תסומן ככבויה כברירת מחדל, ותזכורת &quot;אחרי השיעור&quot; תישאר פעילה אם טרם
+                    שולם.
+                  </small>
+                </div>
 
                 <label>
                   <span>ת&quot;ז / ח&quot;פ</span>

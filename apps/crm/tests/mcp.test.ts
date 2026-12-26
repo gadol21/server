@@ -210,6 +210,7 @@ class InMemoryCrmStore implements CrmStorePort {
       created_at: nowIso(this.tz),
       tags: data.tags ?? "",
       source: "",
+      trusted_student: Boolean(data.trusted_student),
     };
     this.customers.set(id, customer);
     return { ...customer, products: [...customer.products] };
@@ -238,6 +239,7 @@ class InMemoryCrmStore implements CrmStorePort {
     if (data.organization !== undefined) customer.organization = data.organization;
     if (data.notes !== undefined) customer.notes = data.notes;
     if (data.tags !== undefined) customer.tags = data.tags;
+    if (data.trusted_student !== undefined) customer.trusted_student = data.trusted_student;
     if ("next_contact_date" in data && data.next_contact_date !== undefined) {
       customer.next_contact_date = data.next_contact_date === "" ? null : data.next_contact_date;
     }
@@ -462,12 +464,23 @@ class InMemoryCrmStore implements CrmStorePort {
     if (data.product_key && !(data.product_key in cfg.products)) {
       throw new ApiError("סוג מוצר לא חוקי");
     }
+    const eventKind =
+      data.event_kind ?? (data.product_key && cfg.products[data.product_key]?.kind === "lesson" ? "lesson" : "performance");
+    const defaultBefore = eventKind === "lesson" ? !customer.trusted_student : false;
+    const defaultAfter = eventKind === "lesson";
+    const beforeEnabled =
+      data.payment_reminder_before_enabled ??
+      (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : defaultBefore);
+    const afterEnabled =
+      data.payment_reminder_after_enabled ??
+      (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : defaultAfter);
     const perf: Performance = {
       id: this.nextPerformanceId++,
       customer_id: customer.id,
       customer_name: customer.full_name,
       customer_phone: customer.phone,
       customer_organization: customer.organization,
+      event_kind: eventKind,
       event_date: data.event_date,
       event_time: data.event_time ?? null,
       duration_minutes: data.duration_minutes ?? 60,
@@ -481,6 +494,9 @@ class InMemoryCrmStore implements CrmStorePort {
       reminder_sent_at: null,
       thank_you_sent_at: null,
       skip_automations: data.skip_automations ?? false,
+      payment_reminders_enabled: beforeEnabled || afterEnabled,
+      payment_reminder_before_enabled: beforeEnabled,
+      payment_reminder_after_enabled: afterEnabled,
       created_at: nowIso(this.tz),
       updated_at: null,
     };
@@ -539,6 +555,23 @@ class InMemoryCrmStore implements CrmStorePort {
     if (data.status !== undefined) existing.status = data.status;
     if (data.notes !== undefined) existing.notes = data.notes;
     if (data.skip_automations !== undefined) existing.skip_automations = data.skip_automations;
+    if (
+      data.payment_reminders_enabled !== undefined ||
+      data.payment_reminder_before_enabled !== undefined ||
+      data.payment_reminder_after_enabled !== undefined
+    ) {
+      const curBefore = existing.payment_reminder_before_enabled ?? Boolean(existing.payment_reminders_enabled);
+      const curAfter = existing.payment_reminder_after_enabled ?? Boolean(existing.payment_reminders_enabled);
+      const nextBefore =
+        data.payment_reminder_before_enabled ??
+        (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : curBefore);
+      const nextAfter =
+        data.payment_reminder_after_enabled ??
+        (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : curAfter);
+      existing.payment_reminder_before_enabled = nextBefore;
+      existing.payment_reminder_after_enabled = nextAfter;
+      existing.payment_reminders_enabled = nextBefore || nextAfter;
+    }
     existing.updated_at = nowIso(this.tz);
     return this.withCustomerInfo(existing);
   }
@@ -615,6 +648,12 @@ class InMemoryCrmStore implements CrmStorePort {
     const customer = this.customers.get(data.customer_id);
     if (!customer) throw new ApiError("הלקוח לא נמצא", 404);
     const weekday = data.weekday !== undefined ? data.weekday : isoWeekday(data.start_date);
+    const beforeEnabled =
+      data.payment_reminder_before_enabled ??
+      (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : !customer.trusted_student);
+    const afterEnabled =
+      data.payment_reminder_after_enabled ??
+      (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : true);
     const series: RecurringLessonSeries = {
       id: this.nextSeriesId++,
       customer_id: customer.id,
@@ -628,7 +667,9 @@ class InMemoryCrmStore implements CrmStorePort {
       start_date: data.start_date,
       end_date: data.end_date ?? null,
       notes: data.notes ?? "",
-      payment_reminders_enabled: data.payment_reminders_enabled !== false,
+      payment_reminders_enabled: beforeEnabled || afterEnabled,
+      payment_reminder_before_enabled: beforeEnabled,
+      payment_reminder_after_enabled: afterEnabled,
       active: true,
       created_at: nowIso(this.tz),
       updated_at: null,
@@ -650,6 +691,8 @@ class InMemoryCrmStore implements CrmStorePort {
           price_ils: series.price_ils,
           notes: series.notes,
           payment_reminders_enabled: series.payment_reminders_enabled,
+          payment_reminder_before_enabled: series.payment_reminder_before_enabled,
+          payment_reminder_after_enabled: series.payment_reminder_after_enabled,
         },
         cfg,
       );
@@ -683,8 +726,22 @@ class InMemoryCrmStore implements CrmStorePort {
     if (data.price_ils !== undefined) found.price_ils = data.price_ils;
     if (data.end_date !== undefined) found.end_date = data.end_date;
     if (data.notes !== undefined) found.notes = data.notes;
-    if (data.payment_reminders_enabled !== undefined) {
-      found.payment_reminders_enabled = data.payment_reminders_enabled;
+    if (
+      data.payment_reminders_enabled !== undefined ||
+      data.payment_reminder_before_enabled !== undefined ||
+      data.payment_reminder_after_enabled !== undefined
+    ) {
+      const curBefore = found.payment_reminder_before_enabled ?? found.payment_reminders_enabled;
+      const curAfter = found.payment_reminder_after_enabled ?? found.payment_reminders_enabled;
+      const nextBefore =
+        data.payment_reminder_before_enabled ??
+        (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : curBefore);
+      const nextAfter =
+        data.payment_reminder_after_enabled ??
+        (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : curAfter);
+      found.payment_reminder_before_enabled = nextBefore;
+      found.payment_reminder_after_enabled = nextAfter;
+      found.payment_reminders_enabled = nextBefore || nextAfter;
     }
     const previousSnapshots = new Map<number, Performance>();
     const updatedPerformances: Performance[] = [];

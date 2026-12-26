@@ -2175,4 +2175,31 @@ describe("React CRM client", () => {
       expect(within(agenda).getByRole("button", { name: "מאיה לוי" })).toBeTruthy();
     });
   });
+
+  it("always opens on Today tab by default even when there are no due items or unpaid lessons", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 31,
+        full_name: "אורי עתיד",
+        phone: "054-1112233",
+        status: "active",
+        products: ["band"],
+        next_contact_date: "2099-01-01",
+      }),
+    ];
+    state.performances = [];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("היום טופל במלואו!")).toBeTruthy();
+
+    // Switching to All Customers and clicking the brand logo returns to Today even when empty
+    await user.click(document.getElementById("tab-all")!);
+    expect(document.getElementById("tab-all")?.getAttribute("aria-selected")).toBe("true");
+    await user.click(document.getElementById("brandHomeBtn")!);
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+  });
 });

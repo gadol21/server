@@ -1682,6 +1682,9 @@ export class CrmStore {
   async createCustomer(data: CustomerCreateData, cfg: RuntimeConfig): Promise<Customer> {
     const products = this.validateProducts(data.products, cfg);
     const status = this.validateStatus(data.status, cfg);
+    if ((data.payer_name ?? "").trim() && !(data.payer_phone ?? "").trim()) {
+      throw new ApiError("יש להזין טלפון משלם כאשר הוזן שם משלם", 400);
+    }
 
     return this.withTransaction(async (conn) => {
       const [res] = await conn.execute<ResultSetHeader>(
@@ -1781,6 +1784,18 @@ export class CrmStore {
 
     return this.withTransaction(async (conn) => {
       const previous = await this.getCustomer(customerId, conn);
+
+      if (data.payer_name !== undefined || data.payer_phone !== undefined) {
+        const nextPayerName = (
+          data.payer_name !== undefined ? data.payer_name : (previous.payer_name ?? "")
+        ).trim();
+        const nextPayerPhone = (
+          data.payer_phone !== undefined ? data.payer_phone : (previous.payer_phone ?? "")
+        ).trim();
+        if (nextPayerName && !nextPayerPhone) {
+          throw new ApiError("יש להזין טלפון משלם כאשר הוזן שם משלם", 400);
+        }
+      }
 
       const updates: string[] = [];
       const values: Array<string | number | null> = [];

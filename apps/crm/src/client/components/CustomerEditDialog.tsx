@@ -12,6 +12,7 @@ import {
   defaultStatusKey,
   initialFormState,
   isFormStateEqual,
+  isPayerPhoneMissing,
   isValidOptionalEmail,
   type CustomerFormState,
 } from "./CustomerFormFields.js";
@@ -172,6 +173,10 @@ export function CustomerEditDialog({
     }
     if (!isValidOptionalEmail(form.payer_email)) {
       toast("הזן כתובת מייל תקינה למשלם", "error");
+      return;
+    }
+    if (isPayerPhoneMissing(form)) {
+      toast("יש להזין טלפון משלם כאשר הוזן שם משלם", "error");
       return;
     }
     setSaving(true);

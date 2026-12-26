@@ -35,6 +35,12 @@ export function isValidOptionalEmail(value: string): boolean {
   return trimmed.length === 0 || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
 }
 
+export function isPayerPhoneMissing(
+  form: Pick<CustomerFormState, "payer_name" | "payer_phone">,
+): boolean {
+  return form.payer_name.trim().length > 0 && form.payer_phone.trim().length === 0;
+}
+
 export const DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = [
   { offset: "0d", label: "היום" },
   { offset: "3d", label: "+3 ימים" },
@@ -224,6 +230,7 @@ export function CustomerFormFields({
 }: CustomerFormFieldsProps) {
   const statusSelectId = useId();
   const emailErrorId = useId();
+  const payerPhoneErrorId = useId();
   const payerEmailErrorId = useId();
   const trustedStudentId = useId();
   const trustedStudentHintId = useId();
@@ -253,6 +260,8 @@ export function CustomerFormFields({
   ].filter((v) => v.trim() !== "").length;
 
   const emailInvalid = !isValidOptionalEmail(form.email);
+  const hasPayerName = form.payer_name.trim().length > 0;
+  const payerPhoneMissing = isPayerPhoneMissing(form);
   const payerEmailInvalid = !isValidOptionalEmail(form.payer_email);
 
   const payerInputs = (
@@ -268,15 +277,23 @@ export function CustomerFormFields({
       </label>
 
       <label>
-        <span>טלפון משלם</span>
+        <span>{hasPayerName ? "טלפון משלם *" : "טלפון משלם"}</span>
         <input
           name="payer_phone"
           dir="ltr"
           inputMode="tel"
           placeholder="052-0000000"
+          aria-required={hasPayerName ? "true" : undefined}
+          aria-invalid={payerPhoneMissing ? "true" : "false"}
+          aria-describedby={payerPhoneMissing ? payerPhoneErrorId : undefined}
           value={form.payer_phone}
           onChange={(e) => onUpdateField("payer_phone", e.target.value)}
         />
+        {payerPhoneMissing && (
+          <span id={payerPhoneErrorId} className="field-error" role="alert">
+            יש להזין טלפון משלם כאשר הוזן שם משלם
+          </span>
+        )}
       </label>
 
       <label className="wide">

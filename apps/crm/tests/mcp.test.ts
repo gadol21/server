@@ -1707,6 +1707,7 @@ describe("CRM MCP server", () => {
           phone: "052-3334455",
           products: ["vocal_lesson"],
           payer_name: "מיכל אמא",
+          payer_phone: "052-3334455",
         },
         cfg,
       );

@@ -1155,6 +1155,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       body: JSON.stringify({
         full_name: "מאיה כהן",
         payer_name: "דוד כהן",
+        payer_phone: "052-5551122",
         phone: "052-5551122",
         products: ["vocal_lesson"],
         lesson_default_price_ils: 200,
@@ -1286,6 +1287,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       body: JSON.stringify({
         full_name: "ליאור שמש",
         payer_name: "רונית שמש",
+        payer_phone: "050-8887766",
         phone: "050-8887766",
         products: ["vocal_lesson"],
       }),
@@ -2297,30 +2299,83 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(ingestBody.auto_matched).toBe(1);
     expect((await store.getPerformance(lesson.id)).payment_status).toBe("paid");
 
-    // 7. Partial payer fallback: clearing payer phone/email keeps payer_name while falling back to student phone/email
-    const updRes = await app.request(`/api/customers/${student.id}`, {
+    // 7. Mandatory payer_phone validation: cannot create or edit with payer_name unless payer_phone is set
+    const missingPhoneCreateRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "ילד בלי טלפון משלם",
+        phone: "050-9991111",
+        payer_name: "המשלם בלי טלפון",
+        payer_phone: "",
+      }),
+    });
+    expect(missingPhoneCreateRes.status).toBe(400);
+    expect(((await missingPhoneCreateRes.json()) as { error: string }).error).toContain(
+      "יש להזין טלפון משלם",
+    );
+
+    // Clearing payer_phone while payer_name remains set is rejected
+    const clearPhoneOnlyRes = await app.request(`/api/customers/${student.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payer_phone: "",
+      }),
+    });
+    expect(clearPhoneOnlyRes.status).toBe(400);
+
+    // Clearing payer_email while keeping payer_phone succeeds and falls back email to student email
+    const clearEmailRes = await app.request(`/api/customers/${student.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         phone: "050-1112233",
         email: "ori.student@example.com",
-        payer_phone: "",
         payer_email: "",
       }),
     });
-    expect(updRes.status).toBe(200);
-    const waFallback = (await (
-      await app.request(`/api/customers/${student.id}/whatsapp-preview`)
-    ).json()) as { customer_name: string; phone: string; url: string };
-    expect(waFallback.customer_name).toBe("מיכל לוי");
-    expect(waFallback.phone).toBe("050-1112233");
-    expect(waFallback.url).toContain("https://wa.me/972501112233?");
-
+    expect(clearEmailRes.status).toBe(200);
     const mailFallback = (await (
       await app.request(`/api/customers/${student.id}/email-preview`)
     ).json()) as { customer_name: string; to: string };
     expect(mailFallback.customer_name).toBe("מיכל לוי");
     expect(mailFallback.to).toBe("ori.student@example.com");
+
+    // Legacy customer with payer_name and empty payer_phone still allows non-payer partial updates
+    // (like status/notes) until manually migrated, while editing payer fields requires payer_phone
+    await rootConn.query(
+      `UPDATE \`${baseDbName}\`.leads SET payer_phone = '' WHERE id = ?`,
+      [student.id],
+    );
+    const legacyNotesRes = await app.request(`/api/customers/${student.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ notes: "הערה ללקוח ותיק" }),
+    });
+    expect(legacyNotesRes.status).toBe(200);
+
+    const legacyEditWithoutPhoneRes = await app.request(`/api/customers/${student.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payer_name: "מיכל לוי", payer_phone: "" }),
+    });
+    expect(legacyEditWithoutPhoneRes.status).toBe(400);
+
+    // Migrating legacy customer by adding payer_phone succeeds, and clearing both payer_name & payer_phone succeeds
+    const migrateRes = await app.request(`/api/customers/${student.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payer_phone: "054-0001122" }),
+    });
+    expect(migrateRes.status).toBe(200);
+
+    const clearBothRes = await app.request(`/api/customers/${student.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payer_name: "", payer_phone: "" }),
+    });
+    expect(clearBothRes.status).toBe(200);
   });
 
   it("persists trusted_student and enforces independent before/after payment reminders across lessons and recurring series", async () => {

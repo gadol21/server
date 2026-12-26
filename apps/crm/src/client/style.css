@@ -3601,6 +3601,10 @@ dialog.drawer-dialog::backdrop {
   font-weight: 700;
   cursor: pointer;
 }
+.perf-status-choice:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .perf-optin-check {
   display: flex;
   flex-direction: row;

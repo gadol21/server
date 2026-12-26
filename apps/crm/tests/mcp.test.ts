@@ -449,6 +449,10 @@ class InMemoryCrmStore implements CrmStorePort {
     return this.withCustomerInfo(found);
   }
 
+  async getPerformanceForUpdate(performanceId: number, _conn: PoolConnection): Promise<Performance> {
+    return this.getPerformance(performanceId);
+  }
+
   async createPerformance(
     data: PerformanceCreateData,
     cfg: RuntimeConfig,
@@ -575,6 +579,19 @@ class InMemoryCrmStore implements CrmStorePort {
     });
   }
 
+  async notifyOnceIfUnread(
+    customerId: number | null,
+    kind: NotificationItem["kind"],
+    text: string,
+  ): Promise<void> {
+    const exists = this.notifications.some(
+      (n) => !n.read && n.kind === kind && n.text === text,
+    );
+    if (!exists) {
+      await this.notify(customerId, kind, text);
+    }
+  }
+
   async listRecurringSeries(customerId?: number): Promise<RecurringLessonSeries[]> {
     return this.series
       .filter((s) => (customerId === undefined ? true : s.customer_id === customerId))
@@ -699,7 +716,11 @@ class InMemoryCrmStore implements CrmStorePort {
   async cancelRecurringSeriesFromDate(
     seriesId: number,
     fromDate: string,
-  ): Promise<{ series: RecurringLessonSeries; canceledPerformances: Performance[] }> {
+  ): Promise<{
+    series: RecurringLessonSeries;
+    canceledPerformances: Performance[];
+    refundedCredits: number;
+  }> {
     const found = this.series.find((s) => s.id === seriesId);
     if (!found) throw new ApiError("הסדרה לא נמצאה", 404);
     found.active = false;
@@ -716,7 +737,7 @@ class InMemoryCrmStore implements CrmStorePort {
         canceledPerformances.push(this.withCustomerInfo(p));
       }
     }
-    return { series: { ...found }, canceledPerformances };
+    return { series: { ...found }, canceledPerformances, refundedCredits: 0 };
   }
 
   async markPerformancePayment(
@@ -728,6 +749,7 @@ class InMemoryCrmStore implements CrmStorePort {
       sumit_doc_id?: number | null;
       sumit_doc_number?: number | null;
       sheet_consolidated_by_doc_id?: number | null;
+      clear_payment_links?: boolean;
     },
   ): Promise<Performance> {
     const p = this.performances.find((x) => x.id === performanceId);
@@ -735,10 +757,16 @@ class InMemoryCrmStore implements CrmStorePort {
     p.payment_status = data.payment_status;
     p.payment_source = data.payment_source;
     p.paid_at = data.paid_at;
-    if (data.sumit_doc_id !== undefined) p.sumit_doc_id = data.sumit_doc_id;
-    if (data.sumit_doc_number !== undefined) p.sumit_doc_number = data.sumit_doc_number;
-    if (data.sheet_consolidated_by_doc_id !== undefined) {
-      p.sheet_consolidated_by_doc_id = data.sheet_consolidated_by_doc_id;
+    if (data.clear_payment_links || data.payment_status !== "paid") {
+      p.sumit_doc_id = null;
+      p.sumit_doc_number = null;
+      p.sheet_consolidated_by_doc_id = null;
+    } else {
+      if (data.sumit_doc_id !== undefined) p.sumit_doc_id = data.sumit_doc_id;
+      if (data.sumit_doc_number !== undefined) p.sumit_doc_number = data.sumit_doc_number;
+      if (data.sheet_consolidated_by_doc_id !== undefined) {
+        p.sheet_consolidated_by_doc_id = data.sheet_consolidated_by_doc_id;
+      }
     }
     return this.withCustomerInfo(p);
   }
@@ -809,9 +837,22 @@ class InMemoryCrmStore implements CrmStorePort {
     return found ? { ...found, items: [...found.items] } : null;
   }
 
+  async getSumitReceiptForUpdate(
+    docId: number,
+    _conn: PoolConnection,
+  ): Promise<SumitReceiptRecord | null> {
+    return this.getSumitReceipt(docId);
+  }
+
   async listSumitReceipts(status?: SumitReceiptStatus): Promise<SumitReceiptRecord[]> {
     return Array.from(this.sumitReceipts.values())
       .filter((r) => (status ? r.status === status : true))
+      .map((r) => ({ ...r, items: [...r.items] }));
+  }
+
+  async listPendingSumitReceipts(): Promise<SumitReceiptRecord[]> {
+    return Array.from(this.sumitReceipts.values())
+      .filter((r) => r.status === "pending_review" || r.status === "refund_notice")
       .map((r) => ({ ...r, items: [...r.items] }));
   }
 

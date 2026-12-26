@@ -40,7 +40,7 @@ import {
   DEFAULT_VOCAL_LESSON_PRODUCT,
 } from "./defaults.js";
 import * as ingest from "./ingest.js";
-import { addDaysIso, isoWeekday, nowIso, shiftIsoDate, todayIso, todayStamp } from "./time.js";
+import { addDaysIso, daysBetweenIso, isoWeekday, nowIso, shiftIsoDate, todayIso, todayStamp } from "./time.js";
 
 export class ApiError extends Error {
   readonly code: number;
@@ -864,6 +864,7 @@ export interface RecurringSeriesCreateData {
 }
 
 export interface RecurringSeriesUpdateFromDateData {
+  target_date?: string;
   product_key?: string | null;
   weekday?: number;
   event_time?: string | null;
@@ -910,6 +911,7 @@ function inferEventKind(productKey: string | null | undefined, explicit: EventKi
 export class CrmStore {
   readonly pool: Pool;
   readonly tz: string;
+  private horizonInFlight: Promise<Performance[]> | null = null;
 
   private constructor(pool: Pool, tz: string) {
     this.pool = pool;
@@ -1717,6 +1719,15 @@ export class CrmStore {
     return Number(rows[0]?.prepaid_lesson_credits ?? 0);
   }
 
+  /** Atomically decrements a single prepaid credit iff balance > 0 (safe under concurrent bookings). */
+  private async consumeOnePrepaidCredit(customerId: number, conn: PoolConnection): Promise<boolean> {
+    const [res] = await conn.execute<ResultSetHeader>(
+      "UPDATE leads SET prepaid_lesson_credits = prepaid_lesson_credits - 1 WHERE id = ? AND prepaid_lesson_credits > 0",
+      [customerId],
+    );
+    return res.affectedRows === 1;
+  }
+
   async deleteCustomer(customerId: number): Promise<void> {
     await this.withTransaction(async (conn) => {
       await this.getCustomer(customerId, conn);
@@ -1797,6 +1808,11 @@ export class CrmStore {
     return rowToPerformance(row);
   }
 
+  async getPerformanceForUpdate(performanceId: number, conn: PoolConnection): Promise<Performance> {
+    await conn.query("SELECT id FROM performances WHERE id = ? FOR UPDATE", [performanceId]);
+    return this.getPerformance(performanceId, conn);
+  }
+
   private async activateCustomerIfRequested(
     customerId: number,
     previous: Customer,
@@ -1844,18 +1860,19 @@ export class CrmStore {
       let paidAt: string | null = data.paid_at ?? null;
       let consolidatedByDocId: number | null = null;
 
-      // Auto-consume a prepaid bundle credit for newly scheduled vocal lessons when available.
+      // Auto-consume a prepaid bundle credit atomically for newly scheduled vocal lessons when available.
       if (
         eventKind === "lesson" &&
         paymentStatus === "unpaid" &&
-        (data.status ?? "scheduled") !== "canceled" &&
-        (previous.prepaid_lesson_credits ?? 0) > 0
+        (data.status ?? "scheduled") !== "canceled"
       ) {
-        await this.adjustCustomerPrepaidCredits(data.customer_id, -1, conn);
-        paymentStatus = "paid";
-        paymentSource = "bundle";
-        paidAt = todayIso(this.tz);
-        consolidatedByDocId = -1; // Covered by prepaid bundle row; do not emit duplicate Sheet row.
+        const consumed = await this.consumeOnePrepaidCredit(data.customer_id, conn);
+        if (consumed) {
+          paymentStatus = "paid";
+          paymentSource = "bundle";
+          paidAt = todayIso(this.tz);
+          consolidatedByDocId = -1; // Covered by prepaid bundle row; do not emit duplicate Sheet row.
+        }
       }
 
       const [res] = await conn.execute<ResultSetHeader>(
@@ -1910,7 +1927,7 @@ export class CrmStore {
     }
 
     return this.withTransaction(async (conn) => {
-      const existing = await this.getPerformance(performanceId, conn);
+      const existing = await this.getPerformanceForUpdate(performanceId, conn);
       if (data.customer_id !== undefined) {
         await this.getCustomer(data.customer_id, conn);
       }
@@ -1970,17 +1987,56 @@ export class CrmStore {
         updates.push("payment_reminders_enabled = ?");
         values.push(data.payment_reminders_enabled ? 1 : 0);
       }
-      if (data.payment_status !== undefined) {
+
+      // Refund prepaid bundle credit when canceling a bundle-paid lesson so credits are never lost.
+      const cancelingBundleLesson =
+        existing.status !== "canceled" &&
+        data.status === "canceled" &&
+        existing.payment_status === "paid" &&
+        existing.payment_source === "bundle";
+
+      if (cancelingBundleLesson) {
+        await this.adjustCustomerPrepaidCredits(existing.customer_id, 1, conn);
         updates.push("payment_status = ?");
-        values.push(data.payment_status);
-      }
-      if (data.payment_source !== undefined) {
+        values.push("unpaid");
         updates.push("payment_source = ?");
-        values.push(data.payment_source);
-      }
-      if (data.paid_at !== undefined) {
+        values.push("none");
         updates.push("paid_at = ?");
-        values.push(data.paid_at);
+        values.push(null);
+        updates.push("sumit_doc_id = ?");
+        values.push(null);
+        updates.push("sumit_doc_number = ?");
+        values.push(null);
+        updates.push("sheet_consolidated_by_doc_id = ?");
+        values.push(null);
+      } else {
+        if (data.payment_status !== undefined) {
+          updates.push("payment_status = ?");
+          values.push(data.payment_status);
+        }
+        if (data.payment_source !== undefined) {
+          updates.push("payment_source = ?");
+          values.push(data.payment_source);
+        }
+        if (data.paid_at !== undefined) {
+          updates.push("paid_at = ?");
+          values.push(data.paid_at);
+        }
+        if (
+          data.payment_status !== undefined &&
+          data.payment_status !== "paid" &&
+          existing.payment_status === "paid"
+        ) {
+          if (existing.payment_source === "bundle") {
+            await this.adjustCustomerPrepaidCredits(existing.customer_id, 1, conn);
+          }
+          updates.push("sumit_doc_id = ?");
+          values.push(null);
+          updates.push("sumit_doc_number = ?");
+          values.push(null);
+          updates.push("sheet_consolidated_by_doc_id = ?");
+          values.push(null);
+        }
       }
 
       // Mark single occurrence as customized exception when part of a recurring series and schedule/details change.
@@ -2010,7 +2066,15 @@ export class CrmStore {
 
   async deletePerformance(performanceId: number): Promise<Performance> {
     return this.withTransaction(async (conn) => {
-      const existing = await this.getPerformance(performanceId, conn);
+      const existing = await this.getPerformanceForUpdate(performanceId, conn);
+      // Refund prepaid bundle credit if a non-canceled bundle-paid lesson is deleted.
+      if (
+        existing.status !== "canceled" &&
+        existing.payment_status === "paid" &&
+        existing.payment_source === "bundle"
+      ) {
+        await this.adjustCustomerPrepaidCredits(existing.customer_id, 1, conn);
+      }
       // Record skip so a deleted occurrence of a recurring series never regenerates.
       if (existing.series_id && existing.series_original_date) {
         await conn.execute(
@@ -2064,6 +2128,9 @@ export class CrmStore {
     horizonEndIso: string,
     conn: PoolConnection,
   ): Promise<Performance[]> {
+    // Lock the series row so concurrent getState()/scheduler calls can never insert duplicate occurrences.
+    await conn.query("SELECT id FROM recurring_lesson_series WHERE id = ? FOR UPDATE", [series.id]);
+
     if (!series.active) return [];
     const effectiveEnd =
       series.end_date && series.end_date < horizonEndIso ? series.end_date : horizonEndIso;
@@ -2097,8 +2164,6 @@ export class CrmStore {
       existingDates.add(r.original_date);
     }
 
-    const customer = await this.getCustomer(series.customer_id, conn);
-    let remainingCredits = customer.prepaid_lesson_credits ?? 0;
     const createdIds: number[] = [];
     const createdAt = nowIso(this.tz);
     const today = todayIso(this.tz);
@@ -2110,9 +2175,7 @@ export class CrmStore {
         let paidAt: string | null = null;
         let consolidatedByDocId: number | null = null;
 
-        if (remainingCredits > 0) {
-          remainingCredits -= 1;
-          await this.adjustCustomerPrepaidCredits(series.customer_id, -1, conn);
+        if (await this.consumeOnePrepaidCredit(series.customer_id, conn)) {
           paymentStatus = "paid";
           paymentSource = "bundle";
           paidAt = today;
@@ -2160,6 +2223,15 @@ export class CrmStore {
 
   /** Ensures all active recurring lesson series have occurrences generated ~3 months (92 days) ahead. */
   async ensureSeriesHorizon(horizonDays = 92): Promise<Performance[]> {
+    if (this.horizonInFlight) return this.horizonInFlight;
+    const task = this.runEnsureSeriesHorizon(horizonDays).finally(() => {
+      this.horizonInFlight = null;
+    });
+    this.horizonInFlight = task;
+    return task;
+  }
+
+  private async runEnsureSeriesHorizon(horizonDays: number): Promise<Performance[]> {
     const today = todayIso(this.tz);
     const horizonStart = shiftIsoDate(today, -1);
     const horizonEnd = shiftIsoDate(today, horizonDays);
@@ -2189,6 +2261,13 @@ export class CrmStore {
       throw new ApiError("תאריך הסיום חייב להיות אחרי תאריך ההתחלה", 400);
     }
     const weekday = data.weekday !== undefined ? data.weekday : isoWeekday(data.start_date);
+    if (data.end_date) {
+      const firstOffset = (weekday - isoWeekday(data.start_date) + 7) % 7;
+      const firstDate = shiftIsoDate(data.start_date, firstOffset);
+      if (firstDate > data.end_date) {
+        throw new ApiError("לא נמצא אף תאריך תואם בין תאריך ההתחלה לתאריך הסיום שנבחרו", 400);
+      }
+    }
     const horizonEnd = shiftIsoDate(todayIso(this.tz), 92);
 
     return this.withTransaction(async (conn) => {
@@ -2234,7 +2313,8 @@ export class CrmStore {
 
   /**
    * "Edit this occurrence onwards": updates series template and all unmodified future unpaid
-   * scheduled occurrences >= fromDate, while preserving past/completed/paid lessons and custom single edits.
+   * scheduled occurrences >= fromDate (plus the occurrence at fromDate itself even if previously edited),
+   * while preserving past/completed/paid lessons and later custom single edits.
    */
   async updateRecurringSeriesFromDate(
     seriesId: number,
@@ -2252,14 +2332,36 @@ export class CrmStore {
     }
 
     return this.withTransaction(async (conn) => {
+      await conn.query("SELECT id FROM recurring_lesson_series WHERE id = ? FOR UPDATE", [seriesId]);
       const current = await this.getRecurringSeries(seriesId, conn);
-      const nextWeekday = data.weekday ?? current.weekday;
+
+      let dayDelta = 0;
+      let nextWeekday = current.weekday;
+      if (data.target_date) {
+        dayDelta = daysBetweenIso(fromDate, data.target_date);
+        if (Math.abs(dayDelta) > 365) {
+          throw new ApiError("לא ניתן להזיז סדרה ביותר משנה אחת – יש ליצור סדרה חדשה", 400);
+        }
+        nextWeekday = isoWeekday(data.target_date);
+      } else if (data.weekday !== undefined && data.weekday !== current.weekday) {
+        // Shift forward (1..6 days) rather than jumping backwards into the past (e.g. Sat -> Sun is +1, not -6).
+        dayDelta = (data.weekday - current.weekday + 7) % 7;
+        nextWeekday = data.weekday;
+      }
+
       const nextTime = data.event_time !== undefined ? data.event_time : current.event_time;
       const nextDuration = data.duration_minutes ?? current.duration_minutes;
       const nextLocation = data.location !== undefined ? data.location : current.location;
       const nextPrice = data.price_ils !== undefined ? data.price_ils : current.price_ils;
       const nextProductKey = data.product_key !== undefined ? data.product_key : current.product_key;
       const nextEndDate = data.end_date !== undefined ? data.end_date : current.end_date;
+      if (nextEndDate && nextEndDate < current.start_date) {
+        throw new ApiError("תאריך הסיום חייב להיות אחרי תאריך ההתחלה של הסדרה", 400);
+      }
+      const nextStartDate =
+        data.target_date && data.target_date < current.start_date
+          ? data.target_date
+          : current.start_date;
       const nextNotes = data.notes !== undefined ? data.notes : current.notes;
       const nextReminders =
         data.payment_reminders_enabled !== undefined
@@ -2270,7 +2372,7 @@ export class CrmStore {
       await conn.execute(
         `UPDATE recurring_lesson_series
          SET product_key = ?, weekday = ?, event_time = ?, duration_minutes = ?,
-             location = ?, price_ils = ?, end_date = ?, notes = ?,
+             location = ?, price_ils = ?, start_date = ?, end_date = ?, notes = ?,
              payment_reminders_enabled = ?, updated_at = ?
          WHERE id = ?`,
         [
@@ -2280,6 +2382,7 @@ export class CrmStore {
           nextDuration,
           nextLocation,
           nextPrice,
+          nextStartDate,
           nextEndDate,
           nextNotes,
           nextReminders ? 1 : 0,
@@ -2288,7 +2391,8 @@ export class CrmStore {
         ],
       );
 
-      // Select unmodified future unpaid scheduled occurrences from fromDate onward.
+      // Select unmodified future unpaid scheduled occurrences from fromDate onward,
+      // plus the anchor occurrence at fromDate itself even if it was previously customized.
       const [rows] = await conn.query<PerformanceRow[]>(
         `SELECT p.*,
                 l.full_name AS customer_name,
@@ -2301,15 +2405,14 @@ export class CrmStore {
            AND p.event_date >= ?
            AND p.status = 'scheduled'
            AND p.payment_status = 'unpaid'
-           AND p.series_exception = 0
+           AND (p.series_exception = 0 OR p.event_date = ?)
          ORDER BY p.event_date ASC`,
-        [seriesId, fromDate],
+        [seriesId, fromDate, fromDate],
       );
 
       const previousSnapshots = new Map<number, Performance>();
       const updatedIds: number[] = [];
       const removedPerformances: Performance[] = [];
-      const dayDelta = nextWeekday - current.weekday;
 
       for (const row of rows) {
         const prev = rowToPerformance(row);
@@ -2328,8 +2431,8 @@ export class CrmStore {
         previousSnapshots.set(prev.id, prev);
         await conn.execute(
           `UPDATE performances
-           SET product_key = ?, event_date = ?, series_original_date = ?, event_time = ?,
-               duration_minutes = ?, location = ?, price_ils = ?, notes = ?,
+           SET product_key = ?, event_date = ?, series_original_date = ?, series_exception = 0,
+               event_time = ?, duration_minutes = ?, location = ?, price_ils = ?, notes = ?,
                payment_reminders_enabled = ?, updated_at = ?
            WHERE id = ?`,
           [
@@ -2351,7 +2454,14 @@ export class CrmStore {
 
       const series = await this.getRecurringSeries(seriesId, conn);
       const horizonEnd = shiftIsoDate(todayIso(this.tz), 92);
-      const newlyMaterialized = await this.materializeSeriesInConn(series, fromDate, horizonEnd, conn);
+      const materializeStart =
+        data.target_date && data.target_date < fromDate ? data.target_date : fromDate;
+      const newlyMaterialized = await this.materializeSeriesInConn(
+        series,
+        materializeStart,
+        horizonEnd,
+        conn,
+      );
       const updatedPerformances: Performance[] = [...newlyMaterialized];
       for (const id of updatedIds) {
         updatedPerformances.push(await this.getPerformance(id, conn));
@@ -2362,14 +2472,20 @@ export class CrmStore {
   }
 
   /**
-   * "Cancel this occurrence onwards": ends the series before `fromDate` and cancels all future
-   * unpaid scheduled occurrences on or after `fromDate` (keeping paid/completed history intact).
+   * "Cancel this occurrence onwards": ends the series before `fromDate`, cancels all future
+   * unpaid (and auto-consumed prepaid bundle) scheduled occurrences on or after `fromDate`,
+   * refunds canceled bundle credits back to the student, and keeps individually paid/completed history intact.
    */
   async cancelRecurringSeriesFromDate(
     seriesId: number,
     fromDate: string,
-  ): Promise<{ series: RecurringLessonSeries; canceledPerformances: Performance[] }> {
+  ): Promise<{
+    series: RecurringLessonSeries;
+    canceledPerformances: Performance[];
+    refundedCredits: number;
+  }> {
     return this.withTransaction(async (conn) => {
+      await conn.query("SELECT id FROM recurring_lesson_series WHERE id = ? FOR UPDATE", [seriesId]);
       const current = await this.getRecurringSeries(seriesId, conn);
       const newEndDate = shiftIsoDate(fromDate, -1);
       const stillActive = newEndDate >= current.start_date && newEndDate >= todayIso(this.tz);
@@ -2393,22 +2509,45 @@ export class CrmStore {
          WHERE p.series_id = ?
            AND p.event_date >= ?
            AND p.status = 'scheduled'
-           AND p.payment_status = 'unpaid'
+           AND (p.payment_status = 'unpaid' OR (p.payment_status = 'paid' AND p.payment_source = 'bundle'))
          ORDER BY p.event_date ASC`,
         [seriesId, fromDate],
       );
 
       const canceledPerformances: Performance[] = [];
+      let refundedCredits = 0;
       for (const row of rows) {
-        await conn.execute(
-          "UPDATE performances SET status = 'canceled', updated_at = ? WHERE id = ?",
-          [updatedAt, row.id],
-        );
-        canceledPerformances.push(rowToPerformance(row));
+        const perf = rowToPerformance(row);
+        if (perf.payment_status === "paid" && perf.payment_source === "bundle") {
+          refundedCredits += 1;
+          await conn.execute(
+            `UPDATE performances
+             SET status = 'canceled',
+                 payment_status = 'unpaid',
+                 payment_source = 'none',
+                 paid_at = NULL,
+                 sumit_doc_id = NULL,
+                 sumit_doc_number = NULL,
+                 sheet_consolidated_by_doc_id = NULL,
+                 updated_at = ?
+             WHERE id = ?`,
+            [updatedAt, row.id],
+          );
+        } else {
+          await conn.execute(
+            "UPDATE performances SET status = 'canceled', updated_at = ? WHERE id = ?",
+            [updatedAt, row.id],
+          );
+        }
+        canceledPerformances.push(perf);
+      }
+
+      if (refundedCredits > 0) {
+        await this.adjustCustomerPrepaidCredits(current.customer_id, refundedCredits, conn);
       }
 
       const series = await this.getRecurringSeries(seriesId, conn);
-      return { series, canceledPerformances };
+      return { series, canceledPerformances, refundedCredits };
     });
   }
 
@@ -2422,32 +2561,48 @@ export class CrmStore {
       sumit_doc_id?: number | null;
       sumit_doc_number?: number | null;
       sheet_consolidated_by_doc_id?: number | null;
+      clear_payment_links?: boolean;
     },
     conn?: PoolConnection,
   ): Promise<Performance> {
     const q = conn ?? this.pool;
     const updatedAt = nowIso(this.tz);
-    await q.execute(
-      `UPDATE performances
-       SET payment_status = ?,
-           payment_source = ?,
-           paid_at = ?,
-           sumit_doc_id = COALESCE(?, sumit_doc_id),
-           sumit_doc_number = COALESCE(?, sumit_doc_number),
-           sheet_consolidated_by_doc_id = COALESCE(?, sheet_consolidated_by_doc_id),
-           updated_at = ?
-       WHERE id = ?`,
-      [
-        data.payment_status,
-        data.payment_source,
-        data.paid_at,
-        data.sumit_doc_id ?? null,
-        data.sumit_doc_number ?? null,
-        data.sheet_consolidated_by_doc_id ?? null,
-        updatedAt,
-        performanceId,
-      ],
-    );
+    if (data.clear_payment_links || data.payment_status !== "paid") {
+      await q.execute(
+        `UPDATE performances
+         SET payment_status = ?,
+             payment_source = ?,
+             paid_at = ?,
+             sumit_doc_id = NULL,
+             sumit_doc_number = NULL,
+             sheet_consolidated_by_doc_id = NULL,
+             updated_at = ?
+         WHERE id = ?`,
+        [data.payment_status, data.payment_source, data.paid_at, updatedAt, performanceId],
+      );
+    } else {
+      await q.execute(
+        `UPDATE performances
+         SET payment_status = ?,
+             payment_source = ?,
+             paid_at = ?,
+             sumit_doc_id = COALESCE(?, sumit_doc_id),
+             sumit_doc_number = COALESCE(?, sumit_doc_number),
+             sheet_consolidated_by_doc_id = COALESCE(?, sheet_consolidated_by_doc_id),
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          data.payment_status,
+          data.payment_source,
+          data.paid_at,
+          data.sumit_doc_id ?? null,
+          data.sumit_doc_number ?? null,
+          data.sheet_consolidated_by_doc_id ?? null,
+          updatedAt,
+          performanceId,
+        ],
+      );
+    }
     return this.getPerformance(performanceId, conn);
   }
 
@@ -2553,12 +2708,34 @@ export class CrmStore {
     return row ? rowToSumitReceipt(row) : null;
   }
 
+  async getSumitReceiptForUpdate(
+    docId: number,
+    conn: PoolConnection,
+  ): Promise<SumitReceiptRecord | null> {
+    const [rows] = await conn.query<SumitReceiptRow[]>(
+      "SELECT * FROM sumit_receipts WHERE doc_id = ? FOR UPDATE",
+      [docId],
+    );
+    const row = rows[0];
+    return row ? rowToSumitReceipt(row) : null;
+  }
+
   async listSumitReceipts(status?: SumitReceiptStatus): Promise<SumitReceiptRecord[]> {
     const whereSql = status ? "WHERE status = ?" : "";
     const params = status ? [status] : [];
     const [rows] = await this.pool.query<SumitReceiptRow[]>(
       `SELECT * FROM sumit_receipts ${whereSql} ORDER BY doc_date DESC, doc_id DESC LIMIT 200`,
       params,
+    );
+    return rows.map(rowToSumitReceipt);
+  }
+
+  async listPendingSumitReceipts(): Promise<SumitReceiptRecord[]> {
+    const [rows] = await this.pool.query<SumitReceiptRow[]>(
+      `SELECT * FROM sumit_receipts
+       WHERE status IN ('pending_review', 'refund_notice')
+       ORDER BY doc_date DESC, doc_id DESC
+       LIMIT 200`,
     );
     return rows.map(rowToSumitReceipt);
   }
@@ -2782,6 +2959,22 @@ export class CrmStore {
       "INSERT INTO notifications (lead_id, kind, text, created_at, is_read) VALUES (?, ?, ?, ?, 0)",
       [customerId, kind, text, nowIso(this.tz)],
     );
+  }
+
+  /** Inserts an unread notification only if an identical unread alert does not already exist. */
+  async notifyOnceIfUnread(
+    customerId: number | null,
+    kind: NotificationKind,
+    text: string,
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    const [existing] = await q.query<Array<RowDataPacket & { id: number }>>(
+      "SELECT id FROM notifications WHERE is_read = 0 AND kind = ? AND text = ? LIMIT 1",
+      [kind, text],
+    );
+    if (existing.length > 0) return;
+    await this.notify(customerId, kind, text, conn);
   }
 
   async markNotificationRead(id?: number): Promise<void> {

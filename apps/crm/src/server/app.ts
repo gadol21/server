@@ -212,8 +212,8 @@ export function createApp({
 
   const handleDeleteCustomer = async (c: Context) => {
     const customerId = parsePositiveId(c.req.param("id") ?? "");
-    await service.deleteCustomer(customerId);
-    return c.json({ ok: true });
+    const res = await service.deleteCustomer(customerId);
+    return c.json({ ok: true, ...res });
   };
 
   const handleGetCustomerLog = async (c: Context) => {
@@ -383,8 +383,8 @@ export function createApp({
 
   app.delete("/api/performances/:id", async (c) => {
     const performanceId = parsePositiveId(c.req.param("id") ?? "");
-    await service.deletePerformance(performanceId);
-    return c.json({ ok: true });
+    const res = await service.deletePerformance(performanceId);
+    return c.json({ ok: true, ...res });
   });
 
   app.put("/api/performances/:id/payment", async (c) => {

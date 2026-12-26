@@ -48,6 +48,12 @@ function normName(s: string | null | undefined): string {
   return ingest.normText(s || "");
 }
 
+function nameTokens(s: string | null | undefined): string[] {
+  return normName(s)
+    .split(/[\s\-–—,/]+/)
+    .filter((t) => t.length >= 2);
+}
+
 /**
  * Finds a high-confidence 1:1 deterministic match between a Sumit receipt and a single open unpaid
  * CRM event. Any bundle, multi-lesson payment, parent/name ambiguity, or multiple open candidates
@@ -96,13 +102,52 @@ export function findDeterministicMatch(
     (p) => p.customer_id === customer.id && p.status !== "canceled" && (p.payment_status ?? "unpaid") === "unpaid",
   );
 
-  // If the receipt total looks like a multiple of the student's single lesson price (e.g. 2x180=360),
-  // send to AI + approval even if only one event is within 14 days.
+  const exactCandidates = customerOpen.filter((p) => {
+    if (p.price_ils === null) return false;
+    const priceDiff = Math.abs(p.price_ils - receiptShekels);
+    const dayDiff = Math.abs(daysBetweenIso(p.event_date, receipt.date));
+    return priceDiff <= 0.5 && dayDiff <= 14;
+  });
+
+  if (exactCandidates.length === 1) {
+    const candidate = exactCandidates[0]!;
+    // Safety check: if the customer also has >= 2 other open unpaid events whose prices sum to
+    // the exact receipt amount (e.g. two 200 ILS lessons + one 400 ILS event), defer to AI approval.
+    const others = customerOpen.filter(
+      (p) =>
+        p.id !== candidate.id &&
+        p.price_ils !== null &&
+        p.price_ils > 0 &&
+        Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 31,
+    );
+    if (others.length >= 2) {
+      const otherSum = others.reduce((acc, e) => acc + (e.price_ils ?? 0), 0);
+      if (Math.abs(otherSum - receiptShekels) <= 0.5) {
+        return {
+          matched: false,
+          customer_id: customer.id,
+          performance: null,
+          reason: "possible_multi_lesson_or_bundle",
+        };
+      }
+    }
+    return {
+      matched: true,
+      customer_id: customer.id,
+      performance: candidate,
+      reason: "exact_customer_amount_date",
+    };
+  }
+
+  // If no single event matched and total looks like a multiple of the student's single lesson price,
+  // classify clearly as a multi-lesson/bundle candidate for AI + approval.
   const singleLessonPrice =
     customer.lesson_default_price_ils ??
+    customerOpen.find((e) => e.event_kind === "lesson" && e.price_ils && e.price_ils > 0)?.price_ils ??
     customerOpen.find((e) => e.price_ils && e.price_ils > 0)?.price_ils ??
     null;
   if (
+    exactCandidates.length === 0 &&
     singleLessonPrice &&
     singleLessonPrice > 0 &&
     receiptShekels > singleLessonPrice * 1.5
@@ -115,28 +160,17 @@ export function findDeterministicMatch(
     };
   }
 
-  const exactCandidates = customerOpen.filter((p) => {
-    if (p.price_ils === null) return false;
-    const priceDiff = Math.abs(p.price_ils - receiptShekels);
-    const dayDiff = Math.abs(daysBetweenIso(p.event_date, receipt.date));
-    return priceDiff <= 0.5 && dayDiff <= 14;
-  });
-
-  if (exactCandidates.length === 1) {
-    return {
-      matched: true,
-      customer_id: customer.id,
-      performance: exactCandidates[0]!,
-      reason: "exact_customer_amount_date",
-    };
-  }
-
   return {
     matched: false,
     customer_id: customer.id,
     performance: null,
     reason: exactCandidates.length > 1 ? "multiple_matching_events" : "no_exact_event_window",
   };
+}
+
+export interface ReceiptAiCorrelationOutcome {
+  suggestion: SumitAiSuggestion | null;
+  error: string | null;
 }
 
 export interface ReceiptAiCorrelator {
@@ -146,19 +180,74 @@ export interface ReceiptAiCorrelator {
     openUnpaidEvents: readonly Performance[],
     cfg: RuntimeConfig,
   ): Promise<SumitAiSuggestion | null>;
+  suggestWithDiagnostics?(
+    receipt: IncomingSumitReceipt,
+    customers: readonly Customer[],
+    openUnpaidEvents: readonly Performance[],
+    cfg: RuntimeConfig,
+  ): Promise<ReceiptAiCorrelationOutcome>;
+}
+
+export async function runReceiptAiCorrelator(
+  correlator: ReceiptAiCorrelator,
+  receipt: IncomingSumitReceipt,
+  customers: readonly Customer[],
+  openUnpaidEvents: readonly Performance[],
+  cfg: RuntimeConfig,
+): Promise<ReceiptAiCorrelationOutcome> {
+  if (correlator.suggestWithDiagnostics) {
+    return correlator.suggestWithDiagnostics(receipt, customers, openUnpaidEvents, cfg);
+  }
+  try {
+    const suggestion = await correlator.suggest(receipt, customers, openUnpaidEvents, cfg);
+    return { suggestion, error: null };
+  } catch (err) {
+    return {
+      suggestion: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export class NoopReceiptAiCorrelator implements ReceiptAiCorrelator {
   async suggest(): Promise<SumitAiSuggestion | null> {
     return null;
   }
+  async suggestWithDiagnostics(): Promise<ReceiptAiCorrelationOutcome> {
+    return { suggestion: null, error: null };
+  }
+}
+
+function scoreCustomerRelevance(
+  c: Customer,
+  receipt: IncomingSumitReceipt,
+  receiptTokens: readonly string[],
+  openCustomerIds: ReadonlySet<number>,
+): number {
+  let score = 0;
+  const rPhone = ingest.phoneKey(receipt.customer_phone ?? "");
+  const rEmail = ingest.emailKey(receipt.customer_email ?? "");
+  if (rPhone && ingest.phoneKey(c.phone) === rPhone) score += 100;
+  if (rEmail && ingest.emailKey(c.email) === rEmail) score += 100;
+
+  const haystack = normName(`${c.full_name} ${c.payer_name ?? ""} ${c.organization}`);
+  if (receiptTokens.length > 0) {
+    for (const tok of receiptTokens) {
+      if (haystack.includes(tok)) score += 20;
+    }
+  }
+  if (openCustomerIds.has(c.id)) score += 15;
+  if (c.status !== "irrelevant") score += 5;
+  return score;
 }
 
 export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
   private readonly cfg: GeminiConfig;
+  private readonly fetchImpl: typeof fetch;
 
-  constructor(cfg: GeminiConfig) {
+  constructor(cfg: GeminiConfig, fetchImpl: typeof fetch = fetch) {
     this.cfg = cfg;
+    this.fetchImpl = fetchImpl;
   }
 
   async suggest(
@@ -167,30 +256,54 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
     openUnpaidEvents: readonly Performance[],
     runtimeCfg: RuntimeConfig,
   ): Promise<SumitAiSuggestion | null> {
-    // Keep prompt compact and relevant: up to 80 active/lesson customers and up to 120 open unpaid events.
-    const candidateCustomers = customers.slice(0, 80).map((c) => ({
-      id: c.id,
-      name: c.full_name,
-      payer_name: c.payer_name || undefined,
-      organization: c.organization || undefined,
-      phone: c.phone || undefined,
-      default_lesson_price: c.lesson_default_price_ils ?? undefined,
-    }));
+    const outcome = await this.suggestWithDiagnostics(receipt, customers, openUnpaidEvents, runtimeCfg);
+    return outcome.suggestion;
+  }
 
-    const candidateEvents = openUnpaidEvents
+  async suggestWithDiagnostics(
+    receipt: IncomingSumitReceipt,
+    customers: readonly Customer[],
+    openUnpaidEvents: readonly Performance[],
+    runtimeCfg: RuntimeConfig,
+  ): Promise<ReceiptAiCorrelationOutcome> {
+    const eligibleEvents = openUnpaidEvents
       .filter((e) => e.status !== "canceled" && (e.payment_status ?? "unpaid") === "unpaid")
-      .slice(0, 120)
-      .map((e) => ({
-        id: e.id,
-        customer_id: e.customer_id,
-        customer_name: e.customer_name,
-        payer_name: e.customer_payer_name || undefined,
-        event_kind: e.event_kind ?? "performance",
-        title: resolveEventTitle(e, runtimeCfg),
-        date: e.event_date,
-        price_ils: e.price_ils,
-        is_recurring: Boolean(e.series_id),
+      .sort(
+        (a, b) =>
+          Math.abs(daysBetweenIso(a.event_date, receipt.date)) -
+          Math.abs(daysBetweenIso(b.event_date, receipt.date)),
+      );
+    const openCustomerIds = new Set(eligibleEvents.map((e) => e.customer_id));
+    const receiptTokens = nameTokens(`${receipt.customer} ${receipt.description ?? ""}`);
+
+    // Prioritize matching/relevant customers and closest-date unpaid events so older records aren't cut off.
+    const candidateCustomers = [...customers]
+      .sort(
+        (a, b) =>
+          scoreCustomerRelevance(b, receipt, receiptTokens, openCustomerIds) -
+          scoreCustomerRelevance(a, receipt, receiptTokens, openCustomerIds),
+      )
+      .slice(0, 80)
+      .map((c) => ({
+        id: c.id,
+        name: c.full_name,
+        payer_name: c.payer_name || undefined,
+        organization: c.organization || undefined,
+        phone: c.phone || undefined,
+        default_lesson_price: c.lesson_default_price_ils ?? undefined,
       }));
+
+    const candidateEvents = eligibleEvents.slice(0, 120).map((e) => ({
+      id: e.id,
+      customer_id: e.customer_id,
+      customer_name: e.customer_name,
+      payer_name: e.customer_payer_name || undefined,
+      event_kind: e.event_kind ?? "performance",
+      title: resolveEventTitle(e, runtimeCfg),
+      date: e.event_date,
+      price_ils: e.price_ils,
+      is_recurring: Boolean(e.series_id),
+    }));
 
     const systemPrompt =
       "You correlate incoming Hebrew/English Sumit receipts to pending unpaid events (performances or vocal lessons) in a music teacher & performer CRM. " +
@@ -241,7 +354,7 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
     )}:generateContent?key=${encodeURIComponent(this.cfg.apiKey)}`;
 
     try {
-      const resp = await fetch(url, {
+      const resp = await this.fetchImpl(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -256,18 +369,34 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
         signal: AbortSignal.timeout(25_000),
       });
       if (!resp.ok) {
-        console.warn(`[sumit-ai] Gemini HTTP ${resp.status}`);
-        return null;
+        const body = await resp.text().catch(() => "");
+        let detail = "";
+        try {
+          const errJson = JSON.parse(body) as { error?: { message?: string } };
+          detail = errJson.error?.message?.trim() ?? "";
+        } catch {
+          detail = body.trim().slice(0, 140);
+        }
+        const errorMsg =
+          resp.status === 401 || resp.status === 403
+            ? `מפתח GEMINI_API_KEY לא תקין או ללא הרשאה (HTTP ${resp.status})`
+            : resp.status === 429
+              ? "חריגה זמנית ממכסת Gemini AI (HTTP 429)"
+              : `שגיאת Gemini AI (HTTP ${resp.status}${detail ? `: ${detail}` : ""})`;
+        console.warn(`[sumit-ai] ${errorMsg}`);
+        return { suggestion: null, error: errorMsg };
       }
       const data = (await resp.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
       const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!text) return null;
+      if (!text) {
+        return { suggestion: null, error: "Gemini החזיר תגובה ריקה" };
+      }
       const parsed = JSON.parse(text) as Partial<SumitAiSuggestion>;
 
       const validCustomerIds = new Set(customers.map((c) => c.id));
-      const validEventIds = new Set(openUnpaidEvents.map((e) => e.id));
+      const validEventIds = new Set(eligibleEvents.map((e) => e.id));
       const action =
         parsed.action === "match_events" ||
         parsed.action === "prepaid_bundle" ||
@@ -299,20 +428,24 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
         parsed.confidence === "high" || parsed.confidence === "medium" ? parsed.confidence : "low";
 
       return {
-        action,
-        customer_id: customerId,
-        performance_ids: performanceIds,
-        bundle_lesson_count: bundleCount,
-        confidence,
-        reason: typeof parsed.reason === "string" ? parsed.reason.slice(0, 500) : "",
-        sheet_title: typeof parsed.sheet_title === "string" ? parsed.sheet_title.slice(0, 255) : undefined,
+        suggestion: {
+          action,
+          customer_id: customerId,
+          performance_ids: performanceIds,
+          bundle_lesson_count: bundleCount,
+          confidence,
+          reason: typeof parsed.reason === "string" ? parsed.reason.slice(0, 500) : "",
+          sheet_title: typeof parsed.sheet_title === "string" ? parsed.sheet_title.slice(0, 255) : undefined,
+        },
+        error: null,
       };
     } catch (err) {
-      console.warn(
-        "[sumit-ai] Gemini correlation failed:",
-        err instanceof Error ? err.message : err,
-      );
-      return null;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn("[sumit-ai] Gemini correlation failed:", msg);
+      return {
+        suggestion: null,
+        error: `חיבור ל-Gemini AI נכשל: ${msg}`,
+      };
     }
   }
 }

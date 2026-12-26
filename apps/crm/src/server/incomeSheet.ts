@@ -33,6 +33,7 @@ export interface SheetTabMeta {
   sheetId: number;
   title: string;
   rightToLeft: boolean;
+  rowCount: number;
 }
 
 export interface SheetRowLocator {
@@ -88,6 +89,7 @@ export interface IncomeSheetClient {
   appendPaidRow(row: SheetPaidRowInput): Promise<void>;
   updateUnpaidRow(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
   markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean>;
+  revertRowToUnpaid(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
   deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number>;
 }
 
@@ -139,6 +141,31 @@ function normCell(v: unknown): string {
     .toLowerCase();
 }
 
+/** Returns true if Col A indicates an unpaid row (`"טרם"` or blank `""`). */
+export function isUnpaidStatusCell(v: unknown): boolean {
+  const n = normCell(v);
+  return n === "" || n === "טרם";
+}
+
+/**
+ * Prevents accidental formula evaluation/injection when writing user-entered strings
+ * with `valueInputOption=USER_ENTERED` (e.g. phone numbers or titles starting with `+`, `-`, `=`, `@`).
+ */
+export function sanitizeSheetText(value: string): string {
+  const trimmed = value.trim();
+  if (/^[=+\-@]/.test(trimmed)) {
+    return `'${trimmed}`;
+  }
+  return value;
+}
+
+export interface FindDynamicRowOptions {
+  /** Only match unpaid rows (Col A is `"טרם"` or blank) so settled rows are never touched. */
+  unpaidOnly?: boolean;
+  /** Also allow matching a row whose Col A equals this exact paid text (for idempotent retries). */
+  allowPaidText?: string;
+}
+
 /**
  * Pure dynamic row lookup matching `(Col B: customer, Col I: event date)` with optional
  * `Col H: event title` tie-breaker. Returns 0-based row indices in the sheet (row 0 = header).
@@ -147,16 +174,24 @@ export function findDynamicRowIndex(
   rows: ReadonlyArray<ReadonlyArray<unknown>>,
   locator: Pick<SheetRowLocator, "customer" | "date" | "title">,
   excludeIndices: ReadonlySet<number> = new Set(),
+  opts: FindDynamicRowOptions = {},
 ): number {
   const targetCustomer = normCell(locator.customer);
   const targetDate = normCell(locator.date);
   const targetTitle = locator.title ? normCell(locator.title) : "";
+  const allowedPaidNorm = opts.allowPaidText ? normCell(opts.allowPaidText) : "";
 
   const candidates: number[] = [];
   // Scan rows starting at index 1 (skip header row 0)
   for (let i = 1; i < rows.length; i += 1) {
     if (excludeIndices.has(i)) continue;
     const r = rows[i] ?? [];
+    if (opts.unpaidOnly) {
+      const colA = r[0];
+      const matchesUnpaid = isUnpaidStatusCell(colA);
+      const matchesAllowedPaid = Boolean(allowedPaidNorm && normCell(colA) === allowedPaidNorm);
+      if (!matchesUnpaid && !matchesAllowedPaid) continue;
+    }
     const colCustomer = normCell(r[1]);
     const colDate = normCell(r[8]);
     if (colCustomer === targetCustomer && colDate === targetDate) {
@@ -176,10 +211,19 @@ export function findDynamicRowIndex(
 
 function parseServiceAccount(raw: string): ServiceAccountKey {
   const trimmed = raw.trim();
-  const jsonText = trimmed.startsWith("{")
-    ? trimmed
-    : Buffer.from(trimmed, "base64").toString("utf8");
-  const parsed = JSON.parse(jsonText) as Partial<ServiceAccountKey>;
+  let parsed: Partial<ServiceAccountKey>;
+  try {
+    const jsonText = trimmed.startsWith("{")
+      ? trimmed
+      : Buffer.from(trimmed, "base64").toString("utf8");
+    parsed = JSON.parse(jsonText) as Partial<ServiceAccountKey>;
+  } catch (err) {
+    throw new Error(
+      `Invalid GOOGLE_SERVICE_ACCOUNT_JSON_B64: failed to decode/parse JSON (${
+        err instanceof Error ? err.message : String(err)
+      })`,
+    );
+  }
   if (!parsed.client_email || !parsed.private_key) {
     throw new Error("Invalid GOOGLE_SERVICE_ACCOUNT_JSON_B64: missing client_email or private_key");
   }
@@ -188,6 +232,38 @@ function parseServiceAccount(raw: string): ServiceAccountKey {
     private_key: parsed.private_key,
     token_uri: parsed.token_uri || "https://oauth2.googleapis.com/token",
   };
+}
+
+function extractGoogleErrorDetail(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: string } | string };
+    if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error.trim();
+    if (parsed.error && typeof parsed.error === "object" && parsed.error.message) {
+      return parsed.error.message.trim();
+    }
+  } catch {
+    // Not JSON; fall through to trimmed text.
+  }
+  return body.trim().slice(0, 220);
+}
+
+function formatGoogleSheetsHttpError(status: number, body: string, serviceAccountEmail: string): string {
+  const detail = extractGoogleErrorDetail(body);
+  if (status === 403) {
+    return `אין הרשאת עריכה לאקסל ההכנסות (HTTP 403). יש לשתף את הגיליון כ"עורך" (Editor) עם ${serviceAccountEmail}`;
+  }
+  if (status === 404) {
+    return "אקסל ההכנסות לא נמצא ב-Google Sheets (HTTP 404). יש לבדוק את INCOME_SHEET_ID בהגדרות השרת";
+  }
+  if (status === 429) {
+    return "חריגה זמנית ממכסת הקריאות של Google Sheets (HTTP 429) – יש לנסות שוב בעוד דקה";
+  }
+  if (status === 401) {
+    return `אימות Google Sheets נכשל (HTTP 401) – יש לבדוק את GOOGLE_SERVICE_ACCOUNT_JSON_B64 (${detail || "unauthorized"})`;
+  }
+  return detail
+    ? `שגיאת Google Sheets (HTTP ${status}): ${detail}`
+    : `שגיאת Google Sheets (HTTP ${status})`;
 }
 
 function base64Url(input: string | Buffer): string {
@@ -212,6 +288,9 @@ export class NoopIncomeSheetClient implements IncomeSheetClient {
   async markRowPaid(): Promise<boolean> {
     return false;
   }
+  async revertRowToUnpaid(): Promise<boolean> {
+    return false;
+  }
   async deleteMatchingRows(): Promise<number> {
     return 0;
   }
@@ -224,12 +303,23 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
   private readonly fetchImpl: typeof fetch;
   private cachedToken: { token: string; expiresAtMs: number } | null = null;
   private sheetMetaCache: Map<string, SheetTabMeta> | null = null;
-  private ensureTabInFlight = new Map<string, Promise<number>>();
+  private ensureTabInFlight = new Map<string, Promise<SheetTabMeta>>();
+  private writeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(cfg: IncomeSheetConfig, fetchImpl: typeof fetch = fetch) {
     this.cfg = cfg;
     this.sa = parseServiceAccount(cfg.serviceAccountRaw);
     this.fetchImpl = fetchImpl;
+  }
+
+  /** Serializes all read-modify-write Sheet mutations so concurrent requests never overwrite each other. */
+  private withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.writeQueue.then(fn, fn);
+    this.writeQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   private async getAccessToken(): Promise<string> {
@@ -251,23 +341,49 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
       }),
     );
     const signingInput = `${header}.${payload}`;
-    const signer = crypto.createSign("RSA-SHA256");
-    signer.update(signingInput);
-    const signature = base64Url(signer.sign(this.sa.private_key));
+    let signature: string;
+    try {
+      const signer = crypto.createSign("RSA-SHA256");
+      signer.update(signingInput);
+      signature = base64Url(signer.sign(this.sa.private_key));
+    } catch (err) {
+      throw new Error(
+        `חתימת מפתח Google Service Account נכשלה – בדוק את GOOGLE_SERVICE_ACCOUNT_JSON_B64 (${
+          err instanceof Error ? err.message : String(err)
+        })`,
+      );
+    }
     const assertion = `${signingInput}.${signature}`;
 
-    const resp = await this.fetchImpl(tokenUri, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        assertion,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const data = (await resp.json()) as { access_token?: string; expires_in?: number; error?: string };
+    let resp: Response;
+    try {
+      resp = await this.fetchImpl(tokenUri, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+          assertion,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (err) {
+      throw new Error(
+        `לא ניתן להתחבר לשרת האימות של Google (רשת או פסק זמן): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    const data = (await resp.json().catch(() => ({}))) as {
+      access_token?: string;
+      expires_in?: number;
+      error?: string;
+      error_description?: string;
+    };
     if (!resp.ok || !data.access_token) {
-      throw new Error(`Google token exchange failed: ${data.error || resp.status}`);
+      const reason = data.error_description || data.error || `HTTP ${resp.status}`;
+      throw new Error(
+        `אימות מול Google Service Account (${this.sa.client_email}) נכשל: ${reason}`,
+      );
     }
     this.cachedToken = {
       token: data.access_token,
@@ -279,18 +395,27 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
   private async sheetsRequest<T>(pathSuffix: string, init: RequestInit = {}): Promise<T> {
     const token = await this.getAccessToken();
     const url = `${SHEETS_BASE}/${encodeURIComponent(this.cfg.sheetId)}${pathSuffix}`;
-    const resp = await this.fetchImpl(url, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        ...(init.headers ?? {}),
-      },
-      signal: AbortSignal.timeout(20_000),
-    });
+    let resp: Response;
+    try {
+      resp = await this.fetchImpl(url, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          ...(init.headers ?? {}),
+        },
+        signal: AbortSignal.timeout(20_000),
+      });
+    } catch (err) {
+      throw new Error(
+        `לא ניתן להתחבר ל-Google Sheets (שגיאת רשת או פסק זמן): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     if (!resp.ok) {
       const body = await resp.text().catch(() => "");
-      throw new Error(`Google Sheets API HTTP ${resp.status}: ${body.slice(0, 300)}`);
+      throw new Error(formatGoogleSheetsHttpError(resp.status, body, this.sa.client_email));
     }
     return (await resp.json()) as T;
   }
@@ -299,9 +424,14 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
     if (this.sheetMetaCache && !forceRefresh) return this.sheetMetaCache;
     const meta = await this.sheetsRequest<{
       sheets?: Array<{
-        properties?: { sheetId?: number; title?: string; rightToLeft?: boolean };
+        properties?: {
+          sheetId?: number;
+          title?: string;
+          rightToLeft?: boolean;
+          gridProperties?: { rowCount?: number };
+        };
       }>;
-    }>("?fields=sheets.properties(sheetId,title,rightToLeft)");
+    }>("?fields=sheets.properties(sheetId,title,rightToLeft,gridProperties.rowCount)");
     const map = new Map<string, SheetTabMeta>();
     for (const s of meta.sheets ?? []) {
       const title = s.properties?.title;
@@ -311,6 +441,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
           sheetId,
           title,
           rightToLeft: Boolean(s.properties?.rightToLeft),
+          rowCount: s.properties?.gridProperties?.rowCount ?? 1000,
         });
       }
     }
@@ -318,18 +449,18 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
     return map;
   }
 
-  private async getExistingSheetId(tabName: string): Promise<number | null> {
+  private async getExistingSheetMeta(tabName: string): Promise<SheetTabMeta | null> {
     const meta = await this.loadSheetMetadata(false);
     const cached = meta.get(tabName);
-    if (cached) return cached.sheetId;
+    if (cached) return cached;
     // Refresh once in case the tab was added externally since startup.
     const refreshed = await this.loadSheetMetadata(true);
-    return refreshed.get(tabName)?.sheetId ?? null;
+    return refreshed.get(tabName) ?? null;
   }
 
-  private async ensureTab(tabName: string): Promise<number> {
+  private async ensureTab(tabName: string): Promise<SheetTabMeta> {
     const cached = this.sheetMetaCache?.get(tabName);
-    if (cached) return cached.sheetId;
+    if (cached) return cached;
 
     const existingPromise = this.ensureTabInFlight.get(tabName);
     if (existingPromise) return existingPromise;
@@ -341,16 +472,21 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
     return task;
   }
 
-  private async ensureTabInternal(tabName: string): Promise<number> {
+  private async ensureTabInternal(tabName: string): Promise<SheetTabMeta> {
     const meta = await this.loadSheetMetadata(true);
     const already = meta.get(tabName);
-    if (already) return already.sheetId;
+    if (already) return already;
 
     const template = pickTemplateYearTab(Array.from(meta.values()), this.cfg.templateTabName);
     let newSheetId: number;
+    let newRowCount = 1000;
     try {
       const addRes = await this.sheetsRequest<{
-        replies?: Array<{ addSheet?: { properties?: { sheetId?: number } } }>;
+        replies?: Array<{
+          addSheet?: {
+            properties?: { sheetId?: number; gridProperties?: { rowCount?: number } };
+          };
+        }>;
       }>(":batchUpdate", {
         method: "POST",
         body: JSON.stringify({
@@ -366,18 +502,21 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
           ],
         }),
       });
-      const createdId = addRes.replies?.[0]?.addSheet?.properties?.sheetId;
-      if (createdId === undefined) {
-        throw new Error(`Failed to read sheetId for newly created tab "${tabName}"`);
+      const createdProps = addRes.replies?.[0]?.addSheet?.properties;
+      if (createdProps?.sheetId === undefined) {
+        throw new Error(`יצירת הלשונית "${tabName}" ב-Google Sheets נכשלה (לא התקבל מזהה לשונית)`);
       }
-      newSheetId = createdId;
+      newSheetId = createdProps.sheetId;
+      if (createdProps.gridProperties?.rowCount) {
+        newRowCount = createdProps.gridProperties.rowCount;
+      }
     } catch (err) {
       // Handle race where another process/user created the same year tab concurrently.
       const msg = err instanceof Error ? err.message : String(err);
       if (/already exists/i.test(msg)) {
         const refreshed = await this.loadSheetMetadata(true);
         const found = refreshed.get(tabName);
-        if (found) return found.sheetId;
+        if (found) return found;
       }
       throw err;
     }
@@ -387,7 +526,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
         range: {
           sheetId: newSheetId,
           startRowIndex: 1,
-          endRowIndex: 1000,
+          endRowIndex: newRowCount,
           startColumnIndex: 3, // Col D (סכום ברוטו)
           endColumnIndex: 5, // Col E (סכום נטו)
         },
@@ -535,12 +674,34 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
       });
     }
 
-    meta.set(tabName, {
+    const createdMeta: SheetTabMeta = {
       sheetId: newSheetId,
       title: tabName,
       rightToLeft: Boolean(template?.rightToLeft),
+      rowCount: newRowCount,
+    };
+    meta.set(tabName, createdMeta);
+    return createdMeta;
+  }
+
+  private async ensureRowCapacity(tabMeta: SheetTabMeta, requiredRowOneBased: number): Promise<void> {
+    if (requiredRowOneBased <= tabMeta.rowCount) return;
+    const extraRows = Math.max(200, requiredRowOneBased - tabMeta.rowCount + 50);
+    await this.sheetsRequest(":batchUpdate", {
+      method: "POST",
+      body: JSON.stringify({
+        requests: [
+          {
+            appendDimension: {
+              sheetId: tabMeta.sheetId,
+              dimension: "ROWS",
+              length: extraRows,
+            },
+          },
+        ],
+      }),
     });
-    return newSheetId;
+    tabMeta.rowCount += extraRows;
   }
 
   private async readGrid(tabName: string): Promise<string[][]> {
@@ -549,7 +710,21 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
     return data.values ?? [];
   }
 
-  private async formatStatusCell(
+  private async readTotalsFormulas(tabName: string): Promise<[string, string] | null> {
+    try {
+      const range = encodeURIComponent(`${quoteTab(tabName)}!K2:L2`);
+      const data = await this.sheetsRequest<{ values?: string[][] }>(
+        `/values/${range}?valueRenderOption=FORMULA`,
+      );
+      const row = data.values?.[0];
+      if (!row) return null;
+      return [String(row[0] ?? ""), String(row[1] ?? "")];
+    } catch {
+      return null;
+    }
+  }
+
+  private async formatRowCells(
     sheetId: number,
     rowIndexZeroBased: number,
     isUnpaid: boolean,
@@ -577,6 +752,26 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
               fields: "userEnteredFormat(backgroundColor,textFormat.bold)",
             },
           },
+          {
+            repeatCell: {
+              range: {
+                sheetId,
+                startRowIndex: rowIndexZeroBased,
+                endRowIndex: rowIndexZeroBased + 1,
+                startColumnIndex: 3,
+                endColumnIndex: 5,
+              },
+              cell: {
+                userEnteredFormat: {
+                  numberFormat: {
+                    type: "CURRENCY",
+                    pattern: "[$ ₪]#,##0.00",
+                  },
+                },
+              },
+              fields: "userEnteredFormat.numberFormat",
+            },
+          },
         ],
       }),
     });
@@ -585,12 +780,20 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
   /**
    * Deletes only columns A..I of the specified 0-based rows (shifting A..I cells up)
    * so the summary formulas in K1:M2 (`=SUM(D2:D)`, `=SUM(E2:E)`, `סה"כ`) are never deleted.
+   * When Row 2 (index 1) is deleted, snapshots K2:L2 formulas beforehand and restores them
+   * if Google Sheets shifted or invalidated them.
    */
-  private async deleteRowIndicesInTab(sheetId: number, indices: Iterable<number>): Promise<number> {
+  private async deleteRowIndicesInTab(
+    tabMeta: SheetTabMeta,
+    indices: Iterable<number>,
+  ): Promise<number> {
     const sortedDesc = Array.from(new Set(indices))
       .filter((idx) => idx >= 1)
       .sort((a, b) => b - a);
     if (sortedDesc.length === 0) return 0;
+
+    const touchesRow2 = sortedDesc.includes(1);
+    const beforeTotals = touchesRow2 ? await this.readTotalsFormulas(tabMeta.title) : null;
 
     await this.sheetsRequest(":batchUpdate", {
       method: "POST",
@@ -598,7 +801,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
         requests: sortedDesc.map((rowIdx) => ({
           deleteRange: {
             range: {
-              sheetId,
+              sheetId: tabMeta.sheetId,
               startRowIndex: rowIdx,
               endRowIndex: rowIdx + 1,
               startColumnIndex: 0,
@@ -609,307 +812,416 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
         })),
       }),
     });
+
+    if (beforeTotals && (beforeTotals[0].startsWith("=") || beforeTotals[1].startsWith("="))) {
+      const afterTotals = await this.readTotalsFormulas(tabMeta.title);
+      if (
+        !afterTotals ||
+        afterTotals[0] !== beforeTotals[0] ||
+        afterTotals[1] !== beforeTotals[1]
+      ) {
+        const range = encodeURIComponent(`${quoteTab(tabMeta.title)}!K2:L2`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({ values: [beforeTotals] }),
+        });
+      }
+    }
+
     return sortedDesc.length;
   }
 
-  private parseAppendedRowIndex(updatedRange: string | undefined, fallbackIdx: number): number {
-    if (updatedRange) {
-      const m = /!A(\d+)/.exec(updatedRange);
-      if (m) return Number.parseInt(m[1]!, 10) - 1;
-    }
-    return fallbackIdx;
-  }
-
-  private async appendRowToTab(
+  private async appendRowToTabLocked(
     tabName: string,
     rowValues: Array<string | number>,
     isUnpaid: boolean,
   ): Promise<void> {
-    const sheetId = await this.ensureTab(tabName);
+    const tabMeta = await this.ensureTab(tabName);
     const existing = await this.readGrid(tabName);
     const nextRowOneBased = Math.max(2, existing.length + 1);
+    await this.ensureRowCapacity(tabMeta, nextRowOneBased);
     const range = encodeURIComponent(
       `${quoteTab(tabName)}!A${nextRowOneBased}:I${nextRowOneBased}`,
     );
-    const res = await this.sheetsRequest<{ updates?: { updatedRange?: string } }>(
-      `/values/${range}:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE`,
-      {
-        method: "POST",
-        body: JSON.stringify({ values: [rowValues] }),
-      },
-    );
-    const rowIdx = this.parseAppendedRowIndex(res.updates?.updatedRange, nextRowOneBased - 1);
-    await this.formatStatusCell(sheetId, rowIdx, isUnpaid);
+    await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+      method: "PUT",
+      body: JSON.stringify({ values: [rowValues] }),
+    });
+    await this.formatRowCells(tabMeta.sheetId, nextRowOneBased - 1, isUnpaid);
+  }
+
+  private buildUnpaidRowValues(row: SheetUnpaidRowInput): Array<string | number> {
+    return [
+      "טרם",
+      sanitizeSheetText(row.customer),
+      row.preservedColC ?? "",
+      row.grossAmount ?? "",
+      row.netAmount ?? "",
+      row.preservedColF ?? "",
+      row.preservedColG ?? "",
+      sanitizeSheetText(row.title),
+      sanitizeSheetText(row.eventDate),
+    ];
+  }
+
+  private buildPaidRowValues(row: SheetPaidRowInput): Array<string | number> {
+    return [
+      sanitizeSheetText(row.receivedText),
+      sanitizeSheetText(row.customer),
+      row.preservedColC ?? "",
+      row.grossAmount ?? "",
+      row.netAmount ?? "",
+      row.preservedColF ?? "",
+      sanitizeSheetText(row.receiptIssued),
+      sanitizeSheetText(row.title),
+      sanitizeSheetText(row.eventDate),
+    ];
   }
 
   async appendUnpaidRow(row: SheetUnpaidRowInput): Promise<void> {
-    await this.appendRowToTab(
-      row.tab,
-      [
-        "טרם",
-        row.customer,
-        row.preservedColC ?? "",
-        row.grossAmount ?? "",
-        row.netAmount ?? "",
-        row.preservedColF ?? "",
-        row.preservedColG ?? "",
-        row.title,
-        row.eventDate,
-      ],
-      true,
+    return this.withWriteLock(() =>
+      this.appendRowToTabLocked(row.tab, this.buildUnpaidRowValues(row), true),
     );
   }
 
   async appendPaidRow(row: SheetPaidRowInput): Promise<void> {
-    await this.appendRowToTab(
-      row.tab,
-      [
-        row.receivedText,
-        row.customer,
-        row.preservedColC ?? "",
-        row.grossAmount ?? "",
-        row.netAmount ?? "",
-        row.preservedColF ?? "",
-        row.receiptIssued,
-        row.title,
-        row.eventDate,
-      ],
-      false,
+    return this.withWriteLock(() =>
+      this.appendRowToTabLocked(row.tab, this.buildPaidRowValues(row), false),
     );
   }
 
   async updateUnpaidRow(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean> {
-    if (locator.tab === next.tab) {
-      const sheetId = await this.getExistingSheetId(locator.tab);
-      if (sheetId === null) return false;
-      const rows = await this.readGrid(locator.tab);
-      const idx = findDynamicRowIndex(rows, locator);
-      if (idx < 1) return false;
-      const rowNum = idx + 1;
-      const existingRow = rows[idx] ?? [];
-      const range = encodeURIComponent(`${quoteTab(locator.tab)}!A${rowNum}:I${rowNum}`);
-      await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
-        method: "PUT",
-        body: JSON.stringify({
-          values: [
-            [
-              existingRow[0] || "טרם",
-              next.customer,
-              existingRow[2] ?? "",
-              next.grossAmount ?? "",
-              next.netAmount ?? "",
-              existingRow[5] ?? "",
-              existingRow[6] ?? "",
-              next.title,
-              next.eventDate,
+    return this.withWriteLock(async () => {
+      if (locator.tab === next.tab) {
+        const tabMeta = await this.getExistingSheetMeta(locator.tab);
+        if (!tabMeta) return false;
+        const rows = await this.readGrid(locator.tab);
+        const idx = findDynamicRowIndex(rows, locator, new Set(), { unpaidOnly: true });
+        if (idx < 1) return false;
+        const rowNum = idx + 1;
+        const existingRow = rows[idx] ?? [];
+        const range = encodeURIComponent(`${quoteTab(locator.tab)}!A${rowNum}:I${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [
+              [
+                existingRow[0] || "טרם",
+                sanitizeSheetText(next.customer),
+                existingRow[2] ?? "",
+                next.grossAmount ?? "",
+                next.netAmount ?? "",
+                existingRow[5] ?? "",
+                existingRow[6] ?? "",
+                sanitizeSheetText(next.title),
+                sanitizeSheetText(next.eventDate),
+              ],
             ],
-          ],
-        }),
-      });
-      return true;
-    }
-
-    // Event was rescheduled across calendar years: move unpaid row to next.tab.
-    const sourceSheetId = await this.getExistingSheetId(locator.tab);
-    let sourceIdx = -1;
-    let existingSourceRow: string[] = [];
-    if (sourceSheetId !== null) {
-      const sourceRows = await this.readGrid(locator.tab);
-      sourceIdx = findDynamicRowIndex(sourceRows, locator);
-      if (sourceIdx >= 1) {
-        existingSourceRow = sourceRows[sourceIdx] ?? [];
+          }),
+        });
+        return true;
       }
-    }
 
-    await this.ensureTab(next.tab);
-    const destRows = await this.readGrid(next.tab);
-    const destIdx = findDynamicRowIndex(destRows, locator);
+      // Event was rescheduled across calendar years: move unpaid row to next.tab.
+      const sourceMeta = await this.getExistingSheetMeta(locator.tab);
+      let sourceIdx = -1;
+      let existingSourceRow: string[] = [];
+      if (sourceMeta) {
+        const sourceRows = await this.readGrid(locator.tab);
+        sourceIdx = findDynamicRowIndex(sourceRows, locator, new Set(), { unpaidOnly: true });
+        if (sourceIdx >= 1) {
+          existingSourceRow = sourceRows[sourceIdx] ?? [];
+        }
+      }
 
-    if (destIdx >= 1) {
-      const rowNum = destIdx + 1;
-      const existingDestRow = destRows[destIdx] ?? [];
-      const range = encodeURIComponent(`${quoteTab(next.tab)}!A${rowNum}:I${rowNum}`);
-      await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
-        method: "PUT",
-        body: JSON.stringify({
-          values: [
-            [
-              existingDestRow[0] || existingSourceRow[0] || "טרם",
-              next.customer,
-              existingDestRow[2] || existingSourceRow[2] || "",
-              next.grossAmount ?? "",
-              next.netAmount ?? "",
-              existingDestRow[5] || existingSourceRow[5] || "",
-              existingDestRow[6] || existingSourceRow[6] || "",
-              next.title,
-              next.eventDate,
+      await this.ensureTab(next.tab);
+      const destRows = await this.readGrid(next.tab);
+      let destIdx = findDynamicRowIndex(destRows, locator, new Set(), { unpaidOnly: true });
+      if (destIdx < 1) {
+        destIdx = findDynamicRowIndex(
+          destRows,
+          { customer: next.customer, date: next.eventDate, title: next.title },
+          new Set(),
+          { unpaidOnly: true },
+        );
+      }
+
+      if (destIdx >= 1) {
+        const rowNum = destIdx + 1;
+        const existingDestRow = destRows[destIdx] ?? [];
+        const range = encodeURIComponent(`${quoteTab(next.tab)}!A${rowNum}:I${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [
+              [
+                existingDestRow[0] || existingSourceRow[0] || "טרם",
+                sanitizeSheetText(next.customer),
+                existingDestRow[2] || existingSourceRow[2] || "",
+                next.grossAmount ?? "",
+                next.netAmount ?? "",
+                existingDestRow[5] || existingSourceRow[5] || "",
+                existingDestRow[6] || existingSourceRow[6] || "",
+                sanitizeSheetText(next.title),
+                sanitizeSheetText(next.eventDate),
+              ],
             ],
-          ],
-        }),
-      });
-    } else if (sourceIdx >= 1) {
-      await this.appendUnpaidRow({
-        ...next,
-        preservedColC: existingSourceRow[2] ?? "",
-        preservedColF: existingSourceRow[5] ?? "",
-        preservedColG: existingSourceRow[6] ?? "",
-      });
-    } else {
-      return false;
-    }
+          }),
+        });
+      } else if (sourceIdx >= 1) {
+        await this.appendRowToTabLocked(
+          next.tab,
+          this.buildUnpaidRowValues({
+            ...next,
+            preservedColC: existingSourceRow[2] ?? "",
+            preservedColF: existingSourceRow[5] ?? "",
+            preservedColG: existingSourceRow[6] ?? "",
+          }),
+          true,
+        );
+      } else {
+        return false;
+      }
 
-    if (sourceSheetId !== null && sourceIdx >= 1) {
-      await this.deleteRowIndicesInTab(sourceSheetId, [sourceIdx]);
-    }
-    return true;
+      if (sourceMeta && sourceIdx >= 1) {
+        await this.deleteRowIndicesInTab(sourceMeta, [sourceIdx]);
+      }
+      return true;
+    });
   }
 
   async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean> {
-    if (locator.tab === paid.targetTab) {
-      const targetSheetId = await this.ensureTab(paid.targetTab);
-      const rows = await this.readGrid(paid.targetTab);
-      const idx = findDynamicRowIndex(rows, locator);
-      if (idx < 1) return false;
-      const rowNum = idx + 1;
-      const existingRow = rows[idx] ?? [];
-      const range = encodeURIComponent(`${quoteTab(paid.targetTab)}!A${rowNum}:I${rowNum}`);
-      await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
-        method: "PUT",
-        body: JSON.stringify({
-          values: [
-            [
-              paid.receivedText,
-              paid.customer ?? existingRow[1] ?? locator.customer,
-              existingRow[2] ?? "",
-              paid.grossAmount !== undefined && paid.grossAmount !== null
-                ? paid.grossAmount
-                : (existingRow[3] ?? ""),
-              paid.netAmount !== undefined && paid.netAmount !== null
-                ? paid.netAmount
-                : (existingRow[4] ?? ""),
-              existingRow[5] ?? "",
-              paid.receiptIssued || (existingRow[6] ?? ""),
-              existingRow[7] ?? paid.title ?? locator.title ?? "",
-              existingRow[8] ?? paid.eventDate ?? locator.date,
+    return this.withWriteLock(async () => {
+      if (locator.tab === paid.targetTab) {
+        const targetMeta = await this.ensureTab(paid.targetTab);
+        const rows = await this.readGrid(paid.targetTab);
+        const idx = findDynamicRowIndex(rows, locator, new Set(), {
+          unpaidOnly: true,
+          allowPaidText: paid.receivedText,
+        });
+        if (idx < 1) return false;
+        const rowNum = idx + 1;
+        const existingRow = rows[idx] ?? [];
+        const range = encodeURIComponent(`${quoteTab(paid.targetTab)}!A${rowNum}:I${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [
+              [
+                sanitizeSheetText(paid.receivedText),
+                sanitizeSheetText(paid.customer ?? existingRow[1] ?? locator.customer),
+                existingRow[2] ?? "",
+                paid.grossAmount !== undefined && paid.grossAmount !== null
+                  ? paid.grossAmount
+                  : (existingRow[3] ?? ""),
+                paid.netAmount !== undefined && paid.netAmount !== null
+                  ? paid.netAmount
+                  : (existingRow[4] ?? ""),
+                existingRow[5] ?? "",
+                sanitizeSheetText(paid.receiptIssued || (existingRow[6] ?? "")),
+                sanitizeSheetText(existingRow[7] ?? paid.title ?? locator.title ?? ""),
+                sanitizeSheetText(existingRow[8] ?? paid.eventDate ?? locator.date),
+              ],
             ],
-          ],
-        }),
-      });
-      await this.formatStatusCell(targetSheetId, idx, false);
-      return true;
-    }
-
-    // Cross-year settlement: payment/receipt year differs from the unpaid row's tab.
-    // Move the settled row into paid.targetTab (creating the tab if needed) and remove from locator.tab.
-    const sourceSheetId = await this.getExistingSheetId(locator.tab);
-    let sourceIdx = -1;
-    let existingSourceRow: string[] = [];
-    if (sourceSheetId !== null) {
-      const sourceRows = await this.readGrid(locator.tab);
-      sourceIdx = findDynamicRowIndex(sourceRows, locator);
-      if (sourceIdx >= 1) {
-        existingSourceRow = sourceRows[sourceIdx] ?? [];
+          }),
+        });
+        await this.formatRowCells(targetMeta.sheetId, idx, false);
+        return true;
       }
-    }
 
-    const targetSheetId = await this.ensureTab(paid.targetTab);
-    const targetRows = await this.readGrid(paid.targetTab);
-    const destIdx = findDynamicRowIndex(targetRows, locator);
+      // Cross-year settlement: payment/receipt year differs from the unpaid row's tab.
+      // Write to paid.targetTab FIRST (never lose data), then delete from locator.tab.
+      const sourceMeta = await this.getExistingSheetMeta(locator.tab);
+      let sourceIdx = -1;
+      let existingSourceRow: string[] = [];
+      if (sourceMeta) {
+        const sourceRows = await this.readGrid(locator.tab);
+        sourceIdx = findDynamicRowIndex(sourceRows, locator, new Set(), { unpaidOnly: true });
+        if (sourceIdx >= 1) {
+          existingSourceRow = sourceRows[sourceIdx] ?? [];
+        }
+      }
 
-    if (destIdx >= 1) {
-      // User already copied/moved the unpaid row into the target year tab: mark it paid in place.
-      const rowNum = destIdx + 1;
-      const existingDestRow = targetRows[destIdx] ?? [];
-      const range = encodeURIComponent(`${quoteTab(paid.targetTab)}!A${rowNum}:I${rowNum}`);
-      await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
-        method: "PUT",
-        body: JSON.stringify({
-          values: [
-            [
-              paid.receivedText,
-              paid.customer ?? existingDestRow[1] ?? existingSourceRow[1] ?? locator.customer,
-              existingDestRow[2] || existingSourceRow[2] || "",
+      const targetMeta = await this.ensureTab(paid.targetTab);
+      const targetRows = await this.readGrid(paid.targetTab);
+      const destOpts: FindDynamicRowOptions = {
+        unpaidOnly: true,
+        allowPaidText: paid.receivedText,
+      };
+      let destIdx = findDynamicRowIndex(targetRows, locator, new Set(), destOpts);
+      if (destIdx < 1 && paid.customer && normCell(paid.customer) !== normCell(locator.customer)) {
+        destIdx = findDynamicRowIndex(
+          targetRows,
+          { customer: paid.customer, date: paid.eventDate ?? locator.date, title: paid.title ?? locator.title },
+          new Set(),
+          destOpts,
+        );
+      }
+
+      if (destIdx >= 1) {
+        // User already moved the unpaid row to the target year tab, or this is an idempotent retry.
+        const rowNum = destIdx + 1;
+        const existingDestRow = targetRows[destIdx] ?? [];
+        const range = encodeURIComponent(`${quoteTab(paid.targetTab)}!A${rowNum}:I${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [
+              [
+                sanitizeSheetText(paid.receivedText),
+                sanitizeSheetText(
+                  paid.customer ?? existingDestRow[1] ?? existingSourceRow[1] ?? locator.customer,
+                ),
+                existingDestRow[2] || existingSourceRow[2] || "",
+                paid.grossAmount !== undefined && paid.grossAmount !== null
+                  ? paid.grossAmount
+                  : (existingDestRow[3] ?? existingSourceRow[3] ?? ""),
+                paid.netAmount !== undefined && paid.netAmount !== null
+                  ? paid.netAmount
+                  : (existingDestRow[4] ?? existingSourceRow[4] ?? ""),
+                existingDestRow[5] || existingSourceRow[5] || "",
+                sanitizeSheetText(
+                  paid.receiptIssued || existingDestRow[6] || existingSourceRow[6] || "",
+                ),
+                sanitizeSheetText(
+                  existingDestRow[7] || existingSourceRow[7] || paid.title || locator.title || "",
+                ),
+                sanitizeSheetText(
+                  existingDestRow[8] || existingSourceRow[8] || paid.eventDate || locator.date,
+                ),
+              ],
+            ],
+          }),
+        });
+        await this.formatRowCells(targetMeta.sheetId, destIdx, false);
+      } else if (sourceIdx >= 1) {
+        const grossFallback =
+          existingSourceRow[3] !== undefined && existingSourceRow[3] !== ""
+            ? Number(existingSourceRow[3])
+            : null;
+        const netFallback =
+          existingSourceRow[4] !== undefined && existingSourceRow[4] !== ""
+            ? Number(existingSourceRow[4])
+            : null;
+        await this.appendRowToTabLocked(
+          paid.targetTab,
+          this.buildPaidRowValues({
+            tab: paid.targetTab,
+            receivedText: paid.receivedText,
+            customer: paid.customer ?? existingSourceRow[1] ?? locator.customer,
+            grossAmount:
               paid.grossAmount !== undefined && paid.grossAmount !== null
                 ? paid.grossAmount
-                : (existingDestRow[3] ?? existingSourceRow[3] ?? ""),
+                : Number.isFinite(grossFallback)
+                  ? grossFallback
+                  : null,
+            netAmount:
               paid.netAmount !== undefined && paid.netAmount !== null
                 ? paid.netAmount
-                : (existingDestRow[4] ?? existingSourceRow[4] ?? ""),
-              existingDestRow[5] || existingSourceRow[5] || "",
-              paid.receiptIssued || existingDestRow[6] || existingSourceRow[6] || "",
-              existingDestRow[7] || existingSourceRow[7] || paid.title || locator.title || "",
-              existingDestRow[8] || existingSourceRow[8] || paid.eventDate || locator.date,
-            ],
-          ],
-        }),
-      });
-      await this.formatStatusCell(targetSheetId, destIdx, false);
-    } else if (sourceIdx >= 1) {
-      const grossFallback =
-        existingSourceRow[3] !== undefined && existingSourceRow[3] !== ""
-          ? Number(existingSourceRow[3])
-          : null;
-      const netFallback =
-        existingSourceRow[4] !== undefined && existingSourceRow[4] !== ""
-          ? Number(existingSourceRow[4])
-          : null;
-      await this.appendPaidRow({
-        tab: paid.targetTab,
-        receivedText: paid.receivedText,
-        customer: paid.customer ?? existingSourceRow[1] ?? locator.customer,
-        grossAmount:
-          paid.grossAmount !== undefined && paid.grossAmount !== null
-            ? paid.grossAmount
-            : Number.isFinite(grossFallback)
-              ? grossFallback
-              : null,
-        netAmount:
-          paid.netAmount !== undefined && paid.netAmount !== null
-            ? paid.netAmount
-            : Number.isFinite(netFallback)
-              ? netFallback
-              : null,
-        receiptIssued: paid.receiptIssued || (existingSourceRow[6] ?? ""),
-        title: existingSourceRow[7] || paid.title || locator.title || "",
-        eventDate: existingSourceRow[8] || paid.eventDate || locator.date,
-        preservedColC: existingSourceRow[2] ?? "",
-        preservedColF: existingSourceRow[5] ?? "",
-      });
-    } else {
-      return false;
-    }
+                : Number.isFinite(netFallback)
+                  ? netFallback
+                  : null,
+            receiptIssued: paid.receiptIssued || (existingSourceRow[6] ?? ""),
+            title: existingSourceRow[7] || paid.title || locator.title || "",
+            eventDate: existingSourceRow[8] || paid.eventDate || locator.date,
+            preservedColC: existingSourceRow[2] ?? "",
+            preservedColF: existingSourceRow[5] ?? "",
+          }),
+          false,
+        );
+      } else {
+        return false;
+      }
 
-    if (sourceSheetId !== null && sourceIdx >= 1) {
-      await this.deleteRowIndicesInTab(sourceSheetId, [sourceIdx]);
-    }
-    return true;
+      if (sourceMeta && sourceIdx >= 1) {
+        await this.deleteRowIndicesInTab(sourceMeta, [sourceIdx]);
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Reverts a previously settled row back to unpaid (`"טרם"` bold red, clearing Col G),
+   * moving it back to the event date's year tab if it had settled into a different year.
+   */
+  async revertRowToUnpaid(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean> {
+    return this.withWriteLock(async () => {
+      const sourceMeta = await this.getExistingSheetMeta(locator.tab);
+      if (!sourceMeta) return false;
+      const sourceRows = await this.readGrid(locator.tab);
+      const sourceIdx = findDynamicRowIndex(sourceRows, locator);
+      if (sourceIdx < 1) return false;
+      const existingRow = sourceRows[sourceIdx] ?? [];
+
+      if (locator.tab === next.tab) {
+        const rowNum = sourceIdx + 1;
+        const range = encodeURIComponent(`${quoteTab(locator.tab)}!A${rowNum}:I${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [
+              [
+                "טרם",
+                sanitizeSheetText(next.customer),
+                existingRow[2] ?? "",
+                next.grossAmount ?? "",
+                next.netAmount ?? "",
+                existingRow[5] ?? "",
+                "",
+                sanitizeSheetText(next.title),
+                sanitizeSheetText(next.eventDate),
+              ],
+            ],
+          }),
+        });
+        await this.formatRowCells(sourceMeta.sheetId, sourceIdx, true);
+        return true;
+      }
+
+      // Row had moved to another year on settlement: recreate unpaid row in event year tab first, then delete from settled tab.
+      await this.appendRowToTabLocked(
+        next.tab,
+        this.buildUnpaidRowValues({
+          ...next,
+          preservedColC: existingRow[2] ?? "",
+          preservedColF: existingRow[5] ?? "",
+          preservedColG: "",
+        }),
+        true,
+      );
+      await this.deleteRowIndicesInTab(sourceMeta, [sourceIdx]);
+      return true;
+    });
   }
 
   async deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number> {
     if (locators.length === 0) return 0;
 
-    const byTab = new Map<string, SheetRowLocator[]>();
-    for (const loc of locators) {
-      const list = byTab.get(loc.tab) ?? [];
-      list.push(loc);
-      byTab.set(loc.tab, list);
-    }
+    return this.withWriteLock(async () => {
+      const byTab = new Map<string, SheetRowLocator[]>();
+      for (const loc of locators) {
+        const list = byTab.get(loc.tab) ?? [];
+        list.push(loc);
+        byTab.set(loc.tab, list);
+      }
 
-    let totalDeleted = 0;
-    for (const [tabName, tabLocators] of byTab.entries()) {
-      const sheetId = await this.getExistingSheetId(tabName);
-      if (sheetId === null) continue;
-      const rows = await this.readGrid(tabName);
-      const matched = new Set<number>();
-      for (const loc of tabLocators) {
-        const idx = findDynamicRowIndex(rows, loc, matched);
-        if (idx >= 1) matched.add(idx);
+      let totalDeleted = 0;
+      for (const [tabName, tabLocators] of byTab.entries()) {
+        const tabMeta = await this.getExistingSheetMeta(tabName);
+        if (!tabMeta) continue;
+        const rows = await this.readGrid(tabName);
+        const matched = new Set<number>();
+        for (const loc of tabLocators) {
+          // NEVER delete an already-settled (paid) row!
+          const idx = findDynamicRowIndex(rows, loc, matched, { unpaidOnly: true });
+          if (idx >= 1) matched.add(idx);
+        }
+        if (matched.size > 0) {
+          totalDeleted += await this.deleteRowIndicesInTab(tabMeta, matched);
+        }
       }
-      if (matched.size > 0) {
-        totalDeleted += await this.deleteRowIndicesInTab(sheetId, matched);
-      }
-    }
-    return totalDeleted;
+      return totalDeleted;
+    });
   }
 }
 

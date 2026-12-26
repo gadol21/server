@@ -41,6 +41,7 @@ export interface PerformanceDialogProps {
   initialEventKind?: EventKind | null;
   customers: readonly Customer[];
   products: Record<string, AppConfigProductSummary>;
+  incomeSheetConfigured?: boolean;
   onClose: () => void;
   onSaved: (affectedCustomerId: number) => Promise<void>;
   onCustomerQuickCreated: () => Promise<void>;
@@ -207,6 +208,7 @@ export function PerformanceDialog({
   initialEventKind = null,
   customers,
   products,
+  incomeSheetConfigured = false,
   onClose,
   onSaved,
   onCustomerQuickCreated,
@@ -255,10 +257,15 @@ export function PerformanceDialog({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [paymentBusy, setPaymentBusy] = useState(false);
+  const [paidAt, setPaidAt] = useState<string | null>(() => performance?.paid_at ?? null);
+  const [sumitDocNumber, setSumitDocNumber] = useState<number | null>(
+    () => performance?.sumit_doc_number ?? null,
+  );
 
   const isEditing = performance !== null;
   const isLesson = form.eventKind === "lesson";
   const isSeriesOccurrence = Boolean(performance?.series_id);
+  const isEditingSeriesOnwards = isEditing && isSeriesOccurrence && form.seriesEditScope === "onwards";
   const isDirty = useMemo(() => !isStateEqual(form, baseline), [form, baseline]);
 
   useEffect(() => {
@@ -295,6 +302,8 @@ export function PerformanceDialog({
     setSaving(false);
     setDeleting(false);
     setPaymentBusy(false);
+    setPaidAt(performance?.paid_at ?? null);
+    setSumitDocNumber(performance?.sumit_doc_number ?? null);
 
     queueMicrotask(() => {
       if (!init.customerId) {
@@ -306,6 +315,18 @@ export function PerformanceDialog({
     // Re-initialize only when dialog opens or target performance changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, performance?.id, initialDate, initialCustomerId, initialEventKind]);
+
+  // Keep payment metadata synchronized if parent state refreshes while dialog is open
+  useEffect(() => {
+    if (!open || !performance) return;
+    setPaidAt(performance.paid_at ?? null);
+    setSumitDocNumber(performance.sumit_doc_number ?? null);
+    setForm((prev) => ({
+      ...prev,
+      paymentStatus: performance.payment_status ?? prev.paymentStatus,
+      paymentSource: performance.payment_source ?? prev.paymentSource,
+    }));
+  }, [open, performance]);
 
   const selectedCustomer = useMemo(
     () => (form.customerId !== null ? customers.find((c) => c.id === form.customerId) ?? null : null),
@@ -485,6 +506,16 @@ export function PerformanceDialog({
         toast("אין מספר טלפון תקין לשליחת קישור בוואטסאפ", "error");
         return;
       }
+      if (!preview.payment_link.trim()) {
+        const proceed = await confirm({
+          title: "לא הוגדר קישור תשלום",
+          message: "למוצר/שיעור זה לא הוגדר קישור תשלום בהגדרות (הגדרות ← מוצרים).",
+          details: "האם לפתוח בכל זאת את ההודעה בוואטסאפ ללא קישור תשלום?",
+          confirmLabel: "פתח וואטסאפ ללא קישור",
+          cancelLabel: "ביטול",
+        });
+        if (!proceed) return;
+      }
       window.open(preview.url, "_blank", "noopener,noreferrer");
       await api("POST", `/api/performances/${perfId}/payment-link/sent`);
       toast("הודעת קישור התשלום נפתחה בוואטסאפ", "success");
@@ -501,9 +532,23 @@ export function PerformanceDialog({
     nextSource: PaymentSource = "manual",
   ) => {
     if (!performance || paymentBusy) return;
+    if (nextStatus === "unpaid" && form.paymentSource === "sumit") {
+      const ok = await confirm({
+        title: "החזרת תשלום מ-Sumit לטרם שולם",
+        message: "אירוע זה הותאם לקבלה מ-Sumit. להחזיר אותו לסטטוס 'טרם שולם'?",
+        details: incomeSheetConfigured
+          ? "הסטטוס יעודכן גם באקסל ההכנסות חזרה ל-'טרם'."
+          : undefined,
+        confirmLabel: "כן, החזר לטרם שולם",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
     setPaymentBusy(true);
     try {
-      const updated = await api<Performance>("PUT", `/api/performances/${performance.id}/payment`, {
+      const updated = await api<
+        Performance & { sheet_warning?: string; refunded_credit?: boolean }
+      >("PUT", `/api/performances/${performance.id}/payment`, {
         payment_status: nextStatus,
         payment_source: nextSource,
       });
@@ -512,14 +557,24 @@ export function PerformanceDialog({
         paymentStatus: updated.payment_status ?? nextStatus,
         paymentSource: updated.payment_source ?? nextSource,
       }));
-      toast(
+      setPaidAt(updated.paid_at ?? null);
+      setSumitDocNumber(updated.sumit_doc_number ?? null);
+
+      const baseMsg =
         nextStatus === "paid"
-          ? "סומן כשולם (עודכן גם באקסל הכנסות)"
+          ? incomeSheetConfigured && !updated.sheet_warning
+            ? "סומן כשולם (עודכן גם באקסל הכנסות)"
+            : "סומן כשולם"
           : nextStatus === "waived"
             ? "סומן כפטור מתשלום"
-            : "סומן כטרם שולם",
-        "success",
-      );
+            : updated.refunded_credit
+              ? "סומן כטרם שולם והוחזר שיעור 1 ליתרת הכרטיסייה"
+              : "סומן כטרם שולם";
+      if (updated.sheet_warning) {
+        toast(`${baseMsg} ב-CRM, אך ${updated.sheet_warning}`, "error");
+      } else {
+        toast(baseMsg, "success");
+      }
       await onSaved(performance.customer_id);
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -533,19 +588,33 @@ export function PerformanceDialog({
     const ok = await confirm({
       title: "ביטול שיעור זה ואילך",
       message: `לבטל את כל השיעורים של ${performance.customer_name} מתאריך ${fmtDateWithWeekday(performance.event_date)} ואילך?`,
-      details: "שיעורים שכבר התקיימו או שולמו יישמרו. שיעורים עתידיים שטרם שולמו יבוטלו ויוסרו מאקסל ההכנסות.",
+      details:
+        "שיעורים שכבר התקיימו או שולמו פרטנית יישמרו. שיעורים עתידיים שטרם שולמו יבוטלו (ויוסרו מאקסל ההכנסות), ושיעורים ששולמו מכרטיסייה יוחזרו ליתרת התלמיד/ה.",
       confirmLabel: "בטל משיעור זה ואילך",
       tone: "danger",
     });
     if (!ok) return;
     setDeleting(true);
     try {
-      await api("POST", `/api/recurring-series/${performance.series_id}/cancel-from-date`, {
+      const res = await api<{
+        series: RecurringLessonSeries;
+        canceledCount: number;
+        refundedCredits?: number;
+        sheet_warning?: string;
+      }>("POST", `/api/recurring-series/${performance.series_id}/cancel-from-date`, {
         from_date: performance.event_date,
       });
       const targetCustomerId = performance.customer_id;
       onClose();
-      toast("הסדרה בוטלה משיעור זה ואילך", "success");
+      const creditNote =
+        (res.refundedCredits ?? 0) > 0
+          ? ` (הוחזרו ${res.refundedCredits} שיעורים ליתרת הכרטיסייה)`
+          : "";
+      if (res.sheet_warning) {
+        toast(`הסדרה בוטלה משיעור זה ואילך${creditNote}, אך ${res.sheet_warning}`, "error");
+      } else {
+        toast(`הסדרה בוטלה משיעור זה ואילך${creditNote}`, "success");
+      }
       await onSaved(targetCustomerId);
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -574,6 +643,17 @@ export function PerformanceDialog({
     }
     if (pErr) return;
 
+    if (
+      !isEditing &&
+      isLesson &&
+      form.isRecurringWeekly &&
+      form.seriesEndDate.trim() &&
+      form.seriesEndDate.trim() < form.eventDate.trim()
+    ) {
+      toast("תאריך הסיום של הסדרה חייב להיות אחרי תאריך ההתחלה", "error");
+      return;
+    }
+
     const fallbackDur = isLesson ? 45 : 60;
     const parsedDuration = Number.parseInt(form.durationMinutes.trim() || String(fallbackDur), 10);
     const durationMinutes =
@@ -587,6 +667,8 @@ export function PerformanceDialog({
     try {
       const targetCustomerId = form.customerId;
       let createdPerfId: number | null = null;
+      let createdPerfPaidByBundle = false;
+      let sheetWarning: string | undefined;
       const markedAdhocLessonDone =
         isEditing &&
         performance &&
@@ -599,8 +681,13 @@ export function PerformanceDialog({
         if (performance.series_id && form.seriesEditScope === "onwards") {
           const [y, m, d] = form.eventDate.trim().split("-").map(Number);
           const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
-          await api("PUT", `/api/recurring-series/${performance.series_id}/from-date`, {
+          const res = await api<{
+            series: RecurringLessonSeries;
+            updatedCount: number;
+            sheet_warning?: string;
+          }>("PUT", `/api/recurring-series/${performance.series_id}/from-date`, {
             from_date: performance.event_date,
+            target_date: form.eventDate.trim(),
             product_key: form.productKey || null,
             weekday,
             event_time: form.eventTime.trim() || null,
@@ -611,9 +698,16 @@ export function PerformanceDialog({
             notes: form.notes.trim(),
             payment_reminders_enabled: form.paymentRemindersEnabled,
           });
-          toast("הסדרה עודכנה משיעור זה ואילך", "success");
+          sheetWarning = res.sheet_warning;
+          if (sheetWarning) {
+            toast(`הסדרה עודכנה ב-CRM, אך ${sheetWarning}`, "error");
+          } else {
+            toast("הסדרה עודכנה משיעור זה ואילך", "success");
+          }
         } else {
-          await api<Performance>("PUT", `/api/performances/${performance.id}`, {
+          const res = await api<
+            Performance & { sheet_warning?: string; refunded_credit?: boolean }
+          >("PUT", `/api/performances/${performance.id}`, {
             customer_id: form.customerId,
             event_kind: form.eventKind,
             event_date: form.eventDate.trim(),
@@ -626,13 +720,21 @@ export function PerformanceDialog({
             notes: form.notes.trim(),
             payment_reminders_enabled: form.paymentRemindersEnabled,
           });
-          toast(isLesson ? "פרטי השיעור נשמרו" : "פרטי ההופעה נשמרו", "success");
+          sheetWarning = res.sheet_warning;
+          const baseSaved = isLesson ? "פרטי השיעור נשמרו" : "פרטי ההופעה נשמרו";
+          const creditNote = res.refunded_credit ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
+          if (sheetWarning) {
+            toast(`${baseSaved}${creditNote}, אך ${sheetWarning}`, "error");
+          } else {
+            toast(`${baseSaved}${creditNote}`, "success");
+          }
         }
       } else if (isLesson && form.isRecurringWeekly) {
         const res = await api<{
           series: RecurringLessonSeries;
           performances: Performance[];
           customer: Customer;
+          sheet_warning?: string;
         }>("POST", "/api/recurring-series", {
           customer_id: form.customerId,
           product_key: form.productKey || null,
@@ -646,45 +748,70 @@ export function PerformanceDialog({
           payment_reminders_enabled: form.paymentRemindersEnabled,
           activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
         });
-        createdPerfId = res.performances[0]?.id ?? null;
-        toast(`נקבעה סדרת שיעורים שבועית (${res.performances.length} מפגשים קרובים)`, "success");
+        const firstUnpaid = res.performances.find((p) => (p.payment_status ?? "unpaid") === "unpaid");
+        createdPerfId = firstUnpaid?.id ?? null;
+        createdPerfPaidByBundle =
+          res.performances.length > 0 && res.performances[0]?.payment_source === "bundle";
+        sheetWarning = res.sheet_warning;
+        const msg = `נקבעה סדרת שיעורים שבועית (${res.performances.length} מפגשים קרובים)`;
+        if (sheetWarning) {
+          toast(`${msg}, אך ${sheetWarning}`, "error");
+        } else {
+          toast(msg, "success");
+        }
       } else {
-        const res = await api<{ performance: Performance; customer: Customer }>(
-          "POST",
-          "/api/performances",
-          {
-            customer_id: form.customerId,
-            event_kind: form.eventKind,
-            event_date: form.eventDate.trim(),
-            event_time: form.eventTime.trim() || null,
-            duration_minutes: durationMinutes,
-            product_key: form.productKey || null,
-            location: form.location.trim(),
-            price_ils: priceValue,
-            status: form.status,
-            notes: form.notes.trim(),
-            payment_reminders_enabled: form.paymentRemindersEnabled,
-            activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
-          },
-        );
-        createdPerfId = res.performance.id;
-        toast(isLesson ? "השיעור נקבע בהצלחה" : "ההופעה נקבעה בהצלחה", "success");
+        const res = await api<{
+          performance: Performance;
+          customer: Customer;
+          sheet_warning?: string;
+        }>("POST", "/api/performances", {
+          customer_id: form.customerId,
+          event_kind: form.eventKind,
+          event_date: form.eventDate.trim(),
+          event_time: form.eventTime.trim() || null,
+          duration_minutes: durationMinutes,
+          product_key: form.productKey || null,
+          location: form.location.trim(),
+          price_ils: priceValue,
+          status: form.status,
+          notes: form.notes.trim(),
+          payment_reminders_enabled: form.paymentRemindersEnabled,
+          activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
+        });
+        createdPerfPaidByBundle =
+          res.performance.payment_status === "paid" && res.performance.payment_source === "bundle";
+        createdPerfId =
+          (res.performance.payment_status ?? "unpaid") === "unpaid" ? res.performance.id : null;
+        sheetWarning = res.sheet_warning;
+        const msg = createdPerfPaidByBundle
+          ? "השיעור נקבע ושולם אוטומטית מיתרת הכרטיסייה"
+          : isLesson
+            ? "השיעור נקבע בהצלחה"
+            : "ההופעה נקבעה בהצלחה";
+        if (sheetWarning) {
+          toast(`${msg}, אך ${sheetWarning}`, "error");
+        } else {
+          toast(msg, "success");
+        }
       }
 
       onClose();
       await onSaved(targetCustomerId);
 
-      // Offer immediate 1-tap WhatsApp payment link right after scheduling a vocal lesson.
-      if (createdPerfId && isLesson && selectedCustomer?.phone?.trim()) {
-        toast("לשלוח קישור תשלום בוואטסאפ?", "default", {
-          label: "שלח קישור תשלום",
-          onClick: () => handleSendPaymentLink(createdPerfId!),
-        });
-      } else if (markedAdhocLessonDone && onScheduleNextLesson) {
-        toast("השיעור סומן כהתקיים! לקבוע את השיעור הבא?", "default", {
-          label: "קבע שיעור הבא",
-          onClick: () => onScheduleNextLesson(targetCustomerId),
-        });
+      // Offer immediate 1-tap WhatsApp payment link right after scheduling an unpaid vocal lesson
+      // (never overwrite a Sheet sync error toast).
+      if (!sheetWarning) {
+        if (createdPerfId && !createdPerfPaidByBundle && isLesson && selectedCustomer?.phone?.trim()) {
+          toast("לשלוח קישור תשלום בוואטסאפ?", "default", {
+            label: "שלח קישור תשלום",
+            onClick: () => handleSendPaymentLink(createdPerfId!),
+          });
+        } else if (markedAdhocLessonDone && onScheduleNextLesson) {
+          toast("השיעור סומן כהתקיים! לקבוע את השיעור הבא?", "default", {
+            label: "קבע שיעור הבא",
+            onClick: () => onScheduleNextLesson(targetCustomerId),
+          });
+        }
       }
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -709,10 +836,20 @@ export function PerformanceDialog({
     if (!ok) return;
     setDeleting(true);
     try {
-      await api("DELETE", `/api/performances/${performance.id}`);
+      const res = await api<{
+        ok: boolean;
+        sheet_warning?: string;
+        refunded_credit?: boolean;
+      }>("DELETE", `/api/performances/${performance.id}`);
       const targetCustomerId = performance.customer_id;
       onClose();
-      toast(isLesson ? "השיעור נמחק" : "ההופעה נמחקה", "success");
+      const baseDeleted = isLesson ? "השיעור נמחק" : "ההופעה נמחקה";
+      const creditNote = res.refunded_credit ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
+      if (res.sheet_warning) {
+        toast(`${baseDeleted}${creditNote}, אך ${res.sheet_warning}`, "error");
+      } else {
+        toast(`${baseDeleted}${creditNote}`, "success");
+      }
       await onSaved(targetCustomerId);
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -842,17 +979,19 @@ export function PerformanceDialog({
                         פתח כרטיס
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="ghost compact-btn"
-                      onClick={() => {
-                        setForm((prev) => ({ ...prev, customerId: null }));
-                        setComboboxOpen(true);
-                        queueMicrotask(() => customerSearchRef.current?.focus());
-                      }}
-                    >
-                      {isLesson ? "החלף תלמיד" : "החלף לקוח"}
-                    </button>
+                    {!isEditingSeriesOnwards && (
+                      <button
+                        type="button"
+                        className="ghost compact-btn"
+                        onClick={() => {
+                          setForm((prev) => ({ ...prev, customerId: null }));
+                          setComboboxOpen(true);
+                          queueMicrotask(() => customerSearchRef.current?.focus());
+                        }}
+                      >
+                        {isLesson ? "החלף תלמיד" : "החלף לקוח"}
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -1160,6 +1299,7 @@ export function PerformanceDialog({
                           type="button"
                           role="radio"
                           aria-checked={active}
+                          disabled={isEditingSeriesOnwards}
                           className={`perf-status-choice ${meta.toneClass}${active ? " active" : ""}`}
                           onClick={() => setForm((prev) => ({ ...prev, status: st }))}
                         >
@@ -1168,6 +1308,11 @@ export function PerformanceDialog({
                       );
                     })}
                   </div>
+                  {isEditingSeriesOnwards && (
+                    <span className="field-hint">
+                      שינוי סטטוס זמין ב״שיעור זה בלבד״ (לביטול המשך הסדרה השתמשי בכפתור ״בטל משיעור זה ואילך״).
+                    </span>
+                  )}
                 </div>
 
                 {/* Weekly repeating option when creating a vocal lesson */}
@@ -1241,14 +1386,14 @@ export function PerformanceDialog({
                         ? ` · ${PAYMENT_SOURCE_LABELS[form.paymentSource]}`
                         : ""}
                     </span>
-                    {performance.paid_at && (
+                    {paidAt && (
                       <span className="muted-inline tabular-nums">
-                        תאריך תשלום: {fmtDateWithWeekday(performance.paid_at)}
+                        תאריך תשלום: {fmtDateWithWeekday(paidAt)}
                       </span>
                     )}
-                    {performance.sumit_doc_number && (
+                    {sumitDocNumber && (
                       <span className="muted-inline tabular-nums">
-                        קבלה #{performance.sumit_doc_number}
+                        קבלה #{sumitDocNumber}
                       </span>
                     )}
                   </div>

@@ -7,12 +7,14 @@ import { useToast } from "./Toast.js";
 
 export interface PaymentRemindersStripProps {
   reminders: readonly PaymentReminderItem[];
+  incomeSheetConfigured?: boolean;
   onUpdated: () => Promise<void>;
   onOpenCustomer?: (customerId: number) => void;
 }
 
 export function PaymentRemindersStrip({
   reminders,
+  incomeSheetConfigured = false,
   onUpdated,
   onOpenCustomer,
 }: PaymentRemindersStripProps) {
@@ -32,7 +34,11 @@ export function PaymentRemindersStrip({
       await api("POST", `/api/payment-reminders/${item.performance_id}/sent`, {
         phase: item.phase,
       });
-      toast(`תזכורת התשלום ל${item.customer_name} נפתחה בוואטסאפ`);
+      toast(
+        item.payment_link.trim()
+          ? `תזכורת התשלום ל${item.customer_name} נפתחה בוואטסאפ`
+          : `תזכורת התשלום ל${item.customer_name} נפתחה בוואטסאפ (שימי לב: לא הוגדר קישור תשלום בהגדרות המוצר)`,
+      );
       await onUpdated();
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -44,11 +50,24 @@ export function PaymentRemindersStrip({
   const handleMarkPaid = async (item: PaymentReminderItem) => {
     setBusyId(item.performance_id);
     try {
-      await api("PUT", `/api/performances/${item.performance_id}/payment`, {
-        payment_status: "paid",
-        payment_source: "manual",
-      });
-      toast(`${item.customer_name} סומן/ה כשולם`);
+      const updated = await api<{ sheet_warning?: string }>(
+        "PUT",
+        `/api/performances/${item.performance_id}/payment`,
+        {
+          payment_status: "paid",
+          payment_source: "manual",
+        },
+      );
+      if (updated.sheet_warning) {
+        toast(`${item.customer_name} סומן/ה כשולם ב-CRM, אך ${updated.sheet_warning}`, "error");
+      } else {
+        toast(
+          incomeSheetConfigured
+            ? `${item.customer_name} סומן/ה כשולם (עודכן גם באקסל הכנסות)`
+            : `${item.customer_name} סומן/ה כשולם`,
+          "success",
+        );
+      }
       await onUpdated();
     } catch (err) {
       toast(getErrorMessage(err), "error");

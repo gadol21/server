@@ -36,9 +36,27 @@ async function main(): Promise<void> {
     aiCorrelator,
     sumitSync: env.sumitSync,
   });
+  let lastSumitCachePullMs = 0;
+  const SUMIT_CACHE_PULL_INTERVAL_MS = 5 * 60_000;
   scheduler.setSweepHook(async () => {
     await store.ensureSeriesHorizon();
-    await service.syncDueEventsToIncomeSheet();
+    await service.syncDueEventsToIncomeSheet(true);
+    if (
+      env.sumitSync.budgetInternalUrl &&
+      Date.now() - lastSumitCachePullMs >= SUMIT_CACHE_PULL_INTERVAL_MS
+    ) {
+      lastSumitCachePullMs = Date.now();
+      try {
+        await service.pullCachedSumitReceipts(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("HTTP 401")) {
+          await store.notifyOnceIfUnread(null, "error", msg).catch(() => {});
+        } else {
+          console.warn(`[sumit] background cache pull skipped: ${msg}`);
+        }
+      }
+    }
   });
   const mcpHandler = createCrmMcpHandler(service);
   const staticDir = resolveStaticDir();

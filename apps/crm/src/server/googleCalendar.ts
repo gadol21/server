@@ -192,8 +192,8 @@ export function buildCalendarEventInput(
     eventTime: performance.event_time,
     durationMinutes: performance.duration_minutes || (eventKind === "lesson" ? 45 : 60),
     timeZone,
-    // Google Calendar palette: "7" (Peacock) for vocal lessons, "5" (Banana) for performances.
-    colorId: eventKind === "lesson" ? "7" : "5",
+    // Google Calendar palette: "5" (Banana) for all synced performances & vocal lessons.
+    colorId: "5",
   };
 }
 

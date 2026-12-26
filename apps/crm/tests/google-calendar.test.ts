@@ -588,7 +588,7 @@ describe("Google Calendar event formatting & timezone math", () => {
       buildCalendarEventInput(allDayLesson, cfg, "Asia/Jerusalem"),
     );
     expect(lessonBody.summary).toBe("שיעור פיתוח קול – דנה לוי");
-    expect(lessonBody.colorId).toBe("7");
+    expect(lessonBody.colorId).toBe("5");
     expect(lessonBody.start).toEqual({ date: "2026-07-11" });
     expect(lessonBody.end).toEqual({ date: "2026-07-12" });
     expect(String(lessonBody.description)).toContain("שולם");

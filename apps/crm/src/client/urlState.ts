@@ -1,8 +1,9 @@
+import { isValidIsoDate } from "./dateUtils.js";
 import type { NextContactFilter, SortDir, SortKey, TableFilters } from "./filters.js";
 
 export type WorkspaceTab = "today" | "all" | "archive";
 export type AppSection = "customers" | "performances";
-export type PerformanceViewMode = "calendar" | "list";
+export type PerformanceViewMode = "calendar" | "week" | "list";
 
 export interface WorkspaceUrlState {
   filters: TableFilters;
@@ -12,12 +13,13 @@ export interface WorkspaceUrlState {
   tab?: WorkspaceTab;
   section?: AppSection;
   month?: string;
+  week?: string;
   perfView?: PerformanceViewMode;
 }
 
 const VALID_TABS = new Set<WorkspaceTab>(["today", "all", "archive"]);
 const VALID_SECTIONS = new Set<AppSection>(["customers", "performances"]);
-const VALID_PERF_VIEWS = new Set<PerformanceViewMode>(["calendar", "list"]);
+const VALID_PERF_VIEWS = new Set<PerformanceViewMode>(["calendar", "week", "list"]);
 const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const VALID_NEXT_CONTACT = new Set<NextContactFilter>([
@@ -77,6 +79,9 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
   const rawMonth = params.get("month") ?? "";
   const month: string | undefined = MONTH_PARAM_RE.test(rawMonth) ? rawMonth : undefined;
 
+  const rawWeek = params.get("week") ?? "";
+  const week: string | undefined = isValidIsoDate(rawWeek) ? rawWeek : undefined;
+
   const rawPerfView = params.get("pview") ?? "";
   const perfView: PerformanceViewMode | undefined = VALID_PERF_VIEWS.has(
     rawPerfView as PerformanceViewMode,
@@ -99,6 +104,7 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     ...(tab ? { tab } : {}),
     ...(section ? { section } : {}),
     ...(month ? { month } : {}),
+    ...(week ? { week } : {}),
     ...(perfView ? { perfView } : {}),
   };
 }
@@ -107,8 +113,13 @@ export function buildWorkspaceUrlSearch(state: WorkspaceUrlState): string {
   const params = new URLSearchParams();
   if (state.section === "performances") {
     params.set("section", "performances");
-    if (state.month) params.set("month", state.month);
-    if (state.perfView && state.perfView !== "calendar") params.set("pview", state.perfView);
+    if (state.perfView === "week") {
+      if (state.week) params.set("week", state.week);
+      params.set("pview", "week");
+    } else {
+      if (state.month) params.set("month", state.month);
+      if (state.perfView && state.perfView !== "calendar") params.set("pview", state.perfView);
+    }
   }
   if (state.tab && state.tab !== "all") params.set("view", state.tab);
   if (state.filters.name) params.set("q", state.filters.name);

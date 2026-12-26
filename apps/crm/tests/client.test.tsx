@@ -2411,4 +2411,156 @@ describe("React CRM client", () => {
     });
     expect(await screen.findByText(/יומן Google סונכרן: נוספו 1/)).toBeTruthy();
   });
+
+  it("renders a Google Calendar-like 24-hour weekly view with proportional lesson blocks, overlaps, untimed bar, navigation, and slot time prefill", async () => {
+    const user = userEvent.setup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const sunday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay());
+    const dayAt = (offset: number) => {
+      const d = new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + offset);
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    };
+    const mondayIso = dayAt(1);
+    const wednesdayIso = dayAt(3);
+    const nextWeekMondayIso = dayAt(8);
+
+    const makePerf = (
+      id: number,
+      overrides: Partial<NonNullable<typeof state.performances>[number]>,
+    ) => ({
+      id,
+      customer_id: 1,
+      customer_name: "נועה אלון",
+      customer_organization: "",
+      customer_phone: "050-1111111",
+      product_key: "vocal_lesson",
+      event_kind: "lesson" as const,
+      event_date: mondayIso,
+      event_time: "16:00",
+      duration_minutes: 45,
+      location: "סטודיו",
+      price_ils: 200,
+      status: "scheduled" as const,
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status: "unpaid" as const,
+      payment_source: "none" as const,
+      created_at: "2026-12-01T10:00:00",
+      updated_at: null,
+      ...overrides,
+    });
+
+    state.performances = [
+      makePerf(801, {
+        customer_name: "נועה אלון",
+        event_date: mondayIso,
+        event_time: "16:00",
+        duration_minutes: 45,
+      }),
+      makePerf(802, {
+        customer_name: "יעל בר",
+        event_date: mondayIso,
+        event_time: "16:30",
+        duration_minutes: 60,
+        payment_status: "paid",
+      }),
+      makePerf(803, {
+        customer_name: "מתנ״ס מרכז",
+        event_kind: "performance",
+        product_key: "sing_along",
+        event_date: wednesdayIso,
+        event_time: null,
+        duration_minutes: 90,
+        price_ils: 3500,
+      }),
+      makePerf(804, {
+        customer_name: "שירה לוי",
+        event_date: nextWeekMondayIso,
+        event_time: "10:00",
+        duration_minutes: 45,
+      }),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+
+    // Switch to Weekly View ("לוח שבועי")
+    const weekTab = document.getElementById("perfViewWeekBtn")!;
+    await user.click(weekTab);
+    expect(weekTab.getAttribute("aria-selected")).toBe("true");
+
+    // All 24 hours (00:00 through 23:00) are rendered in the time gutter
+    const desktopWeek = document.querySelector(".perf-week-desktop") as HTMLElement;
+    expect(desktopWeek).toBeTruthy();
+    const hourLabels = Array.from(desktopWeek.querySelectorAll(".perf-week-time-label")).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(hourLabels).toHaveLength(24);
+    expect(hourLabels[0]).toBe("00:00");
+    expect(hourLabels[16]).toBe("16:00");
+    expect(hourLabels[23]).toBe("23:00");
+
+    // 7 Israeli day columns (Sunday through Saturday)
+    const headerDays = desktopWeek.querySelectorAll(".perf-week-day-head");
+    expect(headerDays).toHaveLength(7);
+    expect(headerDays[0]?.textContent).toContain("א׳");
+    expect(headerDays[6]?.textContent).toContain("ש׳");
+
+    // Weekly KPI summarizes performances, lessons, and total scheduled duration
+    const kpiLine = document.querySelector(".perf-kpi-line")!;
+    expect(kpiLine.textContent).toContain("1 הופעות");
+    expect(kpiLine.textContent).toContain("2 שיעורים");
+    expect(kpiLine.textContent).toContain("3 שעות ו-15 דק׳");
+
+    // Proportional timed lesson blocks display exact time range & side-by-side overlap widths
+    const lesson1 = desktopWeek.querySelector<HTMLButtonElement>('[data-performance-id="801"]')!;
+    const lesson2 = desktopWeek.querySelector<HTMLButtonElement>('[data-performance-id="802"]')!;
+    expect(lesson1.style.top).toBe("960px"); // 16:00 -> 16 * 60
+    expect(lesson1.style.height).toBe("43px"); // 45px - 2px separation
+    expect(lesson1.style.inlineSize).toBe("calc(50% - 4px)");
+    expect(lesson1.textContent).toContain("16:00–16:45");
+    expect(lesson1.textContent).toContain("נועה אלון");
+
+    expect(lesson2.style.top).toBe("990px"); // 16:30 -> 16.5 * 60
+    expect(lesson2.style.height).toBe("58px"); // 60px - 2px separation
+    expect(lesson2.style.inlineSize).toBe("calc(50% - 4px)");
+    expect(lesson2.textContent).toContain("16:30–17:30");
+
+    // Untimed event appears in the sticky "ללא שעה" all-day bar
+    const alldayBar = desktopWeek.querySelector(".perf-week-allday-grid") as HTMLElement;
+    expect(alldayBar).toBeTruthy();
+    expect(within(alldayBar).getByText("מתנ״ס מרכז")).toBeTruthy();
+
+    // Next-week lesson is hidden until clicking "הבא" (next week)
+    expect(desktopWeek.querySelector('[data-performance-id="804"]')).toBeNull();
+    await user.click(document.getElementById("nextWeekBtn")!);
+    expect(desktopWeek.querySelector('[data-performance-id="804"]')).toBeTruthy();
+    expect(desktopWeek.querySelector('[data-performance-id="801"]')).toBeNull();
+
+    // Jump back to current week via "היום"
+    await user.click(document.getElementById("todayWeekBtn")!);
+    expect(desktopWeek.querySelector('[data-performance-id="801"]')).toBeTruthy();
+
+    // Clicking an empty hour slot pre-fills date and HH:MM in PerformanceDialog
+    const slot = desktopWeek.querySelector<HTMLButtonElement>(
+      `button.perf-week-hour-slot[data-date="${wednesdayIso}"][data-hour="11"]`,
+    )!;
+    await user.click(slot);
+    const perfDlg = document.getElementById("performanceDlg")!;
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+    const dateInput = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
+    const timeInput = within(perfDlg).getByLabelText(/שעה/) as HTMLInputElement;
+    expect(dateInput.value).toBe(wednesdayIso);
+    expect(timeInput.value).toBe("11:00");
+    expect(todayIso.length).toBe(10);
+  });
 });

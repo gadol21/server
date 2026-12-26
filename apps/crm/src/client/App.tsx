@@ -35,7 +35,13 @@ import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
 import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
-import { addLocalDaysIso, currentMonthIso, localTodayIso } from "./dateUtils.js";
+import {
+  addLocalDaysIso,
+  currentMonthIso,
+  localTodayIso,
+  shiftDaysIso,
+  startOfWeekSundayIso,
+} from "./dateUtils.js";
 import {
   EMPTY_FILTERS,
   filterAndSortCustomers,
@@ -110,6 +116,9 @@ function CrmWorkspace() {
   const [calendarMonth, setCalendarMonth] = useState<string>(
     () => initialUrl.month ?? currentMonthIso(localTodayIso()),
   );
+  const [calendarWeekStart, setCalendarWeekStart] = useState<string>(() =>
+    startOfWeekSundayIso(initialUrl.week ?? localTodayIso()),
+  );
   const [perfView, setPerfView] = useState<PerformanceViewMode>(
     () => initialUrl.perfView ?? "calendar",
   );
@@ -132,6 +141,7 @@ function CrmWorkspace() {
     open: boolean;
     performance: Performance | null;
     initialDate?: string | null;
+    initialTime?: string | null;
     initialCustomerId?: number | null;
     initialEventKind?: EventKind;
   }>({ open: false, performance: null });
@@ -197,9 +207,11 @@ function CrmWorkspace() {
   // Keep workspace section, tab, calendar state, filters, sort, and open drawer ID synced to URL query string
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const currentWeekStart = startOfWeekSundayIso(todayIso);
     const nextSearch = buildWorkspaceUrlSearch({
       section,
       month: calendarMonth !== currentMonthIso(todayIso) ? calendarMonth : undefined,
+      week: calendarWeekStart !== currentWeekStart ? calendarWeekStart : undefined,
       perfView,
       tab: workspaceTab,
       filters,
@@ -214,6 +226,7 @@ function CrmWorkspace() {
   }, [
     section,
     calendarMonth,
+    calendarWeekStart,
     todayIso,
     perfView,
     workspaceTab,
@@ -808,6 +821,34 @@ function CrmWorkspace() {
     setWorkspaceTab("today");
   };
 
+  const handleChangeWeekStart = useCallback((nextWeekStart: string) => {
+    const normalized = startOfWeekSundayIso(nextWeekStart);
+    setCalendarWeekStart(normalized);
+    // Keep monthly view aligned with the middle day (Wednesday) of the navigated week
+    setCalendarMonth(shiftDaysIso(normalized, 3).slice(0, 7));
+  }, []);
+
+  const handleChangePerfView = useCallback(
+    (nextMode: PerformanceViewMode) => {
+      if (nextMode === "week" && perfView !== "week") {
+        if (selectedCalendarDay && selectedCalendarDay.startsWith(calendarMonth)) {
+          setCalendarWeekStart(startOfWeekSundayIso(selectedCalendarDay));
+        } else if (calendarMonth === currentMonthIso(todayIso)) {
+          setCalendarWeekStart(startOfWeekSundayIso(todayIso));
+        } else {
+          const weekMidMonth = shiftDaysIso(calendarWeekStart, 3).slice(0, 7);
+          if (weekMidMonth !== calendarMonth) {
+            setCalendarWeekStart(startOfWeekSundayIso(`${calendarMonth}-01`));
+          }
+        }
+      }
+      setPerfView(nextMode);
+    },
+    [calendarMonth, calendarWeekStart, perfView, selectedCalendarDay, todayIso],
+  );
+
+  const isCalendarLikeView = perfView === "calendar" || perfView === "week";
+
   return (
     <>
       <Header
@@ -817,7 +858,7 @@ function CrmWorkspace() {
         upcomingPerformancesCount={upcomingPerformances.length}
         pendingSumitCount={pendingSumitReceipts.length}
         selectedPerformanceDate={
-          section === "performances" && perfView === "calendar" ? selectedCalendarDay : null
+          section === "performances" && isCalendarLikeView ? selectedCalendarDay : null
         }
         onSelectSection={setSection}
         onGoHome={handleReturnHome}
@@ -827,7 +868,7 @@ function CrmWorkspace() {
             open: true,
             performance: null,
             initialDate:
-              (section === "performances" && perfView === "calendar"
+              (section === "performances" && isCalendarLikeView
                 ? selectedCalendarDay
                 : null) ?? todayIso,
           })
@@ -861,6 +902,7 @@ function CrmWorkspace() {
               products={config.products}
               todayIso={todayIso}
               monthIso={calendarMonth}
+              weekStartIso={calendarWeekStart}
               viewMode={perfView}
               selectedDayIso={selectedCalendarDay}
               searchInputRef={perfSearchInputRef}
@@ -873,19 +915,22 @@ function CrmWorkspace() {
                 void load(true);
               }}
               onChangeMonth={setCalendarMonth}
-              onChangeViewMode={setPerfView}
-              onCreatePerformance={(defaultDate) =>
+              onChangeWeekStart={handleChangeWeekStart}
+              onChangeViewMode={handleChangePerfView}
+              onCreatePerformance={(defaultDate, defaultTime) =>
                 setPerformanceDialog({
                   open: true,
                   performance: null,
                   initialDate: defaultDate ?? todayIso,
+                  initialTime: defaultTime ?? null,
                 })
               }
-              onCreateLesson={(defaultDate) =>
+              onCreateLesson={(defaultDate, defaultTime) =>
                 setPerformanceDialog({
                   open: true,
                   performance: null,
                   initialDate: defaultDate ?? todayIso,
+                  initialTime: defaultTime ?? null,
                   initialEventKind: "lesson",
                 })
               }
@@ -1044,6 +1089,7 @@ function CrmWorkspace() {
             : null
         }
         initialDate={performanceDialog.initialDate}
+        initialTime={performanceDialog.initialTime}
         initialCustomerId={performanceDialog.initialCustomerId}
         initialEventKind={performanceDialog.initialEventKind}
         customers={customers}

@@ -6,7 +6,12 @@ import {
   matchesPhoneQuery,
   type TableFilters,
 } from "../src/client/filters.js";
-import type { Customer } from "../src/shared/types.js";
+import {
+  groupUnpaidEndedVocalLessons,
+  hasLessonEnded,
+  isUnpaidEndedVocalLesson,
+} from "../src/client/performanceLabels.js";
+import type { AppConfigProductSummary, Customer, Performance } from "../src/shared/types.js";
 
 const EMPTY_FILTERS: TableFilters = {
   name: "",
@@ -314,5 +319,162 @@ describe("Table filtering and sorting", () => {
     expect(applyDatePreset("1m", new Date(2026, 0, 31))).toBe("2026-02-28");
     expect(applyDatePreset("3m", new Date(2026, 0, 31))).toBe("2026-04-30");
     expect(applyDatePreset("1y", new Date(2028, 1, 29))).toBe("2029-02-28");
+  });
+
+  it("sorts by effective urgency date override when provided for Today view", () => {
+    const urgencyDates = new Map<number, string>([
+      [4, "2026-12-10"], // unpaid vocal lesson older than customer 1's 2026-12-12 follow-up
+      [1, "2026-12-12"],
+      [2, "2026-12-14"],
+    ]);
+    const sorted = filterAndSortCustomers(
+      [SAMPLE_CUSTOMERS[0]!, SAMPLE_CUSTOMERS[1]!, SAMPLE_CUSTOMERS[3]!],
+      EMPTY_FILTERS,
+      { key: "next_contact_date", dir: "asc" },
+      STATUS_LABELS,
+      TODAY,
+      WEEK_END,
+      urgencyDates,
+    );
+    expect(sorted.map((c) => c.id)).toEqual([4, 1, 2]);
+  });
+});
+
+describe("Unpaid ended vocal lessons detection", () => {
+  const PRODUCTS: Record<string, AppConfigProductSummary> = {
+    vocal_lesson: { title: "שיעור פיתוח קול", kind: "lesson" },
+    sing_along: { title: "שירה בציבור", kind: "performance" },
+  };
+
+  function makeLesson(overrides: Partial<Performance> & { id: number; customer_id: number }): Performance {
+    return {
+      customer_name: "נועה שיר",
+      customer_organization: "",
+      customer_phone: "052-1234567",
+      product_key: "vocal_lesson",
+      event_kind: "lesson",
+      event_date: "2026-12-26",
+      event_time: "10:00",
+      duration_minutes: 45,
+      location: "סטודיו",
+      price_ils: 200,
+      status: "scheduled",
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status: "unpaid",
+      payment_source: "none",
+      payment_reminders_enabled: true,
+      created_at: "2026-12-01T10:00:00",
+      updated_at: null,
+      ...overrides,
+    };
+  }
+
+  it("detects lesson end accurately from lesson end time today, prior days, and explicit completion", () => {
+    const now1044 = new Date(2026, 11, 26, 10, 44);
+    const now1045 = new Date(2026, 11, 26, 10, 45);
+    const now2359 = new Date(2026, 11, 26, 23, 59);
+
+    const today1000 = makeLesson({ id: 1, customer_id: 1, event_date: "2026-12-26", event_time: "10:00", duration_minutes: 45 });
+    expect(hasLessonEnded(today1000, now1044)).toBe(false);
+    expect(hasLessonEnded(today1000, now1045)).toBe(true);
+
+    // Late-night lesson crossing midnight stays false at 23:59 on the same day
+    const lateLesson = makeLesson({ id: 2, customer_id: 1, event_date: "2026-12-26", event_time: "23:30", duration_minutes: 45 });
+    expect(hasLessonEnded(lateLesson, now2359)).toBe(false);
+
+    // Today's lesson without time waits for next day unless manually marked completed
+    const noTimeScheduled = makeLesson({ id: 3, customer_id: 1, event_date: "2026-12-26", event_time: null, status: "scheduled" });
+    const noTimeCompleted = makeLesson({ id: 4, customer_id: 1, event_date: "2026-12-26", event_time: null, status: "completed" });
+    expect(hasLessonEnded(noTimeScheduled, now1045)).toBe(false);
+    expect(hasLessonEnded(noTimeCompleted, now1044)).toBe(true);
+
+    // Prior day is always ended even if still scheduled & without time
+    const yesterday = makeLesson({ id: 5, customer_id: 1, event_date: "2026-12-25", event_time: null, status: "scheduled" });
+    expect(hasLessonEnded(yesterday, now1044)).toBe(true);
+
+    // Future day never ended
+    const tomorrow = makeLesson({ id: 6, customer_id: 1, event_date: "2026-12-27", event_time: "08:00" });
+    expect(hasLessonEnded(tomorrow, now2359)).toBe(false);
+  });
+
+  it("includes only unpaid non-canceled vocal lessons regardless of reminder flags and sorts oldest-first per student", () => {
+    const now = new Date(2026, 11, 26, 15, 0);
+    const items: Performance[] = [
+      // Past unpaid vocal lesson with reminders disabled & dismissed -> STILL included until paid
+      makeLesson({
+        id: 11,
+        customer_id: 10,
+        event_date: "2026-12-24",
+        event_time: "17:00",
+        payment_reminders_enabled: false,
+        payment_reminder_dismissed_at: "2026-12-25T10:00:00",
+        payment_reminder_after_sent_at: "2026-12-25T11:00:00",
+        skip_automations: true,
+      }),
+      // Earlier unpaid vocal lesson for same student -> should sort before id 11
+      makeLesson({
+        id: 10,
+        customer_id: 10,
+        event_date: "2026-12-17",
+        event_time: "17:00",
+      }),
+      // Paid vocal lesson -> excluded
+      makeLesson({
+        id: 12,
+        customer_id: 11,
+        event_date: "2026-12-20",
+        payment_status: "paid",
+        payment_source: "sumit",
+      }),
+      // Waived vocal lesson -> excluded
+      makeLesson({
+        id: 13,
+        customer_id: 12,
+        event_date: "2026-12-20",
+        payment_status: "waived",
+      }),
+      // Canceled vocal lesson -> excluded
+      makeLesson({
+        id: 14,
+        customer_id: 13,
+        event_date: "2026-12-20",
+        status: "canceled",
+      }),
+      // Unpaid past regular performance (not vocal coaching) -> excluded
+      makeLesson({
+        id: 15,
+        customer_id: 14,
+        event_kind: "performance",
+        product_key: "sing_along",
+        event_date: "2026-12-20",
+      }),
+      // Today's lesson already ended at 14:45 -> included
+      makeLesson({
+        id: 16,
+        customer_id: 15,
+        event_date: "2026-12-26",
+        event_time: "14:00",
+        duration_minutes: 45,
+      }),
+      // Today's lesson still in progress (ends at 15:45) -> excluded
+      makeLesson({
+        id: 17,
+        customer_id: 16,
+        event_date: "2026-12-26",
+        event_time: "15:00",
+        duration_minutes: 45,
+      }),
+    ];
+
+    expect(isUnpaidEndedVocalLesson(items[5]!, PRODUCTS, now)).toBe(false);
+    const grouped = groupUnpaidEndedVocalLessons(items, PRODUCTS, now);
+    expect(Array.from(grouped.keys()).sort((a, b) => a - b)).toEqual([10, 15]);
+    expect(grouped.get(10)?.map((p) => p.id)).toEqual([10, 11]);
+    expect(grouped.get(15)?.map((p) => p.id)).toEqual([16]);
   });
 });

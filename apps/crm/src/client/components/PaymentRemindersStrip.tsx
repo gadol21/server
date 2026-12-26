@@ -87,7 +87,7 @@ export function PaymentRemindersStrip({
   const handleMarkPaid = async (item: PaymentReminderItem) => {
     setBusyId(item.performance_id);
     try {
-      const updated = await api<{ sheet_warning?: string }>(
+      const updated = await api<{ sheet_warning?: string; calendar_warning?: string }>(
         "PUT",
         `/api/performances/${item.performance_id}/payment`,
         {
@@ -95,8 +95,11 @@ export function PaymentRemindersStrip({
           payment_source: "manual",
         },
       );
-      if (updated.sheet_warning) {
-        toast(`${item.customer_name} סומן/ה כשולם ב-CRM, אך ${updated.sheet_warning}`, "error");
+      const syncWarning = [updated.sheet_warning, updated.calendar_warning]
+        .filter(Boolean)
+        .join(" | ");
+      if (syncWarning) {
+        toast(`${item.customer_name} סומן/ה כשולם ב-CRM, אך ${syncWarning}`, "error");
       } else {
         toast(
           incomeSheetConfigured

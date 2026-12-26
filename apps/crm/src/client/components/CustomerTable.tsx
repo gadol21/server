@@ -5,7 +5,7 @@ import type {
   Performance,
   StatusConfig,
 } from "../../shared/types.js";
-import { fmtDateFull, fmtDayMonth, nextContactUrgency } from "../dateUtils.js";
+import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, nextContactUrgency } from "../dateUtils.js";
 import { isStudentMissingNextLesson, isVocalStudent } from "../performanceLabels.js";
 import { statusToneClass } from "../statusTone.js";
 import type { WorkspaceTab } from "../urlState.js";
@@ -14,6 +14,7 @@ import { Icon } from "./Icon.js";
 export interface CustomerTableProps {
   customers: readonly Customer[];
   performances?: readonly Performance[];
+  unpaidLessonsByCustomerId?: ReadonlyMap<number, readonly Performance[]>;
   totalCount: number;
   activeCount: number;
   workspaceTab: WorkspaceTab;
@@ -25,10 +26,14 @@ export interface CustomerTableProps {
   loadError?: string | null;
   updatingStatusId?: number | null;
   snoozingId?: number | null;
+  markingPaidId?: number | null;
   onRetryLoad?: () => void;
   onOpenCustomer: (id: number) => void;
   onStatusChange: (id: number, status: string) => void;
   onSnoozeCustomer: (id: number, days: number) => void;
+  onMarkLessonPaid?: (lesson: Performance) => void;
+  onOpenPaymentLink?: (performanceId: number) => void;
+  onEditPerformance?: (performance: Performance) => void;
   onOpenWhatsappPreview: (id: number) => void;
   onOpenEmailPreview: (id: number) => void;
   onScheduleLesson?: (customerId: number) => void;
@@ -63,6 +68,7 @@ function formatAutoEmailDate(iso: string | null): string {
 export function CustomerTable({
   customers,
   performances = [],
+  unpaidLessonsByCustomerId,
   totalCount,
   activeCount,
   workspaceTab,
@@ -74,10 +80,14 @@ export function CustomerTable({
   loadError = null,
   updatingStatusId = null,
   snoozingId = null,
+  markingPaidId = null,
   onRetryLoad,
   onOpenCustomer,
   onStatusChange,
   onSnoozeCustomer,
+  onMarkLessonPaid,
+  onOpenPaymentLink,
+  onEditPerformance,
   onOpenWhatsappPreview,
   onOpenEmailPreview,
   onScheduleLesson,
@@ -147,7 +157,7 @@ export function CustomerTable({
           </div>
           <div className="empty-title">היום טופל במלואו!</div>
           <p className="empty-sub">
-            אין כרגע שיחות באיחור או תזכורות פתוחות להיום. אפשר לעבור לכל הלקוחות והתלמידים או להוסיף פנייה חדשה.
+            אין כרגע שיחות באיחור, תזכורות פתוחות או שיעורי פיתוח קול שטרם שולמו. אפשר לעבור לכל הלקוחות והתלמידים או להוסיף פנייה חדשה.
           </p>
           <div className="empty-actions">
             <button
@@ -195,6 +205,28 @@ export function CustomerTable({
         {customers.map((c) => {
           const urgency = nextContactUrgency(c.next_contact_date, todayIso);
           const isDue = urgency === "is-overdue" || urgency === "is-today";
+          const unpaidLessons =
+            workspaceTab !== "archive" ? (unpaidLessonsByCustomerId?.get(c.id) ?? []) : [];
+          const hasUnpaidLessons = unpaidLessons.length > 0;
+          const oldestUnpaid = unpaidLessons[0] ?? null;
+          const singleUnpaid = unpaidLessons.length === 1 ? oldestUnpaid : null;
+          const isMarkingPaid = singleUnpaid !== null && markingPaidId === singleUnpaid.id;
+          const unpaidSingleDateLabel = oldestUnpaid
+            ? oldestUnpaid.event_date === todayIso
+              ? "היום"
+              : fmtDayMonth(oldestUnpaid.event_date)
+            : "";
+          const unpaidTotalIls = unpaidLessons.reduce(
+            (sum, lesson) => sum + (lesson.price_ils ?? 0),
+            0,
+          );
+          const hasAnyUnpaidPrice = unpaidLessons.some((lesson) => lesson.price_ils !== null);
+          const unpaidDateList = unpaidLessons
+            .map((lesson) =>
+              lesson.event_date === todayIso ? "היום" : fmtDayMonth(lesson.event_date),
+            )
+            .join(", ");
+
           const subtitle = formatSubtitle(c);
           const statusLabel = statusMap.get(c.status) ?? c.status;
           const toneCls = statusToneClass(c.status, statusLabel);
@@ -220,11 +252,13 @@ export function CustomerTable({
                   ? fmtDateFull(c.next_contact_date)
                   : "ללא תאריך";
 
+          const rowUrgencyClass = urgency || (hasUnpaidLessons ? "is-overdue" : "");
+
           return (
             <article
               key={c.id}
               data-customer-id={c.id}
-              className={`agenda-row ${urgency}`}
+              className={`agenda-row ${rowUrgencyClass}`.trim()}
               onClick={() => onOpenCustomer(c.id)}
             >
               {/* Right column: Identity, status, pre-call note & shows */}
@@ -274,6 +308,46 @@ export function CustomerTable({
                 )}
 
                 <div className="agenda-tags">
+                  {hasUnpaidLessons && oldestUnpaid && (
+                    <button
+                      type="button"
+                      className="show-pill show-pill-danger tabular-nums"
+                      title={
+                        singleUnpaid
+                          ? `שיעור פיתוח קול מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaid.event_time ? ` בשעה ${singleUnpaid.event_time}` : ""} טרם שולם — לחצי לפתיחת השיעור והסדרת התשלום`
+                          : `שיעורים שטרם שולמו: ${unpaidDateList} — לחצי לפתיחת הכרטיס והסדרת התשלומים`
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (singleUnpaid && onEditPerformance) {
+                          onEditPerformance(singleUnpaid);
+                        } else {
+                          onOpenCustomer(c.id);
+                        }
+                      }}
+                    >
+                      <Icon name="receipt" size={12} />
+                      <span>
+                        {singleUnpaid
+                          ? `שיעור לא שולם · ${unpaidSingleDateLabel}${singleUnpaid.price_ils !== null ? ` · ${fmtCurrencyIls(singleUnpaid.price_ils)}` : ""}`
+                          : `${unpaidLessons.length} שיעורים לא שולמו${hasAnyUnpaidPrice ? ` · ${fmtCurrencyIls(unpaidTotalIls)}` : ""}`}
+                      </span>
+                    </button>
+                  )}
+                  {isDue && singleUnpaid && onMarkLessonPaid && (
+                    <button
+                      type="button"
+                      className="show-pill show-pill-pay-action"
+                      disabled={isMarkingPaid}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMarkLessonPaid(singleUnpaid);
+                      }}
+                    >
+                      <Icon name="check-circle" size={12} />
+                      <span>סמן כשולם</span>
+                    </button>
+                  )}
                   {hasOnlyGeneral ? (
                     <span className="show-pill show-pill-warn">דרוש סיווג מופע</span>
                   ) : (
@@ -303,40 +377,100 @@ export function CustomerTable({
                 </div>
               </div>
 
-              {/* Left column: Due date + Quick Snooze + Aligned Action Buttons */}
+              {/* Left column: Due date / Unpaid settlement + Aligned Action Buttons */}
               <div className="agenda-side" onClick={(e) => e.stopPropagation()}>
                 <div className="agenda-due-col">
-                  <span
-                    className={`due-pill tabular-nums ${
-                      urgency === "is-overdue"
-                        ? "due-overdue"
-                        : urgency === "is-today"
-                          ? "due-today"
-                          : "due-muted"
-                    }`}
-                  >
-                    <Icon name={urgency === "is-overdue" ? "calendar-clock" : "calendar"} size={13} />
-                    <span>{dueBadgeText}</span>
-                  </span>
-                  {isDue && (
-                    <div className="snooze-group" role="group" aria-label={`דחיית תזכורת ל${c.full_name}`}>
-                      <button
-                        type="button"
-                        className="snooze-btn"
-                        disabled={isSnoozing}
-                        onClick={() => onSnoozeCustomer(c.id, 3)}
+                  {!isDue && hasUnpaidLessons && oldestUnpaid ? (
+                    <>
+                      <span className="due-pill due-overdue tabular-nums">
+                        <Icon name="receipt" size={13} />
+                        <span>
+                          {singleUnpaid
+                            ? `לא שולם · ${unpaidSingleDateLabel}`
+                            : `לא שולמו ${unpaidLessons.length} שיעורים`}
+                        </span>
+                      </span>
+                      <div
+                        className="snooze-group"
+                        role="group"
+                        aria-label={`הסדרת תשלום ל${c.full_name}`}
                       >
-                        +3 ימים
-                      </button>
-                      <button
-                        type="button"
-                        className="snooze-btn"
-                        disabled={isSnoozing}
-                        onClick={() => onSnoozeCustomer(c.id, 7)}
+                        {singleUnpaid ? (
+                          <>
+                            {onMarkLessonPaid && (
+                              <button
+                                type="button"
+                                className="snooze-btn snooze-btn-pay"
+                                disabled={isMarkingPaid}
+                                onClick={() => onMarkLessonPaid(singleUnpaid)}
+                              >
+                                סמן כשולם
+                              </button>
+                            )}
+                            {onOpenPaymentLink && contact.phone && (
+                              <button
+                                type="button"
+                                className="snooze-btn"
+                                disabled={isMarkingPaid}
+                                onClick={() => onOpenPaymentLink(singleUnpaid.id)}
+                              >
+                                קישור תשלום
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="snooze-btn snooze-btn-pay"
+                            onClick={() => onOpenCustomer(c.id)}
+                          >
+                            הסדר תשלומים
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className={`due-pill tabular-nums ${
+                          urgency === "is-overdue"
+                            ? "due-overdue"
+                            : urgency === "is-today"
+                              ? "due-today"
+                              : "due-muted"
+                        }`}
                       >
-                        +שבוע
-                      </button>
-                    </div>
+                        <Icon
+                          name={urgency === "is-overdue" ? "calendar-clock" : "calendar"}
+                          size={13}
+                        />
+                        <span>{dueBadgeText}</span>
+                      </span>
+                      {isDue && (
+                        <div
+                          className="snooze-group"
+                          role="group"
+                          aria-label={`דחיית תזכורת ל${c.full_name}`}
+                        >
+                          <button
+                            type="button"
+                            className="snooze-btn"
+                            disabled={isSnoozing}
+                            onClick={() => onSnoozeCustomer(c.id, 3)}
+                          >
+                            +3 ימים
+                          </button>
+                          <button
+                            type="button"
+                            className="snooze-btn"
+                            disabled={isSnoozing}
+                            onClick={() => onSnoozeCustomer(c.id, 7)}
+                          >
+                            +שבוע
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -429,6 +563,24 @@ export function CustomerTable({
                       onClick={() => onSnoozeCustomer(c.id, 3)}
                     >
                       <span>+3 ימים</span>
+                    </button>
+                  ) : singleUnpaid && onMarkLessonPaid ? (
+                    <button
+                      type="button"
+                      className="m-act-btn m-act-pay"
+                      disabled={isMarkingPaid}
+                      onClick={() => onMarkLessonPaid(singleUnpaid)}
+                    >
+                      <Icon name="check-circle" size={16} />
+                      <span>סמן כשולם</span>
+                    </button>
+                  ) : hasUnpaidLessons ? (
+                    <button
+                      type="button"
+                      className="m-act-btn m-act-soft"
+                      onClick={() => onOpenCustomer(c.id)}
+                    >
+                      <span>תשלומים</span>
                     </button>
                   ) : contact.email ? (
                     <button

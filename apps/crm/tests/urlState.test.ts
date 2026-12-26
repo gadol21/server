@@ -90,10 +90,35 @@ describe("urlState helper", () => {
       perfView: "list",
     });
 
-    const invalid = readWorkspaceUrlState("?section=unknown&month=2027-13&pview=grid");
+    const invalid = readWorkspaceUrlState("?section=unknown&month=2027-13&pview=grid&week=2027-02-30");
     expect(invalid.section).toBeUndefined();
     expect(invalid.month).toBeUndefined();
+    expect(invalid.week).toBeUndefined();
     expect(invalid.perfView).toBeUndefined();
+
+    const weekSearch = buildWorkspaceUrlSearch({
+      tab: "all",
+      filters: {
+        name: "",
+        phone: "",
+        email: "",
+        nextContact: "",
+        status: "",
+        product: "",
+      },
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+      section: "performances",
+      week: "2026-12-20",
+      perfView: "week",
+    });
+    expect(weekSearch).toBe("?section=performances&week=2026-12-20&pview=week");
+    expect(readWorkspaceUrlState(weekSearch)).toMatchObject({
+      section: "performances",
+      week: "2026-12-20",
+      perfView: "week",
+    });
   });
 });
 

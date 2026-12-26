@@ -8,13 +8,18 @@ import {
 import {
   addLocalDaysIso,
   buildMonthCalendarCells,
+  buildWeekDays,
   currentMonthIso,
   fmtCurrencyIls,
   fmtDateFull,
   fmtDateWithWeekday,
   fmtMonthYearHebrew,
+  fmtWeekRangeHebrew,
+  formatDurationHebrew,
   HEBREW_WEEKDAYS_SHORT,
+  shiftDaysIso,
   shiftMonthIso,
+  startOfWeekSundayIso,
 } from "../dateUtils.js";
 import {
   PAYMENT_STATUS_META,
@@ -22,13 +27,16 @@ import {
   performanceTitle,
 } from "../performanceLabels.js";
 import type { PerformanceViewMode } from "../urlState.js";
+import { resolveEventDurationMinutes } from "../weekCalendarUtils.js";
 import { Icon } from "./Icon.js";
+import { WeeklyCalendarView } from "./WeeklyCalendarView.js";
 
 export interface PerformancesViewProps {
   performances: readonly Performance[];
   products: Record<string, AppConfigProductSummary>;
   todayIso: string;
   monthIso: string;
+  weekStartIso?: string;
   viewMode: PerformanceViewMode;
   selectedDayIso?: string | null;
   searchInputRef?: RefObject<HTMLInputElement | null>;
@@ -37,11 +45,16 @@ export interface PerformancesViewProps {
   loadError?: string | null;
   onRetryLoad?: () => void;
   onChangeMonth: (monthIso: string) => void;
+  onChangeWeekStart?: (weekStartIso: string) => void;
   onChangeViewMode: (mode: PerformanceViewMode) => void;
-  onCreatePerformance: (defaultDate?: string) => void;
-  onCreateLesson?: (defaultDate?: string) => void;
+  onCreatePerformance: (defaultDate?: string, defaultTime?: string) => void;
+  onCreateLesson?: (defaultDate?: string, defaultTime?: string) => void;
   onEditPerformance: (performance: Performance) => void;
   onOpenCustomer: (customerId: number) => void;
+  googleCalendarConfigured?: boolean;
+  googleCalendarTarget?: string;
+  syncingGoogleCalendar?: boolean;
+  onSyncGoogleCalendar?: (options?: { force?: boolean }) => void | Promise<void>;
 }
 
 type PerfStatusFilter = "all" | PerformanceStatus;
@@ -49,6 +62,14 @@ type PerfKindFilter = "all" | "performance" | "lesson";
 type ListTimeWindow = "all" | "month" | "week";
 
 const LIST_PAGE_SIZE = 25;
+
+function isPerformanceCalendarSynced(p: Performance): boolean {
+  return Boolean(
+    p.google_event_id &&
+      p.google_synced_at &&
+      (!p.updated_at || p.updated_at <= p.google_synced_at),
+  );
+}
 
 function comparePerformanceTime(a: Performance, b: Performance): number {
   if (a.event_date !== b.event_date) {
@@ -98,6 +119,7 @@ export function PerformancesView({
   products,
   todayIso,
   monthIso,
+  weekStartIso: controlledWeekStart,
   viewMode,
   selectedDayIso: controlledSelectedDay,
   searchInputRef,
@@ -106,10 +128,15 @@ export function PerformancesView({
   loadError = null,
   onRetryLoad,
   onChangeMonth,
+  onChangeWeekStart,
   onChangeViewMode,
   onCreatePerformance,
   onEditPerformance,
   onOpenCustomer,
+  googleCalendarConfigured = false,
+  googleCalendarTarget = "",
+  syncingGoogleCalendar = false,
+  onSyncGoogleCalendar,
 }: PerformancesViewProps) {
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
   const [kindFilter, setKindFilter] = useState<PerfKindFilter>("all");
@@ -120,6 +147,30 @@ export function PerformancesView({
   const [pastVisibleLimit, setPastVisibleLimit] = useState(LIST_PAGE_SIZE);
   const [expandedDayIso, setExpandedDayIso] = useState<string | null>(null);
   const [uncontrolledSelectedDay, setUncontrolledSelectedDay] = useState<string | null>(null);
+  const [uncontrolledWeekStart, setUncontrolledWeekStart] = useState<string>(() =>
+    startOfWeekSundayIso(todayIso),
+  );
+
+  const calendarSyncStats = useMemo(() => {
+    let activeCount = 0;
+    let syncedCount = 0;
+    let pendingDeletes = 0;
+    for (const p of performances) {
+      if (p.status === "canceled") {
+        if (p.google_event_id) pendingDeletes += 1;
+        continue;
+      }
+      activeCount += 1;
+      if (isPerformanceCalendarSynced(p)) {
+        syncedCount += 1;
+      }
+    }
+    return {
+      activeCount,
+      syncedCount,
+      pendingCount: activeCount - syncedCount + pendingDeletes,
+    };
+  }, [performances]);
 
   const selectedDayIso =
     controlledSelectedDay !== undefined ? controlledSelectedDay : uncontrolledSelectedDay;
@@ -131,6 +182,19 @@ export function PerformancesView({
       onSelectDayIso(resolved);
     } else {
       setUncontrolledSelectedDay(resolved);
+    }
+  };
+
+  const effectiveWeekStartIso = useMemo(
+    () => startOfWeekSundayIso(controlledWeekStart ?? uncontrolledWeekStart),
+    [controlledWeekStart, uncontrolledWeekStart],
+  );
+  const setWeekStartIso = (nextWeekStart: string) => {
+    const normalized = startOfWeekSundayIso(nextWeekStart);
+    if (onChangeWeekStart) {
+      onChangeWeekStart(normalized);
+    } else {
+      setUncontrolledWeekStart(normalized);
     }
   };
 
@@ -183,6 +247,36 @@ export function PerformancesView({
     return map;
   }, [filteredMonthPerformances]);
 
+  const weekDays = useMemo(() => buildWeekDays(effectiveWeekStartIso), [effectiveWeekStartIso]);
+  const weekFirstIso = weekDays[0]?.iso ?? effectiveWeekStartIso;
+  const weekLastIso = weekDays[6]?.iso ?? shiftDaysIso(effectiveWeekStartIso, 6);
+
+  const weekPerformancesAll = useMemo(
+    () =>
+      performances
+        .filter((p) => p.event_date >= weekFirstIso && p.event_date <= weekLastIso)
+        .sort(comparePerformanceTime),
+    [performances, weekFirstIso, weekLastIso],
+  );
+
+  const filteredWeekPerformances = useMemo(
+    () =>
+      weekPerformancesAll.filter((p) =>
+        matchesFilters(p, kindFilter, unpaidOnly, statusFilter, queryLower, products),
+      ),
+    [kindFilter, products, queryLower, statusFilter, unpaidOnly, weekPerformancesAll],
+  );
+
+  const weekByDate = useMemo(() => {
+    const map = new Map<string, Performance[]>();
+    for (const p of filteredWeekPerformances) {
+      const list = map.get(p.event_date) ?? [];
+      list.push(p);
+      map.set(p.event_date, list);
+    }
+    return map;
+  }, [filteredWeekPerformances]);
+
   const expandedDayEvents = useMemo(
     () => (expandedDayIso ? byDate.get(expandedDayIso) ?? [] : []),
     [byDate, expandedDayIso],
@@ -201,6 +295,28 @@ export function PerformancesView({
     }
     return { count: perfCount + lessonCount, perfCount, lessonCount, totalIls };
   }, [monthPerformancesAll]);
+
+  // Subtle weekly KPI excludes canceled events and summarizes total scheduled duration
+  const weekStats = useMemo(() => {
+    let perfCount = 0;
+    let lessonCount = 0;
+    let totalMinutes = 0;
+    let totalIls = 0;
+    for (const p of weekPerformancesAll) {
+      if (p.status === "canceled") continue;
+      if (p.event_kind === "lesson") lessonCount += 1;
+      else perfCount += 1;
+      totalMinutes += resolveEventDurationMinutes(p);
+      if (p.price_ils !== null) totalIls += p.price_ils;
+    }
+    return {
+      count: perfCount + lessonCount,
+      perfCount,
+      lessonCount,
+      totalMinutes,
+      totalIls,
+    };
+  }, [weekPerformancesAll]);
 
   const mobileShownPerformances = useMemo(() => {
     if (selectedDayIso && selectedDayIso.startsWith(monthIso)) {
@@ -391,6 +507,26 @@ export function PerformancesView({
               {p.status !== "canceled" && (
                 <span className={`perf-pay-pill ${payMeta.toneClass}`}>{payMeta.label}</span>
               )}
+              {googleCalendarConfigured && p.status !== "canceled" && (
+                <span
+                  className={
+                    isPerformanceCalendarSynced(p)
+                      ? "perf-gcal-pill is-synced"
+                      : "perf-gcal-pill is-pending"
+                  }
+                  title={
+                    isPerformanceCalendarSynced(p)
+                      ? "מסונכרן ליומן Google"
+                      : "ממתין לסנכרון ליומן Google"
+                  }
+                >
+                  <Icon
+                    name={isPerformanceCalendarSynced(p) ? "check-circle" : "clock"}
+                    size={12}
+                  />
+                  <span>{isPerformanceCalendarSynced(p) ? "ביומן Google" : "ממתין ליומן"}</span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -445,32 +581,120 @@ export function PerformancesView({
     setListWindow("all");
   };
 
+  const syncStatusTone = syncingGoogleCalendar
+    ? "is-syncing"
+    : calendarSyncStats.pendingCount > 0
+      ? "is-pending"
+      : "is-ok";
+
+  const syncStatusLabel = syncingGoogleCalendar
+    ? "מסנכרן ליומן Google…"
+    : calendarSyncStats.pendingCount > 0
+      ? `${calendarSyncStats.pendingCount} ממתינים לסנכרון ליומן`
+      : calendarSyncStats.activeCount > 0
+        ? `מסונכרן ליומן Google (${calendarSyncStats.syncedCount})`
+        : "יומן Google מחובר";
+
   return (
     <section className="perf-workspace" aria-label="לוח הופעות ושיעורים">
       <div className="workspace-head">
         <div className="workspace-greeting">
           <h2 id="perfHeading">לוח הופעות ושיעורים</h2>
           <p className="workspace-sub perf-kpi-line tabular-nums">
-            {fmtMonthYearHebrew(monthIso)}:{" "}
-            {monthStats.lessonCount > 0 ? (
+            {viewMode === "week" ? (
               <>
-                <strong>{monthStats.perfCount} הופעות</strong>
-                {" · "}
-                <strong>{monthStats.lessonCount} שיעורים</strong>
+                {fmtWeekRangeHebrew(effectiveWeekStartIso)}:{" "}
+                {weekStats.lessonCount > 0 ? (
+                  <>
+                    <strong>{weekStats.perfCount} הופעות</strong>
+                    {" · "}
+                    <strong>{weekStats.lessonCount} שיעורים</strong>
+                  </>
+                ) : (
+                  <strong>{weekStats.perfCount} הופעות</strong>
+                )}
+                {weekStats.totalMinutes > 0 && (
+                  <>
+                    {" · "}
+                    <strong>{formatDurationHebrew(weekStats.totalMinutes)}</strong>
+                  </>
+                )}
+                {weekStats.totalIls > 0 && (
+                  <>
+                    {" · "}
+                    <strong>{fmtCurrencyIls(weekStats.totalIls)}</strong>
+                  </>
+                )}
               </>
             ) : (
-              <strong>{monthStats.perfCount} הופעות</strong>
-            )}
-            {monthStats.totalIls > 0 && (
               <>
-                {" · "}
-                <strong>{fmtCurrencyIls(monthStats.totalIls)}</strong>
+                {fmtMonthYearHebrew(monthIso)}:{" "}
+                {monthStats.lessonCount > 0 ? (
+                  <>
+                    <strong>{monthStats.perfCount} הופעות</strong>
+                    {" · "}
+                    <strong>{monthStats.lessonCount} שיעורים</strong>
+                  </>
+                ) : (
+                  <strong>{monthStats.perfCount} הופעות</strong>
+                )}
+                {monthStats.totalIls > 0 && (
+                  <>
+                    {" · "}
+                    <strong>{fmtCurrencyIls(monthStats.totalIls)}</strong>
+                  </>
+                )}
               </>
             )}
           </p>
         </div>
 
         <div className="perf-head-controls">
+          {googleCalendarConfigured && (
+            <div className="gcal-sync-group" role="group" aria-label="סנכרון יומן Google">
+              <span
+                id="googleCalendarSyncStatus"
+                role="status"
+                aria-live="polite"
+                className={`gcal-status-pill ${syncStatusTone} tabular-nums`}
+                title={googleCalendarTarget ? `יומן יעד: ${googleCalendarTarget}` : undefined}
+              >
+                <Icon
+                  name={
+                    syncingGoogleCalendar
+                      ? "refresh-cw"
+                      : calendarSyncStats.pendingCount > 0
+                        ? "clock"
+                        : "check-circle"
+                  }
+                  size={13}
+                  className={syncingGoogleCalendar ? "spin-icon" : undefined}
+                />
+                <span>{syncStatusLabel}</span>
+              </span>
+              {onSyncGoogleCalendar && (
+                <button
+                  id="syncGoogleCalendarBtn"
+                  type="button"
+                  className="ghost compact-btn gcal-sync-btn"
+                  disabled={syncingGoogleCalendar}
+                  aria-busy={syncingGoogleCalendar}
+                  aria-describedby="googleCalendarSyncStatus"
+                  onClick={() =>
+                    void onSyncGoogleCalendar({ force: calendarSyncStats.pendingCount === 0 })
+                  }
+                >
+                  <Icon
+                    name="refresh-cw"
+                    size={14}
+                    className={syncingGoogleCalendar ? "spin-icon" : undefined}
+                  />
+                  <span>{syncingGoogleCalendar ? "מסנכרן…" : "סנכרן עכשיו"}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="seg-tabs perf-view-toggle" role="tablist" aria-label="תצוגת יומן">
             <button
               id="perfViewCalendarBtn"
@@ -482,6 +706,17 @@ export function PerformancesView({
             >
               <Icon name="calendar-days" size={15} />
               <span>לוח חודשי</span>
+            </button>
+            <button
+              id="perfViewWeekBtn"
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "week"}
+              className={viewMode === "week" ? "seg-tab active" : "seg-tab"}
+              onClick={() => onChangeViewMode("week")}
+            >
+              <Icon name="calendar-clock" size={15} />
+              <span>לוח שבועי</span>
             </button>
             <button
               id="perfViewListBtn"
@@ -498,7 +733,7 @@ export function PerformancesView({
         </div>
       </div>
 
-      {/* Month Navigator, Search, Orthogonal Kind + Unpaid Toggle, and Compact Status Select */}
+      {/* Month/Week Navigator, Search, Orthogonal Kind + Unpaid Toggle, and Compact Status Select */}
       <div className="perf-toolbar">
         {viewMode === "calendar" ? (
           <div className="perf-month-nav" role="group" aria-label="ניווט בין חודשים">
@@ -535,6 +770,51 @@ export function PerformancesView({
               onClick={() => {
                 setSelectedDayIso(null);
                 onChangeMonth(shiftMonthIso(monthIso, 1));
+              }}
+            >
+              <span className="desktop-only-inline">הבא</span>
+              <Icon name="chevron-left" size={16} />
+            </button>
+          </div>
+        ) : viewMode === "week" ? (
+          <div className="perf-month-nav perf-week-nav" role="group" aria-label="ניווט בין שבועות">
+            <button
+              type="button"
+              id="prevWeekBtn"
+              className="ghost compact-btn"
+              aria-label="שבוע קודם"
+              onClick={() => {
+                const prevWeek = shiftDaysIso(effectiveWeekStartIso, -7);
+                setSelectedDayIso(null);
+                setWeekStartIso(prevWeek);
+              }}
+            >
+              <Icon name="chevron-right" size={16} />
+              <span className="desktop-only-inline">הקודם</span>
+            </button>
+            <button
+              type="button"
+              id="todayWeekBtn"
+              className="ghost compact-btn"
+              onClick={() => {
+                setSelectedDayIso(todayIso);
+                setWeekStartIso(startOfWeekSundayIso(todayIso));
+              }}
+            >
+              היום
+            </button>
+            <span className="perf-month-title perf-week-title tabular-nums">
+              {fmtWeekRangeHebrew(effectiveWeekStartIso)}
+            </span>
+            <button
+              type="button"
+              id="nextWeekBtn"
+              className="ghost compact-btn"
+              aria-label="שבוע הבא"
+              onClick={() => {
+                const nextWeek = shiftDaysIso(effectiveWeekStartIso, 7);
+                setSelectedDayIso(null);
+                setWeekStartIso(nextWeek);
               }}
             >
               <span className="desktop-only-inline">הבא</span>
@@ -897,6 +1177,20 @@ export function PerformancesView({
             </div>
           </div>
         </>
+      ) : viewMode === "week" ? (
+        <WeeklyCalendarView
+          days={weekDays}
+          eventsByDate={weekByDate}
+          products={products}
+          todayIso={todayIso}
+          selectedDayIso={selectedDayIso}
+          hasActiveFilters={hasActiveFilters}
+          totalUnfilteredWeekCount={weekPerformancesAll.length}
+          onResetFilters={resetAllFilters}
+          onSelectDayIso={(dayIso) => setSelectedDayIso(dayIso)}
+          onCreateEvent={(dateIso, timeHHMM) => onCreatePerformance(dateIso, timeHHMM)}
+          onEditPerformance={onEditPerformance}
+        />
       ) : performances.length === 0 ? (
         <div className="empty-state-card">
           <div className="empty-icon">

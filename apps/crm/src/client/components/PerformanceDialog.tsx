@@ -39,6 +39,7 @@ export interface PerformanceDialogProps {
   open: boolean;
   performance: Performance | null;
   initialDate?: string | null;
+  initialTime?: string | null;
   initialCustomerId?: number | null;
   initialEventKind?: EventKind | null;
   customers: readonly Customer[];
@@ -130,6 +131,7 @@ function inferDefaultDuration(
 function buildInitialState(
   performance: Performance | null,
   initialDate: string | null | undefined,
+  initialTime: string | null | undefined,
   initialCustomerId: number | null | undefined,
   initialEventKind: EventKind | null | undefined,
   customers: readonly Customer[],
@@ -173,7 +175,7 @@ function buildInitialState(
     customerId: cust ? cust.id : null,
     eventKind: kind,
     eventDate: initialDate ?? "",
-    eventTime: "",
+    eventTime: initialTime ?? "",
     durationMinutes: inferDefaultDuration(cust, productKey, kind, products),
     productKey,
     location: defaultCustomerLocation(cust, kind),
@@ -257,6 +259,7 @@ export function PerformanceDialog({
   open,
   performance,
   initialDate,
+  initialTime = null,
   initialCustomerId,
   initialEventKind = null,
   customers,
@@ -296,6 +299,7 @@ export function PerformanceDialog({
     buildInitialState(
       performance,
       initialDate,
+      initialTime,
       initialCustomerId,
       initialEventKind,
       customers,
@@ -306,6 +310,7 @@ export function PerformanceDialog({
     buildInitialState(
       performance,
       initialDate,
+      initialTime,
       initialCustomerId,
       initialEventKind,
       customers,
@@ -342,6 +347,7 @@ export function PerformanceDialog({
     const init = buildInitialState(
       performance,
       initialDate,
+      initialTime,
       initialCustomerId,
       initialEventKind,
       customers,
@@ -372,7 +378,7 @@ export function PerformanceDialog({
     });
     // Re-initialize only when dialog opens or target performance changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, performance?.id, initialDate, initialCustomerId, initialEventKind]);
+  }, [open, performance?.id, initialDate, initialTime, initialCustomerId, initialEventKind]);
 
   // Keep payment metadata synchronized if parent state refreshes while dialog is open
   useEffect(() => {
@@ -586,7 +592,7 @@ export function PerformanceDialog({
     setPaymentBusy(true);
     try {
       const updated = await api<
-        Performance & { sheet_warning?: string; refunded_credit?: boolean }
+        Performance & { sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }
       >("PUT", `/api/performances/${performance.id}/payment`, {
         payment_status: nextStatus,
         payment_source: nextSource,
@@ -609,8 +615,11 @@ export function PerformanceDialog({
             : updated.refunded_credit
               ? "סומן כטרם שולם והוחזר שיעור 1 ליתרת הכרטיסייה"
               : "סומן כטרם שולם";
-      if (updated.sheet_warning) {
-        toast(`${baseMsg} ב-CRM, אך ${updated.sheet_warning}`, "error");
+      const syncWarning = [updated.sheet_warning, updated.calendar_warning]
+        .filter(Boolean)
+        .join(" | ");
+      if (syncWarning) {
+        toast(`${baseMsg} ב-CRM, אך ${syncWarning}`, "error");
       } else {
         toast(baseMsg, "success");
       }
@@ -628,7 +637,7 @@ export function PerformanceDialog({
       title: "ביטול שיעור זה ואילך",
       message: `לבטל את כל השיעורים של ${performance.customer_name} מתאריך ${fmtDateWithWeekday(performance.event_date)} ואילך?`,
       details:
-        "שיעורים שכבר התקיימו או שולמו פרטנית יישמרו. שיעורים עתידיים שטרם שולמו יבוטלו (ויוסרו מאקסל ההכנסות), ושיעורים ששולמו מכרטיסייה יוחזרו ליתרת התלמיד/ה.",
+        "שיעורים שכבר התקיימו או שולמו פרטנית יישמרו. שיעורים עתידיים שטרם שולמו יבוטלו (ויוסרו מאקסל ההכנסות ומיומן Google), ושיעורים ששולמו מכרטיסייה יוחזרו ליתרת התלמיד/ה.",
       confirmLabel: "בטל משיעור זה ואילך",
       tone: "danger",
     });
@@ -640,6 +649,7 @@ export function PerformanceDialog({
         canceledCount: number;
         refundedCredits?: number;
         sheet_warning?: string;
+        calendar_warning?: string;
       }>("POST", `/api/recurring-series/${performance.series_id}/cancel-from-date`, {
         from_date: performance.event_date,
       });
@@ -649,8 +659,9 @@ export function PerformanceDialog({
         (res.refundedCredits ?? 0) > 0
           ? ` (הוחזרו ${res.refundedCredits} שיעורים ליתרת הכרטיסייה)`
           : "";
-      if (res.sheet_warning) {
-        toast(`הסדרה בוטלה משיעור זה ואילך${creditNote}, אך ${res.sheet_warning}`, "error");
+      const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
+      if (syncWarning) {
+        toast(`הסדרה בוטלה משיעור זה ואילך${creditNote}, אך ${syncWarning}`, "error");
       } else {
         toast(`הסדרה בוטלה משיעור זה ואילך${creditNote}`, "success");
       }
@@ -739,6 +750,7 @@ export function PerformanceDialog({
             series: RecurringLessonSeries;
             updatedCount: number;
             sheet_warning?: string;
+            calendar_warning?: string;
           }>("PUT", `/api/recurring-series/${performance.series_id}/from-date`, {
             from_date: performance.event_date,
             target_date: form.eventDate.trim(),
@@ -752,7 +764,7 @@ export function PerformanceDialog({
             notes: form.notes.trim(),
             payment_reminders_enabled: form.paymentRemindersEnabled,
           });
-          sheetWarning = res.sheet_warning;
+          sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
           if (sheetWarning) {
             toast(`הסדרה עודכנה ב-CRM, אך ${sheetWarning}`, "error");
           } else {
@@ -760,7 +772,7 @@ export function PerformanceDialog({
           }
         } else {
           const res = await api<
-            Performance & { sheet_warning?: string; refunded_credit?: boolean }
+            Performance & { sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }
           >("PUT", `/api/performances/${performance.id}`, {
             customer_id: form.customerId,
             event_kind: form.eventKind,
@@ -774,7 +786,7 @@ export function PerformanceDialog({
             notes: form.notes.trim(),
             payment_reminders_enabled: form.paymentRemindersEnabled,
           });
-          sheetWarning = res.sheet_warning;
+          sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
           const baseSaved = isLesson ? "פרטי השיעור נשמרו" : "פרטי ההופעה נשמרו";
           const creditNote = res.refunded_credit ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
           if (sheetWarning) {
@@ -789,6 +801,7 @@ export function PerformanceDialog({
           performances: Performance[];
           customer: Customer;
           sheet_warning?: string;
+          calendar_warning?: string;
         }>("POST", "/api/recurring-series", {
           customer_id: form.customerId,
           product_key: form.productKey || null,
@@ -808,7 +821,7 @@ export function PerformanceDialog({
         createdPerfId = firstUnpaid?.id ?? null;
         createdPerfPaidByBundle =
           res.performances.length > 0 && res.performances[0]?.payment_source === "bundle";
-        sheetWarning = res.sheet_warning;
+        sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
         const msg = `נקבעה סדרת שיעורים שבועית (${res.performances.length} מפגשים קרובים)`;
         if (sheetWarning) {
           toast(`${msg}, אך ${sheetWarning}`, "error");
@@ -820,6 +833,7 @@ export function PerformanceDialog({
           performance: Performance;
           customer: Customer;
           sheet_warning?: string;
+          calendar_warning?: string;
         }>("POST", "/api/performances", {
           customer_id: form.customerId,
           event_kind: form.eventKind,
@@ -838,7 +852,7 @@ export function PerformanceDialog({
           res.performance.payment_status === "paid" && res.performance.payment_source === "bundle";
         createdPerfId =
           (res.performance.payment_status ?? "unpaid") === "unpaid" ? res.performance.id : null;
-        sheetWarning = res.sheet_warning;
+        sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
         const msg = createdPerfPaidByBundle
           ? "השיעור נקבע ושולם אוטומטית מיתרת הכרטיסייה"
           : isLesson
@@ -900,14 +914,16 @@ export function PerformanceDialog({
       const res = await api<{
         ok: boolean;
         sheet_warning?: string;
+        calendar_warning?: string;
         refunded_credit?: boolean;
       }>("DELETE", `/api/performances/${performance.id}`);
       const targetCustomerId = performance.customer_id;
       onClose();
       const baseDeleted = isLesson ? "השיעור נמחק" : "ההופעה נמחקה";
       const creditNote = res.refunded_credit ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
-      if (res.sheet_warning) {
-        toast(`${baseDeleted}${creditNote}, אך ${res.sheet_warning}`, "error");
+      const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
+      if (syncWarning) {
+        toast(`${baseDeleted}${creditNote}, אך ${syncWarning}`, "error");
       } else {
         toast(`${baseDeleted}${creditNote}`, "success");
       }

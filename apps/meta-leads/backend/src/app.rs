@@ -22,7 +22,7 @@ use crate::{
     assets,
     config::Config,
     meta::{self, CapiClient, DeleteLeadOutcome, Graph, LeadgenEvent, WebhookPayload},
-    push::{Payload, Pusher},
+    push::{short_endpoint, Payload, Pusher, SendError},
     reconcile,
     store::{
         CapiSyncState, CapiSyncStatus, Lead, LeadSource, Stage, Store, Subscription,
@@ -438,6 +438,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/config", get(api_config))
         .route("/api/stages", get(list_stages).put(put_stages))
         .route("/api/subscriptions", post(subscribe).delete(unsubscribe))
+        .route("/api/subscriptions/check", post(check_subscription))
+        .route("/api/subscriptions/test", post(test_subscription))
         .route("/api/leads", get(list_leads))
         .route("/api/leads/{id}", get(get_lead).delete(delete_lead))
         .route("/api/leads/{id}/stage", put(update_lead_stage))
@@ -788,6 +790,22 @@ struct SubscriptionBody {
     keys: Option<SubscriptionKeys>,
 }
 
+#[derive(Deserialize)]
+struct EndpointBody {
+    endpoint: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SubscriptionCheckResponse {
+    registered: bool,
+}
+
+#[derive(Serialize)]
+struct TestPushError {
+    error: String,
+    status: &'static str,
+}
+
 async fn subscribe(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -800,19 +818,24 @@ async fn subscribe(
     ) else {
         return fail(StatusCode::BAD_REQUEST, "invalid push subscription");
     };
+    let ep_short = short_endpoint(&endpoint);
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     let sub = Subscription {
         endpoint,
         p256dh: keys.p256dh,
         auth: keys.auth,
-        user_agent: headers
-            .get("user-agent")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string(),
+        user_agent: ua.clone(),
         added_at: None,
     };
     match st.store.add_subscription(sub).await {
-        Ok(()) => (StatusCode::CREATED, Json(OkResponse { ok: true })).into_response(),
+        Ok(()) => {
+            tracing::info!("push subscription saved ({ep_short}, ua=\"{ua}\")");
+            (StatusCode::CREATED, Json(OkResponse { ok: true })).into_response()
+        }
         Err(e) => server_error(e),
     }
 }
@@ -822,8 +845,96 @@ async fn unsubscribe(State(st): State<Arc<AppState>>, Json(b): Json<Subscription
         if let Err(e) = st.store.remove_subscription(&endpoint).await {
             return server_error(e);
         }
+        tracing::info!("push subscription removed ({})", short_endpoint(&endpoint));
     }
     Json(OkResponse { ok: true }).into_response()
+}
+
+async fn check_subscription(
+    State(st): State<Arc<AppState>>,
+    Json(b): Json<EndpointBody>,
+) -> Response {
+    let Some(endpoint) = b.endpoint.filter(|e| !e.trim().is_empty()) else {
+        return fail(StatusCode::BAD_REQUEST, "missing subscription endpoint");
+    };
+    let registered = st.store.has_subscription(&endpoint).await;
+    Json(SubscriptionCheckResponse { registered }).into_response()
+}
+
+async fn test_subscription(
+    State(st): State<Arc<AppState>>,
+    Json(b): Json<EndpointBody>,
+) -> Response {
+    if !st.pusher.enabled() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(TestPushError {
+                error: "ההתראות אינן מוגדרות בשרת (חסרים מפתחות VAPID).".into(),
+                status: "not_configured",
+            }),
+        )
+            .into_response();
+    }
+    let Some(endpoint) = b
+        .endpoint
+        .filter(|e| e.starts_with("https://") || e.starts_with("http://"))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(TestPushError {
+                error: "כתובת הרישום להתראות אינה תקינה.".into(),
+                status: "invalid",
+            }),
+        )
+            .into_response();
+    };
+    let Some(sub) = st.store.get_subscription(&endpoint).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(TestPushError {
+                error: "המכשיר הזה אינו רשום להתראות בשרת.".into(),
+                status: "not_registered",
+            }),
+        )
+            .into_response();
+    };
+    let payload = Payload {
+        title: "בדיקת התראות · Meta Leads".to_string(),
+        body: "ההתראות עובדות במכשיר הזה.".to_string(),
+        url: "/".to_string(),
+        lead_id: None,
+        tag: "meta-leads-test".to_string(),
+    };
+    match st
+        .pusher
+        .send_to_subscription(&st.store, &sub, &payload)
+        .await
+    {
+        Ok(()) => {
+            tracing::info!(
+                "test push sent to {} (ua=\"{}\")",
+                short_endpoint(&sub.endpoint),
+                sub.user_agent
+            );
+            Json(OkResponse { ok: true }).into_response()
+        }
+        Err(SendError::Gone { .. } | SendError::Bad(_)) => (
+            StatusCode::GONE,
+            Json(TestPushError {
+                error: "פג תוקף הרישום להתראות במכשיר הזה.".into(),
+                status: "expired",
+            }),
+        )
+            .into_response(),
+        Err(SendError::Network(reason)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(TestPushError {
+                error: format!("שירות ההתראות החזיר שגיאה: {reason}"),
+                status: "upstream_error",
+            }),
+        )
+            .into_response(),
+    }
 }
 
 async fn list_leads(State(st): State<Arc<AppState>>) -> Json<LeadsResponse> {

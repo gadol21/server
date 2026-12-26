@@ -47,6 +47,8 @@ a { color: var(--brand); }
 .bar-actions { display: flex; gap: 8px; align-items: center; }
 .icon-btn { background: transparent; color: inherit; border: 0; font-size: 22px; padding: 0 6px; cursor: pointer; }
 .bar .chip { background: rgba(255,255,255,.18); color: inherit; border: 0; }
+.bar .chip.chip-warn { background: var(--warn-bg); color: var(--warn-ink); font-weight: 600; }
+.bar .chip:focus-visible, .icon-btn:focus-visible, .menu button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .menu {
   position: fixed; left: 12px; top: calc(52px + env(safe-area-inset-top)); z-index: 20;
   background: var(--card); border: 1px solid var(--line); border-radius: 12px;

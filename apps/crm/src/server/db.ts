@@ -1,4 +1,5 @@
 import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
+import { normalizePaymentLinksByDuration } from "../shared/paymentLinks.js";
 import {
   isManualActivityKind,
   type ActivityKind,
@@ -143,7 +144,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     kind VARCHAR(32) NOT NULL DEFAULT 'performance',
     default_duration_minutes INT NULL,
     default_price_ils DECIMAL(12, 2) NULL,
-    payment_link VARCHAR(1000) NOT NULL DEFAULT ''
+    payment_link VARCHAR(1000) NOT NULL DEFAULT '',
+    payment_links_by_duration_json TEXT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS recurring_lesson_series (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -325,6 +327,7 @@ interface ProductRow extends RowDataPacket {
   default_duration_minutes?: number | null;
   default_price_ils?: string | number | null;
   payment_link?: string;
+  payment_links_by_duration_json?: string | null;
 }
 
 interface RecurringSeriesRow extends RowDataPacket {
@@ -533,6 +536,21 @@ function rowToMessageLog(row: MessageLogRow): MessageLogEntry {
   };
 }
 
+function parsePaymentLinksByDurationJson(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const record: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string") record[k] = v;
+    }
+    return normalizePaymentLinksByDuration(record);
+  } catch {
+    return {};
+  }
+}
+
 function rowToProduct(row: ProductRow): ProductConfig {
   let videos: string[] = [];
   try {
@@ -557,6 +575,7 @@ function rowToProduct(row: ProductRow): ProductConfig {
     default_duration_minutes: parseNullableNumber(row.default_duration_minutes),
     default_price_ils: parseNullableNumber(row.default_price_ils),
     payment_link: row.payment_link ?? "",
+    payment_links_by_duration: parsePaymentLinksByDurationJson(row.payment_links_by_duration_json),
   };
 }
 
@@ -1006,6 +1025,10 @@ export class CrmStore {
       ["default_duration_minutes", "ALTER TABLE products ADD COLUMN default_duration_minutes INT NULL"],
       ["default_price_ils", "ALTER TABLE products ADD COLUMN default_price_ils DECIMAL(12, 2) NULL"],
       ["payment_link", "ALTER TABLE products ADD COLUMN payment_link VARCHAR(1000) NOT NULL DEFAULT ''"],
+      [
+        "payment_links_by_duration_json",
+        "ALTER TABLE products ADD COLUMN payment_links_by_duration_json TEXT NULL",
+      ],
     ]);
   }
 
@@ -1308,7 +1331,7 @@ export class CrmStore {
 
     const [prodRows] = await this.pool.query<ProductRow[]>(
       `SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
-              kind, default_duration_minutes, default_price_ils, payment_link
+              kind, default_duration_minutes, default_price_ils, payment_link, payment_links_by_duration_json
        FROM products ORDER BY sort_order ASC, product_key ASC`,
     );
     const products: Record<string, ProductConfig> = {};
@@ -1403,18 +1426,22 @@ export class CrmStore {
   }
 
   async upsertProduct(product: ProductConfig): Promise<ProductConfig> {
+    const paymentLinksByDuration = normalizePaymentLinksByDuration(product.payment_links_by_duration);
     const normalized: ProductConfig = {
       ...product,
       kind: product.kind === "lesson" ? "lesson" : "performance",
       default_duration_minutes: product.default_duration_minutes ?? null,
       default_price_ils: product.default_price_ils ?? null,
       payment_link: (product.payment_link ?? "").trim(),
+      payment_links_by_duration: paymentLinksByDuration,
     };
+    const paymentLinksJson =
+      Object.keys(paymentLinksByDuration).length > 0 ? JSON.stringify(paymentLinksByDuration) : null;
     await this.pool.execute(
       `INSERT INTO products
         (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
-         kind, default_duration_minutes, default_price_ils, payment_link)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         kind, default_duration_minutes, default_price_ils, payment_link, payment_links_by_duration_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
         title = VALUES(title),
         summary = VALUES(summary),
@@ -1426,7 +1453,8 @@ export class CrmStore {
         kind = VALUES(kind),
         default_duration_minutes = VALUES(default_duration_minutes),
         default_price_ils = VALUES(default_price_ils),
-        payment_link = VALUES(payment_link)`,
+        payment_link = VALUES(payment_link),
+        payment_links_by_duration_json = VALUES(payment_links_by_duration_json)`,
       [
         normalized.key,
         normalized.title,
@@ -1440,6 +1468,7 @@ export class CrmStore {
         normalized.default_duration_minutes ?? null,
         normalized.default_price_ils ?? null,
         normalized.payment_link ?? "",
+        paymentLinksJson,
       ],
     );
     return normalized;

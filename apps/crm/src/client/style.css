@@ -4948,6 +4948,76 @@ dialog.drawer-dialog::backdrop {
   }
 }
 
+/* Duration-specific payment links editor (Settings -> Products) */
+.duration-links-fieldset {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 10px;
+}
+.duration-links-fieldset legend {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.duration-links-hint {
+  margin: 0;
+  line-height: 1.45;
+}
+.duration-links-list {
+  display: grid;
+  gap: 8px;
+}
+.duration-link-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+.duration-link-dur-field,
+.duration-link-url-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.duration-link-dur-field label,
+.duration-link-url-field label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.duration-link-dur-field input {
+  font-variant-numeric: tabular-nums;
+}
+.duration-link-remove-btn {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.duration-links-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 640px) {
+  .duration-link-row {
+    grid-template-columns: 1fr auto;
+  }
+  .duration-link-url-field {
+    grid-column: 1 / -1;
+  }
+  .duration-link-remove-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

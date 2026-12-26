@@ -45,6 +45,7 @@ export const DEFAULT_VOCAL_LESSON_PRODUCT: ProductConfig = {
   default_duration_minutes: 45,
   default_price_ils: 180,
   payment_link: "",
+  payment_links_by_duration: {},
 };
 
 export const DEFAULT_PRODUCTS: ProductConfig[] = [

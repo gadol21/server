@@ -343,9 +343,28 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
         email_subject: "הצעה למופע מיוחד",
         email_body: "היי {first_name}",
         sort_order: 10,
+        payment_link: "https://app.sumit.co.il/pay/default",
+        payment_links_by_duration: {
+          "60": "https://app.sumit.co.il/pay/60",
+          "45": "https://app.sumit.co.il/pay/45",
+        },
       }),
     });
     expect(putProd.status).toBe(200);
+    const savedProd = (await putProd.json()) as { payment_links_by_duration?: Record<string, string> };
+    expect(savedProd.payment_links_by_duration).toEqual({
+      "45": "https://app.sumit.co.il/pay/45",
+      "60": "https://app.sumit.co.il/pay/60",
+    });
+
+    const settingsAfterProd = (await (await app.request("/api/settings")).json()) as {
+      products: Array<{ key: string; payment_links_by_duration?: Record<string, string> }>;
+    };
+    const loadedCustom = settingsAfterProd.products.find((p) => p.key === "custom_show");
+    expect(loadedCustom?.payment_links_by_duration).toEqual({
+      "45": "https://app.sumit.co.il/pay/45",
+      "60": "https://app.sumit.co.il/pay/60",
+    });
 
     const delProd = await app.request("/api/settings/products/custom_show", { method: "DELETE" });
     expect(delProd.status).toBe(200);

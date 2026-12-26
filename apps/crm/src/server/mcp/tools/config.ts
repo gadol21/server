@@ -132,7 +132,8 @@ export const registerConfigTools: McpRegistrar = (server, service) => {
     "upsert_product",
     {
       title: "Upsert Product",
-      description: "Create or update a full product configuration (title, summary, videos, PDF, email templates) by key.",
+      description:
+        "Create or update a full product configuration (title, summary, videos, PDF, email templates, default payment link, and payment_links_by_duration map) by key.",
       inputSchema: upsertProductInputSchema,
       annotations: {
         readOnlyHint: false,

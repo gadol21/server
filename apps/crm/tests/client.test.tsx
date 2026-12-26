@@ -2250,7 +2250,7 @@ describe("React CRM client", () => {
     expect(within(drawer).getByText("dana.payer@example.com")).toBeTruthy();
     expect(drawer.textContent).not.toContain("שם משלם / הורה");
 
-    // Enter Edit mode and verify payer inputs are directly visible and persist on save
+    // Enter Edit mode and verify payer inputs are directly visible
     await user.click(document.getElementById("editProfileBtn")!);
     const payerNameInput = drawer.querySelector('input[name="payer_name"]') as HTMLInputElement;
     const payerPhoneInput = drawer.querySelector('input[name="payer_phone"]') as HTMLInputElement;
@@ -2259,8 +2259,20 @@ describe("React CRM client", () => {
     expect(payerPhoneInput.value).toBe("053-4445566");
     expect(payerEmailInput.value).toBe("dana.payer@example.com");
 
+    // Clearing payer_phone while payer_name is filled shows inline error and blocks saving
     await user.clear(payerPhoneInput);
+    expect(within(drawer).getByText("טלפון משלם *")).toBeTruthy();
+    expect(within(drawer).getByRole("alert").textContent).toContain("יש להזין טלפון משלם");
+    await user.click(within(drawer).getByRole("button", { name: "שמור שינויים" }));
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) => String(url) === "/api/customers/42" && init?.method === "PUT",
+      ),
+    ).toBe(false);
+
+    // Filling payer_phone clears the error and allows saving
     await user.type(payerPhoneInput, "054-9998877");
+    expect(within(drawer).queryByRole("alert")).toBeNull();
     await user.clear(payerEmailInput);
     await user.type(payerEmailInput, "new.payer@example.com");
     await user.click(within(drawer).getByRole("button", { name: "שמור שינויים" }));

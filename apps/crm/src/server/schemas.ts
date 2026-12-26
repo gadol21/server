@@ -59,7 +59,7 @@ export const createCustomerSchema = z.object({
   payer_phone: trimmedString
     .max(100, "טלפון המשלם ארוך מדי")
     .optional()
-    .describe("Optional payer phone number (used for calls, WhatsApp, and payment reminders when set)."),
+    .describe("Payer phone number (required when payer_name is provided; used for calls, WhatsApp, and payment reminders)."),
   payer_email: trimmedString
     .max(255, "אימייל המשלם ארוך מדי")
     .optional()
@@ -121,7 +121,7 @@ export const updateCustomerSchema = z.object({
   payer_phone: trimmedString
     .max(100, "טלפון המשלם ארוך מדי")
     .optional()
-    .describe("Optional payer phone number."),
+    .describe("Payer phone number (required whenever payer_name is non-empty)."),
   payer_email: trimmedString
     .max(255, "אימייל המשלם ארוך מדי")
     .optional()

@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
+import { resolveCustomerContact } from "../../shared/contact.js";
 import type {
   AppConfigProductSummary,
   Customer,
@@ -43,6 +44,7 @@ import {
   CustomerFormFields,
   initialFormState,
   isFormStateEqual,
+  isValidOptionalEmail,
   type CustomerFormState,
 } from "./CustomerFormFields.js";
 import { Icon } from "./Icon.js";
@@ -365,6 +367,14 @@ export function CustomerDrawer({
   const handleSaveProfile = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!customer || saving) return;
+    if (!isValidOptionalEmail(form.email)) {
+      toast("הזן כתובת מייל תקינה", "error");
+      return;
+    }
+    if (!isValidOptionalEmail(form.payer_email)) {
+      toast("הזן כתובת מייל תקינה למשלם", "error");
+      return;
+    }
     setSaving(true);
     try {
       const updated = await api<Customer>("PUT", `/api/customers/${customer.id}`, {
@@ -505,7 +515,8 @@ export function CustomerDrawer({
     }
   };
 
-  const phoneHref = customer?.phone.replace(/[^\d+]/g, "") ?? "";
+  const contact = customer ? resolveCustomerContact(customer) : null;
+  const phoneHref = contact?.phone.replace(/[^\d+]/g, "") ?? "";
   const subtitle = customer
     ? [customer.role, customer.organization, customer.city]
         .map((p) => p.trim())
@@ -627,10 +638,15 @@ export function CustomerDrawer({
                 )}
 
                 <div className="drawer-quick-btns">
-                  {customer.phone ? (
+                  {contact?.phone ? (
                     <a
                       className="drawer-act-btn btn-call"
                       href={`tel:${phoneHref}`}
+                      title={
+                        contact.hasPayer && customer.payer_phone?.trim()
+                          ? `התקשר למשלם (${contact.name})`
+                          : undefined
+                      }
                       onClick={handleQuickCall}
                     >
                       <Icon name="phone" size={15} />
@@ -651,8 +667,14 @@ export function CustomerDrawer({
                   <button
                     type="button"
                     className="drawer-act-btn btn-wa"
-                    disabled={!customer.phone || sendingWhatsapp}
-                    title={customer.phone ? "תצוגה מקדימה ושליחת וואטסאפ" : "אין טלפון"}
+                    disabled={!contact?.phone || sendingWhatsapp}
+                    title={
+                      contact?.phone
+                        ? contact.hasPayer
+                          ? `תצוגה מקדימה ושליחת וואטסאפ למשלם (${contact.name})`
+                          : "תצוגה מקדימה ושליחת וואטסאפ"
+                        : "אין טלפון"
+                    }
                     onClick={() => void onSendWhatsapp(customer.id)}
                   >
                     <Icon name="whatsapp" size={15} />
@@ -662,9 +684,13 @@ export function CustomerDrawer({
                   <button
                     type="button"
                     className="drawer-act-btn btn-mail"
-                    disabled={!customer.email}
+                    disabled={!contact?.email}
                     title={
-                      customer.email ? `תצוגה מקדימה ושליחת מייל ל-${customer.email}` : "אין אימייל"
+                      contact?.email
+                        ? contact.hasPayer
+                          ? `תצוגה מקדימה ושליחת מייל למשלם (${contact.email})`
+                          : `תצוגה מקדימה ושליחת מייל ל-${contact.email}`
+                        : "אין אימייל"
                     }
                     onClick={() => void onSendEmail(customer.id)}
                   >
@@ -855,7 +881,6 @@ export function CustomerDrawer({
                       customer.city ||
                       customer.region ||
                       customer.id_number ||
-                      customer.payer_name ||
                       (customer.prepaid_lesson_credits ?? 0) > 0) && (
                       <div className="read-row read-row-sep read-extra-grid">
                         {(customer.address || customer.city || customer.region) && (
@@ -866,12 +891,6 @@ export function CustomerDrawer({
                                 .filter(Boolean)
                                 .join(" · ")}
                             </span>
-                          </div>
-                        )}
-                        {customer.payer_name && (
-                          <div className="read-row-val">
-                            <span className="read-label">שם משלם / הורה</span>
-                            <span className="read-value">{customer.payer_name}</span>
                           </div>
                         )}
                         {(customer.prepaid_lesson_credits ?? 0) > 0 && (
@@ -893,6 +912,78 @@ export function CustomerDrawer({
                       </div>
                     )}
                   </div>
+
+                  {/* Dedicated Payer Card (when any payer contact field is set) */}
+                  {contact?.hasPayer && (
+                    <div className="read-block read-payer-block">
+                      <div className="read-block-head">
+                        <span className="read-block-title">פרטי משלם</span>
+                        <span className="read-payer-hint">כל ההודעות והמיילים נשלחים למשלם</span>
+                      </div>
+                      <div className="read-card read-payer-card">
+                        {customer.payer_name?.trim() && (
+                          <div className="read-row">
+                            <div className="read-row-val">
+                              <span className="read-label">שם משלם</span>
+                              <span className="read-value">{customer.payer_name}</span>
+                            </div>
+                          </div>
+                        )}
+
+                        {customer.payer_phone?.trim() && (
+                          <div
+                            className={`read-row${customer.payer_name?.trim() ? " read-row-sep" : ""}`}
+                          >
+                            <div className="read-row-val">
+                              <span className="read-label">טלפון משלם</span>
+                              <span className="read-value tabular-nums" dir="ltr">
+                                {customer.payer_phone}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="ghost compact-btn"
+                              aria-label="העתק טלפון משלם"
+                              onClick={() =>
+                                handleCopy(customer.payer_phone ?? "", "מספר הטלפון של המשלם")
+                              }
+                            >
+                              <Icon name="copy" size={14} />
+                              <span>העתק</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {customer.payer_email?.trim() && (
+                          <div
+                            className={`read-row${
+                              customer.payer_name?.trim() || customer.payer_phone?.trim()
+                                ? " read-row-sep"
+                                : ""
+                            }`}
+                          >
+                            <div className="read-row-val">
+                              <span className="read-label">כתובת מייל משלם</span>
+                              <span className="read-value read-email" dir="ltr">
+                                {customer.payer_email}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="ghost compact-btn"
+                              aria-label="העתק כתובת מייל משלם"
+                              onClick={() =>
+                                handleCopy(customer.payer_email ?? "", "כתובת המייל של המשלם")
+                              }
+                            >
+                              <Icon name="copy" size={14} />
+                              <span>העתק</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Active weekly recurring series for this student */}
                   {recurringSeries.filter((s) => s.active).length > 0 && (

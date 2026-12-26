@@ -76,8 +76,18 @@ export function findDeterministicMatch(
   const rName = normName(receipt.customer);
 
   const matchedCustomers = customers.filter((c) => {
-    if (rPhone && ingest.phoneKey(c.phone) === rPhone) return true;
-    if (rEmail && ingest.emailKey(c.email) === rEmail) return true;
+    if (
+      rPhone &&
+      (ingest.phoneKey(c.phone) === rPhone || ingest.phoneKey(c.payer_phone ?? "") === rPhone)
+    ) {
+      return true;
+    }
+    if (
+      rEmail &&
+      (ingest.emailKey(c.email) === rEmail || ingest.emailKey(c.payer_email ?? "") === rEmail)
+    ) {
+      return true;
+    }
     if (rName) {
       if (normName(c.full_name) === rName) return true;
       if (c.payer_name && normName(c.payer_name) === rName) return true;
@@ -227,8 +237,18 @@ function scoreCustomerRelevance(
   let score = 0;
   const rPhone = ingest.phoneKey(receipt.customer_phone ?? "");
   const rEmail = ingest.emailKey(receipt.customer_email ?? "");
-  if (rPhone && ingest.phoneKey(c.phone) === rPhone) score += 100;
-  if (rEmail && ingest.emailKey(c.email) === rEmail) score += 100;
+  if (
+    rPhone &&
+    (ingest.phoneKey(c.phone) === rPhone || ingest.phoneKey(c.payer_phone ?? "") === rPhone)
+  ) {
+    score += 100;
+  }
+  if (
+    rEmail &&
+    (ingest.emailKey(c.email) === rEmail || ingest.emailKey(c.payer_email ?? "") === rEmail)
+  ) {
+    score += 100;
+  }
 
   const haystack = normName(`${c.full_name} ${c.payer_name ?? ""} ${c.organization}`);
   if (receiptTokens.length > 0) {
@@ -288,6 +308,8 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
         id: c.id,
         name: c.full_name,
         payer_name: c.payer_name || undefined,
+        payer_phone: c.payer_phone || undefined,
+        payer_email: c.payer_email || undefined,
         organization: c.organization || undefined,
         phone: c.phone || undefined,
         default_lesson_price: c.lesson_default_price_ils ?? undefined,

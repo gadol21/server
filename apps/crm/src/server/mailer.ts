@@ -64,7 +64,7 @@ function resolvePrimaryProduct(customer: Pick<Customer, "products">, cfg: Runtim
 
 export function renderTemplate(
   template: string,
-  customer: Pick<Customer, "full_name" | "products">,
+  customer: Pick<Customer, "full_name" | "products" | "payer_name">,
   cfg: RuntimeConfig,
 ): string {
   const matched = resolveProducts(customer, cfg);
@@ -75,10 +75,11 @@ export function renderTemplate(
     matched.length > 0
       ? matched.map((p) => buildLinks(p)).filter(Boolean).join("\n\n")
       : buildLinks(primary);
+  const recipientName = (customer.payer_name ?? "").trim() || customer.full_name;
 
   const values: Record<string, string> = {
-    first_name: firstName(customer.full_name),
-    full_name: customer.full_name,
+    first_name: firstName(recipientName),
+    full_name: recipientName,
     product_title: productTitle,
     summary,
     links,
@@ -103,16 +104,17 @@ export function normalizePhoneForWa(phone: string): string {
 }
 
 export function whatsappMessage(
-  customer: Pick<Customer, "full_name" | "phone" | "products">,
+  customer: Pick<Customer, "full_name" | "phone" | "products" | "payer_name" | "payer_phone">,
   cfg: RuntimeConfig,
 ): { text: string; url: string } {
   const text = renderTemplate(cfg.settings.whatsapp_template, customer, cfg);
-  const url = `https://wa.me/${normalizePhoneForWa(customer.phone)}?text=${encodeURIComponent(text)}`;
+  const targetPhone = (customer.payer_phone ?? "").trim() || customer.phone;
+  const url = `https://wa.me/${normalizePhoneForWa(targetPhone)}?text=${encodeURIComponent(text)}`;
   return { text, url };
 }
 
 export function offerEmail(
-  customer: Pick<Customer, "full_name" | "products">,
+  customer: Pick<Customer, "full_name" | "products" | "payer_name">,
   cfg: RuntimeConfig,
 ): { subject: string; body: string } {
   const primary = resolvePrimaryProduct(customer, cfg);
@@ -123,7 +125,7 @@ export function offerEmail(
 }
 
 export function followupEmail(
-  customer: Pick<Customer, "full_name" | "products">,
+  customer: Pick<Customer, "full_name" | "products" | "payer_name">,
   cfg: RuntimeConfig,
 ): { subject: string; body: string } {
   return {

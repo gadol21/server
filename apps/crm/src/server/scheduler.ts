@@ -1,3 +1,4 @@
+import { resolveCustomerContact } from "../shared/contact.js";
 import type { SmtpConfig } from "./config.js";
 import type { CrmStore } from "./db.js";
 import { followupEmail, sendMail } from "./mailer.js";
@@ -35,12 +36,13 @@ export class FollowupScheduler {
     const dueCustomers = await this.store.listDueFollowups();
 
     for (const customer of dueCustomers) {
-      if (!customer.email) {
+      const contact = resolveCustomerContact(customer);
+      if (!contact.email) {
         await this.store.withTransaction(async (conn) => {
           await this.store.notify(
             customer.id,
             "followup_manual",
-            `עברו ${cfg.settings.followup_days} ימים מאז שנשלחה הצעה ל${customer.full_name} – אין מייל, כדאי לחזור בוואטסאפ/טלפון`,
+            `עברו ${cfg.settings.followup_days} ימים מאז שנשלחה הצעה ל${contact.name} – אין מייל, כדאי לחזור בוואטסאפ/טלפון`,
             conn,
           );
           await this.store.markFollowupComplete(customer.id, conn);
@@ -51,12 +53,12 @@ export class FollowupScheduler {
       const { subject, body } = followupEmail(customer, cfg);
       let mode: "sent" | "simulated";
       try {
-        mode = await sendMail(this.smtp, cfg.settings.sender_name, customer.email, subject, body);
+        mode = await sendMail(this.smtp, cfg.settings.sender_name, contact.email, subject, body);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         await this.store.withTransaction(async (conn) => {
           await this.store.logMessage(customer.id, "followup", subject, body, "failed", msg, conn);
-          await this.store.notify(customer.id, "error", `שליחת מייל מעקב ל${customer.full_name} נכשלה: ${msg}`, conn);
+          await this.store.notify(customer.id, "error", `שליחת מייל מעקב ל${contact.name} נכשלה: ${msg}`, conn);
           await this.store.postponeFollowup(customer.id, addHoursIso(1, new Date(), this.store.tz), conn);
         });
         continue;
@@ -66,7 +68,7 @@ export class FollowupScheduler {
       await this.store.withTransaction(async (conn) => {
         await this.store.logMessage(customer.id, "followup", subject, body, mode, "", conn);
         await this.store.markFollowupComplete(customer.id, conn);
-        await this.store.notify(customer.id, "followup_sent", `נשלח מייל מעקב ל${customer.full_name}${suffix}`, conn);
+        await this.store.notify(customer.id, "followup_sent", `נשלח מייל מעקב ל${contact.name}${suffix}`, conn);
       });
     }
 

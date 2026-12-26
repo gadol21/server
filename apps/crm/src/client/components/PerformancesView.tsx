@@ -79,6 +79,8 @@ function matchesFilters(
     const hay = [
       p.customer_name,
       p.customer_payer_name ?? "",
+      p.customer_payer_phone ?? "",
+      p.customer_payer_email ?? "",
       p.customer_organization,
       p.location,
       p.notes,

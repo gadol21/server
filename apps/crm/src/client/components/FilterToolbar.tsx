@@ -212,7 +212,7 @@ export function FilterToolbar({
             ref={searchInputRef}
             id="filterName"
             type="search"
-            placeholder="חיפוש לפי שם, הורה/משלם, ארגון, טלפון או הערה…"
+            placeholder="חיפוש לפי שם, משלם, ארגון, טלפון או הערה…"
             autoComplete="off"
             value={filters.name}
             onChange={(e) => onChangeFilters({ ...filters, name: e.target.value })}

@@ -7,6 +7,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { resolveCustomerContact } from "../../shared/contact.js";
 import {
   PERFORMANCE_STATUSES,
   type AppConfigProductSummary,
@@ -859,7 +860,8 @@ export function PerformanceDialog({
           createdPerfId &&
           !createdPerfPaidByBundle &&
           isLesson &&
-          selectedCustomer?.phone?.trim()
+          selectedCustomer &&
+          resolveCustomerContact(selectedCustomer).phone
         ) {
           toast("לשלוח קישור תשלום בוואטסאפ?", "default", {
             label: "שלח קישור תשלום",
@@ -1060,7 +1062,7 @@ export function PerformanceDialog({
                     replaceLabel={isLesson ? "החלף תלמיד" : "החלף לקוח"}
                     placeholder={
                       isLesson
-                        ? "חפשי שם תלמיד/ה, הורה משלם או טלפון…"
+                        ? "חפשי שם תלמיד/ה, משלם או טלפון…"
                         : "חפשי שם לקוח, ארגון, טלפון או יישוב…"
                     }
                     onChange={handleSelectCustomer}

@@ -76,6 +76,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     tags VARCHAR(500) NOT NULL DEFAULT '',
     source VARCHAR(255) NOT NULL DEFAULT '',
     payer_name VARCHAR(255) NOT NULL DEFAULT '',
+    payer_phone VARCHAR(100) NOT NULL DEFAULT '',
+    payer_email VARCHAR(255) NOT NULL DEFAULT '',
     lesson_default_duration INT NULL,
     lesson_default_price_ils DECIMAL(12, 2) NULL,
     lesson_default_location VARCHAR(255) NOT NULL DEFAULT '',
@@ -257,6 +259,8 @@ interface CustomerRow extends RowDataPacket {
   tags: string;
   source: string;
   payer_name?: string;
+  payer_phone?: string;
+  payer_email?: string;
   lesson_default_duration?: number | null;
   lesson_default_price_ils?: string | number | null;
   lesson_default_location?: string;
@@ -353,6 +357,8 @@ interface PerformanceRow extends RowDataPacket {
   customer_organization: string;
   customer_phone: string;
   customer_payer_name?: string;
+  customer_payer_phone?: string;
+  customer_payer_email?: string;
   product_key: string | null;
   event_kind?: string;
   event_date: string;
@@ -481,6 +487,8 @@ function rowToCustomer(row: CustomerRow): Customer {
     tags: row.tags,
     source: row.source,
     payer_name: row.payer_name ?? "",
+    payer_phone: row.payer_phone ?? "",
+    payer_email: row.payer_email ?? "",
     lesson_default_duration: parseNullableNumber(row.lesson_default_duration),
     lesson_default_price_ils: parseNullableNumber(row.lesson_default_price_ils),
     lesson_default_location: row.lesson_default_location ?? "",
@@ -599,6 +607,8 @@ function rowToPerformance(row: PerformanceRow): Performance {
     customer_organization: row.customer_organization ?? "",
     customer_phone: row.customer_phone ?? "",
     customer_payer_name: row.customer_payer_name ?? "",
+    customer_payer_phone: row.customer_payer_phone ?? "",
+    customer_payer_email: row.customer_payer_email ?? "",
     product_key: row.product_key ?? null,
     event_kind: eventKind,
     event_date: row.event_date,
@@ -759,6 +769,8 @@ export interface CustomerCreateData {
   notes?: string;
   tags?: string;
   payer_name?: string;
+  payer_phone?: string;
+  payer_email?: string;
   lesson_default_duration?: number | null;
   lesson_default_price_ils?: number | null;
   lesson_default_location?: string;
@@ -782,6 +794,8 @@ export interface CustomerUpdateData {
   followup_due_at?: string | null;
   tags?: string;
   payer_name?: string;
+  payer_phone?: string;
+  payer_email?: string;
   lesson_default_duration?: number | null;
   lesson_default_price_ils?: number | null;
   lesson_default_location?: string;
@@ -984,6 +998,8 @@ export class CrmStore {
       ["address", "ALTER TABLE leads ADD COLUMN address VARCHAR(255) NOT NULL DEFAULT '' AFTER email"],
       ["next_contact_date", "ALTER TABLE leads ADD COLUMN next_contact_date VARCHAR(20) NULL"],
       ["payer_name", "ALTER TABLE leads ADD COLUMN payer_name VARCHAR(255) NOT NULL DEFAULT ''"],
+      ["payer_phone", "ALTER TABLE leads ADD COLUMN payer_phone VARCHAR(100) NOT NULL DEFAULT ''"],
+      ["payer_email", "ALTER TABLE leads ADD COLUMN payer_email VARCHAR(255) NOT NULL DEFAULT ''"],
       ["lesson_default_duration", "ALTER TABLE leads ADD COLUMN lesson_default_duration INT NULL"],
       ["lesson_default_price_ils", "ALTER TABLE leads ADD COLUMN lesson_default_price_ils DECIMAL(12, 2) NULL"],
       ["lesson_default_location", "ALTER TABLE leads ADD COLUMN lesson_default_location VARCHAR(255) NOT NULL DEFAULT ''"],
@@ -1535,9 +1551,9 @@ export class CrmStore {
         `INSERT INTO leads
           (full_name, role, id_number, phone, email, address, city, region, organization,
            status, products_json, next_contact_date,
-           notes, tags, source, payer_name, lesson_default_duration,
+           notes, tags, source, payer_name, payer_phone, payer_email, lesson_default_duration,
            lesson_default_price_ils, lesson_default_location, prepaid_lesson_credits, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           data.full_name,
           data.role ?? "",
@@ -1554,6 +1570,8 @@ export class CrmStore {
           data.notes ?? "",
           data.tags ?? "",
           data.payer_name ?? "",
+          data.payer_phone ?? "",
+          data.payer_email ?? "",
           data.lesson_default_duration ?? null,
           data.lesson_default_price_ils ?? null,
           data.lesson_default_location ?? "",
@@ -1643,6 +1661,8 @@ export class CrmStore {
         "followup_due_at",
         "tags",
         "payer_name",
+        "payer_phone",
+        "payer_email",
         "lesson_default_duration",
         "lesson_default_price_ils",
         "lesson_default_location",
@@ -1780,7 +1800,9 @@ export class CrmStore {
               l.full_name AS customer_name,
               l.organization AS customer_organization,
               l.phone AS customer_phone,
-              l.payer_name AS customer_payer_name
+              l.payer_name AS customer_payer_name,
+              l.payer_phone AS customer_payer_phone,
+              l.payer_email AS customer_payer_email
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        ${whereSql}
@@ -1797,7 +1819,9 @@ export class CrmStore {
               l.full_name AS customer_name,
               l.organization AS customer_organization,
               l.phone AS customer_phone,
-              l.payer_name AS customer_payer_name
+              l.payer_name AS customer_payer_name,
+              l.payer_phone AS customer_payer_phone,
+              l.payer_email AS customer_payer_email
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.id = ?`,
@@ -2398,7 +2422,9 @@ export class CrmStore {
                 l.full_name AS customer_name,
                 l.organization AS customer_organization,
                 l.phone AS customer_phone,
-                l.payer_name AS customer_payer_name
+                l.payer_name AS customer_payer_name,
+                l.payer_phone AS customer_payer_phone,
+                l.payer_email AS customer_payer_email
          FROM performances p
          INNER JOIN leads l ON l.id = p.lead_id
          WHERE p.series_id = ?
@@ -2503,7 +2529,9 @@ export class CrmStore {
                 l.full_name AS customer_name,
                 l.organization AS customer_organization,
                 l.phone AS customer_phone,
-                l.payer_name AS customer_payer_name
+                l.payer_name AS customer_payer_name,
+                l.payer_phone AS customer_payer_phone,
+                l.payer_email AS customer_payer_email
          FROM performances p
          INNER JOIN leads l ON l.id = p.lead_id
          WHERE p.series_id = ?
@@ -2683,7 +2711,9 @@ export class CrmStore {
               l.full_name AS customer_name,
               l.organization AS customer_organization,
               l.phone AS customer_phone,
-              l.payer_name AS customer_payer_name
+              l.payer_name AS customer_payer_name,
+              l.payer_phone AS customer_payer_phone,
+              l.payer_email AS customer_payer_email
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.status != 'canceled'

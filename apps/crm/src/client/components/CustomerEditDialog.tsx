@@ -12,6 +12,7 @@ import {
   defaultStatusKey,
   initialFormState,
   isFormStateEqual,
+  isValidOptionalEmail,
   type CustomerFormState,
 } from "./CustomerFormFields.js";
 import { Icon } from "./Icon.js";
@@ -165,6 +166,14 @@ export function CustomerEditDialog({
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (saving) return;
+    if (!isValidOptionalEmail(form.email)) {
+      toast("הזן כתובת מייל תקינה", "error");
+      return;
+    }
+    if (!isValidOptionalEmail(form.payer_email)) {
+      toast("הזן כתובת מייל תקינה למשלם", "error");
+      return;
+    }
     setSaving(true);
 
     const payload: Record<string, unknown> = {

@@ -17,7 +17,7 @@ import {
   type SheetUnpaidRowInput,
 } from "../src/server/incomeSheet.js";
 import { buildPaymentLinkPreview, computePendingPaymentReminders } from "../src/server/messaging.js";
-import type { FollowupScheduler } from "../src/server/scheduler.js";
+import { FollowupScheduler } from "../src/server/scheduler.js";
 import { CrmService } from "../src/server/service.js";
 import {
   findDeterministicMatch,
@@ -2000,5 +2000,180 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(delWarnRes.status).toBe(200);
     const delWarnBody = (await delWarnRes.json()) as { ok: boolean; sheet_warning?: string };
     expect(delWarnBody.sheet_warning).toContain("שגיאת רשת זמנית");
+  });
+
+  it("routes all communications (WhatsApp, offer email, follow-up, payment link, payment reminders) and Sumit matching to payer contact", async () => {
+    const today = todayIso("Asia/Jerusalem");
+    const tomorrow = shiftIsoDate(today, 1);
+
+    // 1. Create student with blank student phone/email but full payer contact details
+    const createRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "אורי לוי",
+        phone: "",
+        email: "",
+        payer_name: "מיכל לוי",
+        payer_phone: "054-7778899",
+        payer_email: "michal.payer@example.com",
+        products: ["vocal_lesson"],
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const student = (await createRes.json()) as Customer;
+    expect(student.payer_name).toBe("מיכל לוי");
+    expect(student.payer_phone).toBe("054-7778899");
+    expect(student.payer_email).toBe("michal.payer@example.com");
+
+    // 2. Customer WhatsApp preview routes both name and phone to payer
+    const waPreviewRes = await app.request(`/api/customers/${student.id}/whatsapp-preview`);
+    expect(waPreviewRes.status).toBe(200);
+    const waPreview = (await waPreviewRes.json()) as {
+      customer_name: string;
+      phone: string;
+      phone_digits: string;
+      text: string;
+      url: string;
+    };
+    expect(waPreview.customer_name).toBe("מיכל לוי");
+    expect(waPreview.phone).toBe("054-7778899");
+    expect(waPreview.phone_digits).toBe("972547778899");
+    expect(waPreview.text).toContain("מיכל");
+    expect(waPreview.url).toContain("https://wa.me/972547778899?");
+
+    // 3. Customer Offer Email preview & send route both name and email to payer
+    const emailPreviewRes = await app.request(`/api/customers/${student.id}/email-preview`);
+    expect(emailPreviewRes.status).toBe(200);
+    const emailPreview = (await emailPreviewRes.json()) as {
+      customer_name: string;
+      to: string;
+      body: string;
+    };
+    expect(emailPreview.customer_name).toBe("מיכל לוי");
+    expect(emailPreview.to).toBe("michal.payer@example.com");
+    expect(emailPreview.body).toContain("מיכל");
+
+    const sendEmailRes = await app.request(`/api/customers/${student.id}/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(sendEmailRes.status).toBe(200);
+
+    // 4. Automated follow-up email sends using payer email & greets payer name
+    await app.request(`/api/customers/${student.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ followup_due_at: "2020-01-01T00:00:00" }),
+    });
+    const realScheduler = new FollowupScheduler(store, SIMULATED_SMTP);
+    await realScheduler.runNow();
+    const messages = await store.getMessageLog(student.id);
+    const followupMsg = messages.find((m) => m.channel === "followup");
+    expect(followupMsg).toBeTruthy();
+    expect(followupMsg?.body).toContain("מיכל");
+    const notifications = await store.listUnreadNotifications();
+    expect(notifications.some((n) => n.kind === "followup_sent" && n.text.includes("מיכל לוי"))).toBe(
+      true,
+    );
+
+    // 5. Payment link preview & day-before payment reminder route to payer name & phone
+    const lessonRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: tomorrow,
+        event_time: "17:00",
+        price_ils: 220,
+      }),
+    });
+    expect(lessonRes.status).toBe(201);
+    const { performance: lesson } = (await lessonRes.json()) as { performance: Performance };
+    expect(lesson.customer_payer_name).toBe("מיכל לוי");
+    expect(lesson.customer_payer_phone).toBe("054-7778899");
+    expect(lesson.customer_payer_email).toBe("michal.payer@example.com");
+
+    const payLinkRes = await app.request(`/api/performances/${lesson.id}/payment-link`);
+    expect(payLinkRes.status).toBe(200);
+    const payLink = (await payLinkRes.json()) as {
+      customer_name: string;
+      phone: string;
+      text: string;
+      url: string | null;
+    };
+    expect(payLink.customer_name).toBe("מיכל לוי");
+    expect(payLink.phone).toBe("054-7778899");
+    expect(payLink.text).toContain("מיכל");
+    expect(payLink.url).toContain("https://wa.me/972547778899?");
+
+    const remindersRes = await app.request("/api/payment-reminders");
+    expect(remindersRes.status).toBe(200);
+    const reminders = (await remindersRes.json()) as Array<{
+      performance_id: number;
+      customer_name: string;
+      customer_phone: string;
+      message_text: string;
+      whatsapp_url: string;
+    }>;
+    const rem = reminders.find((r) => r.performance_id === lesson.id);
+    expect(rem).toBeTruthy();
+    expect(rem?.customer_name).toBe("מיכל לוי");
+    expect(rem?.customer_phone).toBe("054-7778899");
+    expect(rem?.message_text).toContain("מיכל");
+    expect(rem?.whatsapp_url).toContain("https://wa.me/972547778899?");
+
+    // 6. Sumit deterministic matching succeeds via payer_email even when receipt name differs
+    const ingestRes = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9951,
+            number: 951,
+            date: today,
+            customer: "חברת תשלומים בע״מ",
+            customer_email: "michal.payer@example.com",
+            total_agorot: 22000,
+            doc_type: 405,
+            is_credit: false,
+            items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 22000 }],
+          },
+        ],
+      }),
+    });
+    expect(ingestRes.status).toBe(200);
+    const ingestBody = (await ingestRes.json()) as { auto_matched: number };
+    expect(ingestBody.auto_matched).toBe(1);
+    expect((await store.getPerformance(lesson.id)).payment_status).toBe("paid");
+
+    // 7. Partial payer fallback: clearing payer phone/email keeps payer_name while falling back to student phone/email
+    const updRes = await app.request(`/api/customers/${student.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        phone: "050-1112233",
+        email: "ori.student@example.com",
+        payer_phone: "",
+        payer_email: "",
+      }),
+    });
+    expect(updRes.status).toBe(200);
+    const waFallback = (await (
+      await app.request(`/api/customers/${student.id}/whatsapp-preview`)
+    ).json()) as { customer_name: string; phone: string; url: string };
+    expect(waFallback.customer_name).toBe("מיכל לוי");
+    expect(waFallback.phone).toBe("050-1112233");
+    expect(waFallback.url).toContain("https://wa.me/972501112233?");
+
+    const mailFallback = (await (
+      await app.request(`/api/customers/${student.id}/email-preview`)
+    ).json()) as { customer_name: string; to: string };
+    expect(mailFallback.customer_name).toBe("מיכל לוי");
+    expect(mailFallback.to).toBe("ori.student@example.com");
   });
 });

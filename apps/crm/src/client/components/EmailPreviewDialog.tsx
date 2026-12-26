@@ -75,10 +75,12 @@ export function EmailPreviewDialog({
         { subject: trimmedSubject, body: trimmedBody },
       );
       const days = preview?.followup_days ?? 4;
+      const recipientName =
+        preview?.customer_name || customer.payer_name?.trim() || customer.full_name;
       if (mode === "simulated") {
-        toast(`מצב הדגמה: המייל ל${customer.full_name} נרשם בהיסטוריה (לא נשלח בפועל)`);
+        toast(`מצב הדגמה: המייל ל${recipientName} נרשם בהיסטוריה (לא נשלח בפועל)`);
       } else {
-        toast(`המייל נשלח ל${customer.full_name} · מעקב אוטומטי בעוד ${days} ימים`, "success");
+        toast(`המייל נשלח ל${recipientName} · מעקב אוטומטי בעוד ${days} ימים`, "success");
       }
       onClose();
       await onSent(customerId);

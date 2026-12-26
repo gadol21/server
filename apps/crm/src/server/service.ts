@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveCustomerContact } from "../shared/contact.js";
 import {
   filterAndSortCustomers,
   type NextContactFilter,
@@ -1844,7 +1845,8 @@ export class CrmService {
       this.store.loadRuntimeConfig(),
       this.store.getCustomer(id),
     ]);
-    if (!customer.phone.trim()) {
+    const contact = resolveCustomerContact(customer);
+    if (!contact.phone) {
       throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
     }
     const targetCustomer =
@@ -1863,7 +1865,8 @@ export class CrmService {
       this.store.loadRuntimeConfig(),
       this.store.getCustomer(id),
     ]);
-    if (!customer.phone.trim()) {
+    const contact = resolveCustomerContact(customer);
+    if (!contact.phone) {
       throw new ApiError("ללקוח הזה אין מספר טלפון – הוסף אותו בעריכה");
     }
     const assignedNonGeneral = customer.products.filter(
@@ -1884,9 +1887,9 @@ export class CrmService {
     const { text, url } = whatsappMessage(targetCustomer, cfg);
     return {
       customer_id: customer.id,
-      customer_name: customer.full_name,
-      phone: customer.phone,
-      phone_digits: normalizePhoneForWa(customer.phone),
+      customer_name: contact.name,
+      phone: contact.phone,
+      phone_digits: normalizePhoneForWa(contact.phone),
       text,
       url,
       product_key: resolvedKey,
@@ -1901,7 +1904,8 @@ export class CrmService {
       this.store.loadRuntimeConfig(),
       this.store.getCustomer(id),
     ]);
-    if (!customer.email) {
+    const contact = resolveCustomerContact(customer);
+    if (!contact.email) {
       throw new ApiError("ללקוח הזה אין כתובת מייל – הוסף אותה בעריכה");
     }
     const { subject, body } = offerEmail(customer, cfg);
@@ -1910,8 +1914,8 @@ export class CrmService {
       .filter((t): t is string => Boolean(t));
     return {
       customer_id: customer.id,
-      customer_name: customer.full_name,
-      to: customer.email,
+      customer_name: contact.name,
+      to: contact.email,
       subject,
       body,
       email_mode: this.smtp.host ? "real" : "simulated",
@@ -1926,7 +1930,8 @@ export class CrmService {
   ): Promise<{ mode: "sent" | "simulated"; subject: string; customer: Customer }> {
     const cfg = await this.store.loadRuntimeConfig();
     const customer = await this.store.getCustomer(id);
-    if (!customer.email) {
+    const contact = resolveCustomerContact(customer);
+    if (!contact.email) {
       throw new ApiError("ללקוח הזה אין כתובת מייל – הוסף אותה בעריכה");
     }
     const rendered = offerEmail(customer, cfg);
@@ -1934,7 +1939,7 @@ export class CrmService {
     const body = overrides?.body?.trim() || rendered.body;
     let mode: "sent" | "simulated";
     try {
-      mode = await sendMail(this.smtp, cfg.settings.sender_name, customer.email, subject, body);
+      mode = await sendMail(this.smtp, cfg.settings.sender_name, contact.email, subject, body);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await this.store.logMessage(id, "email", subject, body, "failed", msg);

@@ -429,12 +429,32 @@ function readFormString(body: Record<string, string | File | (string | File)[]>,
   return typeof val === "string" ? val : undefined;
 }
 
+const OAUTH_NAMESPACE_RE = /^\/(oauth-mcp|oauth|\.well-known)(\/|$)/i;
+const WELL_KNOWN_NAMESPACE_RE = /^\/\.well-known(\/|$)/i;
+
+function normalizedPathVariants(pathname: string): string[] {
+  const collapsed = pathname.replace(/\/+/g, "/");
+  const variants = [collapsed];
+  try {
+    const decoded = decodeURIComponent(pathname).replace(/\/+/g, "/");
+    if (decoded !== collapsed) variants.push(decoded);
+  } catch {
+    // Malformed percent-encoding: fall back to raw collapsed path only.
+  }
+  return variants;
+}
+
+function matchesNamespace(pathname: string, re: RegExp): boolean {
+  return normalizedPathVariants(pathname).some((p) => re.test(p));
+}
+
 /**
  * Registers OAuth 2.1 metadata, Dynamic Client Registration, Google authorization flow,
  * token exchange, and the bearer-protected `/oauth-mcp` endpoint on the Hono app.
  *
  * When `oauth` is null (OAuth env vars not configured), mounts explicit disabled responses
- * on `/oauth-mcp` and `/oauth/*` so requests never fall through to the SPA or unauthenticated MCP.
+ * on `/oauth-mcp`, `/oauth/*`, and `/.well-known/*` so requests never fall through to the SPA
+ * or unauthenticated MCP.
  */
 export function registerOAuthMcpRoutes(
   app: Hono,
@@ -442,8 +462,15 @@ export function registerOAuthMcpRoutes(
   handleMcp: (c: Context) => Response | Promise<Response>,
 ): void {
   if (!oauth) {
-    app.all(OAUTH_MCP_PATH, (c) => c.json({ error: "OAuth MCP is not configured" }, 503));
-    app.all("/oauth/*", (c) => c.json({ error: "OAuth MCP is not configured" }, 503));
+    app.use("*", async (c, next) => {
+      if (matchesNamespace(c.req.path, WELL_KNOWN_NAMESPACE_RE)) {
+        return c.json({ error: "Not found" }, 404);
+      }
+      if (matchesNamespace(c.req.path, OAUTH_NAMESPACE_RE)) {
+        return c.json({ error: "OAuth MCP is not configured" }, 503);
+      }
+      await next();
+    });
     return;
   }
 
@@ -797,5 +824,15 @@ button{font-size:1rem;padding:.6rem 1.2rem;margin-right:.5rem;border-radius:.4re
       `[oauth-mcp] ${c.req.method} ${c.req.path} ${res.status} ${Date.now() - start}ms user=${email}`,
     );
     return res;
+  });
+
+  // Never let unmatched paths, wrong methods, case variants, or encoded segments under
+  // /oauth-mcp, /oauth, or /.well-known fall through to static files or the SPA index.html.
+  app.use("*", async (c, next) => {
+    if (matchesNamespace(c.req.path, OAUTH_NAMESPACE_RE)) {
+      c.header("Cache-Control", "no-store");
+      return c.json({ error: "Not found" }, 404);
+    }
+    await next();
   });
 }

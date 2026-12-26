@@ -614,6 +614,81 @@ describe("OAuth 2.1 /oauth-mcp HTTP flow", () => {
     await mcpHandler.close();
   });
 
+  it("never falls through to SPA index.html or /api/* for unmatched /oauth, /oauth-mcp, or /.well-known paths", async () => {
+    const os = await import("node:os");
+    const tmpStaticDir = fs.mkdtempSync(path.join(os.tmpdir(), "crm-oauth-static-"));
+    try {
+      fs.writeFileSync(path.join(tmpStaticDir, "index.html"), "<!doctype html><html>CRM_APP_SHELL</html>");
+      const { store, service, scheduler } = makeMinimalService();
+      const mcpHandler = createCrmMcpHandler(service);
+      const oauth = new OAuthServer(TEST_OAUTH_CONFIG);
+      const app = createApp({
+        store,
+        smtp: SIMULATED_SMTP,
+        scheduler,
+        staticDir: tmpStaticDir,
+        service,
+        mcpHandler,
+        oauth,
+      });
+
+      // Sanity check: the SPA shell is served on / when staticDir is configured.
+      const rootRes = await app.request("https://crm.example.com/");
+      expect(rootRes.status).toBe(200);
+      expect(await rootRes.text()).toContain("CRM_APP_SHELL");
+
+      const blockedPaths: Array<{ method: string; path: string; status: number }> = [
+        { method: "GET", path: "/oauth", status: 404 },
+        { method: "GET", path: "/oauth/", status: 404 },
+        { method: "GET", path: "/oauth/foobar", status: 404 },
+        { method: "GET", path: "/OAUTH/foobar", status: 404 },
+        { method: "GET", path: "/%6fauth/foobar", status: 404 },
+        { method: "GET", path: "//oauth/foobar", status: 404 },
+        { method: "GET", path: "/oauth/..%2fapi%2fstate", status: 404 },
+        { method: "GET", path: "/oauth/register", status: 404 },
+        { method: "GET", path: "/oauth/token", status: 404 },
+        { method: "GET", path: "/oauth/approve", status: 404 },
+        { method: "GET", path: "/.well-known", status: 404 },
+        { method: "GET", path: "/.well-known/foobar", status: 404 },
+        { method: "GET", path: "/.WELL-KNOWN/oauth-protected-resource", status: 404 },
+        { method: "GET", path: "/oauth-mcp/foobar", status: 404 },
+        { method: "GET", path: "/OAUTH-MCP", status: 404 },
+        { method: "GET", path: "/%6fauth-mcp", status: 401 },
+      ];
+
+      for (const { method, path: reqPath, status } of blockedPaths) {
+        const res = await app.request(`https://crm.example.com${reqPath}`, { method });
+        expect(res.status, `${method} ${reqPath}`).toBe(status);
+        const text = await res.text();
+        expect(text, `${method} ${reqPath}`).not.toContain("CRM_APP_SHELL");
+      }
+
+      // Disabled mode (oauth=null) also never falls through to index.html.
+      const disabledApp = createApp({
+        store,
+        smtp: SIMULATED_SMTP,
+        scheduler,
+        staticDir: tmpStaticDir,
+        service,
+        mcpHandler,
+        oauth: null,
+      });
+      const disabledOauth = await disabledApp.request("https://crm.example.com/oauth/foobar");
+      expect(disabledOauth.status).toBe(503);
+      expect(await disabledOauth.text()).not.toContain("CRM_APP_SHELL");
+
+      const disabledWellKnown = await disabledApp.request(
+        "https://crm.example.com/.well-known/oauth-protected-resource",
+      );
+      expect(disabledWellKnown.status).toBe(404);
+      expect(await disabledWellKnown.text()).not.toContain("CRM_APP_SHELL");
+
+      await mcpHandler.close();
+    } finally {
+      fs.rmSync(tmpStaticDir, { recursive: true, force: true });
+    }
+  });
+
   it("bypasses OAuth endpoints in the PWA service worker", () => {
     const sw = fs.readFileSync(path.resolve(process.cwd(), "src/client/public/sw.js"), "utf8");
     expect(sw).toContain('url.pathname === "/oauth-mcp"');

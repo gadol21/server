@@ -20,10 +20,18 @@ When all five OAuth environment variables are unset, `/oauth-mcp` is disabled (`
    - `GOOGLE_CLIENT_SECRET=...`
    - `OAUTH_TOKEN_SECRET=<32+ random chars, e.g. from openssl rand -hex 32>` (rotating revokes all clients and tokens)
 3. **Bypass Cloudflare Access only for the OAuth paths** (so OAuth clients can discover metadata, sign in, and call `/oauth-mcp` while `/`, `/api/*`, and `/mcp` remain gated by Cloudflare Access):
-   - In Cloudflare Zero Trust → Access → Applications, add Bypass (Everyone) applications/policies for `<your-crm-domain>` on:
+   - In Cloudflare Zero Trust → Access → Applications, add Bypass (Everyone) rules — or **Public path overrides** on your CRM Access app — for these **exact paths** (preferred over wildcards):
      - `/oauth-mcp`
-     - `/oauth/*`
-     - `/.well-known/*`
+     - `/oauth/register`
+     - `/oauth/authorize`
+     - `/oauth/google/callback`
+     - `/oauth/approve`
+     - `/oauth/token`
+     - `/.well-known/oauth-protected-resource`
+     - `/.well-known/oauth-protected-resource/oauth-mcp`
+     - `/.well-known/oauth-authorization-server`
+     - `/.well-known/openid-configuration`
+   - *(As defense in depth, the CRM server also returns `404` JSON for any other path, method, casing, or encoded segment under `/oauth-mcp`, `/oauth`, or `/.well-known` so nothing under those prefixes can ever fall through to the SPA `index.html`.)*
 4. **Connect your MCP client** (Muse, Gemini, Claude.ai, ChatGPT) to `https://<your-crm-domain>/oauth-mcp` using Streamable HTTP + OAuth.
 
 Discovery & OAuth endpoints exposed when enabled:

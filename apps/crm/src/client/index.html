@@ -2,13 +2,16 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" data-theme-scheme="light" media="(prefers-color-scheme: light)" content="#2643A8">
+<meta name="theme-color" data-theme-scheme="dark" media="(prefers-color-scheme: dark)" content="#171C26">
 <script>
-try{var s=localStorage.getItem("color-scheme");if(s==="light"||s==="dark"){document.querySelector('meta[name="color-scheme"]').content=s;}}catch(e){}
+try{var s=localStorage.getItem("color-scheme");if(s==="light"||s==="dark"){document.querySelector('meta[name="color-scheme"]').content=s;var c=s==="dark"?"#171C26":"#2643A8";document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=c;});}}catch(e){}
 </script>
-<meta name="theme-color" content="#2643A8">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="CRM">
 <title>CRM לקוחות</title>
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">

@@ -1759,7 +1759,7 @@ dialog.drawer-dialog::backdrop {
 /* Header & Manage Dropdown */
 .top {
   display: block;
-  padding: 0;
+  padding: env(safe-area-inset-top) 0 0;
   background: var(--card);
   border-bottom: 1px solid var(--line-soft);
   position: sticky;
@@ -5496,6 +5496,119 @@ dialog.drawer-dialog::backdrop {
   .perf-week-title {
     min-inline-size: 0;
     font-size: 14.5px;
+  }
+}
+
+/* ---------- PWA Install, Update, Offline & Auth Strips ---------- */
+.pwa-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 13.5px;
+  box-shadow: var(--shadow-sm);
+}
+.pwa-strip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.pwa-strip-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+.pwa-strip-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+.pwa-strip-close {
+  flex-shrink: 0;
+  min-width: 34px;
+  min-height: 34px;
+}
+.pwa-strip-install,
+.pwa-strip-update {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line-soft));
+  color: var(--accent-soft-ink);
+}
+.pwa-strip-offline,
+.pwa-strip-auth {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-ink);
+}
+
+.install-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+}
+.install-hero-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+}
+.install-hero-title {
+  margin: 0 0 4px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.install-hero-sub {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.install-steps {
+  margin: 8px 0 0;
+  padding-inline-start: 20px;
+  display: grid;
+  gap: 10px;
+  line-height: 1.55;
+}
+.install-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+  font-weight: 600;
+  font-size: 12.5px;
+  vertical-align: middle;
+}
+.help-install-btn {
+  margin-top: 10px;
+}
+
+@media (max-width: 840px) {
+  .pwa-strip {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+  }
+  .pwa-strip-btn {
+    min-height: 44px;
+  }
+  .pwa-strip-close {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

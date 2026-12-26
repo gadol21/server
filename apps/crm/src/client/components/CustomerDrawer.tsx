@@ -29,6 +29,7 @@ import {
   nextContactUrgency,
 } from "../dateUtils.js";
 import {
+  isUnpaidEndedVocalLesson,
   isVocalStudent,
   PAYMENT_STATUS_META,
   PERFORMANCE_STATUS_META,
@@ -55,6 +56,7 @@ export interface CustomerDrawerProps {
   statuses: readonly StatusConfig[];
   products: Record<string, AppConfigProductSummary>;
   todayIso: string;
+  nowDate?: Date;
   timelineRefreshKey: number;
   sendingWhatsapp?: boolean;
   snoozing?: boolean;
@@ -89,6 +91,7 @@ export function CustomerDrawer({
   statuses,
   products,
   todayIso,
+  nowDate,
   timelineRefreshKey,
   sendingWhatsapp = false,
   snoozing = false,
@@ -144,22 +147,38 @@ export function CustomerDrawer({
   >({ status: "idle", data: null });
 
   const sortedPerformances = useMemo(() => {
-    const upcoming = performances
-      .filter((p) => p.status !== "canceled" && p.event_date >= todayIso)
-      .sort(
-        (a, b) =>
-          a.event_date.localeCompare(b.event_date) ||
-          (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99"),
-      );
-    const pastOrCanceled = performances
-      .filter((p) => p.status === "canceled" || p.event_date < todayIso)
-      .sort(
-        (a, b) =>
-          b.event_date.localeCompare(a.event_date) ||
-          (b.event_time ?? "").localeCompare(a.event_time ?? ""),
-      );
-    return [...upcoming, ...pastOrCanceled];
-  }, [performances, todayIso]);
+    const refNow = nowDate ?? new Date();
+    const unpaidEnded: Performance[] = [];
+    const upcoming: Performance[] = [];
+    const pastOrCanceled: Performance[] = [];
+
+    for (const p of performances) {
+      if (isUnpaidEndedVocalLesson(p, products, refNow, todayIso)) {
+        unpaidEnded.push(p);
+      } else if (p.status !== "canceled" && p.event_date >= todayIso) {
+        upcoming.push(p);
+      } else {
+        pastOrCanceled.push(p);
+      }
+    }
+
+    unpaidEnded.sort(
+      (a, b) =>
+        a.event_date.localeCompare(b.event_date) ||
+        (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99"),
+    );
+    upcoming.sort(
+      (a, b) =>
+        a.event_date.localeCompare(b.event_date) ||
+        (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99"),
+    );
+    pastOrCanceled.sort(
+      (a, b) =>
+        b.event_date.localeCompare(a.event_date) ||
+        (b.event_time ?? "").localeCompare(a.event_time ?? ""),
+    );
+    return [...unpaidEnded, ...upcoming, ...pastOrCanceled];
+  }, [nowDate, performances, products, todayIso]);
 
   useEffect(() => {
     setShowAllPerformances(false);

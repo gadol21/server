@@ -38,6 +38,7 @@ export interface PerformanceDialogProps {
   open: boolean;
   performance: Performance | null;
   initialDate?: string | null;
+  initialTime?: string | null;
   initialCustomerId?: number | null;
   initialEventKind?: EventKind | null;
   customers: readonly Customer[];
@@ -129,6 +130,7 @@ function inferDefaultDuration(
 function buildInitialState(
   performance: Performance | null,
   initialDate: string | null | undefined,
+  initialTime: string | null | undefined,
   initialCustomerId: number | null | undefined,
   initialEventKind: EventKind | null | undefined,
   customers: readonly Customer[],
@@ -172,7 +174,7 @@ function buildInitialState(
     customerId: cust ? cust.id : null,
     eventKind: kind,
     eventDate: initialDate ?? "",
-    eventTime: "",
+    eventTime: initialTime ?? "",
     durationMinutes: inferDefaultDuration(cust, productKey, kind, products),
     productKey,
     location: defaultCustomerLocation(cust, kind),
@@ -256,6 +258,7 @@ export function PerformanceDialog({
   open,
   performance,
   initialDate,
+  initialTime = null,
   initialCustomerId,
   initialEventKind = null,
   customers,
@@ -295,6 +298,7 @@ export function PerformanceDialog({
     buildInitialState(
       performance,
       initialDate,
+      initialTime,
       initialCustomerId,
       initialEventKind,
       customers,
@@ -305,6 +309,7 @@ export function PerformanceDialog({
     buildInitialState(
       performance,
       initialDate,
+      initialTime,
       initialCustomerId,
       initialEventKind,
       customers,
@@ -341,6 +346,7 @@ export function PerformanceDialog({
     const init = buildInitialState(
       performance,
       initialDate,
+      initialTime,
       initialCustomerId,
       initialEventKind,
       customers,
@@ -371,7 +377,7 @@ export function PerformanceDialog({
     });
     // Re-initialize only when dialog opens or target performance changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, performance?.id, initialDate, initialCustomerId, initialEventKind]);
+  }, [open, performance?.id, initialDate, initialTime, initialCustomerId, initialEventKind]);
 
   // Keep payment metadata synchronized if parent state refreshes while dialog is open
   useEffect(() => {

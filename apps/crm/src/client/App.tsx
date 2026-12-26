@@ -92,7 +92,6 @@ function CrmWorkspace() {
       initialUrl.filters.product ||
       initialUrl.filters.nextContact,
   );
-  const tabAutoSelectedRef = useRef(hasExplicitInitialTabOrFilter);
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [performances, setPerformances] = useState<Performance[]>([]);
@@ -155,35 +154,14 @@ function CrmWorkspace() {
     try {
       const data = await api<AppStateResponse>("GET", "/api/state");
       setCustomers(data.customers);
-      const nextPerformances = data.performances ?? [];
-      setPerformances(nextPerformances);
+      setPerformances(data.performances ?? []);
       setRecurringSeries(data.recurring_series ?? []);
       setPaymentReminders(data.payment_reminders ?? []);
       setPendingSumitReceipts(data.pending_sumit_receipts ?? []);
       setNotifications(data.notifications);
       setConfig(data.config);
-      const now = new Date();
-      const today = localTodayIso(now);
-      setNowDate(now);
+      setNowDate(new Date());
       setLoadError(null);
-
-      // Default to "today" when urgent/today calls or unpaid ended vocal lessons exist, otherwise fall back to "all"
-      if (!tabAutoSelectedRef.current) {
-        tabAutoSelectedRef.current = true;
-        const unpaidVocalByCustomer = groupUnpaidEndedVocalLessons(
-          nextPerformances,
-          data.config.products,
-          now,
-          today,
-        );
-        const hasDue = data.customers.some(
-          (c) =>
-            c.status !== "irrelevant" &&
-            ((Boolean(c.next_contact_date) && c.next_contact_date! <= today) ||
-              unpaidVocalByCustomer.has(c.id)),
-        );
-        setWorkspaceTab(hasDue ? "today" : "all");
-      }
     } catch (err) {
       if (isInitial) {
         const msg = getErrorMessage(err);
@@ -797,7 +775,7 @@ function CrmWorkspace() {
     setDrawerCustomerId(null);
     setAudienceFilter("all");
     setFilters(EMPTY_FILTERS);
-    setWorkspaceTab(dueCustomers.length > 0 ? "today" : "all");
+    setWorkspaceTab("today");
   };
 
   return (

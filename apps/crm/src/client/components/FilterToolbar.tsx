@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { StatusConfig } from "../../shared/types.js";
 import type { SortDir, SortKey, TableFilters } from "../filters.js";
 import type { WorkspaceTab } from "../urlState.js";
@@ -20,12 +20,15 @@ export interface FilterToolbarProps {
   sortDir: SortDir;
   shownCount: number;
   totalInTab: number;
+  isGlobalSearchActive?: boolean;
+  archivedSearchMatchesCount?: number;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
   onChangeAudienceFilter?: (next: AudienceFilter) => void;
   onChangeFilters: (next: TableFilters) => void;
   onClearFilters: () => void;
   onChangeSort: (key: SortKey, dir: SortDir) => void;
+  onJumpToArchiveSearch?: () => void;
 }
 
 const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; shortLabel: string }> = [
@@ -48,13 +51,45 @@ export function FilterToolbar({
   sortDir,
   shownCount,
   totalInTab,
+  isGlobalSearchActive = false,
+  archivedSearchMatchesCount = 0,
   searchInputRef,
   onSelectWorkspaceTab,
   onChangeAudienceFilter,
   onChangeFilters,
   onClearFilters,
   onChangeSort,
+  onJumpToArchiveSearch,
 }: FilterToolbarProps) {
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const moreFiltersRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moreFiltersOpen) return;
+    const onPointerDown = (e: globalThis.PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && moreFiltersRef.current?.contains(target)) return;
+      setMoreFiltersOpen(false);
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMoreFiltersOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreFiltersOpen]);
+
+  useEffect(() => {
+    if (workspaceTab !== "all") {
+      setMoreFiltersOpen(false);
+    }
+  }, [workspaceTab]);
+
   const hasFilters = Boolean(
     filters.name ||
       filters.nextContact ||
@@ -62,10 +97,18 @@ export function FilterToolbar({
       filters.product ||
       audienceFilter !== "all",
   );
+  const extraFiltersCount = (filters.status ? 1 : 0) + (filters.product ? 1 : 0);
   const sortValue = `${sortKey}:${sortDir}`;
 
   const activeStatuses = statuses.filter((s) => s.key !== "irrelevant");
   const productEntries = Object.entries(products);
+
+  const activeStatusLabel = filters.status
+    ? statuses.find((s) => s.key === filters.status)?.label ?? filters.status
+    : null;
+  const activeProductLabel = filters.product
+    ? products[filters.product]?.title ?? filters.product
+    : null;
 
   const countForTab = (tab: WorkspaceTab) => {
     if (tab === "today") return dueCount;
@@ -106,6 +149,11 @@ export function FilterToolbar({
       : workspaceTab === "all"
         ? "לקוחות הופעות ותלמידי פיתוח קול פעילים. רשומות לא רלוונטיות שמורות בנפרד בארכיון."
         : "רשומות שהושתקו כדי לשמור על שולחן עבודה נקי. תמיד אפשר להחזיר לטיפול.";
+
+  const showArchiveMatchesHint =
+    Boolean(filters.name.trim()) &&
+    workspaceTab !== "archive" &&
+    archivedSearchMatchesCount > 0;
 
   return (
     <section className="workspace-bar" aria-label="תצוגת עבודה וסינון">
@@ -169,10 +217,27 @@ export function FilterToolbar({
             value={filters.name}
             onChange={(e) => onChangeFilters({ ...filters, name: e.target.value })}
           />
+          {filters.name.length > 0 && (
+            <button
+              type="button"
+              className="input-clear-btn search-clear-btn"
+              aria-label="נקה חיפוש"
+              onClick={() => {
+                onChangeFilters({ ...filters, name: "" });
+                searchInputRef?.current?.focus();
+              }}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          )}
         </div>
 
         {workspaceTab === "all" && onChangeAudienceFilter && (
-          <div className="status-chips-row audience-chips-row" role="group" aria-label="סינון לפי סוג איש קשר">
+          <div
+            className="audience-seg-group"
+            role="group"
+            aria-label="סינון לפי סוג איש קשר"
+          >
             <button
               type="button"
               className={audienceFilter === "all" ? "filter-chip active" : "filter-chip"}
@@ -223,53 +288,107 @@ export function FilterToolbar({
           </div>
         )}
 
-        {workspaceTab === "all" && (
-          <div className="status-chips-row" role="group" aria-label="סינון לפי סטטוס">
-            <button
-              type="button"
-              className={filters.status === "" ? "filter-chip active" : "filter-chip"}
-              aria-pressed={filters.status === ""}
-              onClick={() => onChangeFilters({ ...filters, status: "" })}
-            >
-              כל הסטטוסים
-            </button>
-            {activeStatuses.map((s) => (
-              <button
-                key={s.key}
-                type="button"
-                className={filters.status === s.key ? "filter-chip active" : "filter-chip"}
-                aria-pressed={filters.status === s.key}
-                onClick={() =>
-                  onChangeFilters({
-                    ...filters,
-                    status: filters.status === s.key ? "" : s.key,
-                  })
-                }
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        )}
-
         <div className="workspace-meta-controls">
-          {workspaceTab === "all" && productEntries.length > 0 && (
-            <label className="compact-select-wrap" htmlFor="filterProduct">
-              <span className="visually-hidden">סינון לפי מופע או שיעור</span>
-              <select
-                id="filterProduct"
-                aria-label="סינון לפי מופע"
-                value={filters.product}
-                onChange={(e) => onChangeFilters({ ...filters, product: e.target.value })}
+          {workspaceTab === "all" && (
+            <div className="more-filters-wrap" ref={moreFiltersRef}>
+              <button
+                id="moreFiltersBtn"
+                type="button"
+                className={
+                  moreFiltersOpen || extraFiltersCount > 0
+                    ? "ghost more-filters-btn has-active"
+                    : "ghost more-filters-btn"
+                }
+                aria-expanded={moreFiltersOpen}
+                aria-controls="moreFiltersPopover"
+                onClick={() => setMoreFiltersOpen((v) => !v)}
               >
-                <option value="">כל המופעים והשיעורים</option>
-                {productEntries.map(([key, prod]) => (
-                  <option key={key} value={key}>
-                    {prod.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <Icon name="sliders" size={14} />
+                <span>סינון נוסף</span>
+                {extraFiltersCount > 0 && (
+                  <span className="filter-badge-count tabular-nums">{extraFiltersCount}</span>
+                )}
+              </button>
+
+              {moreFiltersOpen && (
+                <div
+                  id="moreFiltersPopover"
+                  className="more-filters-popover"
+                  role="dialog"
+                  aria-label="אפשרויות סינון נוספות"
+                >
+                  <div className="more-filters-section">
+                    <span className="more-filters-label">סטטוס</span>
+                    <div className="status-chips-row" role="group" aria-label="סינון לפי סטטוס">
+                      <button
+                        type="button"
+                        className={filters.status === "" ? "filter-chip active" : "filter-chip"}
+                        aria-pressed={filters.status === ""}
+                        onClick={() => onChangeFilters({ ...filters, status: "" })}
+                      >
+                        כל הסטטוסים
+                      </button>
+                      {activeStatuses.map((s) => (
+                        <button
+                          key={s.key}
+                          type="button"
+                          className={filters.status === s.key ? "filter-chip active" : "filter-chip"}
+                          aria-pressed={filters.status === s.key}
+                          onClick={() =>
+                            onChangeFilters({
+                              ...filters,
+                              status: filters.status === s.key ? "" : s.key,
+                            })
+                          }
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {productEntries.length > 0 && (
+                    <div className="more-filters-section">
+                      <label className="more-filters-label" htmlFor="filterProduct">
+                        מופע או שיעור
+                      </label>
+                      <select
+                        id="filterProduct"
+                        aria-label="סינון לפי מופע"
+                        value={filters.product}
+                        onChange={(e) => onChangeFilters({ ...filters, product: e.target.value })}
+                      >
+                        <option value="">כל המופעים והשיעורים</option>
+                        {productEntries.map(([key, prod]) => (
+                          <option key={key} value={key}>
+                            {prod.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="more-filters-footer">
+                    {extraFiltersCount > 0 && (
+                      <button
+                        type="button"
+                        className="ghost btn-sm"
+                        onClick={() => onChangeFilters({ ...filters, status: "", product: "" })}
+                      >
+                        נקה סטטוס ומופע
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary btn-sm"
+                      onClick={() => setMoreFiltersOpen(false)}
+                    >
+                      סיום
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           <label className="compact-select-wrap" htmlFor="sortSelect">
@@ -308,6 +427,50 @@ export function FilterToolbar({
           </span>
         </div>
       </div>
+
+      {(isGlobalSearchActive || showArchiveMatchesHint || activeStatusLabel || activeProductLabel) && (
+        <div className="workspace-active-bar" role="status" aria-live="polite">
+          {isGlobalSearchActive && (
+            <span className="search-scope-pill">
+              <Icon name="search" size={12} />
+              <span>מחפש בכל הלקוחות והתלמידים הפעילים</span>
+            </span>
+          )}
+          {showArchiveMatchesHint && onJumpToArchiveSearch && (
+            <button
+              type="button"
+              className="link-inline archive-search-hint-btn"
+              onClick={onJumpToArchiveSearch}
+            >
+              נמצאו גם {archivedSearchMatchesCount} בארכיון — הצג
+            </button>
+          )}
+          {activeStatusLabel && (
+            <span className="active-filter-tag">
+              <span>סטטוס: {activeStatusLabel}</span>
+              <button
+                type="button"
+                aria-label="הסר סינון סטטוס"
+                onClick={() => onChangeFilters({ ...filters, status: "" })}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </span>
+          )}
+          {activeProductLabel && (
+            <span className="active-filter-tag">
+              <span>מופע: {activeProductLabel}</span>
+              <button
+                type="button"
+                aria-label="הסר סינון מופע"
+                onClick={() => onChangeFilters({ ...filters, product: "" })}
+              >
+                <Icon name="x" size={12} />
+              </button>
+            </span>
+          )}
+        </div>
+      )}
     </section>
   );
 }

@@ -23,6 +23,10 @@ import { Header } from "./components/Header.js";
 import { HelpDialog } from "./components/HelpDialog.js";
 import { ImportDialog } from "./components/ImportDialog.js";
 import { PaymentRemindersStrip } from "./components/PaymentRemindersStrip.js";
+import {
+  PaymentWhatsappDialog,
+  type PaymentWhatsappTarget,
+} from "./components/PaymentWhatsappDialog.js";
 import { PerformanceDialog } from "./components/PerformanceDialog.js";
 import { PerformancesView } from "./components/PerformancesView.js";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog.js";
@@ -67,6 +71,7 @@ function CrmWorkspace() {
   const toast = useToast();
   const confirm = useConfirm();
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const perfSearchInputRef = useRef<HTMLInputElement>(null);
 
   const initialUrlRef = useRef<ReturnType<typeof readWorkspaceUrlState> | null>(null);
   if (initialUrlRef.current === null) {
@@ -128,6 +133,8 @@ function CrmWorkspace() {
   const [sumitDialogOpen, setSumitDialogOpen] = useState(false);
   const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
+  const [paymentWhatsappTarget, setPaymentWhatsappTarget] =
+    useState<PaymentWhatsappTarget | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsState, setSettingsState] = useState<{ open: boolean; tab: SettingsTab }>({
@@ -237,6 +244,7 @@ function CrmWorkspace() {
     sumitDialogOpen ||
     emailPreviewCustomerId !== null ||
     whatsappPreviewCustomerId !== null ||
+    paymentWhatsappTarget !== null ||
     importOpen ||
     helpOpen ||
     settingsState.open;
@@ -257,9 +265,13 @@ function CrmWorkspace() {
       if (anyModalOpen) return;
       if (isEditableElement(e.target)) return;
 
-      if (e.key === "/" && section === "customers") {
+      if (e.key === "/") {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        if (section === "performances") {
+          perfSearchInputRef.current?.focus();
+        } else {
+          searchInputRef.current?.focus();
+        }
       } else if (e.key === "n" || e.key === "N") {
         e.preventDefault();
         if (section === "performances") {
@@ -330,11 +342,15 @@ function CrmWorkspace() {
     [activeCustomers, config.products, performances, todayIso],
   );
 
+  const isGlobalSearchActive = workspaceTab === "today" && Boolean(filters.name.trim());
+
   const tabCohort = useMemo(() => {
-    if (workspaceTab === "today") return dueCustomers;
+    if (workspaceTab === "today") {
+      return isGlobalSearchActive ? activeCustomers : dueCustomers;
+    }
     if (workspaceTab === "archive") return archivedCustomers;
     return activeCustomers;
-  }, [workspaceTab, dueCustomers, activeCustomers, archivedCustomers]);
+  }, [workspaceTab, isGlobalSearchActive, dueCustomers, activeCustomers, archivedCustomers]);
 
   const statusLabels = useMemo(() => {
     const map: Record<string, string> = {};
@@ -345,6 +361,27 @@ function CrmWorkspace() {
   }, [config.statuses]);
 
   const weekEndIso = useMemo(() => addLocalDaysIso(6), [todayIso]);
+
+  const archivedSearchMatchesCount = useMemo(() => {
+    if (workspaceTab === "archive" || !filters.name.trim()) return 0;
+    return filterAndSortCustomers(
+      archivedCustomers,
+      { ...EMPTY_FILTERS, name: filters.name },
+      { key: sortKey, dir: sortDir },
+      statusLabels,
+      todayIso,
+      weekEndIso,
+    ).length;
+  }, [
+    workspaceTab,
+    filters.name,
+    archivedCustomers,
+    sortKey,
+    sortDir,
+    statusLabels,
+    todayIso,
+    weekEndIso,
+  ]);
 
   const visibleCustomers = useMemo(() => {
     const audienceFiltered =
@@ -697,8 +734,12 @@ function CrmWorkspace() {
           <PaymentRemindersStrip
             reminders={paymentReminders}
             incomeSheetConfigured={Boolean(config.income_sheet_configured)}
+            compactDefault={section === "customers" && workspaceTab !== "today"}
             onUpdated={load}
             onOpenCustomer={(id) => setDrawerCustomerId(id)}
+            onOpenPaymentWhatsapp={(item) =>
+              setPaymentWhatsappTarget({ mode: "payment_reminder", reminder: item })
+            }
           />
         )}
 
@@ -711,6 +752,7 @@ function CrmWorkspace() {
               monthIso={calendarMonth}
               viewMode={perfView}
               selectedDayIso={selectedCalendarDay}
+              searchInputRef={perfSearchInputRef}
               onSelectDayIso={setSelectedCalendarDay}
               loading={initialLoading}
               loadError={loadError}
@@ -758,6 +800,8 @@ function CrmWorkspace() {
               sortDir={sortDir}
               shownCount={visibleCustomers.length}
               totalInTab={tabCohort.length}
+              isGlobalSearchActive={isGlobalSearchActive}
+              archivedSearchMatchesCount={archivedSearchMatchesCount}
               searchInputRef={searchInputRef}
               onSelectWorkspaceTab={handleSelectWorkspaceTab}
               onChangeAudienceFilter={setAudienceFilter}
@@ -767,9 +811,17 @@ function CrmWorkspace() {
                 setSortKey(key);
                 setSortDir(dir);
               }}
+              onJumpToArchiveSearch={() => {
+                setWorkspaceTab("archive");
+                setAudienceFilter("all");
+                setFilters((prev) => ({
+                  ...EMPTY_FILTERS,
+                  name: prev.name,
+                }));
+              }}
             />
 
-            {workspaceTab === "today" && upcomingPerformances.length > 0 && (
+            {workspaceTab === "today" && !isGlobalSearchActive && upcomingPerformances.length > 0 && (
               <UpcomingPerformancesStrip
                 performances={upcomingPerformances}
                 products={config.products}
@@ -878,6 +930,9 @@ function CrmWorkspace() {
         onScheduleNextLesson={(customerId) =>
           handleOpenLessonForCustomer(customerId, addLocalDaysIso(7))
         }
+        onOpenPaymentLinkPreview={(performanceId) =>
+          setPaymentWhatsappTarget({ mode: "payment_link", performanceId })
+        }
       />
 
       <SumitReceiptsDialog
@@ -908,6 +963,12 @@ function CrmWorkspace() {
         customerId={whatsappPreviewCustomerId}
         onClose={() => setWhatsappPreviewCustomerId(null)}
         onOpened={handleWhatsappOpened}
+      />
+
+      <PaymentWhatsappDialog
+        target={paymentWhatsappTarget}
+        onClose={() => setPaymentWhatsappTarget(null)}
+        onSent={handlePerformanceSaved}
       />
 
       <EmailPreviewDialog

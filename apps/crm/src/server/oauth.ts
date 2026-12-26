@@ -248,7 +248,10 @@ export class OAuthServer {
       body: form.toString(),
     });
     if (!tokenRes.ok) {
-      throw new Error(`Google token exchange failed (HTTP ${tokenRes.status})`);
+      const detail = await readGoogleErrorDetail(tokenRes);
+      throw new Error(
+        `Google token exchange failed (HTTP ${tokenRes.status})${detail ? `: ${detail}` : ""}`,
+      );
     }
     const tokens = googleTokensSchema.parse(await tokenRes.json());
 
@@ -257,7 +260,10 @@ export class OAuthServer {
       headers: { Authorization: `Bearer ${tokens.access_token}` },
     });
     if (!userRes.ok) {
-      throw new Error(`Google userinfo failed (HTTP ${userRes.status})`);
+      const detail = await readGoogleErrorDetail(userRes);
+      throw new Error(
+        `Google userinfo failed (HTTP ${userRes.status})${detail ? `: ${detail}` : ""}`,
+      );
     }
     const user = googleUserSchema.parse(await userRes.json());
     if (!user.email || user.email_verified !== true) {
@@ -389,7 +395,27 @@ function oauthError(
   return c.json({ error, error_description: description }, status);
 }
 
-function errorPage(c: Context, status: 400 | 403 | 502, message: string): Response {
+async function readGoogleErrorDetail(res: Response): Promise<string> {
+  try {
+    const raw = (await res.text()).trim();
+    if (!raw) return "";
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const err = typeof parsed.error === "string" ? parsed.error : "";
+      const desc = typeof parsed.error_description === "string" ? parsed.error_description : "";
+      if (err && desc) return `${err} - ${desc}`;
+      if (err) return err;
+      if (desc) return desc;
+    } catch {
+      // Non-JSON error body from Google.
+    }
+    return raw.slice(0, 200);
+  } catch {
+    return "";
+  }
+}
+
+function errorPage(c: Context, status: 400 | 403 | 500, message: string): Response {
   c.header("Cache-Control", "no-store");
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CRM sign-in</title></head><body style="font-family:system-ui,sans-serif;max-width:28rem;margin:3rem auto;padding:0 1rem;line-height:1.5"><h1>Can't sign in</h1><p>${escapeHtml(message)}</p></body></html>`;
   return c.html(html, status);
@@ -473,6 +499,18 @@ export function registerOAuthMcpRoutes(
     });
     return;
   }
+
+  // Structured OAuth request logging (never logs query strings, bodies, codes, or secrets)
+  app.use("/oauth/*", async (c, next) => {
+    const start = Date.now();
+    await next();
+    console.log(`[oauth] ${c.req.method} ${c.req.path} ${c.res.status} ${Date.now() - start}ms`);
+  });
+  app.use("/.well-known/*", async (c, next) => {
+    const start = Date.now();
+    await next();
+    console.log(`[oauth] ${c.req.method} ${c.req.path} ${c.res.status} ${Date.now() - start}ms`);
+  });
 
   // ---- Protected Resource & Authorization Server Metadata ----
   app.get("/.well-known/oauth-protected-resource", (c) => c.json(oauth.protectedResourceMetadata()));
@@ -657,7 +695,7 @@ export function registerOAuthMcpRoutes(
       console.warn(
         `[oauth] Google sign-in failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return errorPage(c, 502, "Signing in with Google failed. Try again.");
+      return errorPage(c, 500, "Signing in with Google failed. Try again.");
     }
 
     if (!oauth.emailAllowed(email)) {

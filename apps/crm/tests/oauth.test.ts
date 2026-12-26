@@ -614,6 +614,54 @@ describe("OAuth 2.1 /oauth-mcp HTTP flow", () => {
     await mcpHandler.close();
   });
 
+  it("logs Google error details and returns a clean 500 error page when Google token exchange fails", async () => {
+    const { store, service, scheduler } = makeMinimalService();
+    const mcpHandler = createCrmMcpHandler(service);
+    const failingFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: "invalid_grant",
+            error_description: "Malformed auth code.",
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        ),
+    ) as unknown as typeof fetch;
+    const oauth = new OAuthServer(TEST_OAUTH_CONFIG, { fetchFn: failingFetch });
+    const app = createApp({ store, smtp: SIMULATED_SMTP, scheduler, service, mcpHandler, oauth });
+
+    const reg = (await (
+      await app.request("https://crm.example.com/oauth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ redirect_uris: ["https://muse.ai/cb"] }),
+      })
+    ).json()) as { client_id: string };
+
+    const authRes = await app.request(
+      `https://crm.example.com/oauth/authorize?response_type=code&client_id=${encodeURIComponent(reg.client_id)}&redirect_uri=${encodeURIComponent("https://muse.ai/cb")}&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256`,
+    );
+    const loginState = new URL(authRes.headers.get("location")!).searchParams.get("state")!;
+    const nonce = extractCookieValue(authRes.headers.get("set-cookie"), OAUTH_NONCE_COOKIE)!;
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const cbRes = await app.request(
+        `https://crm.example.com/oauth/google/callback?code=stale-code&state=${encodeURIComponent(loginState)}`,
+        { headers: { Cookie: `${OAUTH_NONCE_COOKIE}=${nonce}` } },
+      );
+      expect(cbRes.status).toBe(500);
+      expect(await cbRes.text()).toContain("Signing in with Google failed");
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("invalid_grant - Malformed auth code."),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    await mcpHandler.close();
+  });
+
   it("never falls through to SPA index.html or /api/* for unmatched /oauth, /oauth-mcp, or /.well-known paths", async () => {
     const os = await import("node:os");
     const tmpStaticDir = fs.mkdtempSync(path.join(os.tmpdir(), "crm-oauth-static-"));

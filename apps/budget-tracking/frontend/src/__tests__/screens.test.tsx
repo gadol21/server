@@ -28,6 +28,7 @@ vi.mock("../api", async (orig) => ({
     retryMirror: vi.fn(async () => {}),
     mirrorPaamonim: vi.fn(async () => ({})),
     sumit: vi.fn(async () => ({ configured: false, last_poll_at: null, last_error: null, next_poll_at: null, calls_this_month: 0, monthly_limit: 0, products: [], notices: [], held: [], push_public_key: null })),
+    sumitRead: vi.fn(async () => {}),
   },
 }));
 
@@ -329,3 +330,49 @@ describe("data safety and error recovery flows", () => {
     expect(screen.queryByText("טעינת ההיסטוריה נכשלה.")).toBeNull();
   });
 });
+
+describe("Sumit receipts banner and page", () => {
+  it("opens the Sumit receipts page (not Settings) when tapping new receipts and keeps them visible while marking read", async () => {
+    const { api } = await import("../api");
+    const overview = {
+      configured: true,
+      last_poll_at: "2026-12-26T09:00:00Z",
+      last_error: null,
+      next_poll_at: "2026-12-26T17:00:00Z",
+      calls_this_month: 3,
+      monthly_limit: 240,
+      products: [],
+      notices: [
+        { id: 101, at: "2026-12-26T09:00:00Z", title: "התקבלה קבלה חדשה: ₪180.00", body: "דנה · שיעור", tx_ids: [1], read: false },
+      ],
+      held: [],
+      push_public_key: null,
+    };
+    const calls: string[] = [];
+    vi.mocked(api.sumit).mockImplementationOnce(async () => {
+      calls.push("sumit");
+      return overview;
+    });
+    vi.mocked(api.sumitRead).mockImplementationOnce(async () => {
+      calls.push("sumitRead");
+    });
+
+    state.sumitData = overview;
+    state.sumit = { held: 0, unread: 1, pushKey: null, offerPush: false };
+    state.view = "month";
+    app.render();
+
+    fireEvent.click(await screen.findByText("1 קבלות חדשות מ-Sumit"));
+    expect(state.view).toBe("sumit");
+    expect(await screen.findByText("קבלות מ-Sumit")).toBeTruthy();
+    expect(await screen.findByText(/התקבלה קבלה חדשה: ₪180\.00/)).toBeTruthy();
+    await waitFor(() => expect(calls).toEqual(["sumit", "sumitRead"]));
+    expect(state.sumit.unread).toBe(0);
+    // Unread notice remains visible during this visit even after marking read.
+    expect(screen.getByText(/התקבלה קבלה חדשה: ₪180\.00/)).toBeTruthy();
+
+    state.sumitData = undefined;
+    state.sumit = { held: 0, unread: 0, pushKey: null, offerPush: false };
+  });
+});
+

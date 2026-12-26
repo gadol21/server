@@ -1,7 +1,7 @@
 // Network first, falling back to cache, so the app shell (including hashed assets)
 // still opens offline once it has been loaded. API calls are never cached. A server error from the
 // proxy (502/503/504, Cloudflare 52x) counts as "no server": the cached copy is used instead of the error page.
-const CACHE = "budget-shell-v11";
+const CACHE = "budget-shell-v12";
 
 const assetUrls = (html) => [...new Set(html.match(/\/assets\/[^"'\s]+/g) ?? [])];
 const isHtml = (res) => (res.headers?.get("content-type") ?? "").includes("text/html");
@@ -141,6 +141,7 @@ self.addEventListener("notificationclick", (e) => {
       if (!cs.length) return self.clients.openWindow(url);
       if (url.includes("action=email-inbox")) cs[0].postMessage({ type: "open-email-inbox" });
       if (url.includes("action=subscriptions")) cs[0].postMessage({ type: "open-subscriptions" });
+      if (url.includes("action=sumit")) cs[0].postMessage({ type: "open-sumit" });
       return cs[0].focus();
     }),
   );

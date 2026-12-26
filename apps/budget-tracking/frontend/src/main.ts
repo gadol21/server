@@ -51,6 +51,8 @@ if ("serviceWorker" in navigator) {
     if (e.data?.type === "open-email-inbox") void openEmailInbox().catch(() => {});
     // A tap on an annual renewal reminder while the app is open.
     if (e.data?.type === "open-subscriptions") go("subscriptions");
+    // A tap on a Sumit receipt notification while the app is open.
+    if (e.data?.type === "open-sumit") go("sumit");
   });
   setTimeout(() => void checkForUpdate(), 3000);
 }
@@ -73,7 +75,7 @@ async function checkForUpdate() {
   }
 }
 
-/** App-icon shortcuts (see manifest.webmanifest) start the app at /?action=add-expense or /?action=add-income; push taps at /?action=email-inbox or /?action=subscriptions. */
+/** App-icon shortcuts (see manifest.webmanifest) start the app at /?action=add-expense or /?action=add-income; push taps at /?action=email-inbox, /?action=subscriptions or /?action=sumit. */
 function openShortcutAction() {
   const action = new URLSearchParams(location.search).get("action");
   if (action === "email-inbox") {
@@ -83,6 +85,11 @@ function openShortcutAction() {
   if (action === "subscriptions") {
     history.replaceState(screenState({ n: 0 }), "", location.pathname);
     go("subscriptions");
+    return;
+  }
+  if (action === "sumit") {
+    history.replaceState(screenState({ n: 0 }), "", location.pathname);
+    go("sumit");
     return;
   }
   if (action !== "add-expense" && action !== "add-income") return;

@@ -1284,7 +1284,7 @@ fn push_message(news: &[Notice]) -> crate::push::Message {
         title,
         body,
         tag: "sumit-receipt".into(),
-        url: "/".into(),
+        url: "/?action=sumit".into(),
     }
 }
 
@@ -1945,5 +1945,19 @@ mod tests {
         assert_eq!(recs[0].doc_id, 92);
         let state: State = load(&db, STATE_KEY).await.unwrap();
         assert_eq!(state.watermark, Some(92));
+    }
+
+    #[test]
+    fn push_message_deep_links_to_sumit_page() {
+        let msg = push_message(&[Notice {
+            id: 1,
+            at: "2026-11-05T17:00:00Z".into(),
+            title: "התקבלה קבלה חדשה: ₪180.00".into(),
+            body: "דנה · שיעור".into(),
+            tx_ids: vec![1],
+            read: false,
+        }]);
+        assert_eq!(msg.url, "/?action=sumit");
+        assert_eq!(msg.tag, "sumit-receipt");
     }
 }

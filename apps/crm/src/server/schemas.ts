@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  normalizePaymentLinksByDuration,
+  PAYMENT_LINK_DURATION_MAX,
+  PAYMENT_LINK_DURATION_MIN,
+  PAYMENT_LINK_MAX_LENGTH,
+} from "../shared/paymentLinks.js";
+import {
   EVENT_KINDS,
   MANUAL_ACTIVITY_KINDS,
   PAYMENT_SOURCES,
@@ -243,9 +249,58 @@ export const productSchema = z.object({
     .optional()
     .describe("Optional default price in ILS."),
   payment_link: trimmedString
-    .max(1000, "קישור התשלום ארוך מדי")
+    .max(PAYMENT_LINK_MAX_LENGTH, "קישור התשלום ארוך מדי")
     .default("")
-    .describe("Pre-configured Sumit payment page URL for this product/lesson type."),
+    .describe("Default pre-configured Sumit payment page URL for this product/lesson type."),
+  payment_links_by_duration: z
+    .record(z.string(), trimmedString.max(PAYMENT_LINK_MAX_LENGTH, "קישור התשלום ארוך מדי"))
+    .optional()
+    .default({})
+    .superRefine((map, ctx) => {
+      const seen = new Set<number>();
+      for (const [rawKey, rawVal] of Object.entries(map)) {
+        const key = rawKey.trim();
+        const val = rawVal.trim();
+        if (!val) continue;
+        if (!/^\d+$/.test(key)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `משך השיעור לקישור תשלום חייב להיות מספר דקות תקין (${PAYMENT_LINK_DURATION_MIN}–${PAYMENT_LINK_DURATION_MAX})`,
+            path: [rawKey],
+          });
+          continue;
+        }
+        const mins = Number.parseInt(key, 10);
+        if (mins < PAYMENT_LINK_DURATION_MIN || mins > PAYMENT_LINK_DURATION_MAX) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `משך השיעור לקישור תשלום חייב להיות בין ${PAYMENT_LINK_DURATION_MIN} ל-${PAYMENT_LINK_DURATION_MAX} דקות`,
+            path: [rawKey],
+          });
+          continue;
+        }
+        if (seen.has(mins)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `קיים יותר מקישור תשלום אחד למשך ${mins} דקות`,
+            path: [rawKey],
+          });
+          continue;
+        }
+        seen.add(mins);
+        if (!/^https?:\/\/\S+$/i.test(val)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `קישור התשלום למשך ${mins} דקות חייב להתחיל ב-https:// או http://`,
+            path: [rawKey],
+          });
+        }
+      }
+    })
+    .transform((map) => normalizePaymentLinksByDuration(map))
+    .describe(
+      "Optional map of duration in minutes (e.g. {'45': 'https://...', '60': 'https://...'}) to Sumit payment page URLs. Overrides payment_link when a lesson or event matches that duration.",
+    ),
 });
 
 export const sendOfferEmailSchema = z.object({

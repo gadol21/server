@@ -7,6 +7,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { resolveProductPaymentLink } from "../../shared/paymentLinks.js";
 import {
   PERFORMANCE_STATUSES,
   type AppConfigProductSummary,
@@ -428,6 +429,47 @@ export function PerformanceDialog({
     () => Object.entries(products).filter(([key]) => key !== "general"),
     [products],
   );
+
+  const effectivePaymentProduct = useMemo<AppConfigProductSummary | null>(() => {
+    if (form.productKey && products[form.productKey]) {
+      return products[form.productKey]!;
+    }
+    if (isLesson) {
+      const lessonProd = Object.entries(products).find(
+        ([k, p]) =>
+          isLessonProductKey(k, products) &&
+          (Boolean(p.payment_link?.trim()) ||
+            Object.keys(p.payment_links_by_duration ?? {}).length > 0),
+      );
+      if (lessonProd) return lessonProd[1];
+    }
+    return null;
+  }, [form.productKey, isLesson, products]);
+
+  const durationPresets = useMemo<number[]>(() => {
+    const configured = Object.keys(effectivePaymentProduct?.payment_links_by_duration ?? {})
+      .map((k) => Number.parseInt(k, 10))
+      .filter((n) => Number.isInteger(n) && n >= 15 && n <= 720);
+    const base = isLesson ? [45, 60] : [];
+    const merged = Array.from(new Set([...configured, ...base])).sort((a, b) => a - b);
+    return merged.slice(0, 4);
+  }, [effectivePaymentProduct, isLesson]);
+
+  const durationPaymentLinkHint = useMemo<string | null>(() => {
+    if (!effectivePaymentProduct) return null;
+    const byDur = effectivePaymentProduct.payment_links_by_duration ?? {};
+    if (Object.keys(byDur).length === 0) return null;
+    const parsed = Number.parseInt(form.durationMinutes.trim(), 10);
+    const dur = Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    const resolved = resolveProductPaymentLink(effectivePaymentProduct, dur);
+    if (resolved.matchedDuration !== null) {
+      return `יישלח קישור תשלום ייעודי ל-${resolved.matchedDuration} דק׳`;
+    }
+    if (resolved.link) {
+      return "יישלח קישור תשלום ברירת המחדל";
+    }
+    return "אין קישור תשלום מוגדר למשך זה";
+  }, [effectivePaymentProduct, form.durationMinutes]);
 
   const requestClose = useCallback(async () => {
     if (saving || deleting || creatingCustomer || paymentBusy) return;
@@ -1351,21 +1393,47 @@ export function PerformanceDialog({
                       )}
                     </div>
 
-                    <label htmlFor={durationId}>
-                      <span>{isLesson ? "משך השיעור (דקות)" : "משך ההופעה (דקות)"}</span>
-                      <input
-                        id={durationId}
-                        name="duration_minutes"
-                        type="number"
-                        min={15}
-                        max={720}
-                        dir="ltr"
-                        value={form.durationMinutes}
-                        onChange={(e) =>
-                          setForm((prev) => ({ ...prev, durationMinutes: e.target.value }))
-                        }
-                      />
-                    </label>
+                    <div className="field-group">
+                      <label htmlFor={durationId}>
+                        <span>{isLesson ? "משך השיעור (דקות)" : "משך ההופעה (דקות)"}</span>
+                        <input
+                          id={durationId}
+                          name="duration_minutes"
+                          type="number"
+                          min={15}
+                          max={720}
+                          dir="ltr"
+                          inputMode="numeric"
+                          value={form.durationMinutes}
+                          onChange={(e) =>
+                            setForm((prev) => ({ ...prev, durationMinutes: e.target.value }))
+                          }
+                        />
+                      </label>
+                      {durationPresets.length > 0 && (
+                        <div className="date-presets" role="group" aria-label="בחירה מהירה של משך">
+                          {durationPresets.map((mins) => {
+                            const active = form.durationMinutes.trim() === String(mins);
+                            return (
+                              <button
+                                key={mins}
+                                type="button"
+                                className={`chip-btn${active ? " on" : ""}`}
+                                aria-pressed={active}
+                                onClick={() =>
+                                  setForm((prev) => ({ ...prev, durationMinutes: String(mins) }))
+                                }
+                              >
+                                {mins} דק׳
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {durationPaymentLinkHint && (
+                        <span className="field-hint">{durationPaymentLinkHint}</span>
+                      )}
+                    </div>
 
                     <div className="field-group">
                       <label htmlFor={priceInputId}>מחיר (₪)</label>

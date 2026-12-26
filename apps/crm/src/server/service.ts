@@ -261,6 +261,7 @@ export class CrmService {
           default_duration_minutes: p.default_duration_minutes ?? null,
           default_price_ils: p.default_price_ils ?? null,
           payment_link: p.payment_link ?? "",
+          payment_links_by_duration: p.payment_links_by_duration ?? {},
         };
       }
     }
@@ -2389,6 +2390,7 @@ export class CrmService {
       default_duration_minutes: kind === "lesson" ? 45 : 60,
       default_price_ils: null,
       payment_link: "",
+      payment_links_by_duration: {},
     });
   }
 

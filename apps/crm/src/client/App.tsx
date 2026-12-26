@@ -12,7 +12,7 @@ import type {
   RecurringLessonSeries,
   SumitReceiptRecord,
 } from "../shared/types.js";
-import { api, getErrorMessage } from "./api.js";
+import { AuthRequiredError, api, getErrorMessage } from "./api.js";
 import { AlertsBar } from "./components/AlertsBar.js";
 import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog.js";
 import { CustomerDrawer } from "./components/CustomerDrawer.js";
@@ -22,7 +22,9 @@ import { EmailPreviewDialog } from "./components/EmailPreviewDialog.js";
 import { FilterToolbar, type AudienceFilter } from "./components/FilterToolbar.js";
 import { Header } from "./components/Header.js";
 import { HelpDialog } from "./components/HelpDialog.js";
+import { Icon } from "./components/Icon.js";
 import { ImportDialog } from "./components/ImportDialog.js";
+import { InstallPwaDialog } from "./components/InstallPwaDialog.js";
 import { PaymentRemindersStrip } from "./components/PaymentRemindersStrip.js";
 import {
   PaymentWhatsappDialog,
@@ -55,6 +57,13 @@ import {
   isVocalStudent,
 } from "./performanceLabels.js";
 import {
+  parseStartupParams,
+  reauthenticate,
+  registerServiceWorker,
+  useOnlineStatus,
+  usePwaInstall,
+} from "./pwa.js";
+import {
   buildWorkspaceUrlSearch,
   readWorkspaceUrlState,
   type AppSection,
@@ -84,11 +93,20 @@ function CrmWorkspace() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const perfSearchInputRef = useRef<HTMLInputElement>(null);
 
+  const initialStartupRef = useRef<ReturnType<typeof parseStartupParams> | null>(null);
+  if (initialStartupRef.current === null) {
+    initialStartupRef.current =
+      typeof window !== "undefined"
+        ? parseStartupParams(window.location.search)
+        : parseStartupParams("");
+  }
+  const initialStartup = initialStartupRef.current;
+
   const initialUrlRef = useRef<ReturnType<typeof readWorkspaceUrlState> | null>(null);
   if (initialUrlRef.current === null) {
     initialUrlRef.current =
       typeof window !== "undefined"
-        ? readWorkspaceUrlState(window.location.search)
+        ? readWorkspaceUrlState(initialStartup.cleanedSearch)
         : readWorkspaceUrlState("");
   }
   const initialUrl = initialUrlRef.current;
@@ -109,8 +127,19 @@ function CrmWorkspace() {
   const [config, setConfig] = useState<AppConfigSummary>(DEFAULT_CONFIG);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [installDialogOpen, setInstallDialogOpen] = useState(false);
   const [nowDate, setNowDate] = useState<Date>(() => new Date());
   const todayIso = useMemo(() => localTodayIso(nowDate), [nowDate]);
+
+  const handlePwaInstalled = useCallback(() => {
+    setInstallDialogOpen(false);
+    toast("האפליקציה הותקנה בהצלחה ✓", "success");
+  }, [toast]);
+  const pwa = usePwaInstall(handlePwaInstalled);
+  const isOnline = useOnlineStatus();
+  const prevOnlineRef = useRef(isOnline);
 
   const [section, setSection] = useState<AppSection>(() => initialUrl.section ?? "customers");
   const [calendarMonth, setCalendarMonth] = useState<string>(
@@ -136,7 +165,9 @@ function CrmWorkspace() {
     () => initialUrl.drawerCustomerId,
   );
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [createDialogOpen, setCreateDialogOpen] = useState(
+    () => initialStartup.action === "new-customer",
+  );
   const [performanceDialog, setPerformanceDialog] = useState<{
     open: boolean;
     performance: Performance | null;
@@ -144,7 +175,11 @@ function CrmWorkspace() {
     initialTime?: string | null;
     initialCustomerId?: number | null;
     initialEventKind?: EventKind;
-  }>({ open: false, performance: null });
+  }>(() =>
+    initialStartup.action === "new-performance"
+      ? { open: true, performance: null, initialDate: localTodayIso() }
+      : { open: false, performance: null },
+  );
   const [sumitDialogOpen, setSumitDialogOpen] = useState(false);
   const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
@@ -174,7 +209,11 @@ function CrmWorkspace() {
       setConfig(data.config);
       setNowDate(new Date());
       setLoadError(null);
+      setAuthRequired(false);
     } catch (err) {
+      if (err instanceof AuthRequiredError) {
+        setAuthRequired(true);
+      }
       if (isInitial) {
         const msg = getErrorMessage(err);
         setLoadError(msg);
@@ -192,6 +231,33 @@ function CrmWorkspace() {
   useEffect(() => {
     void load(true);
   }, [load]);
+
+  // Register PWA service worker for app-shell caching and update/reauth notifications
+  useEffect(() => {
+    return registerServiceWorker({
+      onUpdateAvailable: () => setUpdateAvailable(true),
+      onAuthRequired: () => setAuthRequired(true),
+    });
+  }, []);
+
+  // Automatically refresh data once connectivity returns after being offline
+  useEffect(() => {
+    if (!prevOnlineRef.current && isOnline) {
+      void load().catch(() => {});
+    }
+    prevOnlineRef.current = isOnline;
+  }, [isOnline, load]);
+
+  const handleInstallPwa = useCallback(async () => {
+    if (pwa.canPromptInstall) {
+      const outcome = await pwa.promptInstall();
+      if (outcome === "unavailable") {
+        setInstallDialogOpen(true);
+      }
+      return;
+    }
+    setInstallDialogOpen(true);
+  }, [pwa]);
 
   // Dynamic browser tab title anchored to business name & active section
   useEffect(() => {
@@ -254,6 +320,7 @@ function CrmWorkspace() {
     paymentWhatsappTarget !== null ||
     importOpen ||
     helpOpen ||
+    installDialogOpen ||
     settingsState.open;
 
   // Background polling & clock refresh every 30s (advances nowDate so newly ended unpaid lessons appear automatically)
@@ -877,9 +944,92 @@ function CrmWorkspace() {
         onOpenImport={() => setImportOpen(true)}
         onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
         onOpenHelp={() => setHelpOpen(true)}
+        canInstallPwa={!pwa.isInstalled}
+        onInstallPwa={() => void handleInstallPwa()}
       />
 
       <div className="workspace-container">
+        {!isOnline && (
+          <div className="pwa-strip pwa-strip-offline" role="status" aria-live="polite">
+            <span className="pwa-strip-icon">
+              <Icon name="wifi-off" size={16} />
+            </span>
+            <span className="pwa-strip-text">
+              אין חיבור לאינטרנט כרגע — המערכת תתעדכן אוטומטית כשהחיבור יחזור.
+            </span>
+          </div>
+        )}
+
+        {authRequired && (
+          <div className="pwa-strip pwa-strip-auth" role="alert">
+            <span className="pwa-strip-icon">
+              <Icon name="alert-triangle" size={16} />
+            </span>
+            <span className="pwa-strip-text">
+              פג תוקף ההתחברות. יש להתחבר מחדש כדי להמשיך לטעון ולשמור נתונים.
+            </span>
+            <button type="button" className="primary pwa-strip-btn" onClick={reauthenticate}>
+              התחבר מחדש
+            </button>
+          </div>
+        )}
+
+        {updateAvailable && (
+          <div className="pwa-strip pwa-strip-update" role="status" aria-live="polite">
+            <span className="pwa-strip-icon">
+              <Icon name="refresh-cw" size={16} />
+            </span>
+            <span className="pwa-strip-text">גרסה חדשה של המערכת זמינה.</span>
+            <button
+              type="button"
+              className="primary pwa-strip-btn"
+              onClick={() => window.location.reload()}
+            >
+              רענן עכשיו
+            </button>
+            <button
+              type="button"
+              className="icon-close pwa-strip-close"
+              aria-label="סגור הודעת עדכון"
+              onClick={() => setUpdateAvailable(false)}
+            >
+              <Icon name="x" size={15} />
+            </button>
+          </div>
+        )}
+
+        {pwa.bannerVisible && (
+          <div
+            id="pwaInstallBanner"
+            className="pwa-strip pwa-strip-install"
+            role="region"
+            aria-label="התקנת האפליקציה"
+          >
+            <span className="pwa-strip-icon">
+              <Icon name="download" size={16} />
+            </span>
+            <span className="pwa-strip-text">
+              התקיני את המערכת כאפליקציה לגישה מהירה מהמסך הראשי.
+            </span>
+            <button
+              id="pwaInstallBannerBtn"
+              type="button"
+              className="primary pwa-strip-btn"
+              onClick={() => void handleInstallPwa()}
+            >
+              התקן
+            </button>
+            <button
+              type="button"
+              className="icon-close pwa-strip-close"
+              aria-label="סגור הצעת התקנה"
+              onClick={pwa.dismissBanner}
+            >
+              <Icon name="x" size={15} />
+            </button>
+          </div>
+        )}
+
         <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
 
         {paymentReminders.length > 0 && (
@@ -1171,8 +1321,18 @@ function CrmWorkspace() {
       <HelpDialog
         open={helpOpen}
         emailMode={config.email_mode}
+        canInstallPwa={!pwa.isInstalled}
+        onInstallPwa={() => void handleInstallPwa()}
         onClose={() => setHelpOpen(false)}
         onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
+      />
+
+      <InstallPwaDialog
+        open={installDialogOpen}
+        mode={pwa.installGuideMode}
+        canPromptInstall={pwa.canPromptInstall}
+        onPromptInstall={() => void handleInstallPwa()}
+        onClose={() => setInstallDialogOpen(false)}
       />
     </>
   );

@@ -556,7 +556,7 @@ describe("Google Calendar event formatting & timezone math", () => {
     const perfBody = buildGoogleCalendarEventBody(perfInput);
     expect(perfBody.summary).toBe("מופע שירה בציבור – דנה לוי (מתנ\"ס רעננה)");
     expect(perfBody.location).toBe("רעננה");
-    expect(perfBody.colorId).toBe("9");
+    expect(perfBody.colorId).toBe("5");
     expect(perfBody.start).toEqual({
       dateTime: "2026-07-10T19:30:00+03:00",
       timeZone: "Asia/Jerusalem",

@@ -920,58 +920,56 @@ describe("React CRM client", () => {
     });
   });
 
-  it("opens settings via Manage menu, switches theme (light/dark/system), saves via sticky footer, and auto-generates show keys", async () => {
+  it("opens full-page settings via Manage menu, switches theme (light/dark/system), saves sections, and auto-generates show/lesson keys", async () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
     await openManageMenuItem(user, "settingsBtn");
-    const settingsDlg = document.getElementById("settingsDlg")!;
-    expect(settingsDlg.hasAttribute("open")).toBe(true);
+    const settingsPage = document.getElementById("settingsWorkspace")!;
+    expect(settingsPage).toBeTruthy();
 
     // 3-state theme selector updates localStorage and meta[name="color-scheme"]
-    await user.click(within(settingsDlg).getByRole("button", { name: "כהה" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "כהה" }));
     expect(window.localStorage.getItem("color-scheme")).toBe("dark");
     expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute("content")).toBe("dark");
 
-    await user.click(within(settingsDlg).getByRole("button", { name: "בהיר" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "בהיר" }));
     expect(window.localStorage.getItem("color-scheme")).toBe("light");
     expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute("content")).toBe("light");
 
-    // Update business name in General tab and submit via sticky footer button
-    const bizInput = await within(settingsDlg).findByLabelText("שם העסק");
+    // Update business name in General & Display section
+    const bizInput = await within(settingsPage).findByLabelText("שם העסק");
     await waitFor(() => {
       expect((bizInput as HTMLInputElement).value).toBe("הפקות מוזיקה");
     });
     await user.clear(bizInput);
     await user.type(bizInput, "סטודיו חדש");
-    await user.click(within(settingsDlg).getByRole("button", { name: "שמור הגדרות כלליות" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "שמור הגדרות כלליות" }));
 
     await waitFor(() => {
       expect(document.getElementById("bizName")?.textContent).toBe("סטודיו חדש");
     });
 
-    // Navigate to Statuses tab with RTL ArrowLeft key
-    const generalTab = within(settingsDlg).getByRole("tab", { name: "כללי ותבניות" });
-    generalTab.focus();
-    await user.keyboard("{ArrowLeft}");
-    const statusesTab = within(settingsDlg).getByRole("tab", { name: "סטטוסים" });
-    expect(statusesTab.getAttribute("aria-selected")).toBe("true");
+    // Navigate to Statuses section via sidebar nav
+    await user.click(document.getElementById("settingsNav-statuses")!);
+    expect(document.getElementById("settingsNav-statuses")?.getAttribute("aria-current")).toBe("page");
 
     // Add a new status
-    const newStatusInput = within(settingsDlg).getByPlaceholderText(
+    const newStatusInput = within(settingsPage).getByPlaceholderText(
       "שם סטטוס חדש (למשל: נשלחה הצעה)",
     );
     await user.type(newStatusInput, "נשלחה הצעה");
-    await user.click(within(settingsDlg).getByRole("button", { name: "הוסף סטטוס" }));
-    expect(await within(settingsDlg).findByDisplayValue("נשלחה הצעה")).toBeTruthy();
+    await user.click(within(settingsPage).getByRole("button", { name: "הוסף סטטוס" }));
+    expect(await within(settingsPage).findByDisplayValue("נשלחה הצעה")).toBeTruthy();
 
-    // Switch to Shows tab and create a show without typing an English system key
-    await user.click(within(settingsDlg).getByRole("tab", { name: "מופעים" }));
-    await user.click(within(settingsDlg).getByRole("button", { name: "מופע חדש" }));
-    await user.type(within(settingsDlg).getByLabelText("שם המופע / הסדנה / השיעור לתצוגה"), "הופעה אקוסטית");
-    await user.type(within(settingsDlg).getByLabelText("נושא מייל הצעה"), "הצעה להופעה אקוסטית");
-    await user.click(within(settingsDlg).getByRole("button", { name: "שמור מופע" }));
+    // Switch to Shows & Lessons section and create a show across sub-tabs without typing an English system key
+    await user.click(document.getElementById("settingsNav-products")!);
+    await user.click(within(settingsPage).getByRole("button", { name: "מופע / שיעור חדש" }));
+    await user.type(within(settingsPage).getByLabelText("שם המופע / הסדנה / השיעור לתצוגה"), "הופעה אקוסטית");
+    await user.click(within(settingsPage).getByRole("tab", { name: "מייל הצעה" }));
+    await user.type(within(settingsPage).getByLabelText("נושא מייל הצעה"), "הצעה להופעה אקוסטית");
+    await user.click(within(settingsPage).getByRole("button", { name: "צור מופע / שיעור" }));
 
     await waitFor(() => {
       const prodPut = fetchMock.mock.calls.find(
@@ -1064,10 +1062,11 @@ describe("React CRM client", () => {
       });
     });
 
-    // Trigger followups from Settings General tab -> requires confirmation first
+    // Trigger followups from Settings Email & Automation section -> requires confirmation first
     await openManageMenuItem(user, "settingsBtn");
-    const settingsDlg = document.getElementById("settingsDlg")!;
-    await within(settingsDlg).findByLabelText("שם העסק");
+    const settingsPage = document.getElementById("settingsWorkspace")!;
+    await within(settingsPage).findByLabelText("שם העסק");
+    await user.click(document.getElementById("settingsNav-email")!);
     await user.click(document.getElementById("runNow")!);
 
     const confirmDlg = document.getElementById("confirmDlg")!;
@@ -1335,39 +1334,55 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Settings live previews with per-field variable chips
+    // Settings Template Studio live previews with per-field variable chips
     await openManageMenuItem(user, "settingsBtn");
-    const settingsDlg = document.getElementById("settingsDlg")!;
-    const waBox = await within(settingsDlg).findByLabelText("תבנית הודעת וואטסאפ");
+    const settingsPage = document.getElementById("settingsWorkspace")!;
+    await within(settingsPage).findByLabelText("שם העסק");
+    await user.click(document.getElementById("settingsNav-templates")!);
+
+    const waBox = await within(settingsPage).findByLabelText("תבנית הודעת וואטסאפ");
     await waitFor(() => {
       expect((waBox as HTMLTextAreaElement).value).toBe("היי {first_name}");
     });
     await user.clear(waBox);
     await user.type(waBox, "שלום שלום ");
-    const waVarGroup = within(settingsDlg).getByRole("group", { name: "הוספת שדות לתבנית וואטסאפ" });
+    const waVarGroup = within(settingsPage).getByRole("group", { name: "הוספת שדות לתבנית וואטסאפ" });
     await user.click(within(waVarGroup).getByRole("button", { name: "+ שם פרטי" }));
-    const waPreview = within(settingsDlg).getByLabelText("תצוגה מקדימה להודעת וואטסאפ");
+    const waPreview = within(settingsPage).getByLabelText("תצוגה מקדימה להודעת וואטסאפ");
     expect(waPreview.textContent).toContain("שלום שלום דנה");
 
-    // Guarded tab switch discards unsaved general changes when confirmed
-    await user.click(within(settingsDlg).getByRole("tab", { name: "מופעים" }));
+    // Switch template pill tabs with RTL ArrowLeft keyboard shortcut to Follow-up Email & Payment Link
+    const waTplTab = within(settingsPage).getByRole("tab", { name: /הצעה בוואטסאפ/ });
+    waTplTab.focus();
+    await user.keyboard("{ArrowLeft}");
+    const followupTab = within(settingsPage).getByRole("tab", { name: /מייל מעקב/ });
+    expect(followupTab.getAttribute("aria-selected")).toBe("true");
+    await user.click(within(settingsPage).getByRole("tab", { name: /קישור תשלום/ }));
+    const payVarGroup = within(settingsPage).getByRole("group", { name: "הוספת שדות לקישור תשלום" });
+    await user.click(within(payVarGroup).getByRole("button", { name: "+ שם פרטי" }));
+
+    // Guarded section switch discards unsaved template changes when confirmed
+    await user.click(document.getElementById("settingsNav-products")!);
     const switchConfirm = document.getElementById("confirmDlg")!;
     expect(switchConfirm.hasAttribute("open")).toBe(true);
     await user.click(within(switchConfirm).getByRole("button", { name: "עבור בלי לשמור" }));
 
-    await user.selectOptions(within(settingsDlg).getByLabelText("בחר מופע לעריכה"), "sing_along");
-    const offerBody = within(settingsDlg).getByLabelText("תוכן מייל הצעה");
+    // Select show in rail and edit its Offer Email sub-tab with live preview
+    const productsRail = within(settingsPage).getByLabelText("רשימת מופעים ושיעורים");
+    await user.click(within(productsRail).getByRole("button", { name: /שירה בציבור/ }));
+    await user.click(within(settingsPage).getByRole("tab", { name: "מייל הצעה" }));
+    const offerBody = within(settingsPage).getByLabelText("תוכן מייל הצעה");
     await user.clear(offerBody);
     await user.type(offerBody, "הצעה למופע: ");
-    const offerVarGroup = within(settingsDlg).getByRole("group", { name: "הוספת שדות למייל הצעה" });
+    const offerVarGroup = within(settingsPage).getByRole("group", { name: "הוספת שדות למייל הצעה" });
     await user.click(within(offerVarGroup).getByRole("button", { name: "+ שם מלא" }));
     await user.type(offerBody, " - ");
     await user.click(within(offerVarGroup).getByRole("button", { name: "+ שם המופע" }));
-    const offerPreview = within(settingsDlg).getByLabelText("תצוגה מקדימה למייל הצעה");
+    const offerPreview = within(settingsPage).getByLabelText("תצוגה מקדימה למייל הצעה");
     expect(offerPreview.textContent).toContain("דנה כהן");
     expect(offerPreview.textContent).toContain("שירה בציבור");
 
-    await user.click(within(settingsDlg).getByRole("button", { name: "סגור" }));
+    await user.click(document.getElementById("settingsBackBtn")!);
     const confirmDlg = document.getElementById("confirmDlg")!;
     if (confirmDlg.hasAttribute("open")) {
       await user.click(within(confirmDlg).getByRole("button", { name: "צא בלי לשמור" }));
@@ -2710,35 +2725,33 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Open Settings -> Products tab -> select vocal_lesson
+    // Open Settings -> Shows & Lessons section -> select vocal_lesson
     await user.click(document.getElementById("manageMenuBtn")!);
     await user.click(document.getElementById("settingsBtn")!);
-    const settingsDlg = document.getElementById("settingsDlg")!;
-    await waitFor(() => {
-      expect(settingsDlg.hasAttribute("open")).toBe(true);
-    });
-    await user.click(within(settingsDlg).getByRole("tab", { name: "מופעים" }));
-    const prodSelect = within(settingsDlg).getByRole("combobox", { name: "בחר מופע לעריכה" });
-    await user.selectOptions(prodSelect, "vocal_lesson");
+    const settingsPage = document.getElementById("settingsWorkspace")!;
+    await within(settingsPage).findByLabelText("שם העסק");
+    await user.click(document.getElementById("settingsNav-products")!);
+    const productsRail = within(settingsPage).getByLabelText("רשימת מופעים ושיעורים");
+    await user.click(within(productsRail).getByRole("button", { name: /שיעור פיתוח קול/ }));
 
     // Quick-add 45 min and 60 min payment link rows
-    await user.click(within(settingsDlg).getByRole("button", { name: "הוסף 45 דק׳" }));
-    await user.click(within(settingsDlg).getByRole("button", { name: "הוסף 60 דק׳" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "הוסף 45 דק׳" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "הוסף 60 דק׳" }));
     const urlInputs = Array.from(
-      settingsDlg.querySelectorAll<HTMLInputElement>('input[name^="payment_link_url_"]'),
+      settingsPage.querySelectorAll<HTMLInputElement>('input[name^="payment_link_url_"]'),
     );
     expect(urlInputs).toHaveLength(2);
 
     // Submitting with duration set but URL empty shows accessible error and does not save
-    await user.click(within(settingsDlg).getByRole("button", { name: "שמור מופע" }));
-    expect(within(settingsDlg).getByRole("alert").textContent).toContain("45");
+    await user.click(within(settingsPage).getByRole("button", { name: "שמור מופע / שיעור" }));
+    expect(within(settingsPage).getByRole("alert").textContent).toContain("45");
     expect(savedPayloads).toHaveLength(0);
 
     await user.type(urlInputs[0]!, "https://app.sumit.co.il/pay/vocal-45");
     await user.type(urlInputs[1]!, "https://app.sumit.co.il/pay/vocal-60");
 
     // Save product and verify payload includes payment_links_by_duration
-    await user.click(within(settingsDlg).getByRole("button", { name: "שמור מופע" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "שמור מופע / שיעור" }));
     await waitFor(() => {
       expect(savedPayloads).toHaveLength(1);
     });
@@ -2747,8 +2760,8 @@ describe("React CRM client", () => {
       "60": "https://app.sumit.co.il/pay/vocal-60",
     });
 
-    // Close Settings and open PerformanceDialog for a new vocal lesson
-    await user.click(within(settingsDlg).getByRole("button", { name: "סגור הגדרות" }));
+    // Leave Settings and open PerformanceDialog for a new vocal lesson
+    await user.click(document.getElementById("settingsBackBtn")!);
     await user.click(document.getElementById("navPerformancesBtn")!);
     await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
     await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);

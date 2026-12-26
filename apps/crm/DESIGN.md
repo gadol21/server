@@ -61,6 +61,6 @@
    - Timeline pane with `sessionStorage` draft autosave, `Ctrl+Enter`, and Prev/Next (`1 / N`) list stepping.
 4. **Fear-Free Outreach (`WhatsappPreviewDialog.tsx`, `EmailPreviewDialog.tsx`):**
    - Both WhatsApp and Email open a calm Preview & Personalize dialog before launching/sending. WhatsApp lets the user choose which show to pitch when multiple shows are attached and edit the Hebrew message cleanly in `dir="rtl"`.
-5. **Fast Capture & Calm Settings (`CustomerEditDialog.tsx`, `SettingsDialog.tsx`):**
+5. **Fast Capture & Full-Page Calm Settings (`CustomerEditDialog.tsx`, `SettingsView.tsx`):**
    - New customer dialog prioritizes a 4-field Quick Capture (`שם מלא`, `טלפון`, `מופעים`, `הערה / תזכורת`) with optional expandable details (`פרטים נוספים`) and non-blocking duplicate phone/email detection.
-   - Settings dialog anchors **`שמור שינויים`** in the sticky footer, attaches compact per-field `+ הוסף שדה` insertion controls, includes a 3-state theme preference (`לפי המערכת` / `בהיר` / `כהה`), and houses the manual follow-up check safely under Email & Automation.
+   - Settings opens as a dedicated full-page workspace (`?section=settings`) with a 5-section RTL sidebar (`כללי ותצוגה`, `תבניות הודעות`, `מייל ואוטומציה`, `מופעים ושיעורים`, `סטטוסים`), a single-template **Template Studio** with unified `+ הוסף שדה` insertion chips and side-by-side live WhatsApp/Email preview, a Master-Detail **מופעים ושיעורים** editor split into 3 clean sub-tabs (`פרטים ותשלום`, `מדיה ותקציר`, `מייל הצעה`), a 3-state theme preference (`מערכת` / `בהיר` / `כהה`), and guarded unsaved-changes navigation.

@@ -16,9 +16,18 @@ import {
   type SheetRowLocator,
   type SheetUnpaidRowInput,
 } from "../src/server/incomeSheet.js";
-import { buildPaymentLinkPreview, computePendingPaymentReminders } from "../src/server/messaging.js";
+import {
+  buildPaymentLinkPreview,
+  computePendingPaymentReminders,
+  resolvePaymentLink,
+} from "../src/server/messaging.js";
 import { FollowupScheduler } from "../src/server/scheduler.js";
+import { productSchema } from "../src/server/schemas.js";
 import { CrmService } from "../src/server/service.js";
+import {
+  normalizePaymentLinksByDuration,
+  resolveProductPaymentLink,
+} from "../src/shared/paymentLinks.js";
 import {
   findDeterministicMatch,
   GeminiReceiptAiCorrelator,
@@ -805,6 +814,143 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(reminders).toHaveLength(2);
     expect(reminders.find((r) => r.performance_id === 1)?.phase).toBe("before");
     expect(reminders.find((r) => r.performance_id === 2)?.phase).toBe("after");
+  });
+
+  it("resolves duration-specific payment links (45 vs 60 min) with fallback to default payment_link and validates via productSchema", () => {
+    expect(
+      normalizePaymentLinksByDuration({
+        " 60 ": "  https://app.sumit.co.il/pay/60  ",
+        "45": "https://app.sumit.co.il/pay/45",
+        "10": "https://app.sumit.co.il/pay/too-short",
+        abc: "https://app.sumit.co.il/pay/invalid",
+        "90": "   ",
+      }),
+    ).toEqual({
+      "45": "https://app.sumit.co.il/pay/45",
+      "60": "https://app.sumit.co.il/pay/60",
+    });
+
+    const cfg = makeTestConfig();
+    cfg.products.vocal_lesson = {
+      ...cfg.products.vocal_lesson!,
+      payment_link: "https://app.sumit.co.il/pay/default",
+      payment_links_by_duration: {
+        "45": "https://app.sumit.co.il/pay/vocal-45",
+        "60": "https://app.sumit.co.il/pay/vocal-60",
+      },
+    };
+
+    expect(resolveProductPaymentLink(cfg.products.vocal_lesson, 45)).toEqual({
+      link: "https://app.sumit.co.il/pay/vocal-45",
+      matchedDuration: 45,
+    });
+    expect(resolveProductPaymentLink(cfg.products.vocal_lesson, 60)).toEqual({
+      link: "https://app.sumit.co.il/pay/vocal-60",
+      matchedDuration: 60,
+    });
+    expect(resolveProductPaymentLink(cfg.products.vocal_lesson, 30)).toEqual({
+      link: "https://app.sumit.co.il/pay/default",
+      matchedDuration: null,
+    });
+
+    const today = todayIso(TZ);
+    const tomorrow = shiftIsoDate(today, 1);
+    const lesson45: Performance = {
+      id: 101,
+      customer_id: 1,
+      customer_name: "נועה",
+      customer_organization: "",
+      customer_phone: "052-1234567",
+      product_key: "vocal_lesson",
+      event_kind: "lesson",
+      event_date: tomorrow,
+      event_time: "16:00",
+      duration_minutes: 45,
+      location: "סטודיו",
+      price_ils: 180,
+      status: "scheduled",
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status: "unpaid",
+      payment_source: "none",
+      payment_reminders_enabled: true,
+      created_at: "2026-05-01T10:00:00",
+      updated_at: null,
+    };
+    const lesson60: Performance = { ...lesson45, id: 102, duration_minutes: 60, price_ils: 240 };
+    const lesson30: Performance = { ...lesson45, id: 103, duration_minutes: 30, price_ils: 140 };
+    const unlinkedLesson60: Performance = {
+      ...lesson60,
+      id: 104,
+      product_key: null,
+    };
+
+    expect(buildPaymentLinkPreview(lesson45, cfg).payment_link).toBe(
+      "https://app.sumit.co.il/pay/vocal-45",
+    );
+    expect(buildPaymentLinkPreview(lesson60, cfg).payment_link).toBe(
+      "https://app.sumit.co.il/pay/vocal-60",
+    );
+    expect(buildPaymentLinkPreview(lesson30, cfg).payment_link).toBe(
+      "https://app.sumit.co.il/pay/default",
+    );
+    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
+
+    // Payment reminders also resolve per-lesson duration link
+    const reminders = computePendingPaymentReminders([lesson45, lesson60, lesson30], cfg, today);
+    expect(reminders.find((r) => r.performance_id === 101)?.payment_link).toBe(
+      "https://app.sumit.co.il/pay/vocal-45",
+    );
+    expect(reminders.find((r) => r.performance_id === 102)?.payment_link).toBe(
+      "https://app.sumit.co.il/pay/vocal-60",
+    );
+    expect(reminders.find((r) => r.performance_id === 103)?.payment_link).toBe(
+      "https://app.sumit.co.il/pay/default",
+    );
+
+    // Product with ONLY duration-based links (blank default payment_link)
+    cfg.products.vocal_lesson = { ...cfg.products.vocal_lesson!, payment_link: "" };
+    expect(resolvePaymentLink(lesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
+    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
+    expect(resolvePaymentLink(lesson30, cfg)).toBe("");
+
+    // Zod productSchema validation
+    const validParsed = productSchema.parse({
+      title: "שיעור פיתוח קול",
+      email_subject: "נושא",
+      email_body: "תוכן",
+      kind: "lesson",
+      payment_links_by_duration: {
+        "60": " https://app.sumit.co.il/pay/60 ",
+        "45": "https://app.sumit.co.il/pay/45",
+      },
+    });
+    expect(validParsed.payment_links_by_duration).toEqual({
+      "45": "https://app.sumit.co.il/pay/45",
+      "60": "https://app.sumit.co.il/pay/60",
+    });
+
+    expect(
+      productSchema.safeParse({
+        title: "שיעור",
+        email_subject: "נושא",
+        email_body: "תוכן",
+        payment_links_by_duration: { "10": "https://app.sumit.co.il/pay/10" },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      productSchema.safeParse({
+        title: "שיעור",
+        email_subject: "נושא",
+        email_body: "תוכן",
+        payment_links_by_duration: { "45": "javascript:alert(1)" },
+      }).success,
+    ).toBe(false);
   });
 
   it("matches deterministic 1:1 Sumit receipts (including parent payer_name and mixed-price events) and defers bundles/ambiguities to AI", () => {

@@ -298,6 +298,7 @@ export interface ProductConfig {
   default_duration_minutes?: number | null;
   default_price_ils?: number | null;
   payment_link?: string;
+  payment_links_by_duration?: Record<string, string>;
 }
 
 export interface BusinessSettings {
@@ -328,6 +329,7 @@ export interface AppConfigProductSummary {
   default_duration_minutes?: number | null;
   default_price_ils?: number | null;
   payment_link?: string;
+  payment_links_by_duration?: Record<string, string>;
 }
 
 export interface GoogleCalendarSyncResult {

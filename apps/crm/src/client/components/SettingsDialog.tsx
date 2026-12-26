@@ -8,6 +8,10 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import {
+  PAYMENT_LINK_DURATION_MAX,
+  PAYMENT_LINK_DURATION_MIN,
+} from "../../shared/paymentLinks.js";
 import type {
   BusinessSettings,
   EmailMode,
@@ -40,6 +44,18 @@ export interface SettingsDialogProps {
   onChanged: () => Promise<void>;
 }
 
+interface DurationPaymentLinkRow {
+  id: string;
+  duration: string;
+  url: string;
+}
+
+let nextDurationRowSeq = 0;
+function makeDurationRowId(): string {
+  nextDurationRowSeq += 1;
+  return `dur-link-${nextDurationRowSeq}`;
+}
+
 interface ProductFormState {
   key: string;
   title: string;
@@ -47,6 +63,7 @@ interface ProductFormState {
   default_duration_minutes: string;
   default_price_ils: string;
   payment_link: string;
+  payment_links_by_duration: DurationPaymentLinkRow[];
   summary: string;
   videos: string;
   pdf: string;
@@ -100,6 +117,7 @@ function productToForm(p: ProductConfig | null): ProductFormState {
       default_duration_minutes: "",
       default_price_ils: "",
       payment_link: "",
+      payment_links_by_duration: [],
       summary: "",
       videos: "",
       pdf: "",
@@ -107,6 +125,13 @@ function productToForm(p: ProductConfig | null): ProductFormState {
       email_body: DEFAULT_PRODUCT_BODY,
     };
   }
+  const durationRows: DurationPaymentLinkRow[] = Object.entries(p.payment_links_by_duration ?? {})
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([duration, url]) => ({
+      id: makeDurationRowId(),
+      duration,
+      url,
+    }));
   return {
     key: p.key,
     title: p.title,
@@ -115,12 +140,24 @@ function productToForm(p: ProductConfig | null): ProductFormState {
       p.default_duration_minutes != null ? String(p.default_duration_minutes) : "",
     default_price_ils: p.default_price_ils != null ? String(p.default_price_ils) : "",
     payment_link: p.payment_link ?? "",
+    payment_links_by_duration: durationRows,
     summary: p.summary,
     videos: p.videos.join("\n"),
     pdf: p.pdf,
     email_subject: p.email_subject,
     email_body: p.email_body,
   };
+}
+
+function isDurationRowsEqual(
+  a: readonly DurationPaymentLinkRow[],
+  b: readonly DurationPaymentLinkRow[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i]!.duration !== b[i]!.duration || a[i]!.url !== b[i]!.url) return false;
+  }
+  return true;
 }
 
 function isProductFormEqual(a: ProductFormState, b: ProductFormState): boolean {
@@ -131,6 +168,7 @@ function isProductFormEqual(a: ProductFormState, b: ProductFormState): boolean {
     a.default_duration_minutes === b.default_duration_minutes &&
     a.default_price_ils === b.default_price_ils &&
     a.payment_link === b.payment_link &&
+    isDurationRowsEqual(a.payment_links_by_duration, b.payment_links_by_duration) &&
     a.summary === b.summary &&
     a.videos === b.videos &&
     a.pdf === b.pdf &&
@@ -230,8 +268,12 @@ export function SettingsDialog({
   const [savingStatusKey, setSavingStatusKey] = useState<string | null>(null);
   const [savingProduct, setSavingProduct] = useState(false);
   const [deletingProduct, setDeletingProduct] = useState(false);
+  const [durationLinksError, setDurationLinksError] = useState<string | null>(null);
+  const durationLinksHintId = useId();
+  const durationLinksErrorId = useId();
 
   const syncProductSelection = (list: ProductConfig[], preferredKey?: string) => {
+    setDurationLinksError(null);
     const active =
       (preferredKey && list.find((p) => p.key === preferredKey)) || list[0] || null;
     if (active) {
@@ -552,6 +594,7 @@ export function SettingsDialog({
       });
       if (!ok) return;
     }
+    setDurationLinksError(null);
     setSelectedProdKey(key);
     const found = products.find((p) => p.key === key) ?? null;
     const nextForm = productToForm(found);
@@ -573,11 +616,51 @@ export function SettingsDialog({
       if (!ok) return;
     }
     const empty = productToForm(null);
+    setDurationLinksError(null);
     setSelectedProdKey("");
     setCreatingNewProd(true);
     setProductForm(empty);
     setProductBaseline(empty);
     queueMicrotask(() => productTitleRef.current?.focus());
+  };
+
+  const handleAddDurationLinkRow = (presetDuration = "") => {
+    setDurationLinksError(null);
+    const newRow: DurationPaymentLinkRow = {
+      id: makeDurationRowId(),
+      duration: presetDuration,
+      url: "",
+    };
+    setProductForm((prev) => ({
+      ...prev,
+      payment_links_by_duration: [...prev.payment_links_by_duration, newRow],
+    }));
+    queueMicrotask(() => {
+      const targetId = presetDuration ? `${newRow.id}-url` : `${newRow.id}-dur`;
+      document.getElementById(targetId)?.focus();
+    });
+  };
+
+  const handleUpdateDurationLinkRow = (
+    rowId: string,
+    field: "duration" | "url",
+    value: string,
+  ) => {
+    if (durationLinksError) setDurationLinksError(null);
+    setProductForm((prev) => ({
+      ...prev,
+      payment_links_by_duration: prev.payment_links_by_duration.map((row) =>
+        row.id === rowId ? { ...row, [field]: value } : row,
+      ),
+    }));
+  };
+
+  const handleRemoveDurationLinkRow = (rowId: string) => {
+    if (durationLinksError) setDurationLinksError(null);
+    setProductForm((prev) => ({
+      ...prev,
+      payment_links_by_duration: prev.payment_links_by_duration.filter((row) => row.id !== rowId),
+    }));
   };
 
   const handleProductSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -592,6 +675,47 @@ export function SettingsDialog({
       toast("מזהה המוצר חייב להכיל אותיות אנגליות קטנות, ספרות, מקף או קו תחתון בלבד", "error");
       return;
     }
+
+    const paymentLinksByDuration: Record<string, string> = {};
+    for (const row of productForm.payment_links_by_duration) {
+      const rawDur = row.duration.trim();
+      const rawUrl = row.url.trim();
+      if (!rawDur && !rawUrl) continue;
+      if (!/^\d+$/.test(rawDur)) {
+        const msg = `יש להזין משך תקין במספר דקות (${PAYMENT_LINK_DURATION_MIN}–${PAYMENT_LINK_DURATION_MAX})`;
+        setDurationLinksError(msg);
+        document.getElementById(`${row.id}-dur`)?.focus();
+        return;
+      }
+      const mins = Number.parseInt(rawDur, 10);
+      if (mins < PAYMENT_LINK_DURATION_MIN || mins > PAYMENT_LINK_DURATION_MAX) {
+        const msg = `משך השיעור חייב להיות בין ${PAYMENT_LINK_DURATION_MIN} ל-${PAYMENT_LINK_DURATION_MAX} דקות`;
+        setDurationLinksError(msg);
+        document.getElementById(`${row.id}-dur`)?.focus();
+        return;
+      }
+      if (!rawUrl) {
+        const msg = `יש להזין קישור תשלום למשך ${mins} דקות (או למחוק את השורה)`;
+        setDurationLinksError(msg);
+        document.getElementById(`${row.id}-url`)?.focus();
+        return;
+      }
+      if (!/^https?:\/\/\S+$/i.test(rawUrl)) {
+        const msg = `קישור התשלום למשך ${mins} דקות חייב להתחיל ב-https:// או http://`;
+        setDurationLinksError(msg);
+        document.getElementById(`${row.id}-url`)?.focus();
+        return;
+      }
+      const durKey = String(mins);
+      if (durKey in paymentLinksByDuration) {
+        const msg = `קיים יותר מקישור תשלום אחד למשך ${mins} דקות`;
+        setDurationLinksError(msg);
+        document.getElementById(`${row.id}-dur`)?.focus();
+        return;
+      }
+      paymentLinksByDuration[durKey] = rawUrl;
+    }
+    setDurationLinksError(null);
 
     const existing = products.find((p) => p.key === key);
     const videos = productForm.videos
@@ -616,6 +740,7 @@ export function SettingsDialog({
           ? parsedPrice
           : null,
       payment_link: productForm.payment_link.trim(),
+      payment_links_by_duration: paymentLinksByDuration,
       summary: productForm.summary.trim(),
       videos,
       pdf: productForm.pdf.trim(),
@@ -1289,11 +1414,18 @@ export function SettingsDialog({
                       </label>
 
                       <label className="wide">
-                        <span>קישור תשלום Sumit (יישלח בהודעת וואטסאפ ללקוח/תלמיד)</span>
+                        <span>
+                          {productForm.kind === "lesson"
+                            ? "קישור תשלום Sumit ברירת מחדל (יישלח אם אין קישור ייעודי למשך השיעור)"
+                            : "קישור תשלום Sumit (יישלח בהודעת וואטסאפ ללקוח/תלמיד)"}
+                        </span>
                         <input
                           name="payment_link"
                           type="url"
                           dir="ltr"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
                           placeholder="https://app.sumit.co.il/..."
                           value={productForm.payment_link}
                           onChange={(e) =>
@@ -1304,6 +1436,127 @@ export function SettingsDialog({
                           }
                         />
                       </label>
+
+                      <fieldset
+                        className="wide duration-links-fieldset"
+                        aria-describedby={
+                          durationLinksError
+                            ? `${durationLinksHintId} ${durationLinksErrorId}`
+                            : durationLinksHintId
+                        }
+                      >
+                        <legend>קישורי תשלום לפי משך (אופציונלי)</legend>
+                        <p id={durationLinksHintId} className="field-hint duration-links-hint">
+                          כאשר משך השיעור או האירוע תואם לאחת השורות (למשל 45 או 60 דקות), הקישור שלה יישלח אוטומטית במקום קישור ברירת המחדל.
+                        </p>
+
+                        {productForm.payment_links_by_duration.length > 0 && (
+                          <div className="duration-links-list">
+                            {productForm.payment_links_by_duration.map((row) => (
+                              <div key={row.id} className="duration-link-row">
+                                <div className="duration-link-dur-field">
+                                  <label htmlFor={`${row.id}-dur`}>משך (דק׳)</label>
+                                  <input
+                                    id={`${row.id}-dur`}
+                                    name={`payment_link_duration_${row.id}`}
+                                    type="number"
+                                    min={PAYMENT_LINK_DURATION_MIN}
+                                    max={PAYMENT_LINK_DURATION_MAX}
+                                    step="5"
+                                    dir="ltr"
+                                    inputMode="numeric"
+                                    placeholder="45"
+                                    value={row.duration}
+                                    onChange={(e) =>
+                                      handleUpdateDurationLinkRow(row.id, "duration", e.target.value)
+                                    }
+                                  />
+                                </div>
+                                <div className="duration-link-url-field">
+                                  <label htmlFor={`${row.id}-url`}>קישור תשלום Sumit</label>
+                                  <input
+                                    id={`${row.id}-url`}
+                                    name={`payment_link_url_${row.id}`}
+                                    type="url"
+                                    dir="ltr"
+                                    autoCorrect="off"
+                                    autoCapitalize="none"
+                                    spellCheck={false}
+                                    placeholder="https://app.sumit.co.il/..."
+                                    value={row.url}
+                                    onChange={(e) =>
+                                      handleUpdateDurationLinkRow(row.id, "url", e.target.value)
+                                    }
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  className="ghost danger duration-link-remove-btn"
+                                  aria-label={
+                                    row.duration.trim()
+                                      ? `הסר קישור למשך ${row.duration.trim()} דקות`
+                                      : "הסר שורת קישור תשלום"
+                                  }
+                                  onClick={() => handleRemoveDurationLinkRow(row.id)}
+                                >
+                                  <Icon name="trash" size={15} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {durationLinksError && (
+                          <p id={durationLinksErrorId} className="field-error" role="alert">
+                            {durationLinksError}
+                          </p>
+                        )}
+
+                        <div className="duration-links-actions">
+                          {productForm.kind === "lesson" &&
+                            !productForm.payment_links_by_duration.some(
+                              (r) => r.duration.trim() === "45",
+                            ) && (
+                              <button
+                                type="button"
+                                className="ghost small"
+                                onClick={() => handleAddDurationLinkRow("45")}
+                              >
+                                <span className="icon-slot">
+                                  <Icon name="plus" size={14} />
+                                </span>
+                                <span>הוסף 45 דק׳</span>
+                              </button>
+                            )}
+                          {productForm.kind === "lesson" &&
+                            !productForm.payment_links_by_duration.some(
+                              (r) => r.duration.trim() === "60",
+                            ) && (
+                              <button
+                                type="button"
+                                className="ghost small"
+                                onClick={() => handleAddDurationLinkRow("60")}
+                              >
+                                <span className="icon-slot">
+                                  <Icon name="plus" size={14} />
+                                </span>
+                                <span>הוסף 60 דק׳</span>
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            className="ghost small"
+                            onClick={() => handleAddDurationLinkRow("")}
+                          >
+                            <span className="icon-slot">
+                              <Icon name="plus" size={14} />
+                            </span>
+                            <span>
+                              {productForm.kind === "lesson" ? "הוסף משך אחר" : "הוסף קישור לפי משך"}
+                            </span>
+                          </button>
+                        </div>
+                      </fieldset>
 
                       <label className="wide">
                         <span>תקציר קצר</span>

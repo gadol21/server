@@ -1,3 +1,4 @@
+import { resolveProductPaymentLink } from "../shared/paymentLinks.js";
 import type {
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
@@ -64,13 +65,25 @@ export function resolveEventTitle(
 }
 
 export function resolvePaymentLink(
-  performance: Pick<Performance, "product_key" | "event_kind">,
+  performance: Pick<Performance, "product_key" | "event_kind"> &
+    Partial<Pick<Performance, "duration_minutes">>,
   cfg: RuntimeConfig,
 ): string {
-  if (performance.product_key && cfg.products[performance.product_key]?.payment_link) {
-    return cfg.products[performance.product_key]!.payment_link!.trim();
+  const duration = performance.duration_minutes;
+  if (performance.product_key && cfg.products[performance.product_key]) {
+    const resolved = resolveProductPaymentLink(cfg.products[performance.product_key], duration);
+    if (resolved.link) return resolved.link;
   }
   if (performance.event_kind === "lesson") {
+    if (typeof duration === "number" && Number.isFinite(duration) && duration > 0) {
+      const durKey = String(Math.round(duration));
+      const durationMatchedLesson = cfg.productOrder
+        .map((k) => cfg.products[k])
+        .find((p) => p && p.kind === "lesson" && p.payment_links_by_duration?.[durKey]?.trim());
+      if (durationMatchedLesson) {
+        return durationMatchedLesson.payment_links_by_duration![durKey]!.trim();
+      }
+    }
     const fallbackLesson = cfg.productOrder
       .map((k) => cfg.products[k])
       .find((p) => p && p.kind === "lesson" && p.payment_link?.trim());
@@ -90,7 +103,8 @@ export function renderPaymentTemplate(
     | "event_date"
     | "event_time"
     | "price_ils"
-  >,
+  > &
+    Partial<Pick<Performance, "duration_minutes">>,
   cfg: RuntimeConfig,
 ): { text: string; paymentLink: string; eventTitle: string } {
   const eventTitle = resolveEventTitle(performance, cfg);

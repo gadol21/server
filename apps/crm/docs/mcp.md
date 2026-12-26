@@ -1,10 +1,37 @@
 # CRM MCP Server
 
-The CRM exposes a remote **Model Context Protocol (MCP)** server over **Streamable HTTP** at:
+The CRM exposes a remote **Model Context Protocol (MCP)** server over **Streamable HTTP** on two endpoints backed by the same `CrmService` and tools:
 
-- **Endpoint:** `/mcp` (same host/port as the CRM web app and REST API, e.g. `https://<your-crm-domain>/mcp` or `http://localhost:3000/mcp`)
-- **Transport:** Streamable HTTP (stateless per-request via `@modelcontextprotocol/server`, supporting both MCP `2026-07-28` and `2025-11-25` clients)
-- **Authentication:** None inside the app — protected at the edge by **Cloudflare Access** just like the web UI and `/api/*`. For non-browser MCP clients connecting through Cloudflare Access, create a Cloudflare Access **Service Token** and pass `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers in your MCP client config.
+- **`/mcp` (Cloudflare Access):** No internal authentication — protected at the edge by **Cloudflare Access** just like the web UI and `/api/*`. For non-browser MCP clients connecting through Cloudflare Access, create a Cloudflare Access **Service Token** and pass `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers in your MCP client config.
+- **`/oauth-mcp` (OAuth 2.1 + Google Sign-In):** Built-in OAuth 2.1 authorization server (Dynamic Client Registration, PKCE `S256`, Google sign-in restricted to an email allowlist, explicit Allow/Deny consent page, and HMAC-signed access/refresh tokens) for remote MCP clients that connect via OAuth (Meta Muse, Gemini, Claude.ai, ChatGPT, etc.).
+- **Transport:** Streamable HTTP (stateless per-request via `@modelcontextprotocol/server`, supporting both MCP `2026-07-28` and `2025-11-25` clients).
+
+## Enabling `/oauth-mcp` (OAuth 2.1)
+
+When all five OAuth environment variables are unset, `/oauth-mcp` is disabled (`503`) and the app boots normally. To enable it:
+
+1. **Create a Google OAuth Web Client** in [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials):
+   - Consent screen: **External** (Testing mode is fine; add your allowed Gmail addresses as test users).
+   - Authorized redirect URI: `https://<your-crm-domain>/oauth/google/callback`.
+2. **Add the five variables to `CRM_ENV`** (or `.env` locally):
+   - `OAUTH_PUBLIC_URL=https://<your-crm-domain>` (no trailing slash, no `/oauth-mcp`)
+   - `OAUTH_ALLOWED_EMAILS=you@gmail.com,partner@gmail.com`
+   - `GOOGLE_CLIENT_ID=...`
+   - `GOOGLE_CLIENT_SECRET=...`
+   - `OAUTH_TOKEN_SECRET=<32+ random chars, e.g. from openssl rand -hex 32>` (rotating revokes all clients and tokens)
+3. **Bypass Cloudflare Access only for the OAuth paths** (so OAuth clients can discover metadata, sign in, and call `/oauth-mcp` while `/`, `/api/*`, and `/mcp` remain gated by Cloudflare Access):
+   - In Cloudflare Zero Trust → Access → Applications, add Bypass (Everyone) applications/policies for `<your-crm-domain>` on:
+     - `/oauth-mcp`
+     - `/oauth/*`
+     - `/.well-known/*`
+4. **Connect your MCP client** (Muse, Gemini, Claude.ai, ChatGPT) to `https://<your-crm-domain>/oauth-mcp` using Streamable HTTP + OAuth.
+
+Discovery & OAuth endpoints exposed when enabled:
+- `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/oauth-mcp`
+- `GET /.well-known/oauth-authorization-server` and `GET /.well-known/openid-configuration`
+- `POST /oauth/register` (RFC 7591 Dynamic Client Registration)
+- `GET /oauth/authorize`, `GET /oauth/google/callback`, `POST /oauth/approve`
+- `POST /oauth/token` (`authorization_code` with PKCE `S256` and `refresh_token`)
 
 ## Exposed Tools
 

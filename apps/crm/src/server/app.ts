@@ -16,6 +16,7 @@ import type { SmtpConfig } from "./config.js";
 import { ApiError, type CrmStore } from "./db.js";
 import * as ingest from "./ingest.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
+import { type OAuthServer, registerOAuthMcpRoutes } from "./oauth.js";
 import type { FollowupScheduler } from "./scheduler.js";
 import {
   cancelRecurringSeriesFromDateSchema,
@@ -79,6 +80,7 @@ export interface CreateAppOptions {
   service?: CrmService;
   mcpHandler?: McpHttpHandler;
   internalSumitSecret?: string;
+  oauth?: OAuthServer | null;
 }
 
 export function createApp({
@@ -89,6 +91,7 @@ export function createApp({
   service: providedService,
   mcpHandler: providedMcpHandler,
   internalSumitSecret = "",
+  oauth = null,
 }: CreateAppOptions): Hono {
   const app = new Hono();
   const service = providedService ?? new CrmService({ store, smtp, scheduler });
@@ -173,6 +176,9 @@ export function createApp({
   // --------------------------------------------------------------------- MCP
   // Streamable HTTP MCP endpoint (unauthenticated; protected by Cloudflare Access in production)
   app.all("/mcp", (c) => mcpHandler.fetch(c.req.raw));
+
+  // OAuth 2.1 discovery, Google sign-in flow, and Bearer-protected /oauth-mcp endpoint
+  registerOAuthMcpRoutes(app, oauth, (c) => mcpHandler.fetch(c.req.raw));
 
   // ------------------------------------------------------------------ health
   app.get("/api/health", async (c) => {

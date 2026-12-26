@@ -8,6 +8,7 @@ import { CrmStore } from "./db.js";
 import { createGoogleCalendarClient } from "./googleCalendar.js";
 import { createIncomeSheetClient } from "./incomeSheet.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
+import { OAuthServer } from "./oauth.js";
 import { FollowupScheduler } from "./scheduler.js";
 import { CrmService } from "./service.js";
 import { createReceiptAiCorrelator } from "./sumitCorrelator.js";
@@ -63,6 +64,7 @@ async function main(): Promise<void> {
     }
   });
   const mcpHandler = createCrmMcpHandler(service);
+  const oauth = env.oauth ? new OAuthServer(env.oauth) : null;
   const staticDir = resolveStaticDir();
   const app = createApp({
     store,
@@ -72,6 +74,7 @@ async function main(): Promise<void> {
     service,
     mcpHandler,
     internalSumitSecret: env.sumitSync.internalSecret,
+    oauth,
   });
 
   scheduler.start(60_000);
@@ -83,8 +86,9 @@ async function main(): Promise<void> {
   });
 
   const mode = env.smtp.host ? `real (${env.smtp.host})` : "simulated";
+  const oauthMode = oauth ? `/oauth-mcp (${oauth.config.allowedEmails.size} account(s))` : "off";
   console.log(
-    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${googleCalendar.enabled ? "on" : "off"} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
+    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | oauth-mcp=${oauthMode} | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${googleCalendar.enabled ? "on" : "off"} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
   );
 
   let shuttingDown = false;

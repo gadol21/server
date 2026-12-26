@@ -465,7 +465,17 @@ describe("React CRM client", () => {
           ...state,
           config: {
             ...state.config,
-            products: { ...state.config.products, [saved.key]: { title: saved.title } },
+            products: {
+              ...state.config.products,
+              [saved.key]: {
+                title: saved.title,
+                kind: saved.kind,
+                default_duration_minutes: saved.default_duration_minutes,
+                default_price_ils: saved.default_price_ils,
+                payment_link: saved.payment_link,
+                payment_links_by_duration: saved.payment_links_by_duration,
+              },
+            },
           },
         };
         return jsonResponse(saved);
@@ -2562,5 +2572,116 @@ describe("React CRM client", () => {
     expect(dateInput.value).toBe(wednesdayIso);
     expect(timeInput.value).toBe("11:00");
     expect(todayIso.length).toBe(10);
+  });
+
+  it("configures 45-min and 60-min payment links in SettingsDialog and shows duration presets & payment link hint in PerformanceDialog", async () => {
+    const user = userEvent.setup();
+    const vocalProduct: ProductConfig = {
+      key: "vocal_lesson",
+      title: "שיעור פיתוח קול",
+      summary: "שיעור אישי",
+      videos: [],
+      pdf: "",
+      email_subject: "שיעור פיתוח קול",
+      email_body: "היי {first_name}",
+      sort_order: 2,
+      kind: "lesson",
+      default_duration_minutes: 45,
+      default_price_ils: 180,
+      payment_link: "https://app.sumit.co.il/pay/default",
+      payment_links_by_duration: {},
+    };
+    state.config.products.vocal_lesson = {
+      title: vocalProduct.title,
+      kind: "lesson",
+      default_duration_minutes: 45,
+      default_price_ils: 180,
+      payment_link: vocalProduct.payment_link,
+      payment_links_by_duration: {},
+    };
+    state.customers[0]!.products = ["vocal_lesson"];
+
+    const baseImpl = fetchMock.getMockImplementation()!;
+    const savedPayloads: Array<Record<string, unknown>> = [];
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && url === "/api/settings") {
+        const res = makeSettingsResponse();
+        res.products.push(vocalProduct);
+        return jsonResponse(res);
+      }
+      if (method === "PUT" && url === "/api/settings/products/vocal_lesson") {
+        savedPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      }
+      return baseImpl(input, init);
+    });
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Open Settings -> Products tab -> select vocal_lesson
+    await user.click(document.getElementById("manageMenuBtn")!);
+    await user.click(document.getElementById("settingsBtn")!);
+    const settingsDlg = document.getElementById("settingsDlg")!;
+    await waitFor(() => {
+      expect(settingsDlg.hasAttribute("open")).toBe(true);
+    });
+    await user.click(within(settingsDlg).getByRole("tab", { name: "מופעים" }));
+    const prodSelect = within(settingsDlg).getByRole("combobox", { name: "בחר מופע לעריכה" });
+    await user.selectOptions(prodSelect, "vocal_lesson");
+
+    // Quick-add 45 min and 60 min payment link rows
+    await user.click(within(settingsDlg).getByRole("button", { name: "הוסף 45 דק׳" }));
+    await user.click(within(settingsDlg).getByRole("button", { name: "הוסף 60 דק׳" }));
+    const urlInputs = Array.from(
+      settingsDlg.querySelectorAll<HTMLInputElement>('input[name^="payment_link_url_"]'),
+    );
+    expect(urlInputs).toHaveLength(2);
+
+    // Submitting with duration set but URL empty shows accessible error and does not save
+    await user.click(within(settingsDlg).getByRole("button", { name: "שמור מופע" }));
+    expect(within(settingsDlg).getByRole("alert").textContent).toContain("45");
+    expect(savedPayloads).toHaveLength(0);
+
+    await user.type(urlInputs[0]!, "https://app.sumit.co.il/pay/vocal-45");
+    await user.type(urlInputs[1]!, "https://app.sumit.co.il/pay/vocal-60");
+
+    // Save product and verify payload includes payment_links_by_duration
+    await user.click(within(settingsDlg).getByRole("button", { name: "שמור מופע" }));
+    await waitFor(() => {
+      expect(savedPayloads).toHaveLength(1);
+    });
+    expect(savedPayloads[0]?.payment_links_by_duration).toEqual({
+      "45": "https://app.sumit.co.il/pay/vocal-45",
+      "60": "https://app.sumit.co.il/pay/vocal-60",
+    });
+
+    // Close Settings and open PerformanceDialog for a new vocal lesson
+    await user.click(within(settingsDlg).getByRole("button", { name: "סגור הגדרות" }));
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+
+    const perfDlg = document.getElementById("performanceDlg")!;
+    await waitFor(() => {
+      expect(perfDlg.hasAttribute("open")).toBe(true);
+    });
+    await user.click(within(perfDlg).getByRole("radio", { name: /שיעור פיתוח קול/ }));
+
+    // Default 45-min duration shows specific 45-min payment link hint
+    expect(within(perfDlg).getByText("יישלח קישור תשלום ייעודי ל-45 דק׳")).toBeTruthy();
+
+    // Clicking the 60-min quick chip switches duration and updates hint
+    const chip60 = within(perfDlg).getByRole("button", { name: "60 דק׳" });
+    await user.click(chip60);
+    expect(chip60.getAttribute("aria-pressed")).toBe("true");
+    expect(within(perfDlg).getByText("יישלח קישור תשלום ייעודי ל-60 דק׳")).toBeTruthy();
+
+    // Typing an unmapped duration (30) shows default fallback hint
+    const durInput = perfDlg.querySelector<HTMLInputElement>('input[name="duration_minutes"]')!;
+    await user.clear(durInput);
+    await user.type(durInput, "30");
+    expect(within(perfDlg).getByText("יישלח קישור תשלום ברירת המחדל")).toBeTruthy();
   });
 });

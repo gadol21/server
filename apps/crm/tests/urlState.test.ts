@@ -120,6 +120,50 @@ describe("urlState helper", () => {
       perfView: "week",
     });
   });
+
+  it("round-trips settings section and settingsTab (stab) while omitting default general tab", () => {
+    const baseFilters = {
+      name: "",
+      phone: "",
+      email: "",
+      nextContact: "" as const,
+      status: "",
+      product: "",
+    };
+
+    const defaultSettingsSearch = buildWorkspaceUrlSearch({
+      tab: "all",
+      filters: baseFilters,
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+      section: "settings",
+      settingsTab: "general",
+    });
+    expect(defaultSettingsSearch).toBe("?section=settings");
+    expect(readWorkspaceUrlState(defaultSettingsSearch)).toMatchObject({
+      section: "settings",
+    });
+
+    const templatesSearch = buildWorkspaceUrlSearch({
+      tab: "all",
+      filters: baseFilters,
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+      section: "settings",
+      settingsTab: "templates",
+    });
+    expect(templatesSearch).toBe("?section=settings&stab=templates");
+    expect(readWorkspaceUrlState(templatesSearch)).toMatchObject({
+      section: "settings",
+      settingsTab: "templates",
+    });
+
+    const invalidTab = readWorkspaceUrlState("?section=settings&stab=bogus");
+    expect(invalidTab.section).toBe("settings");
+    expect(invalidTab.settingsTab).toBeUndefined();
+  });
 });
 
 describe("statusTone helper", () => {

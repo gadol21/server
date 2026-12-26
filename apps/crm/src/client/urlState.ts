@@ -2,8 +2,9 @@ import { isValidIsoDate } from "./dateUtils.js";
 import type { NextContactFilter, SortDir, SortKey, TableFilters } from "./filters.js";
 
 export type WorkspaceTab = "today" | "all" | "archive";
-export type AppSection = "customers" | "performances";
+export type AppSection = "customers" | "performances" | "settings";
 export type PerformanceViewMode = "calendar" | "week" | "list";
+export type SettingsSection = "general" | "templates" | "email" | "products" | "statuses";
 
 export interface WorkspaceUrlState {
   filters: TableFilters;
@@ -12,13 +13,21 @@ export interface WorkspaceUrlState {
   drawerCustomerId: number | null;
   tab?: WorkspaceTab;
   section?: AppSection;
+  settingsTab?: SettingsSection;
   month?: string;
   week?: string;
   perfView?: PerformanceViewMode;
 }
 
 const VALID_TABS = new Set<WorkspaceTab>(["today", "all", "archive"]);
-const VALID_SECTIONS = new Set<AppSection>(["customers", "performances"]);
+const VALID_SECTIONS = new Set<AppSection>(["customers", "performances", "settings"]);
+const VALID_SETTINGS_TABS = new Set<SettingsSection>([
+  "general",
+  "templates",
+  "email",
+  "products",
+  "statuses",
+]);
 const VALID_PERF_VIEWS = new Set<PerformanceViewMode>(["calendar", "week", "list"]);
 const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -76,6 +85,13 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     ? (rawSection as AppSection)
     : undefined;
 
+  const rawSettingsTab = params.get("stab") ?? "";
+  const settingsTab: SettingsSection | undefined = VALID_SETTINGS_TABS.has(
+    rawSettingsTab as SettingsSection,
+  )
+    ? (rawSettingsTab as SettingsSection)
+    : undefined;
+
   const rawMonth = params.get("month") ?? "";
   const month: string | undefined = MONTH_PARAM_RE.test(rawMonth) ? rawMonth : undefined;
 
@@ -103,6 +119,7 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     drawerCustomerId,
     ...(tab ? { tab } : {}),
     ...(section ? { section } : {}),
+    ...(settingsTab ? { settingsTab } : {}),
     ...(month ? { month } : {}),
     ...(week ? { week } : {}),
     ...(perfView ? { perfView } : {}),
@@ -119,6 +136,11 @@ export function buildWorkspaceUrlSearch(state: WorkspaceUrlState): string {
     } else {
       if (state.month) params.set("month", state.month);
       if (state.perfView && state.perfView !== "calendar") params.set("pview", state.perfView);
+    }
+  } else if (state.section === "settings") {
+    params.set("section", "settings");
+    if (state.settingsTab && state.settingsTab !== "general") {
+      params.set("stab", state.settingsTab);
     }
   }
   if (state.tab && state.tab !== "all") params.set("view", state.tab);

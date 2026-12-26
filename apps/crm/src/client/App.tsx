@@ -33,7 +33,7 @@ import {
 } from "./components/PaymentWhatsappDialog.js";
 import { PerformanceDialog } from "./components/PerformanceDialog.js";
 import { PerformancesView } from "./components/PerformancesView.js";
-import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog.js";
+import { SettingsView } from "./components/SettingsView.js";
 import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
 import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
@@ -69,6 +69,7 @@ import {
   readWorkspaceUrlState,
   type AppSection,
   type PerformanceViewMode,
+  type SettingsSection,
   type WorkspaceTab,
 } from "./urlState.js";
 
@@ -188,10 +189,11 @@ function CrmWorkspace() {
     useState<PaymentWhatsappTarget | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [settingsState, setSettingsState] = useState<{ open: boolean; tab: SettingsTab }>({
-    open: false,
-    tab: "general",
-  });
+  const [settingsTab, setSettingsTab] = useState<SettingsSection>(
+    () => initialUrl.settingsTab ?? "general",
+  );
+  const [returnSection, setReturnSection] = useState<"customers" | "performances">("customers");
+  const settingsDirtyRef = useRef(false);
   const [runningFollowups, setRunningFollowups] = useState(false);
   const [syncingGoogleCalendar, setSyncingGoogleCalendar] = useState(false);
   const [updatingStatusId, setUpdatingStatusId] = useState<number | null>(null);
@@ -266,6 +268,8 @@ function CrmWorkspace() {
     const biz = config.business_name.trim();
     if (section === "performances") {
       document.title = biz && biz !== "CRM לקוחות" ? `${biz} – לוח הופעות` : "לוח הופעות";
+    } else if (section === "settings") {
+      document.title = biz && biz !== "CRM לקוחות" ? `${biz} – הגדרות` : "הגדרות";
     } else {
       document.title = biz && biz !== "CRM לקוחות" ? `${biz} – יומן לקוחות ומופעים` : "CRM לקוחות";
     }
@@ -277,6 +281,7 @@ function CrmWorkspace() {
     const currentWeekStart = startOfWeekSundayIso(todayIso);
     const nextSearch = buildWorkspaceUrlSearch({
       section,
+      settingsTab: section === "settings" ? settingsTab : undefined,
       month: calendarMonth !== currentMonthIso(todayIso) ? calendarMonth : undefined,
       week: calendarWeekStart !== currentWeekStart ? calendarWeekStart : undefined,
       perfView,
@@ -292,6 +297,7 @@ function CrmWorkspace() {
     }
   }, [
     section,
+    settingsTab,
     calendarMonth,
     calendarWeekStart,
     todayIso,
@@ -322,7 +328,7 @@ function CrmWorkspace() {
     importOpen ||
     helpOpen ||
     installDialogOpen ||
-    settingsState.open;
+    section === "settings";
 
   // Background polling & clock refresh every 30s (advances nowDate so newly ended unpaid lessons appear automatically)
   useEffect(() => {
@@ -884,7 +890,45 @@ function CrmWorkspace() {
     });
   };
 
-  const handleReturnHome = () => {
+  const confirmLeaveSettingsIfDirty = useCallback(async (): Promise<boolean> => {
+    if (section !== "settings" || !settingsDirtyRef.current) return true;
+    return confirm({
+      title: "שינויים שלא נשמרו בהגדרות",
+      message: "יש שינויים בהגדרות שטרם נשמרו.",
+      details: "יציאה עכשיו תמחק את השינויים שביצעת.",
+      confirmLabel: "צא בלי לשמור",
+      cancelLabel: "חזור להגדרות",
+      tone: "danger",
+    });
+  }, [confirm, section]);
+
+  const openSettings = useCallback(
+    (targetTab: SettingsSection = "general") => {
+      if (section !== "settings") {
+        setReturnSection(section);
+      }
+      setDrawerCustomerId(null);
+      setCreateDialogOpen(false);
+      setHelpOpen(false);
+      setSettingsTab(targetTab);
+      setSection("settings");
+    },
+    [section],
+  );
+
+  const handleSelectSection = useCallback(
+    async (nextSection: AppSection) => {
+      if (nextSection === section) return;
+      const ok = await confirmLeaveSettingsIfDirty();
+      if (!ok) return;
+      setSection(nextSection);
+    },
+    [confirmLeaveSettingsIfDirty, section],
+  );
+
+  const handleReturnHome = async () => {
+    const ok = await confirmLeaveSettingsIfDirty();
+    if (!ok) return;
     setSection("customers");
     setDrawerCustomerId(null);
     setAudienceFilter("all");
@@ -931,8 +975,8 @@ function CrmWorkspace() {
         selectedPerformanceDate={
           section === "performances" && isCalendarLikeView ? selectedCalendarDay : null
         }
-        onSelectSection={setSection}
-        onGoHome={handleReturnHome}
+        onSelectSection={(next) => void handleSelectSection(next)}
+        onGoHome={() => void handleReturnHome()}
         onNewCustomer={() => setCreateDialogOpen(true)}
         onNewPerformance={() =>
           setPerformanceDialog({
@@ -946,7 +990,7 @@ function CrmWorkspace() {
         }
         onOpenSumitReceipts={() => setSumitDialogOpen(true)}
         onOpenImport={() => setImportOpen(true)}
-        onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
+        onOpenSettings={() => openSettings("general")}
         onOpenHelp={() => setHelpOpen(true)}
         canInstallPwa={!pwa.isInstalled}
         onInstallPwa={() => void handleInstallPwa()}
@@ -1034,166 +1078,185 @@ function CrmWorkspace() {
           </div>
         )}
 
-        <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
-
-        {paymentReminders.length > 0 && (
-          <PaymentRemindersStrip
-            reminders={paymentReminders}
-            incomeSheetConfigured={Boolean(config.income_sheet_configured)}
-            compactDefault={section === "customers" && workspaceTab !== "today"}
-            onUpdated={load}
-            onOpenCustomer={(id) => setDrawerCustomerId(id)}
-            onOpenPaymentWhatsapp={(item) =>
-              setPaymentWhatsappTarget({ mode: "payment_reminder", reminder: item })
-            }
+        {section === "settings" ? (
+          <SettingsView
+            activeSection={settingsTab}
+            returnLabel={returnSection === "performances" ? "חזרה להופעות ושיעורים" : "חזרה ללקוחות"}
+            statusUsageCounts={statusUsageCounts}
+            productUsageCounts={productUsageCounts}
+            runningFollowups={runningFollowups}
+            onSelectSection={setSettingsTab}
+            onRunFollowups={() => void handleRunFollowups()}
+            onDirtyChange={(dirty) => {
+              settingsDirtyRef.current = dirty;
+            }}
+            onBack={() => setSection(returnSection)}
+            onChanged={load}
           />
-        )}
-
-        {section === "performances" ? (
-          <main id="tableWrap">
-            <PerformancesView
-              performances={performances}
-              products={config.products}
-              todayIso={todayIso}
-              monthIso={calendarMonth}
-              weekStartIso={calendarWeekStart}
-              viewMode={perfView}
-              selectedDayIso={selectedCalendarDay}
-              searchInputRef={perfSearchInputRef}
-              onSelectDayIso={setSelectedCalendarDay}
-              loading={initialLoading}
-              loadError={loadError}
-              onRetryLoad={() => {
-                setInitialLoading(true);
-                setLoadError(null);
-                void load(true);
-              }}
-              onChangeMonth={setCalendarMonth}
-              onChangeWeekStart={handleChangeWeekStart}
-              onChangeViewMode={handleChangePerfView}
-              onCreatePerformance={(defaultDate, defaultTime) =>
-                setPerformanceDialog({
-                  open: true,
-                  performance: null,
-                  initialDate: defaultDate ?? todayIso,
-                  initialTime: defaultTime ?? null,
-                })
-              }
-              onCreateLesson={(defaultDate, defaultTime) =>
-                setPerformanceDialog({
-                  open: true,
-                  performance: null,
-                  initialDate: defaultDate ?? todayIso,
-                  initialTime: defaultTime ?? null,
-                  initialEventKind: "lesson",
-                })
-              }
-              onEditPerformance={(perf) =>
-                setPerformanceDialog({ open: true, performance: perf })
-              }
-              onOpenCustomer={(id) => setDrawerCustomerId(id)}
-              googleCalendarConfigured={Boolean(config.google_calendar_configured)}
-              googleCalendarTarget={config.google_calendar_target ?? ""}
-              syncingGoogleCalendar={syncingGoogleCalendar}
-              onSyncGoogleCalendar={handleSyncGoogleCalendar}
-            />
-          </main>
         ) : (
           <>
-            <FilterToolbar
-              workspaceTab={workspaceTab}
-              dueCount={dueCustomers.length}
-              unpaidVocalStudentsCount={unpaidVocalStudentsCount}
-              activeCount={activeCustomers.length}
-              archivedCount={archivedCustomers.length}
-              missingNextLessonCount={missingNextLessonCount}
-              audienceFilter={audienceFilter}
-              filters={filters}
-              statuses={config.statuses}
-              products={config.products}
-              sortKey={sortKey}
-              sortDir={sortDir}
-              shownCount={visibleCustomers.length}
-              totalInTab={tabCohort.length}
-              isGlobalSearchActive={isGlobalSearchActive}
-              archivedSearchMatchesCount={archivedSearchMatchesCount}
-              searchInputRef={searchInputRef}
-              onSelectWorkspaceTab={handleSelectWorkspaceTab}
-              onChangeAudienceFilter={setAudienceFilter}
-              onChangeFilters={setFilters}
-              onClearFilters={handleClearFilters}
-              onChangeSort={(key, dir) => {
-                setSortKey(key);
-                setSortDir(dir);
-              }}
-              onJumpToArchiveSearch={() => {
-                setWorkspaceTab("archive");
-                setAudienceFilter("all");
-                setFilters((prev) => ({
-                  ...EMPTY_FILTERS,
-                  name: prev.name,
-                }));
-              }}
-            />
+            <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
 
-            {workspaceTab === "today" && !isGlobalSearchActive && upcomingPerformances.length > 0 && (
-              <UpcomingPerformancesStrip
-                performances={upcomingPerformances}
-                products={config.products}
-                todayIso={todayIso}
-                onEditPerformance={(perf) =>
-                  setPerformanceDialog({ open: true, performance: perf })
+            {paymentReminders.length > 0 && (
+              <PaymentRemindersStrip
+                reminders={paymentReminders}
+                incomeSheetConfigured={Boolean(config.income_sheet_configured)}
+                compactDefault={section === "customers" && workspaceTab !== "today"}
+                onUpdated={load}
+                onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                onOpenPaymentWhatsapp={(item) =>
+                  setPaymentWhatsappTarget({ mode: "payment_reminder", reminder: item })
                 }
-                onOpenCalendar={() => setSection("performances")}
               />
             )}
 
-            <main id="tableWrap">
-              <CustomerTable
-                customers={visibleCustomers}
-                performances={performances}
-                unpaidLessonsByCustomerId={unpaidLessonsByCustomerId}
-                totalCount={customers.length}
-                activeCount={activeCustomers.length}
-                workspaceTab={workspaceTab}
-                hasFilters={Boolean(
-                  filters.name.trim() ||
-                    audienceFilter !== "all" ||
-                    (workspaceTab === "all" &&
-                      (filters.nextContact || filters.status || filters.product)),
+            {section === "performances" ? (
+              <main id="tableWrap">
+                <PerformancesView
+                  performances={performances}
+                  products={config.products}
+                  todayIso={todayIso}
+                  monthIso={calendarMonth}
+                  weekStartIso={calendarWeekStart}
+                  viewMode={perfView}
+                  selectedDayIso={selectedCalendarDay}
+                  searchInputRef={perfSearchInputRef}
+                  onSelectDayIso={setSelectedCalendarDay}
+                  loading={initialLoading}
+                  loadError={loadError}
+                  onRetryLoad={() => {
+                    setInitialLoading(true);
+                    setLoadError(null);
+                    void load(true);
+                  }}
+                  onChangeMonth={setCalendarMonth}
+                  onChangeWeekStart={handleChangeWeekStart}
+                  onChangeViewMode={handleChangePerfView}
+                  onCreatePerformance={(defaultDate, defaultTime) =>
+                    setPerformanceDialog({
+                      open: true,
+                      performance: null,
+                      initialDate: defaultDate ?? todayIso,
+                      initialTime: defaultTime ?? null,
+                    })
+                  }
+                  onCreateLesson={(defaultDate, defaultTime) =>
+                    setPerformanceDialog({
+                      open: true,
+                      performance: null,
+                      initialDate: defaultDate ?? todayIso,
+                      initialTime: defaultTime ?? null,
+                      initialEventKind: "lesson",
+                    })
+                  }
+                  onEditPerformance={(perf) =>
+                    setPerformanceDialog({ open: true, performance: perf })
+                  }
+                  onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                  googleCalendarConfigured={Boolean(config.google_calendar_configured)}
+                  googleCalendarTarget={config.google_calendar_target ?? ""}
+                  syncingGoogleCalendar={syncingGoogleCalendar}
+                  onSyncGoogleCalendar={handleSyncGoogleCalendar}
+                />
+              </main>
+            ) : (
+              <>
+                <FilterToolbar
+                  workspaceTab={workspaceTab}
+                  dueCount={dueCustomers.length}
+                  unpaidVocalStudentsCount={unpaidVocalStudentsCount}
+                  activeCount={activeCustomers.length}
+                  archivedCount={archivedCustomers.length}
+                  missingNextLessonCount={missingNextLessonCount}
+                  audienceFilter={audienceFilter}
+                  filters={filters}
+                  statuses={config.statuses}
+                  products={config.products}
+                  sortKey={sortKey}
+                  sortDir={sortDir}
+                  shownCount={visibleCustomers.length}
+                  totalInTab={tabCohort.length}
+                  isGlobalSearchActive={isGlobalSearchActive}
+                  archivedSearchMatchesCount={archivedSearchMatchesCount}
+                  searchInputRef={searchInputRef}
+                  onSelectWorkspaceTab={handleSelectWorkspaceTab}
+                  onChangeAudienceFilter={setAudienceFilter}
+                  onChangeFilters={setFilters}
+                  onClearFilters={handleClearFilters}
+                  onChangeSort={(key, dir) => {
+                    setSortKey(key);
+                    setSortDir(dir);
+                  }}
+                  onJumpToArchiveSearch={() => {
+                    setWorkspaceTab("archive");
+                    setAudienceFilter("all");
+                    setFilters((prev) => ({
+                      ...EMPTY_FILTERS,
+                      name: prev.name,
+                    }));
+                  }}
+                />
+
+                {workspaceTab === "today" && !isGlobalSearchActive && upcomingPerformances.length > 0 && (
+                  <UpcomingPerformancesStrip
+                    performances={upcomingPerformances}
+                    products={config.products}
+                    todayIso={todayIso}
+                    onEditPerformance={(perf) =>
+                      setPerformanceDialog({ open: true, performance: perf })
+                    }
+                    onOpenCalendar={() => setSection("performances")}
+                  />
                 )}
-                statuses={config.statuses}
-                products={config.products}
-                todayIso={todayIso}
-                loading={initialLoading}
-                loadError={loadError}
-                updatingStatusId={updatingStatusId}
-                snoozingId={snoozingId}
-                markingPaidId={markingPaidId}
-                onRetryLoad={() => {
-                  setInitialLoading(true);
-                  setLoadError(null);
-                  void load(true);
-                }}
-                onOpenCustomer={(id) => setDrawerCustomerId(id)}
-                onStatusChange={(id, status) => void handleStatusChange(id, status)}
-                onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
-                onMarkLessonPaid={(lesson) => void handleMarkLessonPaid(lesson)}
-                onOpenPaymentLink={(performanceId) =>
-                  setPaymentWhatsappTarget({ mode: "payment_link", performanceId })
-                }
-                onEditPerformance={(perf) =>
-                  setPerformanceDialog({ open: true, performance: perf })
-                }
-                onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
-                onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
-                onScheduleLesson={(customerId) => handleOpenLessonForCustomer(customerId)}
-                onCreateCustomer={() => setCreateDialogOpen(true)}
-                onOpenImport={() => setImportOpen(true)}
-                onClearFilters={handleClearFilters}
-                onSelectWorkspaceTab={handleSelectWorkspaceTab}
-              />
-            </main>
+
+                <main id="tableWrap">
+                  <CustomerTable
+                    customers={visibleCustomers}
+                    performances={performances}
+                    unpaidLessonsByCustomerId={unpaidLessonsByCustomerId}
+                    totalCount={customers.length}
+                    activeCount={activeCustomers.length}
+                    workspaceTab={workspaceTab}
+                    hasFilters={Boolean(
+                      filters.name.trim() ||
+                        audienceFilter !== "all" ||
+                        (workspaceTab === "all" &&
+                          (filters.nextContact || filters.status || filters.product)),
+                    )}
+                    statuses={config.statuses}
+                    products={config.products}
+                    todayIso={todayIso}
+                    loading={initialLoading}
+                    loadError={loadError}
+                    updatingStatusId={updatingStatusId}
+                    snoozingId={snoozingId}
+                    markingPaidId={markingPaidId}
+                    onRetryLoad={() => {
+                      setInitialLoading(true);
+                      setLoadError(null);
+                      void load(true);
+                    }}
+                    onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                    onStatusChange={(id, status) => void handleStatusChange(id, status)}
+                    onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
+                    onMarkLessonPaid={(lesson) => void handleMarkLessonPaid(lesson)}
+                    onOpenPaymentLink={(performanceId) =>
+                      setPaymentWhatsappTarget({ mode: "payment_link", performanceId })
+                    }
+                    onEditPerformance={(perf) =>
+                      setPerformanceDialog({ open: true, performance: perf })
+                    }
+                    onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
+                    onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
+                    onScheduleLesson={(customerId) => handleOpenLessonForCustomer(customerId)}
+                    onCreateCustomer={() => setCreateDialogOpen(true)}
+                    onOpenImport={() => setImportOpen(true)}
+                    onClearFilters={handleClearFilters}
+                    onSelectWorkspaceTab={handleSelectWorkspaceTab}
+                  />
+                </main>
+              </>
+            )}
           </>
         )}
       </div>
@@ -1214,7 +1277,7 @@ function CrmWorkspace() {
         onNavigateNext={handleNavigateNext}
         onSaved={load}
         onProductAdded={handleProductAdded}
-        onManageStatuses={() => setSettingsState({ open: true, tab: "statuses" })}
+        onManageStatuses={() => openSettings("statuses")}
         onStatusChange={handleStatusChange}
         onSnoozeCustomer={handleSnoozeCustomer}
         onSendWhatsapp={handleOpenWhatsappPreview}
@@ -1281,7 +1344,7 @@ function CrmWorkspace() {
         onClose={() => setCreateDialogOpen(false)}
         onSaved={load}
         onProductAdded={handleProductAdded}
-        onManageStatuses={() => setSettingsState({ open: true, tab: "statuses" })}
+        onManageStatuses={() => openSettings("statuses")}
         onOpenExistingCustomer={(id) => setDrawerCustomerId(id)}
       />
 
@@ -1311,24 +1374,13 @@ function CrmWorkspace() {
         onFilterNeedsReview={handleFilterNeedsReview}
       />
 
-      <SettingsDialog
-        open={settingsState.open}
-        initialTab={settingsState.tab}
-        statusUsageCounts={statusUsageCounts}
-        productUsageCounts={productUsageCounts}
-        runningFollowups={runningFollowups}
-        onRunFollowups={() => void handleRunFollowups()}
-        onClose={() => setSettingsState((prev) => ({ ...prev, open: false }))}
-        onChanged={load}
-      />
-
       <HelpDialog
         open={helpOpen}
         emailMode={config.email_mode}
         canInstallPwa={!pwa.isInstalled}
         onInstallPwa={() => void handleInstallPwa()}
         onClose={() => setHelpOpen(false)}
-        onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
+        onOpenSettings={() => openSettings("email")}
       />
 
       <InstallPwaDialog

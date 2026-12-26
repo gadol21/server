@@ -76,10 +76,11 @@ export function Header({
   };
 
   const onPerformances = section === "performances";
+  const onSettings = section === "settings";
 
   return (
     <>
-      <a href="#tableWrap" className="skip-link">
+      <a href={onSettings ? "#settingsWorkspace" : "#tableWrap"} className="skip-link">
         דלג לתוכן הראשי
       </a>
 
@@ -313,33 +314,35 @@ export function Header({
       </header>
 
       {/* Mobile Bottom Thumb-Zone Primary Action Bar */}
-      <div className="mobile-fab-bar mobile-only-flex">
-        {onPerformances ? (
-          <button
-            id="mobileNewPerformanceBtn"
-            type="button"
-            className="primary mobile-fab-btn"
-            onClick={onNewPerformance}
-          >
-            <Icon name="plus" size={18} />
-            <span>
-              {selectedPerformanceDate
-                ? `קבע אירוע ל-${fmtDayMonth(selectedPerformanceDate)}`
-                : "הופעה / שיעור חדש"}
-            </span>
-          </button>
-        ) : (
-          <button
-            id="mobileNewCustomerBtn"
-            type="button"
-            className="primary mobile-fab-btn"
-            onClick={onNewCustomer}
-          >
-            <Icon name="plus" size={18} />
-            <span>לקוח / תלמיד חדש</span>
-          </button>
-        )}
-      </div>
+      {!onSettings && (
+        <div className="mobile-fab-bar mobile-only-flex">
+          {onPerformances ? (
+            <button
+              id="mobileNewPerformanceBtn"
+              type="button"
+              className="primary mobile-fab-btn"
+              onClick={onNewPerformance}
+            >
+              <Icon name="plus" size={18} />
+              <span>
+                {selectedPerformanceDate
+                  ? `קבע אירוע ל-${fmtDayMonth(selectedPerformanceDate)}`
+                  : "הופעה / שיעור חדש"}
+              </span>
+            </button>
+          ) : (
+            <button
+              id="mobileNewCustomerBtn"
+              type="button"
+              className="primary mobile-fab-btn"
+              onClick={onNewCustomer}
+            >
+              <Icon name="plus" size={18} />
+              <span>לקוח / תלמיד חדש</span>
+            </button>
+          )}
+        </div>
+      )}
     </>
   );
 }

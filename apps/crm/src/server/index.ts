@@ -5,6 +5,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { loadDotEnv, loadEnvConfig } from "./config.js";
 import { CrmStore } from "./db.js";
+import { createGoogleCalendarClient } from "./googleCalendar.js";
 import { createIncomeSheetClient } from "./incomeSheet.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
 import { FollowupScheduler } from "./scheduler.js";
@@ -27,12 +28,14 @@ async function main(): Promise<void> {
   const store = await CrmStore.connect(env.mysqlUrl, env.tz);
   const scheduler = new FollowupScheduler(store, env.smtp);
   const incomeSheet = createIncomeSheetClient(env.incomeSheet);
+  const googleCalendar = createGoogleCalendarClient(env.googleCalendar);
   const aiCorrelator = createReceiptAiCorrelator(env.gemini);
   const service = new CrmService({
     store,
     smtp: env.smtp,
     scheduler,
     incomeSheet,
+    googleCalendar,
     aiCorrelator,
     sumitSync: env.sumitSync,
   });
@@ -41,6 +44,7 @@ async function main(): Promise<void> {
   scheduler.setSweepHook(async () => {
     await store.ensureSeriesHorizon();
     await service.syncDueEventsToIncomeSheet(true);
+    await service.syncDueEventsToGoogleCalendar(true);
     if (
       env.sumitSync.budgetInternalUrl &&
       Date.now() - lastSumitCachePullMs >= SUMIT_CACHE_PULL_INTERVAL_MS
@@ -80,7 +84,7 @@ async function main(): Promise<void> {
 
   const mode = env.smtp.host ? `real (${env.smtp.host})` : "simulated";
   console.log(
-    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
+    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${googleCalendar.enabled ? "on" : "off"} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
   );
 
   let shuttingDown = false;

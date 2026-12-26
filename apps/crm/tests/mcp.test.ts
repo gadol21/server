@@ -832,6 +832,52 @@ class InMemoryCrmStore implements CrmStorePort {
       .map((p) => this.withCustomerInfo(p));
   }
 
+  async updatePerformanceGoogleSync(
+    performanceId: number,
+    sync: { google_event_id: string | null; google_synced_at: string | null },
+  ): Promise<void> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) return;
+    p.google_event_id = sync.google_event_id;
+    p.google_synced_at = sync.google_synced_at;
+  }
+
+  async markCustomerPerformancesCalendarStale(customerId: number): Promise<number> {
+    let count = 0;
+    for (const p of this.performances) {
+      if (p.customer_id === customerId && p.status !== "canceled" && p.google_event_id) {
+        p.google_synced_at = null;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async markProductPerformancesCalendarStale(productKey: string): Promise<number> {
+    let count = 0;
+    for (const p of this.performances) {
+      if (p.product_key === productKey && p.status !== "canceled" && p.google_event_id) {
+        p.google_synced_at = null;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async listEventsDueForGoogleCalendarSync(): Promise<Performance[]> {
+    return this.performances
+      .filter(
+        (p) =>
+          (p.status !== "canceled" &&
+            (!p.google_event_id ||
+              !p.google_synced_at ||
+              (p.updated_at !== null && p.updated_at > p.google_synced_at))) ||
+          (p.status === "canceled" && Boolean(p.google_event_id)),
+      )
+      .sort((a, b) => a.event_date.localeCompare(b.event_date) || a.id - b.id)
+      .map((p) => this.withCustomerInfo(p));
+  }
+
   async getSumitReceipt(docId: number): Promise<SumitReceiptRecord | null> {
     const found = this.sumitReceipts.get(docId);
     return found ? { ...found, items: [...found.items] } : null;
@@ -998,6 +1044,7 @@ describe("CRM MCP server", () => {
         "resolve_sumit_receipt",
         "run_followups",
         "send_customer_email",
+        "sync_google_calendar",
         "update_customer",
         "update_customer_activity",
         "update_event_payment_status",

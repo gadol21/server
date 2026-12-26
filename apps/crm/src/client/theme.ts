@@ -12,6 +12,9 @@ export function readThemePreference(): ThemePreference {
   return "system";
 }
 
+export const THEME_COLOR_LIGHT = "#2643A8";
+export const THEME_COLOR_DARK = "#171C26";
+
 export function applyThemePreference(pref: ThemePreference): void {
   const metaContent = pref === "system" ? "light dark" : pref;
   let meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
@@ -22,6 +25,17 @@ export function applyThemePreference(pref: ThemePreference): void {
   }
   if (meta) {
     meta.content = metaContent;
+  }
+  const themeMetas = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]');
+  for (const tm of themeMetas) {
+    if (pref === "light") {
+      tm.content = THEME_COLOR_LIGHT;
+    } else if (pref === "dark") {
+      tm.content = THEME_COLOR_DARK;
+    } else {
+      tm.content =
+        tm.dataset.themeScheme === "dark" ? THEME_COLOR_DARK : THEME_COLOR_LIGHT;
+    }
   }
   try {
     if (pref === "system") {

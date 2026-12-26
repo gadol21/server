@@ -1062,6 +1062,8 @@ export class CrmStore {
       ["sheet_row_date", "ALTER TABLE performances ADD COLUMN sheet_row_date VARCHAR(32) NULL"],
       ["sheet_row_title", "ALTER TABLE performances ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
       ["sheet_consolidated_by_doc_id", "ALTER TABLE performances ADD COLUMN sheet_consolidated_by_doc_id BIGINT NULL"],
+      ["google_event_id", "ALTER TABLE performances ADD COLUMN google_event_id VARCHAR(255) NULL"],
+      ["google_synced_at", "ALTER TABLE performances ADD COLUMN google_synced_at VARCHAR(32) NULL"],
     ]);
   }
 
@@ -2722,6 +2724,84 @@ export class CrmStore {
          AND (p.series_id IS NULL OR p.event_date <= ?)
        ORDER BY p.event_date ASC, p.id ASC`,
       [rollingWindowEndIso],
+    );
+    return rows.map(rowToPerformance);
+  }
+
+  async updatePerformanceGoogleSync(
+    performanceId: number,
+    sync: {
+      google_event_id: string | null;
+      google_synced_at: string | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute(
+      `UPDATE performances
+       SET google_event_id = ?,
+           google_synced_at = ?
+       WHERE id = ?`,
+      [sync.google_event_id, sync.google_synced_at, performanceId],
+    );
+  }
+
+  async markCustomerPerformancesCalendarStale(
+    customerId: number,
+    conn?: PoolConnection,
+  ): Promise<number> {
+    const q = conn ?? this.pool;
+    const [res] = await q.execute<ResultSetHeader>(
+      `UPDATE performances
+       SET google_synced_at = NULL
+       WHERE lead_id = ?
+         AND status != 'canceled'
+         AND google_event_id IS NOT NULL`,
+      [customerId],
+    );
+    return res.affectedRows;
+  }
+
+  async markProductPerformancesCalendarStale(
+    productKey: string,
+    conn?: PoolConnection,
+  ): Promise<number> {
+    const q = conn ?? this.pool;
+    const [res] = await q.execute<ResultSetHeader>(
+      `UPDATE performances
+       SET google_synced_at = NULL
+       WHERE product_key = ?
+         AND status != 'canceled'
+         AND google_event_id IS NOT NULL`,
+      [productKey],
+    );
+    return res.affectedRows;
+  }
+
+  /**
+   * Lists performances & vocal lessons that need to be synced to Google Calendar:
+   * - non-canceled events never synced, marked stale, or updated after their last sync
+   * - canceled events that still carry a google_event_id needing deletion
+   */
+  async listEventsDueForGoogleCalendarSync(): Promise<Performance[]> {
+    const [rows] = await this.pool.query<PerformanceRow[]>(
+      `SELECT p.*,
+              l.full_name AS customer_name,
+              l.organization AS customer_organization,
+              l.phone AS customer_phone,
+              l.payer_name AS customer_payer_name
+       FROM performances p
+       INNER JOIN leads l ON l.id = p.lead_id
+       WHERE (
+               p.status != 'canceled'
+               AND (
+                 p.google_event_id IS NULL
+                 OR p.google_synced_at IS NULL
+                 OR (p.updated_at IS NOT NULL AND p.updated_at > p.google_synced_at)
+               )
+             )
+          OR (p.status = 'canceled' AND p.google_event_id IS NOT NULL)
+       ORDER BY p.event_date ASC, p.id ASC`,
     );
     return rows.map(rowToPerformance);
   }

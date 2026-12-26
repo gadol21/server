@@ -4,6 +4,7 @@ import type {
   AppStateResponse,
   Customer,
   EventKind,
+  GoogleCalendarSyncResult,
   NotificationItem,
   PaymentReminderItem,
   Performance,
@@ -11,7 +12,7 @@ import type {
   RecurringLessonSeries,
   SumitReceiptRecord,
 } from "../shared/types.js";
-import { api, getErrorMessage } from "./api.js";
+import { AuthRequiredError, api, getErrorMessage } from "./api.js";
 import { AlertsBar } from "./components/AlertsBar.js";
 import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog.js";
 import { CustomerDrawer } from "./components/CustomerDrawer.js";
@@ -21,7 +22,9 @@ import { EmailPreviewDialog } from "./components/EmailPreviewDialog.js";
 import { FilterToolbar, type AudienceFilter } from "./components/FilterToolbar.js";
 import { Header } from "./components/Header.js";
 import { HelpDialog } from "./components/HelpDialog.js";
+import { Icon } from "./components/Icon.js";
 import { ImportDialog } from "./components/ImportDialog.js";
+import { InstallPwaDialog } from "./components/InstallPwaDialog.js";
 import { PaymentRemindersStrip } from "./components/PaymentRemindersStrip.js";
 import {
   PaymentWhatsappDialog,
@@ -34,7 +37,13 @@ import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
 import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
-import { addLocalDaysIso, currentMonthIso, localTodayIso } from "./dateUtils.js";
+import {
+  addLocalDaysIso,
+  currentMonthIso,
+  localTodayIso,
+  shiftDaysIso,
+  startOfWeekSundayIso,
+} from "./dateUtils.js";
 import {
   EMPTY_FILTERS,
   filterAndSortCustomers,
@@ -47,6 +56,13 @@ import {
   isStudentMissingNextLesson,
   isVocalStudent,
 } from "./performanceLabels.js";
+import {
+  parseStartupParams,
+  reauthenticate,
+  registerServiceWorker,
+  useOnlineStatus,
+  usePwaInstall,
+} from "./pwa.js";
 import {
   buildWorkspaceUrlSearch,
   readWorkspaceUrlState,
@@ -77,11 +93,20 @@ function CrmWorkspace() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const perfSearchInputRef = useRef<HTMLInputElement>(null);
 
+  const initialStartupRef = useRef<ReturnType<typeof parseStartupParams> | null>(null);
+  if (initialStartupRef.current === null) {
+    initialStartupRef.current =
+      typeof window !== "undefined"
+        ? parseStartupParams(window.location.search)
+        : parseStartupParams("");
+  }
+  const initialStartup = initialStartupRef.current;
+
   const initialUrlRef = useRef<ReturnType<typeof readWorkspaceUrlState> | null>(null);
   if (initialUrlRef.current === null) {
     initialUrlRef.current =
       typeof window !== "undefined"
-        ? readWorkspaceUrlState(window.location.search)
+        ? readWorkspaceUrlState(initialStartup.cleanedSearch)
         : readWorkspaceUrlState("");
   }
   const initialUrl = initialUrlRef.current;
@@ -92,7 +117,6 @@ function CrmWorkspace() {
       initialUrl.filters.product ||
       initialUrl.filters.nextContact,
   );
-  const tabAutoSelectedRef = useRef(hasExplicitInitialTabOrFilter);
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [performances, setPerformances] = useState<Performance[]>([]);
@@ -103,12 +127,26 @@ function CrmWorkspace() {
   const [config, setConfig] = useState<AppConfigSummary>(DEFAULT_CONFIG);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [installDialogOpen, setInstallDialogOpen] = useState(false);
   const [nowDate, setNowDate] = useState<Date>(() => new Date());
   const todayIso = useMemo(() => localTodayIso(nowDate), [nowDate]);
+
+  const handlePwaInstalled = useCallback(() => {
+    setInstallDialogOpen(false);
+    toast("האפליקציה הותקנה בהצלחה ✓", "success");
+  }, [toast]);
+  const pwa = usePwaInstall(handlePwaInstalled);
+  const isOnline = useOnlineStatus();
+  const prevOnlineRef = useRef(isOnline);
 
   const [section, setSection] = useState<AppSection>(() => initialUrl.section ?? "customers");
   const [calendarMonth, setCalendarMonth] = useState<string>(
     () => initialUrl.month ?? currentMonthIso(localTodayIso()),
+  );
+  const [calendarWeekStart, setCalendarWeekStart] = useState<string>(() =>
+    startOfWeekSundayIso(initialUrl.week ?? localTodayIso()),
   );
   const [perfView, setPerfView] = useState<PerformanceViewMode>(
     () => initialUrl.perfView ?? "calendar",
@@ -127,14 +165,21 @@ function CrmWorkspace() {
     () => initialUrl.drawerCustomerId,
   );
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [createDialogOpen, setCreateDialogOpen] = useState(
+    () => initialStartup.action === "new-customer",
+  );
   const [performanceDialog, setPerformanceDialog] = useState<{
     open: boolean;
     performance: Performance | null;
     initialDate?: string | null;
+    initialTime?: string | null;
     initialCustomerId?: number | null;
     initialEventKind?: EventKind;
-  }>({ open: false, performance: null });
+  }>(() =>
+    initialStartup.action === "new-performance"
+      ? { open: true, performance: null, initialDate: localTodayIso() }
+      : { open: false, performance: null },
+  );
   const [sumitDialogOpen, setSumitDialogOpen] = useState(false);
   const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
@@ -147,6 +192,7 @@ function CrmWorkspace() {
     tab: "general",
   });
   const [runningFollowups, setRunningFollowups] = useState(false);
+  const [syncingGoogleCalendar, setSyncingGoogleCalendar] = useState(false);
   const [updatingStatusId, setUpdatingStatusId] = useState<number | null>(null);
   const [snoozingId, setSnoozingId] = useState<number | null>(null);
   const [markingPaidId, setMarkingPaidId] = useState<number | null>(null);
@@ -155,36 +201,19 @@ function CrmWorkspace() {
     try {
       const data = await api<AppStateResponse>("GET", "/api/state");
       setCustomers(data.customers);
-      const nextPerformances = data.performances ?? [];
-      setPerformances(nextPerformances);
+      setPerformances(data.performances ?? []);
       setRecurringSeries(data.recurring_series ?? []);
       setPaymentReminders(data.payment_reminders ?? []);
       setPendingSumitReceipts(data.pending_sumit_receipts ?? []);
       setNotifications(data.notifications);
       setConfig(data.config);
-      const now = new Date();
-      const today = localTodayIso(now);
-      setNowDate(now);
+      setNowDate(new Date());
       setLoadError(null);
-
-      // Default to "today" when urgent/today calls or unpaid ended vocal lessons exist, otherwise fall back to "all"
-      if (!tabAutoSelectedRef.current) {
-        tabAutoSelectedRef.current = true;
-        const unpaidVocalByCustomer = groupUnpaidEndedVocalLessons(
-          nextPerformances,
-          data.config.products,
-          now,
-          today,
-        );
-        const hasDue = data.customers.some(
-          (c) =>
-            c.status !== "irrelevant" &&
-            ((Boolean(c.next_contact_date) && c.next_contact_date! <= today) ||
-              unpaidVocalByCustomer.has(c.id)),
-        );
-        setWorkspaceTab(hasDue ? "today" : "all");
-      }
+      setAuthRequired(false);
     } catch (err) {
+      if (err instanceof AuthRequiredError) {
+        setAuthRequired(true);
+      }
       if (isInitial) {
         const msg = getErrorMessage(err);
         setLoadError(msg);
@@ -203,6 +232,33 @@ function CrmWorkspace() {
     void load(true);
   }, [load]);
 
+  // Register PWA service worker for app-shell caching and update/reauth notifications
+  useEffect(() => {
+    return registerServiceWorker({
+      onUpdateAvailable: () => setUpdateAvailable(true),
+      onAuthRequired: () => setAuthRequired(true),
+    });
+  }, []);
+
+  // Automatically refresh data once connectivity returns after being offline
+  useEffect(() => {
+    if (!prevOnlineRef.current && isOnline) {
+      void load().catch(() => {});
+    }
+    prevOnlineRef.current = isOnline;
+  }, [isOnline, load]);
+
+  const handleInstallPwa = useCallback(async () => {
+    if (pwa.canPromptInstall) {
+      const outcome = await pwa.promptInstall();
+      if (outcome === "unavailable") {
+        setInstallDialogOpen(true);
+      }
+      return;
+    }
+    setInstallDialogOpen(true);
+  }, [pwa]);
+
   // Dynamic browser tab title anchored to business name & active section
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -217,9 +273,11 @@ function CrmWorkspace() {
   // Keep workspace section, tab, calendar state, filters, sort, and open drawer ID synced to URL query string
   useEffect(() => {
     if (typeof window === "undefined") return;
+    const currentWeekStart = startOfWeekSundayIso(todayIso);
     const nextSearch = buildWorkspaceUrlSearch({
       section,
       month: calendarMonth !== currentMonthIso(todayIso) ? calendarMonth : undefined,
+      week: calendarWeekStart !== currentWeekStart ? calendarWeekStart : undefined,
       perfView,
       tab: workspaceTab,
       filters,
@@ -234,6 +292,7 @@ function CrmWorkspace() {
   }, [
     section,
     calendarMonth,
+    calendarWeekStart,
     todayIso,
     perfView,
     workspaceTab,
@@ -261,6 +320,7 @@ function CrmWorkspace() {
     paymentWhatsappTarget !== null ||
     importOpen ||
     helpOpen ||
+    installDialogOpen ||
     settingsState.open;
 
   // Background polling & clock refresh every 30s (advances nowDate so newly ended unpaid lessons appear automatically)
@@ -597,6 +657,34 @@ function CrmWorkspace() {
     }
   };
 
+  const handleSyncGoogleCalendar = async (options?: { force?: boolean }) => {
+    if (syncingGoogleCalendar) return;
+    setSyncingGoogleCalendar(true);
+    try {
+      const res = await api<GoogleCalendarSyncResult>("POST", "/api/calendar/sync", {
+        force: Boolean(options?.force),
+      });
+      await load();
+      if (res.warning) {
+        toast(res.warning, "error");
+      } else {
+        const parts: string[] = [];
+        if (res.created > 0) parts.push(`נוספו ${res.created}`);
+        if (res.updated > 0) parts.push(`עודכנו ${res.updated}`);
+        if (res.deleted > 0) parts.push(`הוסרו ${res.deleted}`);
+        if (parts.length === 0) {
+          toast("כל ההופעות והשיעורים כבר מעודכנים ביומן Google", "success");
+        } else {
+          toast(`יומן Google סונכרן: ${parts.join(" · ")}`, "success");
+        }
+      }
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSyncingGoogleCalendar(false);
+    }
+  };
+
   const handleOpenWhatsappPreview = async (id: number) => {
     const target = customers.find((c) => c.id === id);
     if (!target?.phone) {
@@ -797,8 +885,36 @@ function CrmWorkspace() {
     setDrawerCustomerId(null);
     setAudienceFilter("all");
     setFilters(EMPTY_FILTERS);
-    setWorkspaceTab(dueCustomers.length > 0 ? "today" : "all");
+    setWorkspaceTab("today");
   };
+
+  const handleChangeWeekStart = useCallback((nextWeekStart: string) => {
+    const normalized = startOfWeekSundayIso(nextWeekStart);
+    setCalendarWeekStart(normalized);
+    // Keep monthly view aligned with the middle day (Wednesday) of the navigated week
+    setCalendarMonth(shiftDaysIso(normalized, 3).slice(0, 7));
+  }, []);
+
+  const handleChangePerfView = useCallback(
+    (nextMode: PerformanceViewMode) => {
+      if (nextMode === "week" && perfView !== "week") {
+        if (selectedCalendarDay && selectedCalendarDay.startsWith(calendarMonth)) {
+          setCalendarWeekStart(startOfWeekSundayIso(selectedCalendarDay));
+        } else if (calendarMonth === currentMonthIso(todayIso)) {
+          setCalendarWeekStart(startOfWeekSundayIso(todayIso));
+        } else {
+          const weekMidMonth = shiftDaysIso(calendarWeekStart, 3).slice(0, 7);
+          if (weekMidMonth !== calendarMonth) {
+            setCalendarWeekStart(startOfWeekSundayIso(`${calendarMonth}-01`));
+          }
+        }
+      }
+      setPerfView(nextMode);
+    },
+    [calendarMonth, calendarWeekStart, perfView, selectedCalendarDay, todayIso],
+  );
+
+  const isCalendarLikeView = perfView === "calendar" || perfView === "week";
 
   return (
     <>
@@ -809,7 +925,7 @@ function CrmWorkspace() {
         upcomingPerformancesCount={upcomingPerformances.length}
         pendingSumitCount={pendingSumitReceipts.length}
         selectedPerformanceDate={
-          section === "performances" && perfView === "calendar" ? selectedCalendarDay : null
+          section === "performances" && isCalendarLikeView ? selectedCalendarDay : null
         }
         onSelectSection={setSection}
         onGoHome={handleReturnHome}
@@ -819,7 +935,7 @@ function CrmWorkspace() {
             open: true,
             performance: null,
             initialDate:
-              (section === "performances" && perfView === "calendar"
+              (section === "performances" && isCalendarLikeView
                 ? selectedCalendarDay
                 : null) ?? todayIso,
           })
@@ -828,9 +944,92 @@ function CrmWorkspace() {
         onOpenImport={() => setImportOpen(true)}
         onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
         onOpenHelp={() => setHelpOpen(true)}
+        canInstallPwa={!pwa.isInstalled}
+        onInstallPwa={() => void handleInstallPwa()}
       />
 
       <div className="workspace-container">
+        {!isOnline && (
+          <div className="pwa-strip pwa-strip-offline" role="status" aria-live="polite">
+            <span className="pwa-strip-icon">
+              <Icon name="wifi-off" size={16} />
+            </span>
+            <span className="pwa-strip-text">
+              אין חיבור לאינטרנט כרגע — המערכת תתעדכן אוטומטית כשהחיבור יחזור.
+            </span>
+          </div>
+        )}
+
+        {authRequired && (
+          <div className="pwa-strip pwa-strip-auth" role="alert">
+            <span className="pwa-strip-icon">
+              <Icon name="alert-triangle" size={16} />
+            </span>
+            <span className="pwa-strip-text">
+              פג תוקף ההתחברות. יש להתחבר מחדש כדי להמשיך לטעון ולשמור נתונים.
+            </span>
+            <button type="button" className="primary pwa-strip-btn" onClick={reauthenticate}>
+              התחבר מחדש
+            </button>
+          </div>
+        )}
+
+        {updateAvailable && (
+          <div className="pwa-strip pwa-strip-update" role="status" aria-live="polite">
+            <span className="pwa-strip-icon">
+              <Icon name="refresh-cw" size={16} />
+            </span>
+            <span className="pwa-strip-text">גרסה חדשה של המערכת זמינה.</span>
+            <button
+              type="button"
+              className="primary pwa-strip-btn"
+              onClick={() => window.location.reload()}
+            >
+              רענן עכשיו
+            </button>
+            <button
+              type="button"
+              className="icon-close pwa-strip-close"
+              aria-label="סגור הודעת עדכון"
+              onClick={() => setUpdateAvailable(false)}
+            >
+              <Icon name="x" size={15} />
+            </button>
+          </div>
+        )}
+
+        {pwa.bannerVisible && (
+          <div
+            id="pwaInstallBanner"
+            className="pwa-strip pwa-strip-install"
+            role="region"
+            aria-label="התקנת האפליקציה"
+          >
+            <span className="pwa-strip-icon">
+              <Icon name="download" size={16} />
+            </span>
+            <span className="pwa-strip-text">
+              התקיני את המערכת כאפליקציה לגישה מהירה מהמסך הראשי.
+            </span>
+            <button
+              id="pwaInstallBannerBtn"
+              type="button"
+              className="primary pwa-strip-btn"
+              onClick={() => void handleInstallPwa()}
+            >
+              התקן
+            </button>
+            <button
+              type="button"
+              className="icon-close pwa-strip-close"
+              aria-label="סגור הצעת התקנה"
+              onClick={pwa.dismissBanner}
+            >
+              <Icon name="x" size={15} />
+            </button>
+          </div>
+        )}
+
         <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
 
         {paymentReminders.length > 0 && (
@@ -853,6 +1052,7 @@ function CrmWorkspace() {
               products={config.products}
               todayIso={todayIso}
               monthIso={calendarMonth}
+              weekStartIso={calendarWeekStart}
               viewMode={perfView}
               selectedDayIso={selectedCalendarDay}
               searchInputRef={perfSearchInputRef}
@@ -865,19 +1065,22 @@ function CrmWorkspace() {
                 void load(true);
               }}
               onChangeMonth={setCalendarMonth}
-              onChangeViewMode={setPerfView}
-              onCreatePerformance={(defaultDate) =>
+              onChangeWeekStart={handleChangeWeekStart}
+              onChangeViewMode={handleChangePerfView}
+              onCreatePerformance={(defaultDate, defaultTime) =>
                 setPerformanceDialog({
                   open: true,
                   performance: null,
                   initialDate: defaultDate ?? todayIso,
+                  initialTime: defaultTime ?? null,
                 })
               }
-              onCreateLesson={(defaultDate) =>
+              onCreateLesson={(defaultDate, defaultTime) =>
                 setPerformanceDialog({
                   open: true,
                   performance: null,
                   initialDate: defaultDate ?? todayIso,
+                  initialTime: defaultTime ?? null,
                   initialEventKind: "lesson",
                 })
               }
@@ -885,6 +1088,10 @@ function CrmWorkspace() {
                 setPerformanceDialog({ open: true, performance: perf })
               }
               onOpenCustomer={(id) => setDrawerCustomerId(id)}
+              googleCalendarConfigured={Boolean(config.google_calendar_configured)}
+              googleCalendarTarget={config.google_calendar_target ?? ""}
+              syncingGoogleCalendar={syncingGoogleCalendar}
+              onSyncGoogleCalendar={handleSyncGoogleCalendar}
             />
           </main>
         ) : (
@@ -1032,6 +1239,7 @@ function CrmWorkspace() {
             : null
         }
         initialDate={performanceDialog.initialDate}
+        initialTime={performanceDialog.initialTime}
         initialCustomerId={performanceDialog.initialCustomerId}
         initialEventKind={performanceDialog.initialEventKind}
         customers={customers}
@@ -1113,8 +1321,18 @@ function CrmWorkspace() {
       <HelpDialog
         open={helpOpen}
         emailMode={config.email_mode}
+        canInstallPwa={!pwa.isInstalled}
+        onInstallPwa={() => void handleInstallPwa()}
         onClose={() => setHelpOpen(false)}
         onOpenSettings={() => setSettingsState({ open: true, tab: "general" })}
+      />
+
+      <InstallPwaDialog
+        open={installDialogOpen}
+        mode={pwa.installGuideMode}
+        canPromptInstall={pwa.canPromptInstall}
+        onPromptInstall={() => void handleInstallPwa()}
+        onClose={() => setInstallDialogOpen(false)}
       />
     </>
   );

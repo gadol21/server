@@ -148,3 +148,143 @@ export function buildMonthCalendarCells(monthIso: string): CalendarDayCell[] {
   }
   return cells;
 }
+
+export const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseIsoDateUtc(iso: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== mo - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return dt;
+}
+
+function formatUtcDateIso(dt: Date): string {
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function isValidIsoDate(iso: string): boolean {
+  return parseIsoDateUtc(iso) !== null;
+}
+
+/** Shift an ISO YYYY-MM-DD calendar date by deltaDays without DST/timezone drift. */
+export function shiftDaysIso(iso: string, deltaDays: number): string {
+  const dt = parseIsoDateUtc(iso);
+  if (!dt) return iso;
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return formatUtcDateIso(dt);
+}
+
+/** Return the Israeli week start (Sunday, YYYY-MM-DD) containing the given ISO date. */
+export function startOfWeekSundayIso(iso: string): string {
+  const dt = parseIsoDateUtc(iso);
+  if (!dt) return iso;
+  const dow = dt.getUTCDay(); // 0 = Sunday
+  dt.setUTCDate(dt.getUTCDate() - dow);
+  return formatUtcDateIso(dt);
+}
+
+export interface WeekDayInfo {
+  iso: string;
+  dayOfMonth: number;
+  monthNumber: number;
+  weekdayIndex: number; // 0 = Sunday .. 6 = Saturday
+  weekdayShort: string;
+  weekdayLong: string;
+}
+
+/** Build the 7 consecutive Israeli days (Sunday–Saturday) starting from weekStartIso. */
+export function buildWeekDays(weekStartIso: string): WeekDayInfo[] {
+  const sundayIso = startOfWeekSundayIso(weekStartIso);
+  const startDt = parseIsoDateUtc(sundayIso);
+  if (!startDt) return [];
+  const longWeekdayFmt = new Intl.DateTimeFormat("he-IL", {
+    weekday: "long",
+    timeZone: "UTC",
+  });
+  const days: WeekDayInfo[] = [];
+  for (let i = 0; i < 7; i++) {
+    const dt = new Date(startDt.getTime());
+    dt.setUTCDate(startDt.getUTCDate() + i);
+    days.push({
+      iso: formatUtcDateIso(dt),
+      dayOfMonth: dt.getUTCDate(),
+      monthNumber: dt.getUTCMonth() + 1,
+      weekdayIndex: i,
+      weekdayShort: HEBREW_WEEKDAYS_SHORT[i] ?? "",
+      weekdayLong: longWeekdayFmt.format(dt),
+    });
+  }
+  return days;
+}
+
+/** Format a 7-day Sunday–Saturday Hebrew date range (e.g. "20–26 בדצמבר 2026"). */
+export function fmtWeekRangeHebrew(weekStartIso: string): string {
+  const sundayIso = startOfWeekSundayIso(weekStartIso);
+  const startDt = parseIsoDateUtc(sundayIso);
+  if (!startDt) return weekStartIso;
+  const endDt = new Date(startDt.getTime());
+  endDt.setUTCDate(startDt.getUTCDate() + 6);
+  const fmt = new Intl.DateTimeFormat("he-IL", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  if (typeof fmt.formatRange === "function") {
+    return fmt.formatRange(startDt, endDt);
+  }
+  return `${fmt.format(startDt)} – ${fmt.format(endDt)}`;
+}
+
+/** Parse "HH:MM" (24-hour) into minutes since midnight [0, 1439], or null if invalid/absent. */
+export function parseTimeToMinutes(time: string | null | undefined): number | null {
+  if (!time) return null;
+  const m = /^(\d{2}):(\d{2})$/.exec(time.trim());
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+/** Format minutes since midnight (wrapping modulo 24h) as 24-hour "HH:MM". */
+export function formatMinutesToHHMM(totalMinutes: number): string {
+  const normalized = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const hh = Math.floor(normalized / 60);
+  const mm = normalized % 60;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+
+/** Format an event's start–end time range as "HH:MM–HH:MM". */
+export function formatTimeRange(eventTime: string, durationMinutes: number): string {
+  const start = parseTimeToMinutes(eventTime);
+  if (start === null) return eventTime;
+  const safeDuration = Number.isFinite(durationMinutes) && durationMinutes > 0 ? durationMinutes : 60;
+  return `${formatMinutesToHHMM(start)}–${formatMinutesToHHMM(start + safeDuration)}`;
+}
+
+/** Format a duration in minutes into concise natural Hebrew (e.g. "45 דק׳", "שעה", "שעה ו-30 דק׳"). */
+export function formatDurationHebrew(durationMinutes: number): string {
+  if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) return "";
+  const total = Math.round(durationMinutes);
+  const hours = Math.floor(total / 60);
+  const mins = total % 60;
+  if (hours === 0) return `${mins} דק׳`;
+  const hoursLabel = hours === 1 ? "שעה" : hours === 2 ? "שעתיים" : `${hours} שעות`;
+  if (mins === 0) return hoursLabel;
+  return `${hoursLabel} ו-${mins} דק׳`;
+}
+

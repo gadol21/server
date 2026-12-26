@@ -120,4 +120,29 @@ export const registerPerformanceTools: McpRegistrar = (server, service) => {
         return { ok: true, deleted_performance_id: id };
       }),
   );
+
+  server.registerTool(
+    "sync_google_calendar",
+    {
+      title: "Sync Performances & Vocal Lessons to Google Calendar",
+      description:
+        "Sync unsynced, modified, or canceled performances and vocal lessons to the configured Google Calendar (GOOGLE_CALENDAR_ID). Pass force=true to re-push all active events.",
+      inputSchema: z.object({
+        force: z
+          .boolean()
+          .optional()
+          .describe("When true, re-upserts all active performances/lessons even if already synced."),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ force }) =>
+      runTool("sync_google_calendar", async () => {
+        return service.syncGoogleCalendarNow({ force: Boolean(force) });
+      }),
+  );
 };

@@ -6,11 +6,20 @@ import { ModalDialog } from "./ModalDialog.js";
 export interface HelpDialogProps {
   open: boolean;
   emailMode: EmailMode;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
   onClose: () => void;
   onOpenSettings: () => void;
 }
 
-export function HelpDialog({ open, emailMode, onClose, onOpenSettings }: HelpDialogProps) {
+export function HelpDialog({
+  open,
+  emailMode,
+  canInstallPwa = false,
+  onInstallPwa,
+  onClose,
+  onOpenSettings,
+}: HelpDialogProps) {
   const titleId = useId();
   const isReal = emailMode === "real";
 
@@ -92,6 +101,26 @@ export function HelpDialog({ open, emailMode, onClose, onOpenSettings }: HelpDia
               </li>
             </ul>
           </section>
+          {canInstallPwa && onInstallPwa && (
+            <section className="help-card">
+              <h3>התקנה כאפליקציה בטלפון או במחשב</h3>
+              <p>
+                אפשר להוסיף את המערכת למסך הבית או לשולחן העבודה לפתיחה מהירה בלחיצה אחת, בחלון
+                מלא ונוח.
+              </p>
+              <button
+                type="button"
+                className="ghost help-install-btn"
+                onClick={() => {
+                  onClose();
+                  onInstallPwa();
+                }}
+              >
+                <Icon name="download" size={15} />
+                <span>התקן כאפליקציה</span>
+              </button>
+            </section>
+          )}
         </div>
 
         <div className="dlg-actions">

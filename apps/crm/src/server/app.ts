@@ -406,6 +406,11 @@ export function createApp({
     return c.json(await service.markPaymentLinkSent(performanceId));
   });
 
+  app.post("/api/calendar/sync", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { force?: unknown };
+    return c.json(await service.syncGoogleCalendarNow({ force: Boolean(body.force) }));
+  });
+
   // ------------------------------------------------ recurring lesson series
   app.get("/api/recurring-series", async (c) => {
     const rawCid = c.req.query("customer_id")?.trim();
@@ -659,7 +664,13 @@ export function createApp({
     });
     app.use("/*", async (c, next) => {
       await next();
-      if (!c.req.path.startsWith("/assets/")) {
+      if (c.req.path === "/manifest.webmanifest" && c.res.status === 200) {
+        c.header("Content-Type", "application/manifest+json; charset=utf-8");
+        c.header("Cache-Control", "no-cache");
+      } else if (c.req.path === "/sw.js" && c.res.status === 200) {
+        c.header("Content-Type", "application/javascript; charset=utf-8");
+        c.header("Cache-Control", "no-cache, no-store, must-revalidate");
+      } else if (!c.req.path.startsWith("/assets/")) {
         c.header("Cache-Control", "no-cache");
       }
     });

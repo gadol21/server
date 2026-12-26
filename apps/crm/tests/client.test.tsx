@@ -205,6 +205,29 @@ describe("React CRM client", () => {
       if (method === "POST" && url === "/api/run-followups") {
         return jsonResponse({ ok: true });
       }
+      if (method === "POST" && url === "/api/calendar/sync") {
+        let created = 0;
+        const syncedAt = "2026-12-26T12:00:00";
+        state = {
+          ...state,
+          performances: (state.performances ?? []).map((p) => {
+            if (p.status !== "canceled" && !p.google_event_id) {
+              created += 1;
+              return { ...p, google_event_id: `evt_${p.id}`, google_synced_at: syncedAt };
+            }
+            return p;
+          }),
+        };
+        const activeCount = (state.performances ?? []).filter((p) => p.status !== "canceled").length;
+        return jsonResponse({
+          created,
+          updated: 0,
+          deleted: 0,
+          failed: 0,
+          total_active: activeCount,
+          synced_total: activeCount,
+        });
+      }
       if (method === "POST" && url === "/api/customers") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Partial<Customer>;
         const created = makeCustomer({
@@ -2003,6 +2026,114 @@ describe("React CRM client", () => {
     });
   });
 
+  it("does not flash loading state or double-fetch receipts when ignoring a Sumit receipt", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7101,
+        doc_number: 501,
+        doc_date: "2026-12-25",
+        customer_name: "יעל שיר",
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 7102,
+        doc_number: 502,
+        doc_date: "2026-12-26",
+        customer_name: "עומר דן",
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור גיטרה",
+        total_agorot: 25000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור גיטרה", quantity: 1, total: 25000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-26T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    const countReceiptsGets = () =>
+      fetchMock.mock.calls.filter(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        return method === "GET" && url === "/api/sumit/receipts";
+      }).length;
+
+    const countStateGets = () =>
+      fetchMock.mock.calls.filter(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        return method === "GET" && url === "/api/state";
+      }).length;
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerSumitBadgeBtn")!);
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+    await waitFor(() => {
+      expect(countReceiptsGets()).toBe(1);
+    });
+    expect(within(dlg).getByText(/יעל שיר/)).toBeTruthy();
+    expect(within(dlg).getByText(/עומר דן/)).toBeTruthy();
+
+    let sawLoadingPlaceholder = false;
+    let remainingReceiptUnmounted = false;
+    const observer = new MutationObserver(() => {
+      if (dlg.textContent?.includes("טוען קבלות…")) {
+        sawLoadingPlaceholder = true;
+      }
+      if (!dlg.textContent?.includes("עומר דן")) {
+        remainingReceiptUnmounted = true;
+      }
+    });
+    observer.observe(dlg, { childList: true, subtree: true, characterData: true });
+
+    const stateGetsBefore = countStateGets();
+    const ignoreButtons = within(dlg).getAllByRole("button", { name: "התעלם מקבלה" });
+    await user.click(ignoreButtons[0]!);
+    const confirmDlg = screen.getByRole("dialog", { name: /להתעלם מהקבלה/ });
+    await user.click(within(confirmDlg).getByRole("button", { name: "כן, התעלם מקבלה" }));
+
+    await waitFor(() => {
+      expect(within(dlg).queryByText(/יעל שיר/)).toBeNull();
+      expect(countStateGets()).toBe(stateGetsBefore + 1);
+      expect(countReceiptsGets()).toBe(2);
+    });
+
+    // Give React effects a tick to ensure updating pendingSumitReceipts does not trigger a 3rd fetch
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    observer.disconnect();
+
+    expect(sawLoadingPlaceholder).toBe(false);
+    expect(remainingReceiptUnmounted).toBe(false);
+    expect(countReceiptsGets()).toBe(2);
+    expect(within(dlg).getByText(/עומר דן/)).toBeTruthy();
+    expect(within(dlg).getByRole("tab", { name: "היסטוריה (1)" })).toBeTruthy();
+  });
+
   it("uses an explicit 24-hour time input with normalization and validation", async () => {
     expect(normalizeTime24h("")).toBe("");
     expect(normalizeTime24h("18:00")).toBe("18:00");
@@ -2184,6 +2315,263 @@ describe("React CRM client", () => {
     await waitFor(() => {
       expect(within(agenda).getByRole("button", { name: "מאיה לוי" })).toBeTruthy();
     });
+  });
+
+  it("always opens on Today tab by default even when there are no due items or unpaid lessons", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 31,
+        full_name: "אורי עתיד",
+        phone: "054-1112233",
+        status: "active",
+        products: ["band"],
+        next_contact_date: "2099-01-01",
+      }),
+    ];
+    state.performances = [];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("היום טופל במלואו!")).toBeTruthy();
+
+    // Switching to All Customers and clicking the brand logo returns to Today even when empty
+    await user.click(document.getElementById("tab-all")!);
+    expect(document.getElementById("tab-all")?.getAttribute("aria-selected")).toBe("true");
+    await user.click(document.getElementById("brandHomeBtn")!);
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("displays Google Calendar sync status and triggers manual sync in PerformancesView", async () => {
+    const user = userEvent.setup();
+    state.config.google_calendar_configured = true;
+    state.config.google_calendar_target = "owner@gmail.com";
+    state.performances = [
+      {
+        id: 801,
+        customer_id: 1,
+        customer_name: "איתי לוי",
+        customer_organization: "",
+        customer_phone: "050-1112233",
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2026-12-28",
+        event_time: "20:00",
+        duration_minutes: 60,
+        location: "תל אביב",
+        price_ils: 2000,
+        status: "scheduled",
+        notes: "",
+        google_event_id: "evt_801",
+        google_synced_at: "2026-12-26T09:00:00",
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        created_at: "2026-12-25T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 802,
+        customer_id: 2,
+        customer_name: "נועה גל",
+        customer_organization: "",
+        customer_phone: "052-4445566",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2026-12-29",
+        event_time: "17:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 180,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        created_at: "2026-12-25T11:00:00",
+        updated_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Navigate to performances & lessons calendar
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await waitFor(() => {
+      expect(document.getElementById("googleCalendarSyncStatus")?.textContent).toContain(
+        "1 ממתינים לסנכרון ליומן",
+      );
+    });
+
+    const syncBtn = document.getElementById("syncGoogleCalendarBtn") as HTMLButtonElement;
+    expect(syncBtn).toBeTruthy();
+    await user.click(syncBtn);
+
+    await waitFor(() => {
+      expect(document.getElementById("googleCalendarSyncStatus")?.textContent).toContain(
+        "מסונכרן ליומן Google (2)",
+      );
+    });
+    expect(await screen.findByText(/יומן Google סונכרן: נוספו 1/)).toBeTruthy();
+  });
+
+  it("renders a Google Calendar-like 24-hour weekly view with proportional lesson blocks, overlaps, untimed bar, navigation, and slot time prefill", async () => {
+    const user = userEvent.setup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const sunday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay());
+    const dayAt = (offset: number) => {
+      const d = new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + offset);
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    };
+    const mondayIso = dayAt(1);
+    const wednesdayIso = dayAt(3);
+    const nextWeekMondayIso = dayAt(8);
+
+    const makePerf = (
+      id: number,
+      overrides: Partial<NonNullable<typeof state.performances>[number]>,
+    ) => ({
+      id,
+      customer_id: 1,
+      customer_name: "נועה אלון",
+      customer_organization: "",
+      customer_phone: "050-1111111",
+      product_key: "vocal_lesson",
+      event_kind: "lesson" as const,
+      event_date: mondayIso,
+      event_time: "16:00",
+      duration_minutes: 45,
+      location: "סטודיו",
+      price_ils: 200,
+      status: "scheduled" as const,
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status: "unpaid" as const,
+      payment_source: "none" as const,
+      created_at: "2026-12-01T10:00:00",
+      updated_at: null,
+      ...overrides,
+    });
+
+    state.performances = [
+      makePerf(801, {
+        customer_name: "נועה אלון",
+        event_date: mondayIso,
+        event_time: "16:00",
+        duration_minutes: 45,
+      }),
+      makePerf(802, {
+        customer_name: "יעל בר",
+        event_date: mondayIso,
+        event_time: "16:30",
+        duration_minutes: 60,
+        payment_status: "paid",
+      }),
+      makePerf(803, {
+        customer_name: "מתנ״ס מרכז",
+        event_kind: "performance",
+        product_key: "sing_along",
+        event_date: wednesdayIso,
+        event_time: null,
+        duration_minutes: 90,
+        price_ils: 3500,
+      }),
+      makePerf(804, {
+        customer_name: "שירה לוי",
+        event_date: nextWeekMondayIso,
+        event_time: "10:00",
+        duration_minutes: 45,
+      }),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+
+    // Switch to Weekly View ("לוח שבועי")
+    const weekTab = document.getElementById("perfViewWeekBtn")!;
+    await user.click(weekTab);
+    expect(weekTab.getAttribute("aria-selected")).toBe("true");
+
+    // All 24 hours (00:00 through 23:00) are rendered in the time gutter
+    const desktopWeek = document.querySelector(".perf-week-desktop") as HTMLElement;
+    expect(desktopWeek).toBeTruthy();
+    const hourLabels = Array.from(desktopWeek.querySelectorAll(".perf-week-time-label")).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(hourLabels).toHaveLength(24);
+    expect(hourLabels[0]).toBe("00:00");
+    expect(hourLabels[16]).toBe("16:00");
+    expect(hourLabels[23]).toBe("23:00");
+
+    // 7 Israeli day columns (Sunday through Saturday)
+    const headerDays = desktopWeek.querySelectorAll(".perf-week-day-head");
+    expect(headerDays).toHaveLength(7);
+    expect(headerDays[0]?.textContent).toContain("א׳");
+    expect(headerDays[6]?.textContent).toContain("ש׳");
+
+    // Weekly KPI summarizes performances, lessons, and total scheduled duration
+    const kpiLine = document.querySelector(".perf-kpi-line")!;
+    expect(kpiLine.textContent).toContain("1 הופעות");
+    expect(kpiLine.textContent).toContain("2 שיעורים");
+    expect(kpiLine.textContent).toContain("3 שעות ו-15 דק׳");
+
+    // Proportional timed lesson blocks display exact time range & side-by-side overlap widths
+    const lesson1 = desktopWeek.querySelector<HTMLButtonElement>('[data-performance-id="801"]')!;
+    const lesson2 = desktopWeek.querySelector<HTMLButtonElement>('[data-performance-id="802"]')!;
+    expect(lesson1.style.top).toBe("960px"); // 16:00 -> 16 * 60
+    expect(lesson1.style.height).toBe("43px"); // 45px - 2px separation
+    expect(lesson1.style.inlineSize).toBe("calc(50% - 4px)");
+    expect(lesson1.textContent).toContain("16:00–16:45");
+    expect(lesson1.textContent).toContain("נועה אלון");
+
+    expect(lesson2.style.top).toBe("990px"); // 16:30 -> 16.5 * 60
+    expect(lesson2.style.height).toBe("58px"); // 60px - 2px separation
+    expect(lesson2.style.inlineSize).toBe("calc(50% - 4px)");
+    expect(lesson2.textContent).toContain("16:30–17:30");
+
+    // Untimed event appears in the sticky "ללא שעה" all-day bar
+    const alldayBar = desktopWeek.querySelector(".perf-week-allday-grid") as HTMLElement;
+    expect(alldayBar).toBeTruthy();
+    expect(within(alldayBar).getByText("מתנ״ס מרכז")).toBeTruthy();
+
+    // Next-week lesson is hidden until clicking "הבא" (next week)
+    expect(desktopWeek.querySelector('[data-performance-id="804"]')).toBeNull();
+    await user.click(document.getElementById("nextWeekBtn")!);
+    expect(desktopWeek.querySelector('[data-performance-id="804"]')).toBeTruthy();
+    expect(desktopWeek.querySelector('[data-performance-id="801"]')).toBeNull();
+
+    // Jump back to current week via "היום"
+    await user.click(document.getElementById("todayWeekBtn")!);
+    expect(desktopWeek.querySelector('[data-performance-id="801"]')).toBeTruthy();
+
+    // Clicking an empty hour slot pre-fills date and HH:MM in PerformanceDialog
+    const slot = desktopWeek.querySelector<HTMLButtonElement>(
+      `button.perf-week-hour-slot[data-date="${wednesdayIso}"][data-hour="11"]`,
+    )!;
+    await user.click(slot);
+    const perfDlg = document.getElementById("performanceDlg")!;
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+    const dateInput = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
+    const timeInput = within(perfDlg).getByLabelText(/שעה/) as HTMLInputElement;
+    expect(dateInput.value).toBe(wednesdayIso);
+    expect(timeInput.value).toBe("11:00");
+    expect(todayIso.length).toBe(10);
   });
 
   it("configures 45-min and 60-min payment links in SettingsDialog and shows duration presets & payment link hint in PerformanceDialog", async () => {

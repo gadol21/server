@@ -1,6 +1,6 @@
 # MiroTalk + Coturn (STUN/TURN)
 
-Self-hosted [MiroTalk P2P](https://github.com/gadol21/mirotalk/tree/dev) (forked on `dev` with always-on low-latency music-lesson audio settings) paired with a hardened [`coturn`](https://github.com/coturn/coturn) STUN/TURN relay on the Oracle Cloud VM.
+Self-hosted [MiroTalk P2P](https://github.com/gadol21/mirotalk/tree/dev) paired with a hardened [`coturn`](https://github.com/coturn/coturn) STUN/TURN relay on the Oracle Cloud VM.
 
 ## Architecture
 
@@ -10,12 +10,11 @@ Self-hosted [MiroTalk P2P](https://github.com/gadol21/mirotalk/tree/dev) (forked
   - Direct peer-to-peer calls still connect directly whenever NAT allows (lowest latency); `coturn` handles NAT discovery (STUN) and acts as a fallback relay (TURN) for symmetric NATs or restrictive firewalls.
 - **Credentials & config (`~/mirotalk.env` and `~/coturn.conf`):** Auto-generated on the VM on first deploy by [`infra/deploy.sh`](../../infra/deploy.sh) with random `JWT_KEY`, `API_KEY_SECRET`, shared TURN credentials, and auto-detected VM public/private IPs. **No GitHub Secrets are required.**
 
-## Music-Lesson Defaults
+## Runtime Defaults
 
-The image starts with an empty `.env` (skipping upstream `.env.template` demo defaults) and sets the following in [`infra/apps/mirotalk.yaml`](../../infra/apps/mirotalk.yaml):
+The image starts with an empty `.env` (skipping upstream `.env.template` demo defaults) and configures the following in [`infra/apps/mirotalk.yaml`](../../infra/apps/mirotalk.yaml):
 
-- `CUSTOM_NOISE_SUPPRESSION_ENABLED=false` / `CUSTOM_NOISE_SUPPRESSION_DEFAULT=false` — disables RNNoise (`AudioWorklet`) and defaults to raw unprocessed audio (`noiseSuppression: false`, `echoCancellation: false`), while letting users opt in to browser-native **Noise Suppression** and **Echo Cancellation** independently from the audio menu or settings.
-- `DESKTOP_OPUS_DTX=false` / `MOBILE_OPUS_DTX=false` — disables discontinuous transmission so quiet sustained notes/instruments are never cut off.
+- Webpage audio uses standard MiroTalk defaults: RNNoise custom noise suppression enabled and on by default, browser Echo Cancellation and Auto Gain Control on by default (with toggles in the audio menu/settings), and standard WebRTC Opus SDP/jitter behavior. (The native Windows client in `gadol21/mirotalk/clients/windows` retains its own low-latency studio audio pipeline.)
 - `SURVEY_ENABLED=false` — disables the upstream post-call feedback redirect.
 - `TRUST_PROXY=true` — honors `X-Forwarded-*` headers from `cloudflared`.
 

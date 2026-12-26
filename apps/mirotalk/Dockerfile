@@ -1,7 +1,7 @@
 FROM node:26-alpine AS source
 
-# Pinned commit on gadol21/mirotalk `dev` branch (low-latency music-lesson audio defaults).
-ARG MIROTALK_REF=330358cb57b9ac253af014e82404db97438ad6a2
+# Pinned commit on gadol21/mirotalk `dev` branch (restored webpage audio defaults & iOS AEC fix).
+ARG MIROTALK_REF=4a9d9eb5b1bcff8a74622db734de817b16194a0f
 
 ADD https://github.com/gadol21/mirotalk/archive/${MIROTALK_REF}.tar.gz /tmp/mirotalk.tar.gz
 
@@ -24,7 +24,7 @@ COPY --from=source --chown=node:node /src/app ./app
 COPY --from=source --chown=node:node /src/public ./public
 
 # Use an empty .env instead of upstream .env.template so demo defaults (public Metered
-# TURN relay, RNNoise custom noise suppression, DTX, post-call survey) are never loaded.
+# TURN relay, post-call survey) are never loaded.
 RUN cp ./app/src/config.template.js ./app/src/config.js \
     && : > ./.env \
     && chown node:node ./app/src/config.js ./.env

@@ -736,6 +736,11 @@ export function SettingsView({
   const canDeleteProduct =
     !creatingNewProd && selectedProdKey !== "" && selectedProdKey !== "general";
 
+  useEffect(() => {
+    const activeBtn = document.getElementById(`settingsNav-${activeSection}`);
+    activeBtn?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeSection]);
+
   const navItems: ReadonlyArray<{
     id: SettingsSection;
     label: string;

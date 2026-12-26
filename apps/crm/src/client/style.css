@@ -5725,14 +5725,21 @@ dialog.drawer-dialog::backdrop {
 }
 @media (max-width: 640px) {
   .duration-link-row {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .duration-link-dur-field {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .duration-link-remove-btn {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 44px;
+    min-height: 44px;
   }
   .duration-link-url-field {
     grid-column: 1 / -1;
-  }
-  .duration-link-remove-btn {
-    min-width: 44px;
-    min-height: 44px;
+    grid-row: 2;
   }
 }
 
@@ -6492,6 +6499,15 @@ dialog.drawer-dialog::backdrop {
   .settings-studio-editor,
   .settings-studio-preview {
     padding: 16px;
+  }
+
+  .settings-product-card-head {
+    padding: 14px 16px 0;
+  }
+
+  .settings-sub-tab {
+    padding: 9px 10px 11px;
+    font-size: 13px;
   }
 
   .settings-page input,

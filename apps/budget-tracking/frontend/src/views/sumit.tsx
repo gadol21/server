@@ -36,9 +36,9 @@ export function SumitBanner() {
   const text = held ? `${held} קבלות מ-Sumit ממתינות לסיווג: הקישו כדי להגדיר קטגוריה` : `${unread} קבלות חדשות מ-Sumit`;
   const open = () => {
     const o = state.sumitData;
-    // Held receipts: open the classification of just their products; new ones: the settings card that lists them.
+    // Held receipts: open the classification of just their products; new ones: the Sumit receipts page.
     if (held && o) openMapping(o, () => void load(), [...new Set(o.held.flatMap((h) => h.products))]);
-    else go("settings");
+    else go("sumit");
   };
   return (
     <div className={held ? "sumit-banner warn" : "sumit-banner"} {...clickableProps(open)}>
@@ -107,25 +107,34 @@ export function SumitPage() {
   const [failed, setFailed] = useState(false);
   const [out, setOut] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const marked = useRef(false);
+  const mounted = useRef(true);
   const refresh = () =>
     api
       .sumit()
       .then((o) => {
+        if (!mounted.current) return;
         state.sumitData = o;
         setData(o);
         setFailed(false);
+        // Receipts the page has shown are marked read after loading, so they stay visible now and drop off next time.
+        if (o.notices.some((n) => !n.read)) {
+          void api
+            .sumitRead()
+            .then(() => {
+              state.sumit.unread = 0;
+              state.sumitData = { ...o, notices: o.notices.map((n) => ({ ...n, read: true })) };
+            })
+            .catch(() => {});
+        }
       })
-      .catch(() => setFailed(true));
+      .catch(() => mounted.current && setFailed(true));
   useEffect(() => {
+    mounted.current = true;
     void refresh();
+    return () => {
+      mounted.current = false;
+    };
   }, []);
-  // Receipts the card has shown are marked read, so they drop off the next time.
-  useEffect(() => {
-    if (!data || marked.current || !data.notices.some((n) => !n.read)) return;
-    marked.current = true;
-    void api.sumitRead().then(() => (state.sumit.unread = 0)).catch(() => {});
-  }, [data]);
   const check = async () => {
     setBusy(true);
     setOut({ text: "בודק…", error: false });

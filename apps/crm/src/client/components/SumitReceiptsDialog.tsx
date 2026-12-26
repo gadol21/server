@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   Customer,
   Performance,
@@ -106,28 +106,52 @@ export function SumitReceiptsDialog({
     });
   }, []);
 
-  const loadReceipts = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await api<SumitReceiptRecord[]>("GET", "/api/sumit/receipts");
-      setReceipts(list);
-      mergeDrafts(list);
-    } catch (err) {
-      toast(getErrorMessage(err), "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [mergeDrafts, toast]);
+  const initialReceiptsRef = useRef(initialReceipts);
+  initialReceiptsRef.current = initialReceipts;
+  const receiptsRef = useRef(receipts);
+  receiptsRef.current = receipts;
+  const loadSeqRef = useRef(0);
+
+  const loadReceipts = useCallback(
+    async (opts?: { showLoading?: boolean }) => {
+      const seq = ++loadSeqRef.current;
+      if (opts?.showLoading) {
+        setLoading(true);
+      }
+      try {
+        const list = await api<SumitReceiptRecord[]>("GET", "/api/sumit/receipts");
+        if (seq !== loadSeqRef.current) return;
+        setReceipts(list);
+        mergeDrafts(list);
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        toast(getErrorMessage(err), "error");
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [mergeDrafts, toast],
+  );
 
   useEffect(() => {
-    if (!open) return;
-    setSyncErrorNotice(null);
-    if (initialReceipts.length > 0) {
-      setReceipts((prev) => (prev.length > 0 ? prev : [...initialReceipts]));
-      mergeDrafts(initialReceipts);
+    if (!open) {
+      setLoading(false);
+      return;
     }
-    void loadReceipts();
-  }, [open, initialReceipts, loadReceipts, mergeDrafts]);
+    setSyncErrorNotice(null);
+    const initial = initialReceiptsRef.current;
+    const hasExisting = receiptsRef.current.length > 0;
+    if (initial.length > 0 && !hasExisting) {
+      setReceipts([...initial]);
+      mergeDrafts(initial);
+    }
+    void loadReceipts({ showLoading: !hasExisting && initial.length === 0 });
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, [open, loadReceipts, mergeDrafts]);
 
   useEffect(() => {
     setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
@@ -207,8 +231,7 @@ export function SumitReceiptsDialog({
           errCount > 0 ? "error" : "success",
         );
       }
-      await loadReceipts();
-      await onChanged();
+      await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
     } catch (err) {
       const msg = getErrorMessage(err);
       setSyncErrorNotice(msg);
@@ -263,28 +286,28 @@ export function SumitReceiptsDialog({
     }
     setResolvingDocId(receipt.doc_id);
     try {
-      const res = await api<SumitReceiptRecord & { sheet_warning?: string }>(
-        "POST",
-        `/api/sumit/receipts/${receipt.doc_id}/resolve`,
-        {
-          action,
-          customer_id: draft.customerId,
-          performance_ids:
-            action === "match_events" || action === "prepaid_bundle" ? draft.performanceIds : [],
-          bundle_lesson_count:
-            action === "prepaid_bundle"
-              ? Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)
-              : null,
-          sheet_title: draft.sheetTitle,
-        },
+      const { sheet_warning: sheetWarning, ...resolvedReceipt } = await api<
+        SumitReceiptRecord & { sheet_warning?: string }
+      >("POST", `/api/sumit/receipts/${receipt.doc_id}/resolve`, {
+        action,
+        customer_id: draft.customerId,
+        performance_ids:
+          action === "match_events" || action === "prepaid_bundle" ? draft.performanceIds : [],
+        bundle_lesson_count:
+          action === "prepaid_bundle"
+            ? Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)
+            : null,
+        sheet_title: draft.sheetTitle,
+      });
+      setReceipts((prev) =>
+        prev.map((item) => (item.doc_id === resolvedReceipt.doc_id ? resolvedReceipt : item)),
       );
-      if (res.sheet_warning) {
-        toast(`הקבלה טופלה ב-CRM, אך ${res.sheet_warning}`, "error");
+      if (sheetWarning) {
+        toast(`הקבלה טופלה ב-CRM, אך ${sheetWarning}`, "error");
       } else {
         toast(action === "ignore" ? "הקבלה סומנה כהתעלמות" : "הקבלה טופלה בהצלחה", "success");
       }
-      await loadReceipts();
-      await onChanged();
+      await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {

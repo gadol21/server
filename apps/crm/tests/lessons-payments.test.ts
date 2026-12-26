@@ -2322,4 +2322,194 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(mailFallback.customer_name).toBe("מיכל לוי");
     expect(mailFallback.to).toBe("ori.student@example.com");
   });
+
+  it("persists trusted_student and enforces independent before/after payment reminders across lessons and recurring series", async () => {
+    const today = todayIso(TZ);
+    const tomorrow = shiftIsoDate(today, 1);
+    const yesterday = shiftIsoDate(today, -1);
+
+    // 1. Create a trusted student and a regular student via HTTP API
+    const trustedRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "תלמיד מהימן",
+        phone: "052-5550001",
+        products: ["vocal_lesson"],
+        trusted_student: true,
+      }),
+    });
+    expect(trustedRes.status).toBe(200);
+    const trustedStudent = (await trustedRes.json()) as Customer;
+    expect(trustedStudent.trusted_student).toBe(true);
+
+    const regularRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "תלמיד רגיל",
+        phone: "052-5550002",
+        products: ["vocal_lesson"],
+      }),
+    });
+    expect(regularRes.status).toBe(200);
+    const regularStudent = (await regularRes.json()) as Customer;
+    expect(regularStudent.trusted_student).toBe(false);
+
+    // 2. Default lesson for trusted student -> before=false, after=true
+    const trustedTomorrowRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: trustedStudent.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: tomorrow,
+        price_ils: 200,
+      }),
+    });
+    expect(trustedTomorrowRes.status).toBe(201);
+    const { performance: trustedTomorrow } = (await trustedTomorrowRes.json()) as {
+      performance: Performance;
+    };
+    expect(trustedTomorrow.payment_reminder_before_enabled).toBe(false);
+    expect(trustedTomorrow.payment_reminder_after_enabled).toBe(true);
+    expect(trustedTomorrow.payment_reminders_enabled).toBe(true);
+
+    const trustedYesterdayRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: trustedStudent.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: yesterday,
+        price_ils: 200,
+      }),
+    });
+    expect(trustedYesterdayRes.status).toBe(201);
+    const { performance: trustedYesterday } = (await trustedYesterdayRes.json()) as {
+      performance: Performance;
+    };
+    expect(trustedYesterday.payment_reminder_before_enabled).toBe(false);
+    expect(trustedYesterday.payment_reminder_after_enabled).toBe(true);
+
+    // 3. Regular student explicitly scheduled with after-only notification
+    const regularTomorrowRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: regularStudent.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: tomorrow,
+        price_ils: 200,
+        payment_reminder_before_enabled: false,
+        payment_reminder_after_enabled: true,
+      }),
+    });
+    expect(regularTomorrowRes.status).toBe(201);
+    const { performance: regularTomorrow } = (await regularTomorrowRes.json()) as {
+      performance: Performance;
+    };
+    expect(regularTomorrow.payment_reminder_before_enabled).toBe(false);
+    expect(regularTomorrow.payment_reminder_after_enabled).toBe(true);
+
+    // 4. GET /api/payment-reminders skips both tomorrow lessons and ONLY returns yesterday's unpaid lesson!
+    const remRes = await app.request("/api/payment-reminders");
+    expect(remRes.status).toBe(200);
+    const remList = (await remRes.json()) as Array<{ performance_id: number; phase: string }>;
+    expect(remList.map((r) => ({ id: r.performance_id, phase: r.phase }))).toEqual([
+      { id: trustedYesterday.id, phase: "after" },
+    ]);
+
+    // 5. Updating a lesson to re-enable before-lesson reminder makes it appear in reminders
+    const enableBeforeRes = await app.request(`/api/performances/${regularTomorrow.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_reminder_before_enabled: true }),
+    });
+    expect(enableBeforeRes.status).toBe(200);
+    const updatedRegular = (await enableBeforeRes.json()) as Performance;
+    expect(updatedRegular.payment_reminder_before_enabled).toBe(true);
+    expect(updatedRegular.payment_reminder_after_enabled).toBe(true);
+
+    const remAfterToggle = (await (await app.request("/api/payment-reminders")).json()) as Array<{
+      performance_id: number;
+      phase: string;
+    }>;
+    expect(remAfterToggle.map((r) => ({ id: r.performance_id, phase: r.phase }))).toEqual([
+      { id: trustedYesterday.id, phase: "after" },
+      { id: regularTomorrow.id, phase: "before" },
+    ]);
+
+    // 6. Recurring series for trusted student defaults to before=false, after=true on series and occurrences
+    const seriesStart = shiftIsoDate(today, 3);
+    const seriesEnd = shiftIsoDate(today, 17);
+    const seriesRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: trustedStudent.id,
+        product_key: "vocal_lesson",
+        start_date: seriesStart,
+        end_date: seriesEnd,
+        event_time: "18:00",
+        price_ils: 200,
+      }),
+    });
+    expect(seriesRes.status).toBe(201);
+    const createdSeries = (await seriesRes.json()) as {
+      series: {
+        id: number;
+        payment_reminders_enabled: boolean;
+        payment_reminder_before_enabled?: boolean;
+        payment_reminder_after_enabled?: boolean;
+      };
+      performances: Performance[];
+    };
+    expect(createdSeries.series.payment_reminder_before_enabled).toBe(false);
+    expect(createdSeries.series.payment_reminder_after_enabled).toBe(true);
+    expect(createdSeries.series.payment_reminders_enabled).toBe(true);
+    expect(createdSeries.performances.length).toBeGreaterThanOrEqual(2);
+    for (const p of createdSeries.performances) {
+      expect(p.payment_reminder_before_enabled).toBe(false);
+      expect(p.payment_reminder_after_enabled).toBe(true);
+    }
+
+    // Updating series from-date can toggle before/after independently for future occurrences
+    const updateSeriesRes = await app.request(
+      `/api/recurring-series/${createdSeries.series.id}/from-date`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from_date: seriesStart,
+          payment_reminder_before_enabled: true,
+          payment_reminder_after_enabled: false,
+        }),
+      },
+    );
+    expect(updateSeriesRes.status).toBe(200);
+    const updatedSeriesBody = (await updateSeriesRes.json()) as {
+      series: {
+        payment_reminder_before_enabled?: boolean;
+        payment_reminder_after_enabled?: boolean;
+      };
+    };
+    expect(updatedSeriesBody.series.payment_reminder_before_enabled).toBe(true);
+    expect(updatedSeriesBody.series.payment_reminder_after_enabled).toBe(false);
+    const firstOccAfterUpdate = await store.getPerformance(createdSeries.performances[0]!.id);
+    expect(firstOccAfterUpdate.payment_reminder_before_enabled).toBe(true);
+    expect(firstOccAfterUpdate.payment_reminder_after_enabled).toBe(false);
+
+    // 7. Toggling trusted_student via PUT /api/customers/:id persists
+    const toggleTrustedRes = await app.request(`/api/customers/${regularStudent.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trusted_student: true }),
+    });
+    expect(toggleTrustedRes.status).toBe(200);
+    expect(((await toggleTrustedRes.json()) as Customer).trusted_student).toBe(true);
+  });
 });

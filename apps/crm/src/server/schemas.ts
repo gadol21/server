@@ -81,6 +81,12 @@ export const createCustomerSchema = z.object({
     .max(500)
     .optional()
     .describe("Number of remaining prepaid bundle (כרטיסייה) lesson credits."),
+  trusted_student: z
+    .boolean()
+    .optional()
+    .describe(
+      "Trusted vocal student who may pay in cash or after the lesson; defaults new lessons to skip the day-before payment reminder while keeping the day-after reminder if still unpaid.",
+    ),
 });
 
 export const updateCustomerSchema = z.object({
@@ -137,6 +143,12 @@ export const updateCustomerSchema = z.object({
     .max(500)
     .optional()
     .describe("Updated prepaid lesson credits balance."),
+  trusted_student: z
+    .boolean()
+    .optional()
+    .describe(
+      "Trusted vocal student who may pay in cash or after the lesson; defaults new lessons to skip the day-before payment reminder while keeping the day-after reminder if still unpaid.",
+    ),
 });
 
 export const manualActivityKindSchema = z.enum(MANUAL_ACTIVITY_KINDS);
@@ -402,7 +414,15 @@ export const createPerformanceSchema = z.object({
   payment_reminders_enabled: z
     .boolean()
     .optional()
-    .describe("Enable day-before and day-after unpaid payment reminders (defaults to true for lessons, false for performances)."),
+    .describe("Legacy combined toggle for day-before and day-after unpaid payment reminders."),
+  payment_reminder_before_enabled: z
+    .boolean()
+    .optional()
+    .describe("Enable day-before unpaid payment reminder (defaults to false for trusted students and performances, true for regular lessons)."),
+  payment_reminder_after_enabled: z
+    .boolean()
+    .optional()
+    .describe("Enable day-after unpaid payment reminder (defaults to true for lessons, false for performances)."),
   payment_status: paymentStatusSchema.optional().describe("Optional initial payment status ('unpaid', 'paid', 'waived')."),
   payment_source: paymentSourceSchema.optional().describe("Optional payment source ('none', 'sumit', 'manual', 'manual_cash', 'bundle')."),
   paid_at: nullableIsoDateSchema.optional().describe("Optional paid date (YYYY-MM-DD)."),
@@ -456,7 +476,15 @@ export const updatePerformanceSchema = z
     payment_reminders_enabled: z
       .boolean()
       .optional()
-      .describe("Enable/disable day-before and day-after unpaid reminders."),
+      .describe("Legacy combined toggle for day-before and day-after unpaid reminders."),
+    payment_reminder_before_enabled: z
+      .boolean()
+      .optional()
+      .describe("Enable/disable day-before unpaid payment reminder."),
+    payment_reminder_after_enabled: z
+      .boolean()
+      .optional()
+      .describe("Enable/disable day-after unpaid payment reminder."),
     payment_status: paymentStatusSchema
       .optional()
       .describe("Updated payment status ('unpaid', 'paid', 'waived')."),
@@ -508,7 +536,18 @@ export const createRecurringSeriesSchema = z.object({
   location: trimmedString.max(255, "המיקום ארוך מדי").default("").describe("Lesson location or Zoom link."),
   price_ils: nullableAmountSchema.optional().describe("Price per lesson in ILS."),
   notes: trimmedString.max(5000, "ההערה ארוכה מדי").default("").describe("Series notes."),
-  payment_reminders_enabled: z.boolean().default(true).describe("Enable day-before/day-after unpaid reminders."),
+  payment_reminders_enabled: z
+    .boolean()
+    .optional()
+    .describe("Legacy combined toggle for day-before/day-after unpaid reminders."),
+  payment_reminder_before_enabled: z
+    .boolean()
+    .optional()
+    .describe("Enable day-before unpaid payment reminder (defaults to false for trusted students, true otherwise)."),
+  payment_reminder_after_enabled: z
+    .boolean()
+    .optional()
+    .describe("Enable day-after unpaid payment reminder (defaults to true)."),
   activate_customer: z.boolean().default(true).describe("Mark student as active."),
 });
 
@@ -536,6 +575,8 @@ export const updateRecurringSeriesFromDateSchema = z.object({
   end_date: nullableIsoDateSchema.optional(),
   notes: trimmedString.max(5000, "ההערה ארוכה מדי").optional(),
   payment_reminders_enabled: z.boolean().optional(),
+  payment_reminder_before_enabled: z.boolean().optional(),
+  payment_reminder_after_enabled: z.boolean().optional(),
 });
 
 export const cancelRecurringSeriesFromDateSchema = z.object({

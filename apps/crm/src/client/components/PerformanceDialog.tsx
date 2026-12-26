@@ -69,9 +69,23 @@ interface PerformanceFormState {
   isRecurringWeekly: boolean;
   seriesEndDate: string;
   seriesEditScope: "single" | "onwards";
-  paymentRemindersEnabled: boolean;
+  paymentReminderBefore: boolean;
+  paymentReminderAfter: boolean;
   paymentStatus: PaymentStatus;
   paymentSource: PaymentSource;
+}
+
+function inferDefaultPaymentReminders(
+  c: Customer | undefined,
+  eventKind: EventKind,
+): { before: boolean; after: boolean } {
+  if (eventKind !== "lesson") {
+    return { before: false, after: false };
+  }
+  return {
+    before: !c?.trusted_student,
+    after: true,
+  };
 }
 
 function defaultCustomerLocation(c: Customer | undefined, eventKind: EventKind): string {
@@ -142,6 +156,18 @@ function buildInitialState(
     const kind: EventKind =
       performance.event_kind ??
       (isLessonProductKey(performance.product_key, products) ? "lesson" : "performance");
+    const legacyEnabled =
+      performance.payment_reminders_enabled !== undefined
+        ? performance.payment_reminders_enabled
+        : kind === "lesson";
+    const paymentReminderBefore =
+      performance.payment_reminder_before_enabled !== undefined
+        ? performance.payment_reminder_before_enabled
+        : legacyEnabled;
+    const paymentReminderAfter =
+      performance.payment_reminder_after_enabled !== undefined
+        ? performance.payment_reminder_after_enabled
+        : legacyEnabled;
     return {
       customerId: performance.customer_id,
       eventKind: kind,
@@ -157,10 +183,8 @@ function buildInitialState(
       isRecurringWeekly: false,
       seriesEndDate: "",
       seriesEditScope: "single",
-      paymentRemindersEnabled:
-        performance.payment_reminders_enabled !== undefined
-          ? performance.payment_reminders_enabled
-          : kind === "lesson",
+      paymentReminderBefore,
+      paymentReminderAfter,
       paymentStatus: performance.payment_status ?? "unpaid",
       paymentSource: performance.payment_source ?? "none",
     };
@@ -172,6 +196,7 @@ function buildInitialState(
   const kind: EventKind =
     initialEventKind ?? (cust && isVocalStudent(cust, products) ? "lesson" : "performance");
   const productKey = defaultCustomerProduct(cust, products, kind);
+  const defaultReminders = inferDefaultPaymentReminders(cust, kind);
   return {
     customerId: cust ? cust.id : null,
     eventKind: kind,
@@ -187,7 +212,8 @@ function buildInitialState(
     isRecurringWeekly: false,
     seriesEndDate: "",
     seriesEditScope: "single",
-    paymentRemindersEnabled: kind === "lesson",
+    paymentReminderBefore: defaultReminders.before,
+    paymentReminderAfter: defaultReminders.after,
     paymentStatus: "unpaid",
     paymentSource: "none",
   };
@@ -207,7 +233,8 @@ function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean
     a.notes === b.notes &&
     a.isRecurringWeekly === b.isRecurringWeekly &&
     a.seriesEndDate === b.seriesEndDate &&
-    a.paymentRemindersEnabled === b.paymentRemindersEnabled
+    a.paymentReminderBefore === b.paymentReminderBefore &&
+    a.paymentReminderAfter === b.paymentReminderAfter
   );
 }
 
@@ -472,6 +499,7 @@ export function PerformanceDialog({
           : isLessonProductKey(prev.productKey, products)
             ? ""
             : prev.productKey;
+      const nextReminders = inferDefaultPaymentReminders(cust, nextKind);
       return {
         ...prev,
         eventKind: nextKind,
@@ -481,7 +509,8 @@ export function PerformanceDialog({
           ? prev.priceIls
           : inferDefaultPrice(cust, nextProd, nextKind, products),
         location: prev.location.trim() ? prev.location : defaultCustomerLocation(cust, nextKind),
-        paymentRemindersEnabled: nextKind === "lesson",
+        paymentReminderBefore: nextReminders.before,
+        paymentReminderAfter: nextReminders.after,
         isRecurringWeekly: nextKind === "lesson" ? prev.isRecurringWeekly : false,
       };
     });
@@ -497,6 +526,10 @@ export function PerformanceDialog({
       const nextKind: EventKind =
         !isEditing && studentDetected && !prev.productKey ? "lesson" : prev.eventKind;
       const nextProduct = prev.productKey || defaultCustomerProduct(c, products, nextKind);
+      const nextReminders =
+        !isEditing && nextKind === "lesson"
+          ? inferDefaultPaymentReminders(c, nextKind)
+          : { before: prev.paymentReminderBefore, after: prev.paymentReminderAfter };
       return {
         ...prev,
         customerId: c.id,
@@ -510,8 +543,8 @@ export function PerformanceDialog({
         priceIls: prev.priceIls.trim()
           ? prev.priceIls
           : inferDefaultPrice(c, nextProduct, nextKind, products),
-        paymentRemindersEnabled:
-          !isEditing && nextKind === "lesson" ? true : prev.paymentRemindersEnabled,
+        paymentReminderBefore: nextReminders.before,
+        paymentReminderAfter: nextReminders.after,
       };
     });
     setQuickCreateOpen(false);
@@ -804,7 +837,9 @@ export function PerformanceDialog({
             price_ils: priceValue,
             end_date: form.seriesEndDate.trim() || undefined,
             notes: form.notes.trim(),
-            payment_reminders_enabled: form.paymentRemindersEnabled,
+            payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
+            payment_reminder_before_enabled: form.paymentReminderBefore,
+            payment_reminder_after_enabled: form.paymentReminderAfter,
           });
           sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
           if (sheetWarning) {
@@ -826,7 +861,9 @@ export function PerformanceDialog({
             price_ils: priceValue,
             status: form.status,
             notes: form.notes.trim(),
-            payment_reminders_enabled: form.paymentRemindersEnabled,
+            payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
+            payment_reminder_before_enabled: form.paymentReminderBefore,
+            payment_reminder_after_enabled: form.paymentReminderAfter,
           });
           sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
           const baseSaved = isLesson ? "פרטי השיעור נשמרו" : "פרטי ההופעה נשמרו";
@@ -854,7 +891,9 @@ export function PerformanceDialog({
           location: form.location.trim(),
           price_ils: priceValue,
           notes: form.notes.trim(),
-          payment_reminders_enabled: form.paymentRemindersEnabled,
+          payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
+          payment_reminder_before_enabled: form.paymentReminderBefore,
+          payment_reminder_after_enabled: form.paymentReminderAfter,
           activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
         });
         const firstUnpaid = res.performances.find(
@@ -887,7 +926,9 @@ export function PerformanceDialog({
           price_ils: priceValue,
           status: form.status,
           notes: form.notes.trim(),
-          payment_reminders_enabled: form.paymentRemindersEnabled,
+          payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
+          payment_reminder_before_enabled: form.paymentReminderBefore,
+          payment_reminder_after_enabled: form.paymentReminderAfter,
           activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
         });
         createdPerfPaidByBundle =
@@ -911,11 +952,13 @@ export function PerformanceDialog({
       await onSaved(targetCustomerId);
 
       // Offer immediate 1-tap WhatsApp payment link preview right after scheduling an unpaid vocal lesson
+      // unless before-lesson payment notifications were disabled (e.g., trusted student / cash payer).
       if (!sheetWarning) {
         if (
           createdPerfId &&
           !createdPerfPaidByBundle &&
           isLesson &&
+          form.paymentReminderBefore &&
           selectedCustomer &&
           resolveCustomerContact(selectedCustomer).phone
         ) {
@@ -988,6 +1031,49 @@ export function PerformanceDialog({
   const paymentMeta = PAYMENT_STATUS_META[form.paymentStatus];
   const showDetailsTab = !isEditing || activeTab === "details";
   const showPaymentTab = isEditing && activeTab === "payment";
+  const reminderSubjectLabel = isLesson ? "השיעור" : "האירוע";
+
+  const paymentReminderControls = (
+    <fieldset className="reminder-phase-group">
+      <legend className="reminder-phase-legend">תזכורות תשלום (אם טרם שולם)</legend>
+      <div className="reminder-phase-checks">
+        <label className="perf-optin-check">
+          <input
+            type="checkbox"
+            name="payment_reminder_before_enabled"
+            checked={form.paymentReminderBefore}
+            onChange={(e) =>
+              setForm((prev) => ({
+                ...prev,
+                paymentReminderBefore: e.target.checked,
+              }))
+            }
+          />
+          <span>תזכורת יום לפני {reminderSubjectLabel}</span>
+        </label>
+        <label className="perf-optin-check">
+          <input
+            type="checkbox"
+            name="payment_reminder_after_enabled"
+            checked={form.paymentReminderAfter}
+            onChange={(e) =>
+              setForm((prev) => ({
+                ...prev,
+                paymentReminderAfter: e.target.checked,
+              }))
+            }
+          />
+          <span>תזכורת יום אחרי {reminderSubjectLabel}</span>
+        </label>
+      </div>
+      {selectedCustomer?.trusted_student && isLesson && !form.paymentReminderBefore && (
+        <span className="field-hint">
+          תזכורת &quot;לפני השיעור&quot; כבויה כברירת מחדל (תלמיד/ה מהימן/ת) — ניתן להפעיל ידנית
+          לשיעור זה.
+        </span>
+      )}
+    </fieldset>
+  );
 
   return (
     <ModalDialog
@@ -1165,6 +1251,15 @@ export function PerformanceDialog({
                       <Icon name="check-circle" size={14} />
                       <span>
                         לתלמיד/ה יתרת כרטיסייה פעילה: {selectedCustomer.prepaid_lesson_credits} שיעורים
+                      </span>
+                    </div>
+                  )}
+
+                  {selectedCustomer && isLesson && selectedCustomer.trusted_student && (
+                    <div className="perf-trusted-hint">
+                      <Icon name="check-circle" size={14} />
+                      <span>
+                        תלמיד/ה מהימן/ת — תזכורת לפני שיעור כבויה כברירת מחדל (תזכורת אחרי שיעור נשארת פעילה)
                       </span>
                     </div>
                   )}
@@ -1400,21 +1495,32 @@ export function PerformanceDialog({
                               : prod
                                 ? "performance"
                                 : form.eventKind;
-                          setForm((prev) => ({
-                            ...prev,
-                            productKey: nextKey,
-                            eventKind: nextKind,
-                            durationMinutes:
-                              prod?.default_duration_minutes && !isEditing
-                                ? String(prod.default_duration_minutes)
-                                : prev.durationMinutes,
-                            priceIls:
-                              prod?.default_price_ils !== null &&
-                              prod?.default_price_ils !== undefined &&
-                              !prev.priceIls.trim()
-                                ? String(prod.default_price_ils)
-                                : prev.priceIls,
-                          }));
+                          setForm((prev) => {
+                            const kindChanged = !isEditing && nextKind !== prev.eventKind;
+                            const nextReminders = kindChanged
+                              ? inferDefaultPaymentReminders(selectedCustomer ?? undefined, nextKind)
+                              : {
+                                  before: prev.paymentReminderBefore,
+                                  after: prev.paymentReminderAfter,
+                                };
+                            return {
+                              ...prev,
+                              productKey: nextKey,
+                              eventKind: nextKind,
+                              durationMinutes:
+                                prod?.default_duration_minutes && !isEditing
+                                  ? String(prod.default_duration_minutes)
+                                  : prev.durationMinutes,
+                              priceIls:
+                                prod?.default_price_ils !== null &&
+                                prod?.default_price_ils !== undefined &&
+                                !prev.priceIls.trim()
+                                  ? String(prod.default_price_ils)
+                                  : prev.priceIls,
+                              paymentReminderBefore: nextReminders.before,
+                              paymentReminderAfter: nextReminders.after,
+                            };
+                          });
                         }}
                       >
                         <option value="">
@@ -1510,19 +1616,7 @@ export function PerformanceDialog({
 
                 {!isEditing && (
                   <div className="perf-create-options">
-                    <label className="perf-optin-check">
-                      <input
-                        type="checkbox"
-                        checked={form.paymentRemindersEnabled}
-                        onChange={(e) =>
-                          setForm((prev) => ({
-                            ...prev,
-                            paymentRemindersEnabled: e.target.checked,
-                          }))
-                        }
-                      />
-                      <span>הפעל תזכורות תשלום (יום לפני ויום אחרי אם טרם שולם)</span>
-                    </label>
+                    {paymentReminderControls}
                     {smartOptInLabel && (
                       <label className="perf-optin-check">
                         <input
@@ -1624,21 +1718,7 @@ export function PerformanceDialog({
                   </div>
                 </div>
 
-                <div className="payment-reminder-setting">
-                  <label className="perf-optin-check">
-                    <input
-                      type="checkbox"
-                      checked={form.paymentRemindersEnabled}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          paymentRemindersEnabled: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>הפעל תזכורות תשלום (יום לפני ויום אחרי אם טרם שולם)</span>
-                  </label>
-                </div>
+                <div className="payment-reminder-setting">{paymentReminderControls}</div>
               </fieldset>
             )}
           </div>

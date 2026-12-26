@@ -368,6 +368,14 @@ export function CustomerTable({
                       כרטיסייה: {credits}
                     </span>
                   )}
+                  {c.trusted_student && (
+                    <span
+                      className="show-pill show-pill-trusted"
+                      title="תלמיד/ה מהימן/ת — ללא תזכורת תשלום לפני שיעור"
+                    >
+                      תלמיד/ה מהימן/ת
+                    </span>
+                  )}
                   {autoEmailDate && (
                     <span className="show-pill show-pill-mail tabular-nums">
                       <Icon name="mail" size={12} />

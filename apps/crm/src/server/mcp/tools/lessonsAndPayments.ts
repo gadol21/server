@@ -27,6 +27,10 @@ const updateSeriesFromDateInputSchema = z.object({
   end_date: updateRecurringSeriesFromDateSchema.shape.end_date,
   notes: updateRecurringSeriesFromDateSchema.shape.notes,
   payment_reminders_enabled: updateRecurringSeriesFromDateSchema.shape.payment_reminders_enabled,
+  payment_reminder_before_enabled:
+    updateRecurringSeriesFromDateSchema.shape.payment_reminder_before_enabled,
+  payment_reminder_after_enabled:
+    updateRecurringSeriesFromDateSchema.shape.payment_reminder_after_enabled,
 });
 
 const cancelSeriesFromDateInputSchema = z.object({

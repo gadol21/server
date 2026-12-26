@@ -4555,6 +4555,11 @@ dialog.drawer-dialog::backdrop {
   color: var(--ok-ink);
   border: 1px solid var(--ok-border);
 }
+.show-pill-trusted {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
 .btn-lesson-row {
   min-height: 38px;
   padding: 0 11px;
@@ -4616,6 +4621,23 @@ dialog.drawer-dialog::backdrop {
   font-size: 12.5px;
   font-weight: 600;
 }
+.perf-trusted-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.trusted-student-field {
+  display: grid;
+  gap: 6px;
+}
 .perf-create-options {
   display: grid;
   gap: 8px;
@@ -4627,6 +4649,28 @@ dialog.drawer-dialog::backdrop {
 .payment-reminder-setting {
   padding-top: 10px;
   border-top: 1px solid var(--line-soft);
+}
+.reminder-phase-group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.reminder-phase-legend {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  padding: 0;
+  margin-bottom: 2px;
+}
+.reminder-phase-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px;
+}
+.reminder-phase-checks .perf-optin-check {
+  background: var(--card);
 }
 
 .event-kind-switcher {

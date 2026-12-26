@@ -3,7 +3,7 @@
 // - HTML navigations are network-first with atomic app-shell caching so deploys take effect
 //   immediately and Cloudflare Access login redirects work normally, while falling back to the
 //   cached shell offline or during brief server restarts (502/503/504, Cloudflare 52x).
-// - /api/*, /mcp, /cdn-cgi/*, and ?reauth navigations always bypass the service worker.
+// - /api/*, /mcp, /oauth-mcp, /oauth/*, /.well-known/*, /cdn-cgi/*, and ?reauth navigations always bypass the service worker.
 
 const CACHE = "crm-shell-v1";
 const PRECACHE_STATIC = [
@@ -123,6 +123,11 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/api/") ||
     url.pathname === "/mcp" ||
     url.pathname.startsWith("/mcp/") ||
+    url.pathname === "/oauth-mcp" ||
+    url.pathname.startsWith("/oauth-mcp/") ||
+    url.pathname === "/oauth" ||
+    url.pathname.startsWith("/oauth/") ||
+    url.pathname.startsWith("/.well-known/") ||
     url.pathname.startsWith("/cdn-cgi/") ||
     url.pathname === "/sw.js" ||
     url.searchParams.has("reauth")

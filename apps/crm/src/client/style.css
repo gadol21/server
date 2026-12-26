@@ -2230,6 +2230,28 @@ dialog.drawer-dialog::backdrop {
   color: var(--warn-ink);
   border-color: var(--warn-border);
 }
+.show-pill-danger {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border-color: var(--err-border);
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter 120ms ease;
+}
+.show-pill-danger:hover {
+  filter: brightness(0.95);
+}
+.show-pill-pay-action {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter 120ms ease;
+}
+.show-pill-pay-action:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
 .show-pill-mail {
   background: var(--mail-soft);
   color: var(--mail-soft-ink);
@@ -2295,6 +2317,17 @@ dialog.drawer-dialog::backdrop {
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
   border-color: var(--accent);
+}
+.snooze-btn-pay {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+}
+.snooze-btn-pay:hover:not(:disabled) {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-ink);
+  filter: brightness(0.95);
 }
 
 .agenda-actions-desktop {
@@ -2893,6 +2926,11 @@ dialog.drawer-dialog::backdrop {
   .m-act-soft {
     background: var(--accent-soft);
     color: var(--accent-soft-ink);
+  }
+  .m-act-pay {
+    background: var(--ok-bg);
+    color: var(--ok-ink);
+    border-color: var(--ok-border);
   }
 
   /* Bottom Thumb-Zone Primary Action Bar */

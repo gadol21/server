@@ -9,6 +9,7 @@ export type AudienceFilter = "all" | "performances" | "students" | "missing_next
 export interface FilterToolbarProps {
   workspaceTab: WorkspaceTab;
   dueCount: number;
+  unpaidVocalStudentsCount?: number;
   activeCount: number;
   archivedCount: number;
   missingNextLessonCount?: number;
@@ -40,6 +41,7 @@ const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; shortLabel: string 
 export function FilterToolbar({
   workspaceTab,
   dueCount,
+  unpaidVocalStudentsCount = 0,
   activeCount,
   archivedCount,
   missingNextLessonCount = 0,
@@ -145,7 +147,11 @@ export function FilterToolbar({
 
   const headingSubtitle =
     workspaceTab === "today"
-      ? "מרוכז לפי דחיפות — עם תקציר השיחה האחרונה ודחייה בקליק אחד."
+      ? unpaidVocalStudentsCount > 0
+        ? unpaidVocalStudentsCount === 1
+          ? "כולל תלמיד/ה אחד שלא שילם/ה על שיעור פיתוח קול שהתקיים — יוסר אוטומטית עם הסדרת התשלום."
+          : `כולל ${unpaidVocalStudentsCount} תלמידי פיתוח קול שלא שילמו על שיעור שהתקיים — יוסרו אוטומטית עם הסדרת התשלום.`
+        : "מרוכז לפי דחיפות — עם תקציר השיחה האחרונה ודחייה בקליק אחד."
       : workspaceTab === "all"
         ? "לקוחות הופעות ותלמידי פיתוח קול פעילים. רשומות לא רלוונטיות שמורות בנפרד בארכיון."
         : "רשומות שהושתקו כדי לשמור על שולחן עבודה נקי. תמיד אפשר להחזיר לטיפול.";

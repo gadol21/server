@@ -207,6 +207,51 @@ function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean
   );
 }
 
+/**
+ * Normalizes flexible 24-hour time entries ("18:00", "9:30", "1800", "930", "18", "18.30")
+ * into canonical "HH:MM", returning "" for blank input and null when invalid.
+ */
+export function normalizeTime24h(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  let hours: number;
+  let minutes: number;
+
+  const sepMatch = /^(\d{1,2})[:.,](\d{1,2})$/.exec(trimmed);
+  if (sepMatch) {
+    hours = Number.parseInt(sepMatch[1]!, 10);
+    minutes = Number.parseInt(sepMatch[2]!, 10);
+    if (sepMatch[2]!.length === 1) return null;
+  } else if (/^\d{1,4}$/.test(trimmed)) {
+    if (trimmed.length <= 2) {
+      hours = Number.parseInt(trimmed, 10);
+      minutes = 0;
+    } else if (trimmed.length === 3) {
+      hours = Number.parseInt(trimmed.slice(0, 1), 10);
+      minutes = Number.parseInt(trimmed.slice(1), 10);
+    } else {
+      hours = Number.parseInt(trimmed.slice(0, 2), 10);
+      minutes = Number.parseInt(trimmed.slice(2), 10);
+    }
+  } else {
+    return null;
+  }
+
+  if (
+    !Number.isInteger(hours) ||
+    !Number.isInteger(minutes) ||
+    hours < 0 ||
+    hours > 23 ||
+    minutes < 0 ||
+    minutes > 59
+  ) {
+    return null;
+  }
+
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
 export function PerformanceDialog({
   open,
   performance,
@@ -228,6 +273,7 @@ export function PerformanceDialog({
   const dateInputId = useId();
   const dateErrorId = useId();
   const timeInputId = useId();
+  const timeErrorId = useId();
   const locationInputId = useId();
   const priceInputId = useId();
   const priceErrorId = useId();
@@ -241,6 +287,7 @@ export function PerformanceDialog({
   const toast = useToast();
   const confirm = useConfirm();
   const dateRef = useRef<HTMLInputElement>(null);
+  const timeRef = useRef<HTMLInputElement>(null);
   const customerSearchRef = useRef<HTMLInputElement>(null);
   const quickNameRef = useRef<HTMLInputElement>(null);
 
@@ -272,6 +319,7 @@ export function PerformanceDialog({
   const [creatingCustomer, setCreatingCustomer] = useState(false);
 
   const [dateError, setDateError] = useState<string | null>(null);
+  const [timeError, setTimeError] = useState<string | null>(null);
   const [priceError, setPriceError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -306,6 +354,7 @@ export function PerformanceDialog({
     setQuickPhone("");
     setCreatingCustomer(false);
     setDateError(null);
+    setTimeError(null);
     setPriceError(null);
     setSaving(false);
     setDeleting(false);
@@ -453,6 +502,14 @@ export function PerformanceDialog({
   const validateDate = (val: string): string | null => {
     if (!val.trim()) return isLesson ? "יש לבחור תאריך לשיעור" : "יש לבחור תאריך להופעה";
     if (!/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return "תאריך לא תקין";
+    return null;
+  };
+
+  const validateTime = (val: string): string | null => {
+    if (!val.trim()) return null;
+    if (normalizeTime24h(val) === null) {
+      return "יש להזין שעה בפורמט 24 שעות (למשל 18:00)";
+    }
     return null;
   };
 
@@ -616,18 +673,28 @@ export function PerformanceDialog({
     }
 
     const dErr = validateDate(form.eventDate);
+    const tErr = validateTime(form.eventTime);
     const pErr = validatePrice(form.priceIls);
     setDateError(dErr);
+    setTimeError(tErr);
     setPriceError(pErr);
     if (dErr) {
       setActiveTab("details");
       queueMicrotask(() => dateRef.current?.focus());
       return;
     }
+    if (tErr) {
+      setActiveTab("details");
+      queueMicrotask(() => timeRef.current?.focus());
+      return;
+    }
     if (pErr) {
       setActiveTab("details");
       return;
     }
+
+    const normalizedTime = normalizeTime24h(form.eventTime);
+    const eventTimeValue = normalizedTime ? normalizedTime : null;
 
     if (
       !isEditing &&
@@ -676,7 +743,7 @@ export function PerformanceDialog({
             target_date: form.eventDate.trim(),
             product_key: form.productKey || null,
             weekday,
-            event_time: form.eventTime.trim() || null,
+            event_time: eventTimeValue,
             duration_minutes: durationMinutes,
             location: form.location.trim(),
             price_ils: priceValue,
@@ -697,7 +764,7 @@ export function PerformanceDialog({
             customer_id: form.customerId,
             event_kind: form.eventKind,
             event_date: form.eventDate.trim(),
-            event_time: form.eventTime.trim() || null,
+            event_time: eventTimeValue,
             duration_minutes: durationMinutes,
             product_key: form.productKey || null,
             location: form.location.trim(),
@@ -726,7 +793,7 @@ export function PerformanceDialog({
           product_key: form.productKey || null,
           start_date: form.eventDate.trim(),
           end_date: form.seriesEndDate.trim() || null,
-          event_time: form.eventTime.trim() || null,
+          event_time: eventTimeValue,
           duration_minutes: durationMinutes,
           location: form.location.trim(),
           price_ils: priceValue,
@@ -756,7 +823,7 @@ export function PerformanceDialog({
           customer_id: form.customerId,
           event_kind: form.eventKind,
           event_date: form.eventDate.trim(),
-          event_time: form.eventTime.trim() || null,
+          event_time: eventTimeValue,
           duration_minutes: durationMinutes,
           product_key: form.productKey || null,
           location: form.location.trim(),
@@ -1132,19 +1199,46 @@ export function PerformanceDialog({
                       )}
                     </div>
 
-                    <label htmlFor={timeInputId}>
-                      <span>שעה {isLesson ? "" : "(אופציונלי)"}</span>
+                    <div className="field-group">
+                      <label htmlFor={timeInputId}>שעה {isLesson ? "" : "(אופציונלי)"}</label>
                       <input
+                        ref={timeRef}
                         id={timeInputId}
                         name="event_time"
-                        type="time"
+                        type="text"
                         dir="ltr"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        maxLength={5}
+                        placeholder="18:00"
+                        aria-invalid={timeError ? "true" : undefined}
+                        aria-describedby={timeError ? timeErrorId : undefined}
                         value={form.eventTime}
-                        onChange={(e) =>
-                          setForm((prev) => ({ ...prev, eventTime: e.target.value }))
-                        }
+                        onBlur={(e) => {
+                          const normalized = normalizeTime24h(e.target.value);
+                          if (normalized !== null) {
+                            setForm((prev) =>
+                              prev.eventTime === normalized
+                                ? prev
+                                : { ...prev, eventTime: normalized },
+                            );
+                            setTimeError(null);
+                          } else {
+                            setTimeError(validateTime(e.target.value));
+                          }
+                        }}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setForm((prev) => ({ ...prev, eventTime: nextVal }));
+                          if (timeError) setTimeError(validateTime(nextVal));
+                        }}
                       />
-                    </label>
+                      {timeError && (
+                        <span id={timeErrorId} className="field-error" role="alert">
+                          {timeError}
+                        </span>
+                      )}
+                    </div>
 
                     <label htmlFor={durationId}>
                       <span>{isLesson ? "משך השיעור (דקות)" : "משך ההופעה (דקות)"}</span>

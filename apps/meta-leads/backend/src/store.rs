@@ -385,6 +385,14 @@ impl Store {
             .collect()
     }
 
+    pub async fn get_subscription(&self, endpoint: &str) -> Option<Subscription> {
+        self.data.lock().await.subscriptions.get(endpoint).cloned()
+    }
+
+    pub async fn has_subscription(&self, endpoint: &str) -> bool {
+        self.data.lock().await.subscriptions.contains_key(endpoint)
+    }
+
     pub async fn add_subscription(&self, mut sub: Subscription) -> anyhow::Result<()> {
         sub.added_at = Some(Utc::now());
         let mut d = self.data.lock().await;

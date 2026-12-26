@@ -377,9 +377,9 @@ async fn notification_deep_link_is_served_by_the_pwa_shell() {
     );
 }
 
-/// A push service that records requests and answers 410 for /gone.
+/// A push service that records requests, answers 410 for /gone, and 403 with a body for /forbidden.
 async fn fake_push_service(hits: Hits) -> String {
-    async fn handle(State(hits): State<Hits>, req: Request<Body>) -> StatusCode {
+    async fn handle(State(hits): State<Hits>, req: Request<Body>) -> (StatusCode, &'static str) {
         let path = req.uri().path().to_string();
         let has_vapid = req
             .headers()
@@ -392,10 +392,10 @@ async fn fake_push_service(hits: Hits) -> String {
         hits.lock()
             .unwrap()
             .push((path.clone(), body.len(), has_vapid));
-        if path == "/gone" {
-            StatusCode::GONE
-        } else {
-            StatusCode::CREATED
+        match path.as_str() {
+            "/gone" => (StatusCode::GONE, "registration expired"),
+            "/forbidden" => (StatusCode::FORBIDDEN, "vapid key mismatch"),
+            _ => (StatusCode::CREATED, ""),
         }
     }
     let app = Router::new().route("/{*p}", post(handle)).with_state(hits);
@@ -509,6 +509,138 @@ async fn push_is_a_no_op_without_vapid_keys() {
         )
         .await;
     assert_eq!((r.sent, r.failed), (0, 0));
+}
+
+#[tokio::test]
+async fn subscription_check_reports_registration_state() {
+    let h = harness("http://127.0.0.1:1", Some(generate_vapid())).await;
+    let sub = subscription("https://fcm.googleapis.com/fcm/send/android-1".into());
+
+    let post_json = |uri: &str, body: Value| {
+        Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+
+    let before = json_of(
+        h.app
+            .clone()
+            .oneshot(post_json(
+                "/api/subscriptions/check",
+                json!({ "endpoint": sub.endpoint }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(before, json!({ "registered": false }));
+
+    let save = h
+        .app
+        .clone()
+        .oneshot(post_json(
+            "/api/subscriptions",
+            json!({
+                "endpoint": sub.endpoint,
+                "keys": { "p256dh": sub.p256dh, "auth": sub.auth }
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(save.status(), StatusCode::CREATED);
+
+    let after = json_of(
+        h.app
+            .clone()
+            .oneshot(post_json(
+                "/api/subscriptions/check",
+                json!({ "endpoint": sub.endpoint }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(after, json!({ "registered": true }));
+
+    let bad = h
+        .app
+        .clone()
+        .oneshot(post_json("/api/subscriptions/check", json!({})))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_push_targets_only_requested_device_and_handles_failures() {
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let service = fake_push_service(hits.clone()).await;
+    let h = harness("http://127.0.0.1:1", Some(generate_vapid())).await;
+
+    let phone_a = format!("{service}/phone-a");
+    let phone_b = format!("{service}/phone-b");
+    let gone = format!("{service}/gone");
+    let forbidden = format!("{service}/forbidden");
+    for ep in [&phone_a, &phone_b, &gone, &forbidden] {
+        h.state
+            .store
+            .add_subscription(subscription(ep.clone()))
+            .await
+            .unwrap();
+    }
+
+    let post_test = |endpoint: &str| {
+        Request::post("/api/subscriptions/test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "endpoint": endpoint }).to_string()))
+            .unwrap()
+    };
+
+    // Happy path: only phone-a receives the test push, not phone-b.
+    let res = h.app.clone().oneshot(post_test(&phone_a)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_of(res).await, json!({ "ok": true }));
+    {
+        let recorded = hits.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "/phone-a");
+        assert!(recorded[0].1 > 0 && recorded[0].2);
+    }
+
+    // 410 Gone: returns 410 expired and prunes the dead subscription.
+    let res = h.app.clone().oneshot(post_test(&gone)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::GONE);
+    let body = json_of(res).await;
+    assert_eq!(body["status"], "expired");
+    assert!(!h.state.store.has_subscription(&gone).await);
+
+    // Unknown endpoint: returns 404 not_registered.
+    let res = h
+        .app
+        .clone()
+        .oneshot(post_test(&format!("{service}/unknown")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json_of(res).await["status"], "not_registered");
+
+    // Upstream 403: returns 502 with error detail and preserves the subscription.
+    let res = h.app.clone().oneshot(post_test(&forbidden)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let body = json_of(res).await;
+    assert_eq!(body["status"], "upstream_error");
+    assert!(body["error"]
+        .as_str()
+        .unwrap()
+        .contains("vapid key mismatch"));
+    assert!(h.state.store.has_subscription(&forbidden).await);
+
+    // Without VAPID keys: returns 400 not_configured.
+    let no_vapid = harness("http://127.0.0.1:1", None).await;
+    let res = no_vapid.app.oneshot(post_test(&phone_a)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json_of(res).await["status"], "not_configured");
 }
 
 #[test]

@@ -43,6 +43,7 @@ const menu = $("#menu");
 const pageTabs = $("#page-tabs");
 const statsLink = $<HTMLAnchorElement>("#stats-link");
 const markSeenBtn = $<HTMLButtonElement>('[data-action="mark-seen"]');
+const testNotifyBtn = $<HTMLButtonElement>('[data-action="test-notification"]');
 const notifyBtn = $<HTMLButtonElement>("#notify-btn");
 const toastEl = $("#toast");
 const toastText = $("#toast-text");
@@ -719,11 +720,30 @@ async function renderLead(id: string, quiet = false): Promise<void> {
 
 // ---------- menu and notifications ----------
 
+const PUSH_SYNC_INTERVAL_MS = 60_000;
+let lastPushSync = 0;
+
+function syncNotifyUi(): Promise<push.PushState> {
+  lastPushSync = Date.now();
+  return push.updateNotifyButton(notifyBtn, config, testNotifyBtn);
+}
+
 notifyBtn.addEventListener("click", async () => {
+  if (notifyBtn.dataset.state === "denied") {
+    toast(t.notifications.blockedHelp, 8000);
+    return;
+  }
   try {
-    if (await push.subscribe(config)) toast(t.notifications.on);
-    else toast(t.notifications.notAllowed);
-    await push.updateNotifyButton(notifyBtn, config);
+    const res = await push.subscribe(config);
+    if (res === "subscribed") {
+      toast(t.notifications.on);
+    } else if (res === "denied") {
+      const blocked = typeof Notification !== "undefined" && Notification.permission === "denied";
+      toast(blocked ? t.notifications.blockedHelp : t.notifications.notAllowed, blocked ? 8000 : 4000);
+    } else {
+      toast(t.notifications.notAllowed);
+    }
+    await syncNotifyUi();
   } catch (e) {
     toast(errorMessage(e));
   }
@@ -757,12 +777,20 @@ menu.addEventListener("click", async (e) => {
     } else if (action === "open-leads-center") {
       const pageId = activeTab !== ALL_TAB ? activeTab : config.pages?.[0]?.id;
       window.open(leadsCenterUrl(pageId), "_blank", "noopener,noreferrer");
+    } else if (action === "test-notification") {
+      const res = await push.sendTestNotification(config);
+      if (res === "sent") toast(t.notifications.testSent, 7000);
+      else if (res === "renewed") toast(t.notifications.testRenewedAndSent, 7000);
+      else if (res === "denied") toast(t.notifications.blockedHelp, 8000);
+      else toast(t.notifications.notSubscribed);
+      await syncNotifyUi();
     } else if (action === "unsubscribe") {
       toast((await push.unsubscribe()) ? t.notifications.off : t.notifications.notSubscribed);
-      await push.updateNotifyButton(notifyBtn, config);
+      await syncNotifyUi();
     }
   } catch (err) {
-    toast(errorMessage(err));
+    toast(errorMessage(err), 6000);
+    await syncNotifyUi().catch(() => {});
   }
 });
 
@@ -782,6 +810,9 @@ function onResume(): void {
   if (document.visibilityState !== "visible" || !config || Date.now() - lastLoad < 5000) return;
   lastLoad = Date.now();
   void swRegistration?.update().catch(() => {});
+  if (Date.now() - lastPushSync >= PUSH_SYNC_INTERVAL_MS) {
+    void syncNotifyUi().catch(() => {});
+  }
   void route(true);
 }
 document.addEventListener("visibilitychange", onResume);
@@ -838,8 +869,8 @@ async function boot(): Promise<void> {
     // updateViaCache "none": always ask the server whether sw.js changed, so every open picks up a release.
     swRegistration = await navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" });
     void swRegistration.update().catch(() => {});
-    push.updateNotifyButton(notifyBtn, config).catch(() => {});
   }
+  void syncNotifyUi().catch(() => {});
   await route();
 }
 

@@ -11,7 +11,11 @@ import type {
 } from "./types";
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  constructor(
+    message: string,
+    public status: number,
+    public code?: string,
+  ) {
     super(message);
   }
 }
@@ -27,12 +31,13 @@ async function request<T>(path: string, init: { method?: string; body?: unknown 
   if (res.status === 401 || res.status === 403 || res.redirected) {
     throw new ApiError(t.api.sessionExpired, res.status || 401);
   }
-  const json = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const json = (await res.json().catch(() => ({}))) as { error?: string; status?: string } & T;
   if (!res.ok) {
     // Our own errors carry Meta's message. Anything else came from a proxy (restart, timeout, crash).
     throw new ApiError(
       json.error ?? t.api.badResponse(res.status),
       res.status,
+      typeof json.status === "string" ? json.status : undefined,
     );
   }
   return json;
@@ -61,3 +66,9 @@ export const saveSubscription = (sub: PushSubscriptionJSON) =>
   request<{ ok: boolean }>("/api/subscriptions", { method: "POST", body: sub });
 export const deleteSubscription = (endpoint: string) =>
   request<{ ok: boolean }>("/api/subscriptions", { method: "DELETE", body: { endpoint } });
+export const checkSubscription = (endpoint: string) =>
+  request<{ registered: boolean }>("/api/subscriptions/check", { method: "POST", body: { endpoint } }).then(
+    (r) => r.registered,
+  );
+export const testSubscription = (endpoint: string) =>
+  request<{ ok: boolean }>("/api/subscriptions/test", { method: "POST", body: { endpoint } });

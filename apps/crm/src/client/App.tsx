@@ -670,11 +670,14 @@ function CrmWorkspace() {
         toast(res.warning, "error");
       } else {
         const parts: string[] = [];
+        if ((res.pulled_updated ?? 0) > 0) parts.push(`התקבלו ${res.pulled_updated} עדכונים מהיומן`);
+        if ((res.pulled_canceled ?? 0) > 0) parts.push(`בוטלו ${res.pulled_canceled} מהיומן`);
+        if ((res.pulled_blocked ?? 0) > 0) parts.push(`שוחזרו ${res.pulled_blocked} מוגנים`);
         if (res.created > 0) parts.push(`נוספו ${res.created}`);
         if (res.updated > 0) parts.push(`עודכנו ${res.updated}`);
         if (res.deleted > 0) parts.push(`הוסרו ${res.deleted}`);
         if (parts.length === 0) {
-          toast("כל ההופעות והשיעורים כבר מעודכנים ביומן Google", "success");
+          toast("הכול מסונכרן עם יומן Google", "success");
         } else {
           toast(`יומן Google סונכרן: ${parts.join(" · ")}`, "success");
         }

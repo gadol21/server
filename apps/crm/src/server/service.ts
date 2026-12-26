@@ -50,8 +50,12 @@ import {
 } from "./db.js";
 import {
   buildCalendarEventInput,
+  GoogleCalendarSyncTokenExpiredError,
+  localIsoToUtcMs,
   NoopGoogleCalendarClient,
+  parseGoogleCalendarSchedule,
   type GoogleCalendarClient,
+  type GoogleCalendarRemoteEvent,
 } from "./googleCalendar.js";
 import {
   buildSheetRowDescriptor,
@@ -64,6 +68,7 @@ import {
   buildPaymentLinkPreview,
   computePendingPaymentReminders,
   defaultPaymentSender,
+  resolveEventTitle,
   type PaymentMessageSender,
 } from "./messaging.js";
 import { KEY_RE } from "./schemas.js";
@@ -74,7 +79,15 @@ import {
   type IncomingSumitReceipt,
   type ReceiptAiCorrelator,
 } from "./sumitCorrelator.js";
-import { addDaysIso, extractSheetYear, formatSheetDate, nowIso, shiftIsoDate, todayIso } from "./time.js";
+import {
+  addDaysIso,
+  extractSheetYear,
+  formatHebrewDate,
+  formatSheetDate,
+  nowIso,
+  shiftIsoDate,
+  todayIso,
+} from "./time.js";
 
 export type CrmStorePort = Pick<
   CrmStore,
@@ -121,6 +134,10 @@ export type CrmStorePort = Pick<
   | "markCustomerPerformancesCalendarStale"
   | "markProductPerformancesCalendarStale"
   | "listEventsDueForGoogleCalendarSync"
+  | "findPerformanceByGoogleEventId"
+  | "resetPerformanceBeforePaymentReminder"
+  | "getGoogleCalendarSyncToken"
+  | "saveGoogleCalendarSyncToken"
   | "getSumitReceipt"
   | "getSumitReceiptForUpdate"
   | "listSumitReceipts"
@@ -220,6 +237,12 @@ export class CrmService {
   private sheetSweepBackoffUntilMs = 0;
   private calendarSweepBackoffUntilMs = 0;
   private calendarBulkSyncInFlight: Promise<GoogleCalendarSyncResult> | null = null;
+  private calendarPullInFlight: Promise<{
+    pulledUpdated: number;
+    pulledCanceled: number;
+    pulledBlocked: number;
+    warning?: string;
+  }> | null = null;
 
   constructor({
     store,
@@ -931,14 +954,316 @@ export class CrmService {
     }
   }
 
-  /** Sweeps unsynced, modified, or canceled performances & vocal lessons to Google Calendar. */
+  private isCalendarDeleteProtected(p: Performance): boolean {
+    return (
+      p.status === "completed" ||
+      ((p.payment_status ?? "unpaid") === "paid" && p.payment_source !== "bundle")
+    );
+  }
+
+  private formatEventSlotHebrew(eventDate: string, eventTime: string | null): string {
+    const dateText = formatHebrewDate(eventDate);
+    return eventTime ? `${dateText} ${eventTime}` : `${dateText} (יום שלם)`;
+  }
+
+  private async matchPerformanceForRemoteEvent(
+    remote: GoogleCalendarRemoteEvent,
+  ): Promise<Performance | null> {
+    const byEventId = await this.store.findPerformanceByGoogleEventId(remote.id);
+    if (byEventId) return byEventId;
+
+    if (remote.crmPerformanceId === null) return null;
+    try {
+      const byPerfId = await this.store.getPerformance(remote.crmPerformanceId);
+      // Only link via crm_performance_id when the DB still points to this event ID or has none yet
+      // (prevents an old cancelled stub from affecting a recreated event with a new google_event_id).
+      if (byPerfId.google_event_id === remote.id) {
+        return byPerfId;
+      }
+      if (!byPerfId.google_event_id && remote.status !== "cancelled" && byPerfId.status !== "canceled") {
+        return byPerfId;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  private isCrmNewerThanRemote(perf: Performance, remoteUpdated: string | null): boolean {
+    const crmDirty = Boolean(
+      perf.updated_at && (!perf.google_synced_at || perf.updated_at > perf.google_synced_at),
+    );
+    if (!crmDirty) return false;
+    const crmMs = localIsoToUtcMs(perf.updated_at!, this.store.tz);
+    if (!Number.isFinite(crmMs)) return false;
+    const remoteMs = remoteUpdated ? Date.parse(remoteUpdated) : Number.NaN;
+    if (!Number.isFinite(remoteMs)) return true;
+    return crmMs >= remoteMs;
+  }
+
+  private async pullChangesFromGoogleCalendar(
+    cfg: RuntimeConfig,
+    fromBackground: boolean,
+  ): Promise<{
+    pulledUpdated: number;
+    pulledCanceled: number;
+    pulledBlocked: number;
+    warning?: string;
+  }> {
+    if (!this.googleCalendar.enabled) {
+      return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0 };
+    }
+    if (this.calendarPullInFlight) {
+      return this.calendarPullInFlight;
+    }
+    const task = this.executeGoogleCalendarPull(cfg, fromBackground).finally(() => {
+      this.calendarPullInFlight = null;
+    });
+    this.calendarPullInFlight = task;
+    return task;
+  }
+
+  private async executeGoogleCalendarPull(
+    cfg: RuntimeConfig,
+    fromBackground: boolean,
+  ): Promise<{
+    pulledUpdated: number;
+    pulledCanceled: number;
+    pulledBlocked: number;
+    warning?: string;
+  }> {
+    let syncToken = await this.store.getGoogleCalendarSyncToken(this.googleCalendar.calendarId);
+    let listed;
+    try {
+      listed = await this.googleCalendar.listChanges(syncToken);
+    } catch (err) {
+      if (err instanceof GoogleCalendarSyncTokenExpiredError) {
+        console.warn("[calendar] syncToken expired (HTTP 410), clearing token and re-running full pull");
+        await this.store.saveGoogleCalendarSyncToken(this.googleCalendar.calendarId, null);
+        syncToken = null;
+        try {
+          listed = await this.googleCalendar.listChanges(null);
+        } catch (retryErr) {
+          const warning = await this.recordCalendarWarning(null, "משיכת שינויים מיומן Google", retryErr);
+          if (fromBackground) {
+            this.calendarSweepBackoffUntilMs = Date.now() + CALENDAR_SWEEP_BACKOFF_MS;
+          }
+          return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0, warning };
+        }
+      } else {
+        const warning = await this.recordCalendarWarning(null, "משיכת שינויים מיומן Google", err);
+        if (fromBackground) {
+          this.calendarSweepBackoffUntilMs = Date.now() + CALENDAR_SWEEP_BACKOFF_MS;
+        }
+        return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0, warning };
+      }
+    }
+
+    let pulledUpdated = 0;
+    let pulledCanceled = 0;
+    let pulledBlocked = 0;
+    let firstWarning: string | undefined;
+    const today = todayIso(this.store.tz);
+
+    for (const remote of listed.items) {
+      const perf = await this.matchPerformanceForRemoteEvent(remote);
+      if (!perf) continue;
+      if (this.calendarSyncInFlight.has(perf.id)) continue;
+
+      const title = resolveEventTitle(perf, cfg);
+
+      if (remote.status === "cancelled") {
+        if (perf.status === "canceled") {
+          if (perf.google_event_id === remote.id) {
+            await this.store.updatePerformanceGoogleSync(perf.id, {
+              google_event_id: null,
+              google_synced_at: null,
+            });
+          }
+          continue;
+        }
+
+        if (this.isCrmNewerThanRemote(perf, remote.updated)) {
+          // CRM was edited more recently than Calendar deletion; push step will restore it.
+          continue;
+        }
+
+        if (this.isCalendarDeleteProtected(perf)) {
+          // Guardrail: never cancel individually-paid or completed events via Calendar deletion.
+          // Immediately recreate the event in Google Calendar so it remains a true mirror of CRM.
+          const reason = perf.status === "completed" ? "כבר סומן כהתקיים" : "כבר שולם";
+          try {
+            const recreatedId = await this.googleCalendar.upsertEvent(
+              null,
+              buildCalendarEventInput(perf, cfg, this.store.tz),
+            );
+            const nowStamp = nowIso(this.store.tz);
+            const syncedAt =
+              perf.updated_at && perf.updated_at > nowStamp ? perf.updated_at : nowStamp;
+            await this.store.updatePerformanceGoogleSync(perf.id, {
+              google_event_id: recreatedId,
+              google_synced_at: syncedAt,
+            });
+          } catch (err) {
+            const w = await this.recordCalendarWarning(
+              perf.customer_id,
+              `שחזור אירוע מוגן (${perf.customer_name}) ליומן Google`,
+              err,
+            );
+            if (!firstWarning) firstWarning = w;
+          }
+          await this.store.notify(
+            perf.customer_id,
+            "calendar_warning",
+            `מחיקת ${title} של ${perf.customer_name} (${this.formatEventSlotHebrew(perf.event_date, perf.event_time)}) ביומן Google נחסמה כי האירוע ${reason} – האירוע שוחזר אוטומטית ליומן`,
+          );
+          pulledBlocked += 1;
+          continue;
+        }
+
+        // Scheduled/unpaid or bundle-paid scheduled lesson -> cancel in CRM and sync side effects.
+        const wasBundlePaid =
+          perf.payment_status === "paid" && perf.payment_source === "bundle";
+        const canceled = await this.store.updatePerformance(perf.id, { status: "canceled" }, cfg);
+        await this.store.updatePerformanceGoogleSync(perf.id, {
+          google_event_id: null,
+          google_synced_at: null,
+        });
+        await this.syncEditedEventToSheet(perf, canceled, cfg);
+        const bundleNote = wasBundlePaid ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
+        await this.store.notify(
+          perf.customer_id,
+          "calendar_sync",
+          `${title} של ${perf.customer_name} (${this.formatEventSlotHebrew(perf.event_date, perf.event_time)}) בוטל ב-CRM בעקבות מחיקה ביומן Google${bundleNote}`,
+        );
+        pulledCanceled += 1;
+        continue;
+      }
+
+      // Active remote event: ignore if CRM already canceled it.
+      if (perf.status === "canceled") continue;
+
+      const schedule = parseGoogleCalendarSchedule(remote, this.store.tz, perf.duration_minutes);
+      if (!schedule) continue;
+
+      const nextLocation = remote.location;
+      const prevLocation = (perf.location || "").trim();
+      const dateChanged = schedule.event_date !== perf.event_date;
+      const timeChanged = schedule.event_time !== perf.event_time;
+      const durationChanged =
+        schedule.event_time !== null && schedule.duration_minutes !== perf.duration_minutes;
+      const locationChanged = nextLocation !== prevLocation;
+
+      if (!dateChanged && !timeChanged && !durationChanged && !locationChanged) {
+        // Echo / already identical — link google_event_id silently if missing, no write/alert.
+        if (!perf.google_event_id) {
+          const nowStamp = nowIso(this.store.tz);
+          const syncedAt =
+            perf.updated_at && perf.updated_at > nowStamp ? perf.updated_at : nowStamp;
+          await this.store.updatePerformanceGoogleSync(perf.id, {
+            google_event_id: remote.id,
+            google_synced_at: syncedAt,
+          });
+        }
+        continue;
+      }
+
+      if (this.isCrmNewerThanRemote(perf, remote.updated)) {
+        // CRM wins on conflict; push step will push CRM's newer state to Google Calendar.
+        continue;
+      }
+
+      const next = await this.store.updatePerformance(
+        perf.id,
+        {
+          event_date: schedule.event_date,
+          event_time: schedule.event_time,
+          duration_minutes: schedule.duration_minutes,
+          location: nextLocation,
+        },
+        cfg,
+      );
+
+      // Stamp google_synced_at >= updated_at immediately so CRM does not echo-push this pull.
+      const syncedAt = next.updated_at || nowIso(this.store.tz);
+      await this.store.updatePerformanceGoogleSync(perf.id, {
+        google_event_id: remote.id,
+        google_synced_at: syncedAt,
+      });
+
+      // Reset day-before payment reminder if an unpaid event was moved to a new future date.
+      if (
+        dateChanged &&
+        (next.payment_status ?? "unpaid") === "unpaid" &&
+        next.event_date >= today
+      ) {
+        await this.store.resetPerformanceBeforePaymentReminder(perf.id);
+      }
+
+      await this.syncEditedEventToSheet(perf, next, cfg);
+
+      const changeParts: string[] = [];
+      if (dateChanged || timeChanged) {
+        changeParts.push(
+          `הוזז מ-${this.formatEventSlotHebrew(perf.event_date, perf.event_time)} ל-${this.formatEventSlotHebrew(next.event_date, next.event_time)}`,
+        );
+      } else if (durationChanged) {
+        changeParts.push(`משך עודכן ל-${next.duration_minutes} דקות`);
+      }
+      if (locationChanged) {
+        changeParts.push(nextLocation ? `מיקום עודכן ל"${nextLocation}"` : "המיקום הוסר");
+      }
+      const isProtected = this.isCalendarDeleteProtected(perf);
+      const statusSuffix = isProtected
+        ? perf.status === "completed"
+          ? " (שים לב: האירוע כבר סומן כהתקיים)"
+          : " (שים לב: האירוע כבר שולם)"
+        : "";
+      await this.store.notify(
+        perf.customer_id,
+        isProtected ? "calendar_warning" : "calendar_sync",
+        `${title} של ${perf.customer_name} עודכן מיומן Google: ${changeParts.join(" · ")}${statusSuffix}`,
+      );
+      pulledUpdated += 1;
+    }
+
+    if (listed.nextSyncToken) {
+      await this.store.saveGoogleCalendarSyncToken(
+        this.googleCalendar.calendarId,
+        listed.nextSyncToken,
+      );
+    }
+
+    this.calendarSweepBackoffUntilMs = 0;
+    if (pulledUpdated + pulledCanceled + pulledBlocked > 0) {
+      console.log(
+        `[calendar] pulled changes: updated=${pulledUpdated} canceled=${pulledCanceled} blocked=${pulledBlocked}`,
+      );
+    }
+    return {
+      pulledUpdated,
+      pulledCanceled,
+      pulledBlocked,
+      ...(firstWarning ? { warning: firstWarning } : {}),
+    };
+  }
+
+  /**
+   * Two-way background sweep: pulls incremental Google Calendar changes first (via syncToken),
+   * then pushes any unsynced, modified, or canceled CRM performances & vocal lessons.
+   */
   async syncDueEventsToGoogleCalendar(fromBackground = false): Promise<number> {
     if (!this.googleCalendar.enabled) return 0;
     if (fromBackground && Date.now() < this.calendarSweepBackoffUntilMs) return 0;
 
     const cfg = await this.store.loadRuntimeConfig();
+    const pullRes = await this.pullChangesFromGoogleCalendar(cfg, fromBackground);
+    if (pullRes.warning && fromBackground && Date.now() < this.calendarSweepBackoffUntilMs) {
+      return pullRes.pulledUpdated + pullRes.pulledCanceled;
+    }
+
     const due = await this.store.listEventsDueForGoogleCalendarSync();
-    let processed = 0;
+    let pushed = 0;
     for (const p of due) {
       const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
       if (res.warning) {
@@ -948,20 +1273,24 @@ export class CrmService {
         break;
       }
       if (res.action !== "noop") {
-        processed += 1;
+        pushed += 1;
       }
     }
-    if (processed > 0) {
-      console.log(`[calendar] background sweep synced ${processed} event(s)`);
+    const totalProcessed = pushed + pullRes.pulledUpdated + pullRes.pulledCanceled;
+    if (pushed > 0) {
+      console.log(`[calendar] background sweep pushed ${pushed} event(s)`);
     }
-    return processed;
+    return totalProcessed;
   }
 
   /**
-   * Manual / API sync of all performances & vocal lessons to Google Calendar.
+   * Manual / API two-way sync of performances & vocal lessons with Google Calendar.
+   * Always pulls Google Calendar changes FIRST (even when force=true) so Calendar edits are never overwritten.
    * Coalesces concurrent runs so rapid clicks never double-create events.
    */
-  async syncGoogleCalendarNow(options: { force?: boolean } = {}): Promise<GoogleCalendarSyncResult> {
+  async syncGoogleCalendarNow(
+    options: { force?: boolean; include_past?: boolean } = {},
+  ): Promise<GoogleCalendarSyncResult> {
     if (!this.googleCalendar.enabled) {
       throw new ApiError(
         "סנכרון יומן Google אינו מוגדר בשרת (יש להגדיר GOOGLE_CALENDAR_ID ו-GOOGLE_SERVICE_ACCOUNT_JSON_B64)",
@@ -971,48 +1300,80 @@ export class CrmService {
     if (this.calendarBulkSyncInFlight) {
       return this.calendarBulkSyncInFlight;
     }
-    const task = this.executeGoogleCalendarBulkSync(Boolean(options.force)).finally(() => {
+    const task = this.executeGoogleCalendarBulkSync(
+      Boolean(options.force),
+      Boolean(options.include_past),
+    ).finally(() => {
       this.calendarBulkSyncInFlight = null;
     });
     this.calendarBulkSyncInFlight = task;
     return task;
   }
 
-  private async executeGoogleCalendarBulkSync(force: boolean): Promise<GoogleCalendarSyncResult> {
+  private async executeGoogleCalendarBulkSync(
+    force: boolean,
+    includePast: boolean,
+  ): Promise<GoogleCalendarSyncResult> {
     await this.store.ensureSeriesHorizon();
     const cfg = await this.store.loadRuntimeConfig();
-    const targets = force
-      ? (await this.store.listPerformances()).filter(
-          (p) => p.status !== "canceled" || Boolean(p.google_event_id),
-        )
-      : await this.store.listEventsDueForGoogleCalendarSync();
+
+    // Always pull from Google Calendar FIRST so unpulled Calendar moves/deletes are never clobbered.
+    const pullRes = await this.pullChangesFromGoogleCalendar(cfg, false);
+
+    const due = await this.store.listEventsDueForGoogleCalendarSync();
+    let targets: Performance[];
+    if (!force) {
+      targets = due;
+    } else {
+      const all = await this.store.listPerformances();
+      const today = todayIso(this.store.tz);
+      const dueIds = new Set(due.map((p) => p.id));
+      targets = all.filter(
+        (p) =>
+          dueIds.has(p.id) ||
+          (p.status !== "canceled" && (includePast || p.event_date >= today)) ||
+          (p.status === "canceled" && Boolean(p.google_event_id)),
+      );
+    }
 
     let created = 0;
     let updated = 0;
     let deleted = 0;
     let failed = 0;
-    let firstWarning: string | undefined;
+    let firstWarning: string | undefined = pullRes.warning;
+    let abortPush = false;
 
-    for (const p of targets) {
-      const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
-      if (res.warning) {
-        failed += 1;
-        if (!firstWarning) firstWarning = res.warning;
-        // Abort early on auth/permission/quota errors rather than repeating dozens of identical failures.
-        if (
-          res.warning.includes("HTTP 401") ||
-          res.warning.includes("HTTP 403") ||
-          res.warning.includes("HTTP 404") ||
-          res.warning.includes("HTTP 429")
-        ) {
-          break;
+    const isFatalCalendarError = (msg: string): boolean =>
+      msg.includes("HTTP 401") ||
+      msg.includes("HTTP 403") ||
+      msg.includes("HTTP 404") ||
+      msg.includes("HTTP 429");
+
+    // Process pushes with bounded concurrency (4) so large force/backfill runs stay fast without hitting 429.
+    const CONCURRENCY = force ? 4 : 1;
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (!abortPush) {
+        const idx = cursor++;
+        const p = targets[idx];
+        if (!p) break;
+        const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
+        if (res.warning) {
+          failed += 1;
+          if (!firstWarning) firstWarning = res.warning;
+          if (isFatalCalendarError(res.warning)) {
+            abortPush = true;
+            break;
+          }
+          continue;
         }
-        continue;
+        if (res.action === "created") created += 1;
+        else if (res.action === "updated") updated += 1;
+        else if (res.action === "deleted") deleted += 1;
       }
-      if (res.action === "created") created += 1;
-      else if (res.action === "updated") updated += 1;
-      else if (res.action === "deleted") deleted += 1;
-    }
+    };
+    const workerCount = Math.min(CONCURRENCY, Math.max(1, targets.length));
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
     const allPerformances = await this.store.listPerformances();
     const active = allPerformances.filter((p) => p.status !== "canceled");
@@ -1025,7 +1386,7 @@ export class CrmService {
     ).length;
 
     console.log(
-      `[calendar] manual sync (force=${force}): created=${created} updated=${updated} deleted=${deleted} failed=${failed} synced=${syncedTotal}/${active.length}`,
+      `[calendar] manual sync (force=${force}, include_past=${includePast}): pulled_updated=${pullRes.pulledUpdated} pulled_canceled=${pullRes.pulledCanceled} pulled_blocked=${pullRes.pulledBlocked} created=${created} updated=${updated} deleted=${deleted} failed=${failed} synced=${syncedTotal}/${active.length}`,
     );
 
     return {
@@ -1035,6 +1396,9 @@ export class CrmService {
       failed,
       total_active: active.length,
       synced_total: syncedTotal,
+      pulled_updated: pullRes.pulledUpdated,
+      pulled_canceled: pullRes.pulledCanceled,
+      pulled_blocked: pullRes.pulledBlocked,
       ...(firstWarning ? { warning: firstWarning } : {}),
     };
   }

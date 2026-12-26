@@ -279,7 +279,9 @@ export type NotificationKind =
   | "error"
   | "sumit_matched"
   | "sumit_review"
-  | "sumit_refund";
+  | "sumit_refund"
+  | "calendar_sync"
+  | "calendar_warning";
 
 export interface NotificationItem {
   id: number;
@@ -344,6 +346,9 @@ export interface GoogleCalendarSyncResult {
   failed: number;
   total_active: number;
   synced_total: number;
+  pulled_updated?: number;
+  pulled_canceled?: number;
+  pulled_blocked?: number;
   warning?: string;
 }
 

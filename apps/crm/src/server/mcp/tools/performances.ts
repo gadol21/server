@@ -126,14 +126,22 @@ export const registerPerformanceTools: McpRegistrar = (server, service) => {
   server.registerTool(
     "sync_google_calendar",
     {
-      title: "Sync Performances & Vocal Lessons to Google Calendar",
+      title: "Two-Way Sync Performances & Vocal Lessons with Google Calendar",
       description:
-        "Sync unsynced, modified, or canceled performances and vocal lessons to the configured Google Calendar (GOOGLE_CALENDAR_ID). Pass force=true to re-push all active events.",
+        "Performs two-way sync with the configured Google Calendar (GOOGLE_CALENDAR_ID): pulls schedule/location moves and deletions from Google Calendar first, then pushes unsynced/modified/canceled CRM performances and vocal lessons. Pass force=true to re-push upcoming active events (and include_past=true to also include historical events).",
       inputSchema: z.object({
         force: z
           .boolean()
           .optional()
-          .describe("When true, re-upserts all active performances/lessons even if already synced."),
+          .describe(
+            "When true, pulls Google Calendar changes first and then re-upserts upcoming active CRM events (today onward) to refresh metadata/colors.",
+          ),
+        include_past: z
+          .boolean()
+          .optional()
+          .describe(
+            "Only used when force=true: when true, also re-upserts past historical events instead of upcoming only.",
+          ),
       }),
       annotations: {
         readOnlyHint: false,
@@ -142,9 +150,12 @@ export const registerPerformanceTools: McpRegistrar = (server, service) => {
         openWorldHint: true,
       },
     },
-    async ({ force }) =>
+    async ({ force, include_past }) =>
       runTool("sync_google_calendar", async () => {
-        return service.syncGoogleCalendarNow({ force: Boolean(force) });
+        return service.syncGoogleCalendarNow({
+          force: Boolean(force),
+          include_past: Boolean(include_past),
+        });
       }),
   );
 };

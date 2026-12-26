@@ -26,11 +26,40 @@ export interface GoogleCalendarEventInput {
   colorId?: string;
 }
 
+export class GoogleCalendarSyncTokenExpiredError extends Error {
+  constructor(message = "Google Calendar syncToken expired (HTTP 410)") {
+    super(message);
+    this.name = "GoogleCalendarSyncTokenExpiredError";
+  }
+}
+
+export interface GoogleCalendarRemoteEvent {
+  id: string;
+  status: string;
+  updated: string | null;
+  location: string;
+  start: { date?: string; dateTime?: string; timeZone?: string } | null;
+  end: { date?: string; dateTime?: string; timeZone?: string } | null;
+  crmPerformanceId: number | null;
+}
+
+export interface GoogleCalendarListChangesResult {
+  items: GoogleCalendarRemoteEvent[];
+  nextSyncToken: string | null;
+}
+
+export interface ParsedGoogleCalendarSchedule {
+  event_date: string;
+  event_time: string | null;
+  duration_minutes: number;
+}
+
 export interface GoogleCalendarClient {
   readonly enabled: boolean;
   readonly calendarId: string;
   upsertEvent(existingEventId: string | null, input: GoogleCalendarEventInput): Promise<string>;
   deleteEvent(eventId: string): Promise<void>;
+  listChanges(syncToken: string | null): Promise<GoogleCalendarListChangesResult>;
 }
 
 function wallClockPartsInTz(epochMs: number, timeZone: string): {
@@ -88,6 +117,69 @@ export function localDateTimeToUtcMs(
   const t1 = wallAsUtc - off1;
   const off2 = getTimezoneOffsetMs(t1, timeZone);
   return wallAsUtc - off2;
+}
+
+/**
+ * Converts a CRM local timestamp (`YYYY-MM-DDTHH:MM:SS`) in `timeZone` to UTC epoch ms (DST-safe).
+ * Returns `NaN` if the string cannot be parsed.
+ */
+export function localIsoToUtcMs(localIso: string, timeZone: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(localIso.trim());
+  if (!m) return Number.NaN;
+  const wallAsUtc = Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6] ?? "0"),
+  );
+  const off1 = getTimezoneOffsetMs(wallAsUtc, timeZone);
+  const t1 = wallAsUtc - off1;
+  const off2 = getTimezoneOffsetMs(t1, timeZone);
+  return wallAsUtc - off2;
+}
+
+/**
+ * Converts a pulled Google Calendar event's `start`/`end` into CRM's local schedule representation
+ * in `timeZone` (`Asia/Jerusalem` / `TZ`), clamping timed durations to `[15, 720]` minutes.
+ */
+export function parseGoogleCalendarSchedule(
+  event: Pick<GoogleCalendarRemoteEvent, "start" | "end">,
+  timeZone: string,
+  fallbackDurationMinutes: number,
+): ParsedGoogleCalendarSchedule | null {
+  const safeFallback = Math.min(720, Math.max(15, Math.round(fallbackDurationMinutes || 60)));
+  const start = event.start;
+  if (!start) return null;
+
+  if (start.dateTime) {
+    const startMs = Date.parse(start.dateTime);
+    if (!Number.isFinite(startMs)) return null;
+    const p = wallClockPartsInTz(startMs, timeZone);
+    const event_date = `${String(p.year).padStart(4, "0")}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+    const event_time = `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+
+    let duration_minutes = safeFallback;
+    if (event.end?.dateTime) {
+      const endMs = Date.parse(event.end.dateTime);
+      if (Number.isFinite(endMs) && endMs > startMs) {
+        const diffMin = Math.round((endMs - startMs) / 60_000);
+        duration_minutes = Math.min(720, Math.max(15, diffMin));
+      }
+    }
+    return { event_date, event_time, duration_minutes };
+  }
+
+  if (start.date && /^\d{4}-\d{2}-\d{2}$/.test(start.date)) {
+    return {
+      event_date: start.date,
+      event_time: null,
+      duration_minutes: safeFallback,
+    };
+  }
+
+  return null;
 }
 
 /** Formats an epoch timestamp as RFC3339 with the exact local UTC offset for `timeZone`. */
@@ -228,6 +320,9 @@ export class NoopGoogleCalendarClient implements GoogleCalendarClient {
     return "";
   }
   async deleteEvent(): Promise<void> {}
+  async listChanges(): Promise<GoogleCalendarListChangesResult> {
+    return { items: [], nextSyncToken: null };
+  }
 }
 
 export class GoogleCalendarApiClient implements GoogleCalendarClient {
@@ -357,6 +452,78 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
     throw new Error(
       formatGoogleCalendarHttpError(resp.status, text, this.calendarId, this.sa.client_email),
     );
+  }
+
+  async listChanges(syncToken: string | null): Promise<GoogleCalendarListChangesResult> {
+    const items: GoogleCalendarRemoteEvent[] = [];
+    let pageToken: string | undefined;
+    let nextSyncToken: string | null = null;
+    // Cap page iterations as a defensive guard against malformed pagination loops.
+    const MAX_PAGES = 50;
+
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const params = new URLSearchParams({
+        showDeleted: "true",
+        singleEvents: "false",
+        maxResults: "250",
+      });
+      if (syncToken) {
+        params.set("syncToken", syncToken);
+      }
+      if (pageToken) {
+        params.set("pageToken", pageToken);
+      }
+
+      const resp = await this.requestRaw(`?${params.toString()}`, { method: "GET" });
+      if (resp.status === 410 && syncToken) {
+        throw new GoogleCalendarSyncTokenExpiredError();
+      }
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => "");
+        throw new Error(
+          formatGoogleCalendarHttpError(resp.status, text, this.calendarId, this.sa.client_email),
+        );
+      }
+
+      const data = (await resp.json().catch(() => ({}))) as {
+        items?: Array<{
+          id?: string;
+          status?: string;
+          updated?: string;
+          location?: string;
+          start?: { date?: string; dateTime?: string; timeZone?: string };
+          end?: { date?: string; dateTime?: string; timeZone?: string };
+          extendedProperties?: { private?: Record<string, string> };
+        }>;
+        nextPageToken?: string;
+        nextSyncToken?: string;
+      };
+
+      for (const raw of data.items ?? []) {
+        if (!raw.id) continue;
+        const rawPerfId = raw.extendedProperties?.private?.crm_performance_id;
+        const parsedPerfId = rawPerfId ? Number.parseInt(rawPerfId, 10) : Number.NaN;
+        items.push({
+          id: raw.id,
+          status: raw.status ?? "confirmed",
+          updated: raw.updated ?? null,
+          location: (raw.location ?? "").trim().slice(0, 255),
+          start: raw.start ?? null,
+          end: raw.end ?? null,
+          crmPerformanceId: Number.isInteger(parsedPerfId) && parsedPerfId > 0 ? parsedPerfId : null,
+        });
+      }
+
+      if (data.nextSyncToken) {
+        nextSyncToken = data.nextSyncToken;
+      }
+      if (!data.nextPageToken) {
+        break;
+      }
+      pageToken = data.nextPageToken;
+    }
+
+    return { items, nextSyncToken };
   }
 }
 

@@ -413,8 +413,16 @@ export function createApp({
   });
 
   app.post("/api/calendar/sync", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { force?: unknown };
-    return c.json(await service.syncGoogleCalendarNow({ force: Boolean(body.force) }));
+    const body = (await c.req.json().catch(() => ({}))) as {
+      force?: unknown;
+      include_past?: unknown;
+    };
+    return c.json(
+      await service.syncGoogleCalendarNow({
+        force: Boolean(body.force),
+        include_past: Boolean(body.include_past),
+      }),
+    );
   });
 
   // ------------------------------------------------ recurring lesson series

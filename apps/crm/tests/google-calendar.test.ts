@@ -20,10 +20,16 @@ import {
   buildGoogleCalendarEventBody,
   formatRfc3339InTz,
   GoogleCalendarApiClient,
+  GoogleCalendarSyncTokenExpiredError,
   localDateTimeToUtcMs,
+  localIsoToUtcMs,
+  parseGoogleCalendarSchedule,
   type GoogleCalendarClient,
   type GoogleCalendarEventInput,
+  type GoogleCalendarListChangesResult,
+  type GoogleCalendarRemoteEvent,
 } from "../src/server/googleCalendar.js";
+import type { IncomeSheetClient } from "../src/server/incomeSheet.js";
 import type { FollowupScheduler } from "../src/server/scheduler.js";
 import { CrmService, type CrmStorePort } from "../src/server/service.js";
 import { isoWeekday, nowIso, shiftIsoDate } from "../src/server/time.js";
@@ -82,9 +88,14 @@ class FakeGoogleCalendarClient implements GoogleCalendarClient {
   events = new Map<string, GoogleCalendarEventInput>();
   upsertCalls: Array<{ existingEventId: string | null; input: GoogleCalendarEventInput }> = [];
   deleteCalls: string[] = [];
+  listChangesCalls: Array<string | null> = [];
+  pendingRemoteChanges: GoogleCalendarRemoteEvent[] = [];
+  nextSyncTokenValue = "sync_tok_1";
+  syncTokenSeq = 1;
   nextId = 1;
   failNextUpsertWith: Error | null = null;
   failNextDeleteWith: Error | null = null;
+  failNextListChangesWith: Error | null = null;
 
   constructor(calendarId = "owner@gmail.com") {
     this.calendarId = calendarId;
@@ -113,6 +124,19 @@ class FakeGoogleCalendarClient implements GoogleCalendarClient {
       throw err;
     }
     this.events.delete(eventId);
+  }
+
+  async listChanges(syncToken: string | null): Promise<GoogleCalendarListChangesResult> {
+    this.listChangesCalls.push(syncToken);
+    if (this.failNextListChangesWith) {
+      const err = this.failNextListChangesWith;
+      this.failNextListChangesWith = null;
+      throw err;
+    }
+    const items = this.pendingRemoteChanges.splice(0, this.pendingRemoteChanges.length);
+    const nextSyncToken = `sync_tok_${this.syncTokenSeq++}`;
+    this.nextSyncTokenValue = nextSyncToken;
+    return { items, nextSyncToken };
   }
 }
 
@@ -277,6 +301,18 @@ class MiniCalendarStore implements CrmStorePort {
   async updatePerformance(id: number, data: PerformanceUpdateData): Promise<Performance> {
     const p = this.performances.find((x) => x.id === id);
     if (!p) throw new ApiError("אירוע לא נמצא", 404);
+    const cancelingBundle =
+      p.status !== "canceled" &&
+      data.status === "canceled" &&
+      p.payment_status === "paid" &&
+      p.payment_source === "bundle";
+    if (cancelingBundle) {
+      const c = this.customers.get(p.customer_id);
+      if (c) c.prepaid_lesson_credits = (c.prepaid_lesson_credits ?? 0) + 1;
+      p.payment_status = "unpaid";
+      p.payment_source = "none";
+      p.paid_at = null;
+    }
     if (data.event_date !== undefined) p.event_date = data.event_date;
     if (data.event_time !== undefined) p.event_time = data.event_time;
     if (data.duration_minutes !== undefined) p.duration_minutes = data.duration_minutes;
@@ -285,6 +321,15 @@ class MiniCalendarStore implements CrmStorePort {
     if (data.status !== undefined) p.status = data.status;
     if (data.notes !== undefined) p.notes = data.notes;
     if (data.product_key !== undefined) p.product_key = data.product_key;
+    if (
+      p.series_id &&
+      (data.event_date !== undefined ||
+        data.event_time !== undefined ||
+        data.duration_minutes !== undefined ||
+        data.location !== undefined)
+    ) {
+      p.series_exception = true;
+    }
     p.updated_at = nowIso(this.tz);
     return this.hydrate(p);
   }
@@ -424,7 +469,24 @@ class MiniCalendarStore implements CrmStorePort {
   async dismissPerformanceReminder(id: number): Promise<Performance> {
     return this.getPerformance(id);
   }
-  async updatePerformanceSheetSync(): Promise<void> {}
+  async updatePerformanceSheetSync(
+    performanceId: number,
+    sync: {
+      sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
+      sheet_row_customer: string | null;
+      sheet_row_date: string | null;
+      sheet_row_title: string | null;
+    },
+  ): Promise<void> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) return;
+    p.sheet_synced_at = sync.sheet_synced_at;
+    p.sheet_row_tab = sync.sheet_row_tab ?? null;
+    p.sheet_row_customer = sync.sheet_row_customer;
+    p.sheet_row_date = sync.sheet_row_date;
+    p.sheet_row_title = sync.sheet_row_title;
+  }
   async listEventsDueForSheetSync(): Promise<Performance[]> {
     return [];
   }
@@ -469,6 +531,23 @@ class MiniCalendarStore implements CrmStorePort {
       )
       .sort((a, b) => a.event_date.localeCompare(b.event_date) || a.id - b.id)
       .map((p) => this.hydrate(p));
+  }
+  calendarSyncTokens = new Map<string, string | null>();
+  async findPerformanceByGoogleEventId(googleEventId: string): Promise<Performance | null> {
+    const found = this.performances.find((p) => p.google_event_id === googleEventId);
+    return found ? this.hydrate(found) : null;
+  }
+  async resetPerformanceBeforePaymentReminder(performanceId: number): Promise<void> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) return;
+    p.payment_reminder_before_sent_at = null;
+    p.payment_reminder_dismissed_at = null;
+  }
+  async getGoogleCalendarSyncToken(calendarId: string): Promise<string | null> {
+    return this.calendarSyncTokens.get(calendarId) ?? null;
+  }
+  async saveGoogleCalendarSyncToken(calendarId: string, syncToken: string | null): Promise<void> {
+    this.calendarSyncTokens.set(calendarId, syncToken);
   }
   async getSumitReceipt() {
     return null;
@@ -804,7 +883,7 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
     }
   });
 
-  it("backfills pre-existing unsynced events and exposes POST /api/calendar/sync + state config", async () => {
+  it("backfills pre-existing unsynced events and scopes force sync to upcoming by default unless include_past=true", async () => {
     const { store, calendar, app } = createHarness(true);
     const c = await store.createCustomer({ full_name: "נועם בר", phone: "054-1234567" });
     // Pre-existing historical & future events inserted directly before Calendar was enabled
@@ -819,7 +898,7 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
       customer_id: c.id,
       product_key: "vocal_lesson",
       event_kind: "lesson",
-      event_date: "2026-10-05",
+      event_date: "2099-10-05",
       event_time: "16:30",
     });
 
@@ -832,17 +911,10 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
     expect(stateJson.config.google_calendar_configured).toBe(true);
     expect(stateJson.config.google_calendar_target).toBe("owner@gmail.com");
 
-    // POST /api/calendar/sync backfills both past & future events
+    // POST /api/calendar/sync backfills both past & future unsynced events
     const syncResp = await app.request("/api/calendar/sync", { method: "POST" });
     expect(syncResp.status).toBe(200);
-    const syncJson = (await syncResp.json()) as {
-      created: number;
-      updated: number;
-      deleted: number;
-      failed: number;
-      total_active: number;
-      synced_total: number;
-    };
+    const syncJson = await syncResp.json();
     expect(syncJson).toEqual({
       created: 2,
       updated: 0,
@@ -850,6 +922,9 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
       failed: 0,
       total_active: 2,
       synced_total: 2,
+      pulled_updated: 0,
+      pulled_canceled: 0,
+      pulled_blocked: 0,
     });
     expect((await store.getPerformance(past.performance.id)).google_event_id).toBeTruthy();
     expect((await store.getPerformance(future.performance.id)).google_event_id).toBeTruthy();
@@ -860,15 +935,25 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
     expect(syncJson2.created).toBe(0);
     expect(syncJson2.updated).toBe(0);
 
-    // Force sync re-upserts both active events
+    // Force sync defaults to upcoming events only (skips historical 2025 event)
     const syncResp3 = await app.request("/api/calendar/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ force: true }),
     });
     const syncJson3 = (await syncResp3.json()) as { updated: number; synced_total: number };
-    expect(syncJson3.updated).toBe(2);
+    expect(syncJson3.updated).toBe(1);
     expect(syncJson3.synced_total).toBe(2);
+
+    // Force sync with include_past=true re-upserts both past and upcoming active events
+    const syncResp4 = await app.request("/api/calendar/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true, include_past: true }),
+    });
+    const syncJson4 = (await syncResp4.json()) as { updated: number; synced_total: number };
+    expect(syncJson4.updated).toBe(2);
+    expect(syncJson4.synced_total).toBe(2);
     expect(calendar!.events.size).toBe(2);
   });
 
@@ -909,5 +994,454 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
     expect(fresh.google_event_id).toBe(originalEventId);
     expect(fresh.google_synced_at).toBeTruthy();
     expect(calendar!.events.get(originalEventId)?.location).toBe("זום");
+  });
+});
+
+describe("Two-way Google Calendar pull sync", () => {
+  it("parses Google Calendar schedules into CRM timezone, clamps durations, and handles all-day events", () => {
+    // UTC 17:00 in summer == Israel 20:00 (+03:00), 90 min duration
+    const timed = parseGoogleCalendarSchedule(
+      {
+        start: { dateTime: "2027-07-15T17:00:00Z" },
+        end: { dateTime: "2027-07-15T18:30:00Z" },
+      },
+      "Asia/Jerusalem",
+      60,
+    );
+    expect(timed).toEqual({
+      event_date: "2027-07-15",
+      event_time: "20:00",
+      duration_minutes: 90,
+    });
+
+    // Excessively long drag (> 12h) is clamped to 720 min
+    const clamped = parseGoogleCalendarSchedule(
+      {
+        start: { dateTime: "2027-01-10T10:00:00+02:00" },
+        end: { dateTime: "2027-01-12T10:00:00+02:00" },
+      },
+      "Asia/Jerusalem",
+      60,
+    );
+    expect(clamped?.duration_minutes).toBe(720);
+
+    // All-day event preserves fallback duration and sets event_time=null
+    const allDay = parseGoogleCalendarSchedule(
+      {
+        start: { date: "2027-03-20" },
+        end: { date: "2027-03-21" },
+      },
+      "Asia/Jerusalem",
+      45,
+    );
+    expect(allDay).toEqual({
+      event_date: "2027-03-20",
+      event_time: null,
+      duration_minutes: 45,
+    });
+
+    // localIsoToUtcMs matches Israel winter (+02:00) & summer (+03:00)
+    expect(localIsoToUtcMs("2027-01-15T20:00:00", "Asia/Jerusalem")).toBe(
+      Date.parse("2027-01-15T18:00:00Z"),
+    );
+    expect(localIsoToUtcMs("2027-07-15T20:00:00", "Asia/Jerusalem")).toBe(
+      Date.parse("2027-07-15T17:00:00Z"),
+    );
+  });
+
+  it("paginates GoogleCalendarApiClient.listChanges and throws GoogleCalendarSyncTokenExpiredError on 410", async () => {
+    const { b64 } = makeFakeServiceAccountB64();
+    let pageCalls = 0;
+    const mockFetch: typeof fetch = vi.fn(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ access_token: "tok_list", expires_in: 3600 }), {
+          status: 200,
+        });
+      }
+      if (url.includes("syncToken=expired_tok")) {
+        return new Response(JSON.stringify({ error: { message: "Sync token is no longer valid" } }), {
+          status: 410,
+        });
+      }
+      pageCalls += 1;
+      if (pageCalls === 1) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "evt_a",
+                status: "confirmed",
+                updated: "2027-05-01T10:00:00Z",
+                location: "סטודיו חדש",
+                start: { dateTime: "2027-05-10T15:00:00Z" },
+                end: { dateTime: "2027-05-10T16:00:00Z" },
+                extendedProperties: { private: { crm_performance_id: "55" } },
+              },
+            ],
+            nextPageToken: "page_2",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [{ id: "evt_b", status: "cancelled", updated: "2027-05-01T11:00:00Z" }],
+          nextSyncToken: "final_sync_tok",
+        }),
+        { status: 200 },
+      );
+    });
+
+    const client = new GoogleCalendarApiClient(
+      { serviceAccountRaw: b64, calendarId: "owner@gmail.com", timeZone: "Asia/Jerusalem" },
+      mockFetch,
+    );
+
+    const listed = await client.listChanges(null);
+    expect(listed.items).toHaveLength(2);
+    expect(listed.items[0]?.crmPerformanceId).toBe(55);
+    expect(listed.items[0]?.location).toBe("סטודיו חדש");
+    expect(listed.items[1]?.status).toBe("cancelled");
+    expect(listed.nextSyncToken).toBe("final_sync_tok");
+
+    await expect(client.listChanges("expired_tok")).rejects.toBeInstanceOf(
+      GoogleCalendarSyncTokenExpiredError,
+    );
+  });
+
+  it("pulls reschedules (marking series_exception, resetting reminders, updating Income Sheet, alerting, and avoiding echo loops)", async () => {
+    const store = new MiniCalendarStore();
+    const calendar = new FakeGoogleCalendarClient("crm-cal@group.calendar.google.com");
+    const sheetUpdatedRows: Array<{ customer: string; date: string }> = [];
+    const mockSheet: IncomeSheetClient = {
+      enabled: true,
+      appendUnpaidRow: vi.fn(async () => {}),
+      appendPaidRow: vi.fn(async () => {}),
+      updateUnpaidRow: vi.fn(async (_loc, next) => {
+        sheetUpdatedRows.push({ customer: next.customer, date: next.eventDate });
+        return true;
+      }),
+      markRowPaid: vi.fn(async () => true),
+      revertRowToUnpaid: vi.fn(async () => true),
+      deleteMatchingRows: vi.fn(async () => 1),
+    };
+    const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler,
+      googleCalendar: calendar,
+      incomeSheet: mockSheet,
+    });
+
+    const student = await service.createCustomer({ full_name: "נועה לוי", phone: "052-1112233" });
+    const seriesRes = await service.createRecurringSeries({
+      customer_id: student.id,
+      start_date: "2099-03-01",
+      event_time: "16:00",
+      duration_minutes: 45,
+      location: "סטודיו א",
+      price_ils: 200,
+    });
+    const lesson = seriesRes.performances[0]!;
+    // Simulate that reminder was already sent and row was synced to Income Sheet
+    const rawLesson = store.performances.find((p) => p.id === lesson.id)!;
+    rawLesson.payment_reminder_before_sent_at = "2099-02-28T09:00:00";
+    rawLesson.sheet_synced_at = "2099-02-27T09:00:00";
+    rawLesson.sheet_row_tab = "2099";
+    rawLesson.sheet_row_customer = "נועה לוי";
+    rawLesson.sheet_row_date = "1.3.99";
+    rawLesson.sheet_row_title = "שיעור פיתוח קול נועה לוי";
+
+    const upsertsBeforePull = calendar.upsertCalls.length;
+
+    // Queue a Google Calendar reschedule + unrelated manual event
+    calendar.pendingRemoteChanges.push(
+      {
+        id: "manual_personal_event_999",
+        status: "confirmed",
+        updated: "2099-02-28T12:00:00Z",
+        location: "רופא שיניים",
+        start: { dateTime: "2099-03-02T10:00:00+02:00" },
+        end: { dateTime: "2099-03-02T11:00:00+02:00" },
+        crmPerformanceId: null,
+      },
+      {
+        id: lesson.google_event_id!,
+        status: "confirmed",
+        updated: "2099-02-28T13:00:00Z",
+        location: "זום",
+        start: { dateTime: "2099-03-04T18:30:00+02:00" },
+        end: { dateTime: "2099-03-04T19:30:00+02:00" },
+        crmPerformanceId: lesson.id,
+      },
+    );
+
+    const res = await service.syncGoogleCalendarNow();
+    expect(res.pulled_updated).toBe(1);
+    expect(res.pulled_canceled).toBe(0);
+    expect(res.pulled_blocked).toBe(0);
+    expect(res.created).toBe(0);
+    expect(res.updated).toBe(0);
+
+    // Verify CRM updated schedule, duration, location, series_exception, and reset day-before reminder
+    const updatedLesson = await store.getPerformance(lesson.id);
+    expect(updatedLesson.event_date).toBe("2099-03-04");
+    expect(updatedLesson.event_time).toBe("18:30");
+    expect(updatedLesson.duration_minutes).toBe(60);
+    expect(updatedLesson.location).toBe("זום");
+    expect(updatedLesson.series_exception).toBe(true);
+    expect(updatedLesson.payment_reminder_before_sent_at).toBeNull();
+
+    // Unpaid Income Sheet row date updated
+    expect(sheetUpdatedRows).toEqual([{ customer: "נועה לוי", date: "4.3.99" }]);
+
+    // Alert posted in CRM Alerts bar
+    expect(store.notifications.some((n) => n.kind === "calendar_sync" && n.text.includes("נועה לוי"))).toBe(true);
+
+    // No echo push happened!
+    expect(calendar.upsertCalls.length).toBe(upsertsBeforePull);
+
+    // Sync token persisted
+    expect(await store.getGoogleCalendarSyncToken("crm-cal@group.calendar.google.com")).toBe("sync_tok_1");
+
+    // Re-receiving the exact same remote event as an echo is a pure no-op (no extra notification/push)
+    const notifCountBeforeEcho = store.notifications.length;
+    calendar.pendingRemoteChanges.push({
+      id: lesson.google_event_id!,
+      status: "confirmed",
+      updated: "2099-02-28T13:01:00Z",
+      location: "זום",
+      start: { dateTime: "2099-03-04T18:30:00+02:00" },
+      end: { dateTime: "2099-03-04T19:30:00+02:00" },
+      crmPerformanceId: lesson.id,
+    });
+    const echoRes = await service.syncGoogleCalendarNow();
+    expect(echoRes.pulled_updated).toBe(0);
+    expect(echoRes.updated).toBe(0);
+    expect(store.notifications.length).toBe(notifCountBeforeEcho);
+  });
+
+  it("handles Calendar deletions: cancels unpaid & refunds bundle lessons, but blocks & recreates paid/completed events", async () => {
+    const store = new MiniCalendarStore();
+    const calendar = new FakeGoogleCalendarClient("owner@gmail.com");
+    const deletedSheetLocators: unknown[] = [];
+    const mockSheet: IncomeSheetClient = {
+      enabled: true,
+      appendUnpaidRow: vi.fn(async () => {}),
+      appendPaidRow: vi.fn(async () => {}),
+      updateUnpaidRow: vi.fn(async () => true),
+      markRowPaid: vi.fn(async () => true),
+      revertRowToUnpaid: vi.fn(async () => true),
+      deleteMatchingRows: vi.fn(async (locs) => {
+        deletedSheetLocators.push(...locs);
+        return locs.length;
+      }),
+    };
+    const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler,
+      googleCalendar: calendar,
+      incomeSheet: mockSheet,
+    });
+
+    const c = await service.createCustomer({ full_name: "תמר גל" });
+    // 1. Unpaid scheduled performance
+    const unpaid = (
+      await service.createPerformance({
+        customer_id: c.id,
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2099-04-10",
+        event_time: "20:00",
+      })
+    ).performance;
+    // 2. Bundle-paid scheduled vocal lesson
+    const bundleLesson = (
+      await service.createPerformance({
+        customer_id: c.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2099-04-12",
+        event_time: "17:00",
+        payment_status: "paid",
+        payment_source: "bundle",
+      })
+    ).performance;
+    // 3. Individually paid performance (Sumit/manual) -> protected!
+    const paidPerf = (
+      await service.createPerformance({
+        customer_id: c.id,
+        product_key: "band",
+        event_kind: "performance",
+        event_date: "2099-04-15",
+        event_time: "21:00",
+        payment_status: "paid",
+        payment_source: "sumit",
+      })
+    ).performance;
+    // 4. Completed performance -> protected!
+    const completedPerf = (
+      await service.createPerformance({
+        customer_id: c.id,
+        product_key: "duo",
+        event_kind: "performance",
+        event_date: "2026-01-10",
+        event_time: "19:00",
+        status: "completed",
+      })
+    ).performance;
+
+    const oldPaidEventId = paidPerf.google_event_id!;
+    const oldCompletedEventId = completedPerf.google_event_id!;
+
+    // Simulate all 4 deleted in Google Calendar
+    calendar.pendingRemoteChanges.push(
+      {
+        id: unpaid.google_event_id!,
+        status: "cancelled",
+        updated: "2099-04-01T10:00:00Z",
+        location: "",
+        start: null,
+        end: null,
+        crmPerformanceId: null,
+      },
+      {
+        id: bundleLesson.google_event_id!,
+        status: "cancelled",
+        updated: "2099-04-01T10:01:00Z",
+        location: "",
+        start: null,
+        end: null,
+        crmPerformanceId: null,
+      },
+      {
+        id: oldPaidEventId,
+        status: "cancelled",
+        updated: "2099-04-01T10:02:00Z",
+        location: "",
+        start: null,
+        end: null,
+        crmPerformanceId: null,
+      },
+      {
+        id: oldCompletedEventId,
+        status: "cancelled",
+        updated: "2099-04-01T10:03:00Z",
+        location: "",
+        start: null,
+        end: null,
+        crmPerformanceId: null,
+      },
+    );
+
+    const res = await service.syncGoogleCalendarNow();
+    expect(res.pulled_canceled).toBe(2);
+    expect(res.pulled_blocked).toBe(2);
+
+    // Unpaid performance canceled + Income Sheet row removed
+    const freshUnpaid = await store.getPerformance(unpaid.id);
+    expect(freshUnpaid.status).toBe("canceled");
+    expect(freshUnpaid.google_event_id).toBeNull();
+    expect(deletedSheetLocators.length).toBe(1);
+
+    // Bundle-paid lesson canceled + 1 credit refunded back to student
+    const freshBundle = await store.getPerformance(bundleLesson.id);
+    expect(freshBundle.status).toBe("canceled");
+    expect(freshBundle.google_event_id).toBeNull();
+    expect((await store.getCustomer(c.id)).prepaid_lesson_credits).toBe(1);
+
+    // Individually paid & completed events kept intact and IMMEDIATELY recreated in Google Calendar
+    const freshPaid = await store.getPerformance(paidPerf.id);
+    expect(freshPaid.status).toBe("scheduled");
+    expect(freshPaid.google_event_id).toBeTruthy();
+    expect(freshPaid.google_event_id).not.toBe(oldPaidEventId);
+    expect(calendar.events.has(freshPaid.google_event_id!)).toBe(true);
+
+    const freshCompleted = await store.getPerformance(completedPerf.id);
+    expect(freshCompleted.status).toBe("completed");
+    expect(freshCompleted.google_event_id).toBeTruthy();
+    expect(freshCompleted.google_event_id).not.toBe(oldCompletedEventId);
+    expect(calendar.events.has(freshCompleted.google_event_id!)).toBe(true);
+
+    // Guardrail warnings posted
+    expect(store.notifications.filter((n) => n.kind === "calendar_warning")).toHaveLength(2);
+  });
+
+  it("resolves simultaneous edits via last-write-wins, recovers from 410 syncToken expiry, and pulls before force push", async () => {
+    const store = new MiniCalendarStore();
+    const calendar = new FakeGoogleCalendarClient("owner@gmail.com");
+    const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler,
+      googleCalendar: calendar,
+    });
+
+    const c = await service.createCustomer({ full_name: "דניאל אור" });
+    const p1 = (
+      await service.createPerformance({
+        customer_id: c.id,
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2099-06-10",
+        event_time: "20:00",
+        location: "הרצליה",
+      })
+    ).performance;
+
+    // Make p1 dirty in CRM with updated_at = 2027-06-01T12:00:00 (09:00Z in summer +03:00)
+    const raw1 = store.performances.find((p) => p.id === p1.id)!;
+    raw1.location = "תל אביב (CRM)";
+    raw1.google_synced_at = "2027-06-01T11:00:00";
+    raw1.updated_at = "2027-06-01T12:00:00";
+
+    // Remote edit is OLDER (08:30Z < 09:00Z) -> CRM should win and push CRM's location
+    calendar.pendingRemoteChanges.push({
+      id: p1.google_event_id!,
+      status: "confirmed",
+      updated: "2027-06-01T08:30:00Z",
+      location: "חיפה (Calendar ישן)",
+      start: { dateTime: "2099-06-10T20:00:00+03:00" },
+      end: { dateTime: "2099-06-10T21:00:00+03:00" },
+      crmPerformanceId: p1.id,
+    });
+
+    const crmWinsRes = await service.syncGoogleCalendarNow();
+    expect(crmWinsRes.pulled_updated).toBe(0);
+    expect(crmWinsRes.updated).toBe(1);
+    expect((await store.getPerformance(p1.id)).location).toBe("תל אביב (CRM)");
+    expect(calendar.events.get(p1.google_event_id!)?.location).toBe("תל אביב (CRM)");
+
+    // Now test 410 Gone recovery + Calendar newer wins + force=true pulls BEFORE pushing
+    raw1.google_synced_at = "2027-06-01T12:00:00";
+    raw1.updated_at = "2027-06-01T12:05:00"; // 09:05Z
+    calendar.failNextListChangesWith = new GoogleCalendarSyncTokenExpiredError();
+    calendar.pendingRemoteChanges.push({
+      id: p1.google_event_id!,
+      status: "confirmed",
+      updated: "2027-06-01T10:00:00Z", // 10:00Z > 09:05Z -> Google Calendar wins!
+      location: "ירושלים (Calendar חדש)",
+      start: { dateTime: "2099-06-15T19:00:00+03:00" },
+      end: { dateTime: "2099-06-15T20:30:00+03:00" },
+      crmPerformanceId: p1.id,
+    });
+
+    const forceRes = await service.syncGoogleCalendarNow({ force: true });
+    expect(forceRes.pulled_updated).toBe(1);
+    // Recovered from 410 by clearing token and retrying with null!
+    expect(calendar.listChangesCalls.slice(-2)).toEqual(["sync_tok_1", null]);
+    // Force re-push used the ALREADY-PULLED Calendar date/location (never overwrote it!)
+    const afterForce = await store.getPerformance(p1.id);
+    expect(afterForce.event_date).toBe("2099-06-15");
+    expect(afterForce.event_time).toBe("19:00");
+    expect(afterForce.duration_minutes).toBe(90);
+    expect(afterForce.location).toBe("ירושלים (Calendar חדש)");
+    expect(calendar.events.get(p1.google_event_id!)?.eventDate).toBe("2099-06-15");
+    expect(calendar.events.get(p1.google_event_id!)?.location).toBe("ירושלים (Calendar חדש)");
   });
 });

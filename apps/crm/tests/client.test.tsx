@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { App } from "../src/client/App.js";
+import { normalizeTime24h } from "../src/client/components/PerformanceDialog.js";
 import type {
   AppStateResponse,
   Customer,
@@ -1990,6 +1991,44 @@ describe("React CRM client", () => {
     await waitFor(() => {
       expect(within(dlg).getByText("אין קבלות שממתינות לאישור כרגע.")).toBeTruthy();
     });
+  });
+
+  it("uses an explicit 24-hour time input with normalization and validation", async () => {
+    expect(normalizeTime24h("")).toBe("");
+    expect(normalizeTime24h("18:00")).toBe("18:00");
+    expect(normalizeTime24h("9:30")).toBe("09:30");
+    expect(normalizeTime24h("1830")).toBe("18:30");
+    expect(normalizeTime24h("930")).toBe("09:30");
+    expect(normalizeTime24h("18")).toBe("18:00");
+    expect(normalizeTime24h("18.45")).toBe("18:45");
+    expect(normalizeTime24h("24:00")).toBeNull();
+    expect(normalizeTime24h("18:60")).toBeNull();
+    expect(normalizeTime24h("9:5")).toBeNull();
+    expect(normalizeTime24h("abc")).toBeNull();
+
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+
+    const perfDlg = document.getElementById("performanceDlg")!;
+    const timeInput = within(perfDlg).getByLabelText(/שעה/) as HTMLInputElement;
+    expect(timeInput.type).toBe("text");
+    expect(timeInput.inputMode).toBe("numeric");
+
+    // Auto-formats 1830 -> 18:30 on blur
+    await user.type(timeInput, "1830");
+    await user.tab();
+    expect(timeInput.value).toBe("18:30");
+
+    // Rejects invalid 24h time with inline alert
+    await user.clear(timeInput);
+    await user.type(timeInput, "25:00");
+    await user.tab();
+    expect(within(perfDlg).getByRole("alert").textContent).toContain("24 שעות");
   });
 
   it("shows unpaid vocal students in Today after their lesson ends until payment is settled (with 1-click mark paid & undo)", async () => {

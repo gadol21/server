@@ -935,6 +935,28 @@ class InMemoryCrmStore implements CrmStorePort {
       .map((p) => this.withCustomerInfo(p));
   }
 
+  private calendarSyncTokens = new Map<string, string | null>();
+
+  async findPerformanceByGoogleEventId(googleEventId: string): Promise<Performance | null> {
+    const found = this.performances.find((p) => p.google_event_id === googleEventId);
+    return found ? this.withCustomerInfo(found) : null;
+  }
+
+  async resetPerformanceBeforePaymentReminder(performanceId: number): Promise<void> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) return;
+    p.payment_reminder_before_sent_at = null;
+    p.payment_reminder_dismissed_at = null;
+  }
+
+  async getGoogleCalendarSyncToken(calendarId: string): Promise<string | null> {
+    return this.calendarSyncTokens.get(calendarId) ?? null;
+  }
+
+  async saveGoogleCalendarSyncToken(calendarId: string, syncToken: string | null): Promise<void> {
+    this.calendarSyncTokens.set(calendarId, syncToken);
+  }
+
   async getSumitReceipt(docId: number): Promise<SumitReceiptRecord | null> {
     const found = this.sumitReceipts.get(docId);
     return found ? { ...found, items: [...found.items] } : null;

@@ -243,6 +243,11 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     resolved_at VARCHAR(32) NULL,
     INDEX idx_sumit_receipts_status (status, doc_date)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS google_calendar_sync_state (
+    calendar_id VARCHAR(255) PRIMARY KEY,
+    sync_token TEXT NULL,
+    updated_at VARCHAR(32) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 interface CustomerRow extends RowDataPacket {
@@ -2984,6 +2989,68 @@ export class CrmStore {
        ORDER BY p.event_date ASC, p.id ASC`,
     );
     return rows.map(rowToPerformance);
+  }
+
+  async findPerformanceByGoogleEventId(
+    googleEventId: string,
+    conn?: PoolConnection,
+  ): Promise<Performance | null> {
+    const cleanId = googleEventId.trim();
+    if (!cleanId) return null;
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<PerformanceRow[]>(
+      `SELECT p.*,
+              l.full_name AS customer_name,
+              l.organization AS customer_organization,
+              l.phone AS customer_phone,
+              l.payer_name AS customer_payer_name,
+              l.payer_phone AS customer_payer_phone,
+              l.payer_email AS customer_payer_email
+       FROM performances p
+       INNER JOIN leads l ON l.id = p.lead_id
+       WHERE p.google_event_id = ?
+       LIMIT 1`,
+      [cleanId],
+    );
+    const row = rows[0];
+    return row ? rowToPerformance(row) : null;
+  }
+
+  async resetPerformanceBeforePaymentReminder(
+    performanceId: number,
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute(
+      `UPDATE performances
+       SET payment_reminder_before_sent_at = NULL,
+           payment_reminder_dismissed_at = NULL
+       WHERE id = ?`,
+      [performanceId],
+    );
+  }
+
+  async getGoogleCalendarSyncToken(calendarId: string): Promise<string | null> {
+    const cleanId = calendarId.trim();
+    if (!cleanId) return null;
+    const [rows] = await this.pool.query<Array<RowDataPacket & { sync_token: string | null }>>(
+      "SELECT sync_token FROM google_calendar_sync_state WHERE calendar_id = ?",
+      [cleanId],
+    );
+    const token = rows[0]?.sync_token;
+    return token && token.trim() ? token.trim() : null;
+  }
+
+  async saveGoogleCalendarSyncToken(calendarId: string, syncToken: string | null): Promise<void> {
+    const cleanId = calendarId.trim();
+    if (!cleanId) return;
+    const updatedAt = nowIso(this.tz);
+    await this.pool.execute(
+      `INSERT INTO google_calendar_sync_state (calendar_id, sync_token, updated_at)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE sync_token = VALUES(sync_token), updated_at = VALUES(updated_at)`,
+      [cleanId, syncToken, updatedAt],
+    );
   }
 
   // --------------------------------------------------------- sumit receipts

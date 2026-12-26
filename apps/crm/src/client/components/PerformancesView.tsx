@@ -680,9 +680,7 @@ export function PerformancesView({
                   disabled={syncingGoogleCalendar}
                   aria-busy={syncingGoogleCalendar}
                   aria-describedby="googleCalendarSyncStatus"
-                  onClick={() =>
-                    void onSyncGoogleCalendar({ force: calendarSyncStats.pendingCount === 0 })
-                  }
+                  onClick={() => void onSyncGoogleCalendar()}
                 >
                   <Icon
                     name="refresh-cw"

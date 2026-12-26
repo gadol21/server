@@ -26,9 +26,13 @@ export function AlertsBar({ notifications, onDismiss }: AlertsBarProps) {
             ? "alert-triangle"
             : n.kind === "followup_manual"
               ? "phone"
-              : "bell";
+              : n.kind === "calendar_sync" || n.kind === "calendar_warning"
+                ? "calendar"
+                : "bell";
         const kindClass =
-          n.kind === "followup_manual" || n.kind === "sumit_refund"
+          n.kind === "followup_manual" ||
+          n.kind === "sumit_refund" ||
+          n.kind === "calendar_warning"
             ? "manual"
             : n.kind === "error"
               ? "error"

@@ -1078,6 +1078,25 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     due = await store.listEventsDueForGoogleCalendarSync();
     expect(due.some((p) => p.id === created.performance.id)).toBe(true);
 
+    // Lookup by google_event_id and reset day-before reminder
+    await store.updatePerformanceGoogleSync(created.performance.id, {
+      google_event_id: "gcal_mysql_lookup_1",
+      google_synced_at: "2099-01-01T00:00:00",
+    });
+    const byEventId = await store.findPerformanceByGoogleEventId("gcal_mysql_lookup_1");
+    expect(byEventId?.id).toBe(created.performance.id);
+    await store.markPerformanceReminderSent(created.performance.id, "before");
+    expect((await store.getPerformance(created.performance.id)).payment_reminder_before_sent_at).toBeTruthy();
+    await store.resetPerformanceBeforePaymentReminder(created.performance.id);
+    expect((await store.getPerformance(created.performance.id)).payment_reminder_before_sent_at).toBeNull();
+
+    // Sync token persistence per calendar ID
+    expect(await store.getGoogleCalendarSyncToken("test-cal@group.calendar.google.com")).toBeNull();
+    await store.saveGoogleCalendarSyncToken("test-cal@group.calendar.google.com", "tok_alpha_1");
+    expect(await store.getGoogleCalendarSyncToken("test-cal@group.calendar.google.com")).toBe("tok_alpha_1");
+    await store.saveGoogleCalendarSyncToken("test-cal@group.calendar.google.com", null);
+    expect(await store.getGoogleCalendarSyncToken("test-cal@group.calendar.google.com")).toBeNull();
+
     // Clearing google_event_id removes canceled event from due list
     await store.updatePerformanceGoogleSync(created.performance.id, {
       google_event_id: null,

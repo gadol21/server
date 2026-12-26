@@ -6254,6 +6254,10 @@ dialog.drawer-dialog::backdrop {
 .settings-product-item {
   width: 100%;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  justify-items: stretch;
+  align-items: stretch;
   gap: 4px;
   padding: 10px 11px;
   border-radius: 10px;
@@ -6274,10 +6278,11 @@ dialog.drawer-dialog::backdrop {
 }
 
 .settings-product-item-top {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 
 .settings-product-item-title {
@@ -6295,6 +6300,7 @@ dialog.drawer-dialog::backdrop {
 }
 
 .settings-product-item-meta {
+  width: 100%;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;

@@ -4,6 +4,7 @@ import type {
   AppStateResponse,
   Customer,
   EventKind,
+  GoogleCalendarSyncResult,
   NotificationItem,
   PaymentReminderItem,
   Performance,
@@ -48,7 +49,11 @@ import {
   type SortKey,
   type TableFilters,
 } from "./filters.js";
-import { isStudentMissingNextLesson, isVocalStudent } from "./performanceLabels.js";
+import {
+  groupUnpaidEndedVocalLessons,
+  isStudentMissingNextLesson,
+  isVocalStudent,
+} from "./performanceLabels.js";
 import {
   buildWorkspaceUrlSearch,
   readWorkspaceUrlState,
@@ -94,7 +99,6 @@ function CrmWorkspace() {
       initialUrl.filters.product ||
       initialUrl.filters.nextContact,
   );
-  const tabAutoSelectedRef = useRef(hasExplicitInitialTabOrFilter);
 
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [performances, setPerformances] = useState<Performance[]>([]);
@@ -105,7 +109,8 @@ function CrmWorkspace() {
   const [config, setConfig] = useState<AppConfigSummary>(DEFAULT_CONFIG);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [todayIso, setTodayIso] = useState<string>(() => localTodayIso());
+  const [nowDate, setNowDate] = useState<Date>(() => new Date());
+  const todayIso = useMemo(() => localTodayIso(nowDate), [nowDate]);
 
   const [section, setSection] = useState<AppSection>(() => initialUrl.section ?? "customers");
   const [calendarMonth, setCalendarMonth] = useState<string>(
@@ -152,8 +157,10 @@ function CrmWorkspace() {
     tab: "general",
   });
   const [runningFollowups, setRunningFollowups] = useState(false);
+  const [syncingGoogleCalendar, setSyncingGoogleCalendar] = useState(false);
   const [updatingStatusId, setUpdatingStatusId] = useState<number | null>(null);
   const [snoozingId, setSnoozingId] = useState<number | null>(null);
+  const [markingPaidId, setMarkingPaidId] = useState<number | null>(null);
 
   const load = useCallback(async (isInitial = false) => {
     try {
@@ -165,21 +172,8 @@ function CrmWorkspace() {
       setPendingSumitReceipts(data.pending_sumit_receipts ?? []);
       setNotifications(data.notifications);
       setConfig(data.config);
-      const today = localTodayIso();
-      setTodayIso(today);
+      setNowDate(new Date());
       setLoadError(null);
-
-      // Default to "today" when urgent/today items exist, otherwise fall back to "all"
-      if (!tabAutoSelectedRef.current) {
-        tabAutoSelectedRef.current = true;
-        const hasDue = data.customers.some(
-          (c) =>
-            c.status !== "irrelevant" &&
-            Boolean(c.next_contact_date) &&
-            c.next_contact_date! <= today,
-        );
-        setWorkspaceTab(hasDue ? "today" : "all");
-      }
     } catch (err) {
       if (isInitial) {
         const msg = getErrorMessage(err);
@@ -262,9 +256,10 @@ function CrmWorkspace() {
     helpOpen ||
     settingsState.open;
 
-  // Background polling every 30s when no modal/drawer is open
+  // Background polling & clock refresh every 30s (advances nowDate so newly ended unpaid lessons appear automatically)
   useEffect(() => {
     const id = window.setInterval(() => {
+      setNowDate(new Date());
       if (anyModalOpen) return;
       void load().catch(() => {});
     }, POLL_INTERVAL_MS);
@@ -329,23 +324,39 @@ function CrmWorkspace() {
     [drawerCustomerId, recurringSeries],
   );
 
-  // Partition customers into Today (due/overdue active), Active (non-irrelevant), and Archive (irrelevant)
-  const { dueCustomers, activeCustomers, archivedCustomers } = useMemo(() => {
+  const unpaidLessonsByCustomerId = useMemo(
+    () => groupUnpaidEndedVocalLessons(performances, config.products, nowDate, todayIso),
+    [performances, config.products, nowDate, todayIso],
+  );
+
+  // Partition customers into Today (due/overdue calls + unpaid ended vocal lessons), Active, and Archive
+  const { dueCustomers, activeCustomers, archivedCustomers, unpaidVocalStudentsCount } = useMemo(() => {
     const active: Customer[] = [];
     const archived: Customer[] = [];
     const due: Customer[] = [];
+    let unpaidCount = 0;
     for (const c of customers) {
       if (c.status === "irrelevant") {
         archived.push(c);
       } else {
         active.push(c);
-        if (c.next_contact_date && c.next_contact_date <= todayIso) {
+        const hasDueCall = Boolean(c.next_contact_date) && c.next_contact_date! <= todayIso;
+        const hasUnpaidLesson = unpaidLessonsByCustomerId.has(c.id);
+        if (hasUnpaidLesson) {
+          unpaidCount += 1;
+        }
+        if (hasDueCall || hasUnpaidLesson) {
           due.push(c);
         }
       }
     }
-    return { dueCustomers: due, activeCustomers: active, archivedCustomers: archived };
-  }, [customers, todayIso]);
+    return {
+      dueCustomers: due,
+      activeCustomers: active,
+      archivedCustomers: archived,
+      unpaidVocalStudentsCount: unpaidCount,
+    };
+  }, [customers, todayIso, unpaidLessonsByCustomerId]);
 
   const missingNextLessonCount = useMemo(
     () =>
@@ -373,7 +384,24 @@ function CrmWorkspace() {
     return map;
   }, [config.statuses]);
 
-  const weekEndIso = useMemo(() => addLocalDaysIso(6), [todayIso]);
+  const weekEndIso = useMemo(() => addLocalDaysIso(6, nowDate), [nowDate]);
+
+  const todayUrgencyDateByCustomerId = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const c of dueCustomers) {
+      const dueContact =
+        c.next_contact_date && c.next_contact_date <= todayIso ? c.next_contact_date : null;
+      const oldestUnpaid = unpaidLessonsByCustomerId.get(c.id)?.[0]?.event_date ?? null;
+      if (dueContact && oldestUnpaid) {
+        map.set(c.id, dueContact <= oldestUnpaid ? dueContact : oldestUnpaid);
+      } else if (dueContact) {
+        map.set(c.id, dueContact);
+      } else if (oldestUnpaid) {
+        map.set(c.id, oldestUnpaid);
+      }
+    }
+    return map;
+  }, [dueCustomers, todayIso, unpaidLessonsByCustomerId]);
 
   const archivedSearchMatchesCount = useMemo(() => {
     if (workspaceTab === "archive" || !filters.name.trim()) return 0;
@@ -422,10 +450,14 @@ function CrmWorkspace() {
       statusLabels,
       todayIso,
       weekEndIso,
+      workspaceTab === "today" && !isGlobalSearchActive
+        ? todayUrgencyDateByCustomerId
+        : undefined,
     );
   }, [
     tabCohort,
     workspaceTab,
+    isGlobalSearchActive,
     audienceFilter,
     config.products,
     performances,
@@ -435,6 +467,7 @@ function CrmWorkspace() {
     statusLabels,
     todayIso,
     weekEndIso,
+    todayUrgencyDateByCustomerId,
   ]);
 
   const drawerCustomer = useMemo(
@@ -557,6 +590,34 @@ function CrmWorkspace() {
     }
   };
 
+  const handleSyncGoogleCalendar = async (options?: { force?: boolean }) => {
+    if (syncingGoogleCalendar) return;
+    setSyncingGoogleCalendar(true);
+    try {
+      const res = await api<GoogleCalendarSyncResult>("POST", "/api/calendar/sync", {
+        force: Boolean(options?.force),
+      });
+      await load();
+      if (res.warning) {
+        toast(res.warning, "error");
+      } else {
+        const parts: string[] = [];
+        if (res.created > 0) parts.push(`נוספו ${res.created}`);
+        if (res.updated > 0) parts.push(`עודכנו ${res.updated}`);
+        if (res.deleted > 0) parts.push(`הוסרו ${res.deleted}`);
+        if (parts.length === 0) {
+          toast("כל ההופעות והשיעורים כבר מעודכנים ביומן Google", "success");
+        } else {
+          toast(`יומן Google סונכרן: ${parts.join(" · ")}`, "success");
+        }
+      }
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setSyncingGoogleCalendar(false);
+    }
+  };
+
   const handleOpenWhatsappPreview = async (id: number) => {
     const target = customers.find((c) => c.id === id);
     if (!target?.phone) {
@@ -662,6 +723,56 @@ function CrmWorkspace() {
     }
   };
 
+  const handleMarkLessonPaid = async (lesson: Performance) => {
+    setMarkingPaidId(lesson.id);
+    try {
+      const updated = await api<{ sheet_warning?: string }>(
+        "PUT",
+        `/api/performances/${lesson.id}/payment`,
+        {
+          payment_status: "paid",
+          payment_source: "manual",
+        },
+      );
+      await load();
+      if (drawerCustomerId === lesson.customer_id) {
+        setTimelineRefreshKey((k) => k + 1);
+      }
+      if (updated.sheet_warning) {
+        toast(`${lesson.customer_name} סומן/ה כשולם ב-CRM, אך ${updated.sheet_warning}`, "error");
+      } else {
+        toast(
+          config.income_sheet_configured
+            ? `${lesson.customer_name} סומן/ה כשולם (עודכן גם באקסל הכנסות)`
+            : `${lesson.customer_name} סומן/ה כשולם`,
+          "success",
+          {
+            label: "בטל",
+            onClick: async () => {
+              try {
+                await api("PUT", `/api/performances/${lesson.id}/payment`, {
+                  payment_status: "unpaid",
+                  payment_source: "none",
+                });
+                await load();
+                if (drawerCustomerId === lesson.customer_id) {
+                  setTimelineRefreshKey((k) => k + 1);
+                }
+                toast(`סימון התשלום של ${lesson.customer_name} בוטל`);
+              } catch (err) {
+                toast(getErrorMessage(err), "error");
+              }
+            },
+          },
+        );
+      }
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setMarkingPaidId(null);
+    }
+  };
+
   const handleProductAdded = (product: ProductConfig) => {
     setConfig((prev) => ({
       ...prev,
@@ -707,7 +818,7 @@ function CrmWorkspace() {
     setDrawerCustomerId(null);
     setAudienceFilter("all");
     setFilters(EMPTY_FILTERS);
-    setWorkspaceTab(dueCustomers.length > 0 ? "today" : "all");
+    setWorkspaceTab("today");
   };
 
   const handleChangeWeekStart = useCallback((nextWeekStart: string) => {
@@ -827,6 +938,10 @@ function CrmWorkspace() {
                 setPerformanceDialog({ open: true, performance: perf })
               }
               onOpenCustomer={(id) => setDrawerCustomerId(id)}
+              googleCalendarConfigured={Boolean(config.google_calendar_configured)}
+              googleCalendarTarget={config.google_calendar_target ?? ""}
+              syncingGoogleCalendar={syncingGoogleCalendar}
+              onSyncGoogleCalendar={handleSyncGoogleCalendar}
             />
           </main>
         ) : (
@@ -834,6 +949,7 @@ function CrmWorkspace() {
             <FilterToolbar
               workspaceTab={workspaceTab}
               dueCount={dueCustomers.length}
+              unpaidVocalStudentsCount={unpaidVocalStudentsCount}
               activeCount={activeCustomers.length}
               archivedCount={archivedCustomers.length}
               missingNextLessonCount={missingNextLessonCount}
@@ -882,6 +998,7 @@ function CrmWorkspace() {
               <CustomerTable
                 customers={visibleCustomers}
                 performances={performances}
+                unpaidLessonsByCustomerId={unpaidLessonsByCustomerId}
                 totalCount={customers.length}
                 activeCount={activeCustomers.length}
                 workspaceTab={workspaceTab}
@@ -898,6 +1015,7 @@ function CrmWorkspace() {
                 loadError={loadError}
                 updatingStatusId={updatingStatusId}
                 snoozingId={snoozingId}
+                markingPaidId={markingPaidId}
                 onRetryLoad={() => {
                   setInitialLoading(true);
                   setLoadError(null);
@@ -906,6 +1024,13 @@ function CrmWorkspace() {
                 onOpenCustomer={(id) => setDrawerCustomerId(id)}
                 onStatusChange={(id, status) => void handleStatusChange(id, status)}
                 onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
+                onMarkLessonPaid={(lesson) => void handleMarkLessonPaid(lesson)}
+                onOpenPaymentLink={(performanceId) =>
+                  setPaymentWhatsappTarget({ mode: "payment_link", performanceId })
+                }
+                onEditPerformance={(perf) =>
+                  setPerformanceDialog({ open: true, performance: perf })
+                }
                 onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
                 onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
                 onScheduleLesson={(customerId) => handleOpenLessonForCustomer(customerId)}
@@ -926,6 +1051,7 @@ function CrmWorkspace() {
         statuses={config.statuses}
         products={config.products}
         todayIso={todayIso}
+        nowDate={nowDate}
         timelineRefreshKey={timelineRefreshKey}
         snoozing={drawerCustomer !== null && snoozingId === drawerCustomer.id}
         drawerPosition={drawerPosition}

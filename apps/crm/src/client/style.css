@@ -2230,6 +2230,28 @@ dialog.drawer-dialog::backdrop {
   color: var(--warn-ink);
   border-color: var(--warn-border);
 }
+.show-pill-danger {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border-color: var(--err-border);
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter 120ms ease;
+}
+.show-pill-danger:hover {
+  filter: brightness(0.95);
+}
+.show-pill-pay-action {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+  cursor: pointer;
+  font-family: inherit;
+  transition: filter 120ms ease;
+}
+.show-pill-pay-action:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
 .show-pill-mail {
   background: var(--mail-soft);
   color: var(--mail-soft-ink);
@@ -2295,6 +2317,17 @@ dialog.drawer-dialog::backdrop {
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
   border-color: var(--accent);
+}
+.snooze-btn-pay {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+}
+.snooze-btn-pay:hover:not(:disabled) {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-ink);
+  filter: brightness(0.95);
 }
 
 .agenda-actions-desktop {
@@ -2894,6 +2927,11 @@ dialog.drawer-dialog::backdrop {
     background: var(--accent-soft);
     color: var(--accent-soft-ink);
   }
+  .m-act-pay {
+    background: var(--ok-bg);
+    color: var(--ok-ink);
+    border-color: var(--ok-border);
+  }
 
   /* Bottom Thumb-Zone Primary Action Bar */
   .mobile-fab-bar {
@@ -3135,8 +3173,94 @@ dialog.drawer-dialog::backdrop {
 }
 .perf-head-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
+}
+.gcal-sync-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.gcal-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+.gcal-status-pill.is-ok {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.gcal-status-pill.is-pending {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+.gcal-status-pill.is-syncing {
+  background: var(--accent-soft);
+  border-color: var(--mail-border);
+  color: var(--accent-ink);
+}
+.gcal-sync-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 36px;
+}
+.perf-gcal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+.perf-gcal-pill.is-synced {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.perf-gcal-pill.is-pending {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+@keyframes crm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin-icon {
+  animation: crm-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin-icon {
+    animation: none;
+  }
+}
+@media (max-width: 840px) {
+  .perf-head-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .gcal-sync-btn {
+    min-block-size: 44px;
+  }
 }
 .perf-view-toggle .seg-tab {
   min-width: 108px;

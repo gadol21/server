@@ -51,6 +51,10 @@ export interface PerformancesViewProps {
   onCreateLesson?: (defaultDate?: string, defaultTime?: string) => void;
   onEditPerformance: (performance: Performance) => void;
   onOpenCustomer: (customerId: number) => void;
+  googleCalendarConfigured?: boolean;
+  googleCalendarTarget?: string;
+  syncingGoogleCalendar?: boolean;
+  onSyncGoogleCalendar?: (options?: { force?: boolean }) => void | Promise<void>;
 }
 
 type PerfStatusFilter = "all" | PerformanceStatus;
@@ -58,6 +62,14 @@ type PerfKindFilter = "all" | "performance" | "lesson";
 type ListTimeWindow = "all" | "month" | "week";
 
 const LIST_PAGE_SIZE = 25;
+
+function isPerformanceCalendarSynced(p: Performance): boolean {
+  return Boolean(
+    p.google_event_id &&
+      p.google_synced_at &&
+      (!p.updated_at || p.updated_at <= p.google_synced_at),
+  );
+}
 
 function comparePerformanceTime(a: Performance, b: Performance): number {
   if (a.event_date !== b.event_date) {
@@ -119,6 +131,10 @@ export function PerformancesView({
   onCreatePerformance,
   onEditPerformance,
   onOpenCustomer,
+  googleCalendarConfigured = false,
+  googleCalendarTarget = "",
+  syncingGoogleCalendar = false,
+  onSyncGoogleCalendar,
 }: PerformancesViewProps) {
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
   const [kindFilter, setKindFilter] = useState<PerfKindFilter>("all");
@@ -132,6 +148,27 @@ export function PerformancesView({
   const [uncontrolledWeekStart, setUncontrolledWeekStart] = useState<string>(() =>
     startOfWeekSundayIso(todayIso),
   );
+
+  const calendarSyncStats = useMemo(() => {
+    let activeCount = 0;
+    let syncedCount = 0;
+    let pendingDeletes = 0;
+    for (const p of performances) {
+      if (p.status === "canceled") {
+        if (p.google_event_id) pendingDeletes += 1;
+        continue;
+      }
+      activeCount += 1;
+      if (isPerformanceCalendarSynced(p)) {
+        syncedCount += 1;
+      }
+    }
+    return {
+      activeCount,
+      syncedCount,
+      pendingCount: activeCount - syncedCount + pendingDeletes,
+    };
+  }, [performances]);
 
   const selectedDayIso =
     controlledSelectedDay !== undefined ? controlledSelectedDay : uncontrolledSelectedDay;
@@ -468,6 +505,26 @@ export function PerformancesView({
               {p.status !== "canceled" && (
                 <span className={`perf-pay-pill ${payMeta.toneClass}`}>{payMeta.label}</span>
               )}
+              {googleCalendarConfigured && p.status !== "canceled" && (
+                <span
+                  className={
+                    isPerformanceCalendarSynced(p)
+                      ? "perf-gcal-pill is-synced"
+                      : "perf-gcal-pill is-pending"
+                  }
+                  title={
+                    isPerformanceCalendarSynced(p)
+                      ? "מסונכרן ליומן Google"
+                      : "ממתין לסנכרון ליומן Google"
+                  }
+                >
+                  <Icon
+                    name={isPerformanceCalendarSynced(p) ? "check-circle" : "clock"}
+                    size={12}
+                  />
+                  <span>{isPerformanceCalendarSynced(p) ? "ביומן Google" : "ממתין ליומן"}</span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -521,6 +578,20 @@ export function PerformancesView({
     setSearchQuery("");
     setListWindow("all");
   };
+
+  const syncStatusTone = syncingGoogleCalendar
+    ? "is-syncing"
+    : calendarSyncStats.pendingCount > 0
+      ? "is-pending"
+      : "is-ok";
+
+  const syncStatusLabel = syncingGoogleCalendar
+    ? "מסנכרן ליומן Google…"
+    : calendarSyncStats.pendingCount > 0
+      ? `${calendarSyncStats.pendingCount} ממתינים לסנכרון ליומן`
+      : calendarSyncStats.activeCount > 0
+        ? `מסונכרן ליומן Google (${calendarSyncStats.syncedCount})`
+        : "יומן Google מחובר";
 
   return (
     <section className="perf-workspace" aria-label="לוח הופעות ושיעורים">
@@ -577,6 +648,51 @@ export function PerformancesView({
         </div>
 
         <div className="perf-head-controls">
+          {googleCalendarConfigured && (
+            <div className="gcal-sync-group" role="group" aria-label="סנכרון יומן Google">
+              <span
+                id="googleCalendarSyncStatus"
+                role="status"
+                aria-live="polite"
+                className={`gcal-status-pill ${syncStatusTone} tabular-nums`}
+                title={googleCalendarTarget ? `יומן יעד: ${googleCalendarTarget}` : undefined}
+              >
+                <Icon
+                  name={
+                    syncingGoogleCalendar
+                      ? "refresh-cw"
+                      : calendarSyncStats.pendingCount > 0
+                        ? "clock"
+                        : "check-circle"
+                  }
+                  size={13}
+                  className={syncingGoogleCalendar ? "spin-icon" : undefined}
+                />
+                <span>{syncStatusLabel}</span>
+              </span>
+              {onSyncGoogleCalendar && (
+                <button
+                  id="syncGoogleCalendarBtn"
+                  type="button"
+                  className="ghost compact-btn gcal-sync-btn"
+                  disabled={syncingGoogleCalendar}
+                  aria-busy={syncingGoogleCalendar}
+                  aria-describedby="googleCalendarSyncStatus"
+                  onClick={() =>
+                    void onSyncGoogleCalendar({ force: calendarSyncStats.pendingCount === 0 })
+                  }
+                >
+                  <Icon
+                    name="refresh-cw"
+                    size={14}
+                    className={syncingGoogleCalendar ? "spin-icon" : undefined}
+                  />
+                  <span>{syncingGoogleCalendar ? "מסנכרן…" : "סנכרן עכשיו"}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="seg-tabs perf-view-toggle" role="tablist" aria-label="תצוגת יומן">
             <button
               id="perfViewCalendarBtn"

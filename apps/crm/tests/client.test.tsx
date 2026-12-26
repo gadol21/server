@@ -205,6 +205,29 @@ describe("React CRM client", () => {
       if (method === "POST" && url === "/api/run-followups") {
         return jsonResponse({ ok: true });
       }
+      if (method === "POST" && url === "/api/calendar/sync") {
+        let created = 0;
+        const syncedAt = "2026-12-26T12:00:00";
+        state = {
+          ...state,
+          performances: (state.performances ?? []).map((p) => {
+            if (p.status !== "canceled" && !p.google_event_id) {
+              created += 1;
+              return { ...p, google_event_id: `evt_${p.id}`, google_synced_at: syncedAt };
+            }
+            return p;
+          }),
+        };
+        const activeCount = (state.performances ?? []).filter((p) => p.status !== "canceled").length;
+        return jsonResponse({
+          created,
+          updated: 0,
+          deleted: 0,
+          failed: 0,
+          total_active: activeCount,
+          synced_total: activeCount,
+        });
+      }
       if (method === "POST" && url === "/api/customers") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Partial<Customer>;
         const created = makeCustomer({
@@ -547,6 +570,27 @@ describe("React CRM client", () => {
           ),
         };
         return jsonResponse({ ok: true });
+      }
+      if (method === "PUT" && /^\/api\/performances\/\d+\/payment$/.test(url)) {
+        const perfId = Number(url.split("/")[3]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          payment_status?: "unpaid" | "paid" | "waived";
+          payment_source?: "none" | "sumit" | "manual" | "manual_cash" | "bundle";
+        };
+        const target = (state.performances ?? []).find((p) => p.id === perfId);
+        if (!target) {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        const updated: Performance = {
+          ...target,
+          payment_status: body.payment_status ?? target.payment_status,
+          payment_source: body.payment_source ?? target.payment_source,
+        };
+        state = {
+          ...state,
+          performances: (state.performances ?? []).map((p) => (p.id === perfId ? updated : p)),
+        };
+        return jsonResponse(updated);
       }
       if (method === "GET" && url === "/api/sumit/receipts") {
         return jsonResponse(state.pending_sumit_receipts ?? []);
@@ -1972,6 +2016,114 @@ describe("React CRM client", () => {
     });
   });
 
+  it("does not flash loading state or double-fetch receipts when ignoring a Sumit receipt", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7101,
+        doc_number: 501,
+        doc_date: "2026-12-25",
+        customer_name: "יעל שיר",
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 7102,
+        doc_number: 502,
+        doc_date: "2026-12-26",
+        customer_name: "עומר דן",
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור גיטרה",
+        total_agorot: 25000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור גיטרה", quantity: 1, total: 25000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-26T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    const countReceiptsGets = () =>
+      fetchMock.mock.calls.filter(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        return method === "GET" && url === "/api/sumit/receipts";
+      }).length;
+
+    const countStateGets = () =>
+      fetchMock.mock.calls.filter(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        return method === "GET" && url === "/api/state";
+      }).length;
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerSumitBadgeBtn")!);
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+    await waitFor(() => {
+      expect(countReceiptsGets()).toBe(1);
+    });
+    expect(within(dlg).getByText(/יעל שיר/)).toBeTruthy();
+    expect(within(dlg).getByText(/עומר דן/)).toBeTruthy();
+
+    let sawLoadingPlaceholder = false;
+    let remainingReceiptUnmounted = false;
+    const observer = new MutationObserver(() => {
+      if (dlg.textContent?.includes("טוען קבלות…")) {
+        sawLoadingPlaceholder = true;
+      }
+      if (!dlg.textContent?.includes("עומר דן")) {
+        remainingReceiptUnmounted = true;
+      }
+    });
+    observer.observe(dlg, { childList: true, subtree: true, characterData: true });
+
+    const stateGetsBefore = countStateGets();
+    const ignoreButtons = within(dlg).getAllByRole("button", { name: "התעלם מקבלה" });
+    await user.click(ignoreButtons[0]!);
+    const confirmDlg = screen.getByRole("dialog", { name: /להתעלם מהקבלה/ });
+    await user.click(within(confirmDlg).getByRole("button", { name: "כן, התעלם מקבלה" }));
+
+    await waitFor(() => {
+      expect(within(dlg).queryByText(/יעל שיר/)).toBeNull();
+      expect(countStateGets()).toBe(stateGetsBefore + 1);
+      expect(countReceiptsGets()).toBe(2);
+    });
+
+    // Give React effects a tick to ensure updating pendingSumitReceipts does not trigger a 3rd fetch
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    observer.disconnect();
+
+    expect(sawLoadingPlaceholder).toBe(false);
+    expect(remainingReceiptUnmounted).toBe(false);
+    expect(countReceiptsGets()).toBe(2);
+    expect(within(dlg).getByText(/עומר דן/)).toBeTruthy();
+    expect(within(dlg).getByRole("tab", { name: "היסטוריה (1)" })).toBeTruthy();
+  });
+
   it("uses an explicit 24-hour time input with normalization and validation", async () => {
     expect(normalizeTime24h("")).toBe("");
     expect(normalizeTime24h("18:00")).toBe("18:00");
@@ -2008,6 +2160,256 @@ describe("React CRM client", () => {
     await user.type(timeInput, "25:00");
     await user.tab();
     expect(within(perfDlg).getByRole("alert").textContent).toContain("24 שעות");
+  });
+
+  it("shows unpaid vocal students in Today after their lesson ends until payment is settled (with 1-click mark paid & undo)", async () => {
+    const user = userEvent.setup();
+    state.config.products.vocal_lesson = {
+      title: "שיעור פיתוח קול",
+      kind: "lesson",
+      default_duration_minutes: 45,
+      default_price_ils: 200,
+    };
+    // Remove all due call dates so Today opens purely because of unpaid vocal students
+    state.customers = [
+      makeCustomer({
+        id: 21,
+        full_name: "מאיה לוי",
+        phone: "052-4445566",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: null,
+      }),
+      makeCustomer({
+        id: 22,
+        full_name: "תמר גל",
+        phone: "052-7778899",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: "2099-01-01",
+      }),
+      makeCustomer({
+        id: 23,
+        full_name: "נועה עתיד",
+        phone: "052-1110000",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: null,
+      }),
+      makeCustomer({
+        id: 24,
+        full_name: "מתנ״ס צפון",
+        phone: "03-5551122",
+        status: "active",
+        products: ["sing_along"],
+        next_contact_date: null,
+      }),
+    ];
+
+    const makeLessonPerf = (
+      id: number,
+      customerId: number,
+      customerName: string,
+      overrides: Partial<Performance> = {},
+    ): Performance => ({
+      id,
+      customer_id: customerId,
+      customer_name: customerName,
+      customer_organization: "",
+      customer_phone: "052-4445566",
+      product_key: "vocal_lesson",
+      event_kind: "lesson",
+      event_date: "2020-05-10",
+      event_time: "16:00",
+      duration_minutes: 45,
+      location: "סטודיו",
+      price_ils: 200,
+      status: "scheduled",
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: true,
+      payment_reminders_enabled: false,
+      payment_status: "unpaid",
+      payment_source: "none",
+      created_at: "2020-05-01T10:00:00",
+      updated_at: null,
+      ...overrides,
+    });
+
+    state.performances = [
+      // Maya: 1 unpaid past vocal lesson (even with reminders disabled)
+      makeLessonPerf(901, 21, "מאיה לוי", { event_date: "2020-05-10", price_ils: 200 }),
+      // Tamar: 2 unpaid past vocal lessons + 6 future recurring lessons
+      makeLessonPerf(902, 22, "תמר גל", { event_date: "2020-05-01", price_ils: 200 }),
+      makeLessonPerf(903, 22, "תמר גל", { event_date: "2020-05-08", price_ils: 200 }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeLessonPerf(910 + i, 22, "תמר גל", {
+          event_date: `2099-06-${String(i + 1).padStart(2, "0")}`,
+          payment_status: "unpaid",
+        }),
+      ),
+      // Noa: only a future unpaid lesson -> must NOT appear in Today
+      makeLessonPerf(920, 23, "נועה עתיד", { event_date: "2099-05-10" }),
+      // Matnas: unpaid past regular performance (NOT vocal coaching) -> must NOT appear in Today
+      makeLessonPerf(921, 24, "מתנ״ס צפון", {
+        event_kind: "performance",
+        product_key: "sing_along",
+        event_date: "2020-05-10",
+        price_ils: 3500,
+      }),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Auto-selects Today tab because unpaid vocal students exist
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+    expect(document.getElementById("workspaceHeading")?.textContent).toBe("2 פניות לטיפול היום");
+
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    expect(within(agenda).getByRole("button", { name: "מאיה לוי" })).toBeTruthy();
+    expect(within(agenda).getByRole("button", { name: "תמר גל" })).toBeTruthy();
+    expect(within(agenda).queryByRole("button", { name: "נועה עתיד" })).toBeNull();
+    expect(within(agenda).queryByRole("button", { name: "מתנ״ס צפון" })).toBeNull();
+
+    // Tamar's single row summarizes 2 unpaid lessons totaling ₪400
+    expect(within(agenda).getByText(/2 שיעורים לא שולמו · ₪400/)).toBeTruthy();
+
+    // Opening Tamar's drawer surfaces her unpaid ended lessons at the top before the 6 upcoming ones
+    await user.click(within(agenda).getByRole("button", { name: "הסדר תשלומים" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    await waitFor(() => {
+      expect(drawer.hasAttribute("open")).toBe(true);
+    });
+    const drawerPerfItems = Array.from(drawer.querySelectorAll(".drawer-perf-item"));
+    expect(drawerPerfItems[0]?.textContent).toContain("01/05");
+    expect(drawerPerfItems[1]?.textContent).toContain("08/05");
+    await user.click(within(drawer).getByRole("button", { name: "סגור כרטיס לקוח" }));
+
+    // Clicking "סמן כשולם" on Maya settles payment and removes her from Today immediately
+    const mayaRow = agenda.querySelector('[data-customer-id="21"]') as HTMLElement;
+    const payButtons = within(mayaRow).getAllByRole("button", { name: "סמן כשולם" });
+    await user.click(payButtons[0]!);
+
+    await waitFor(() => {
+      expect(within(agenda).queryByRole("button", { name: "מאיה לוי" })).toBeNull();
+    });
+    expect(document.getElementById("workspaceHeading")?.textContent).toBe("1 פניות לטיפול היום");
+
+    // Clicking Undo ("בטל") in the toast restores Maya to Today
+    const undoBtn = await screen.findByRole("button", { name: "בטל" });
+    await user.click(undoBtn);
+    await waitFor(() => {
+      expect(within(agenda).getByRole("button", { name: "מאיה לוי" })).toBeTruthy();
+    });
+  });
+
+  it("always opens on Today tab by default even when there are no due items or unpaid lessons", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 31,
+        full_name: "אורי עתיד",
+        phone: "054-1112233",
+        status: "active",
+        products: ["band"],
+        next_contact_date: "2099-01-01",
+      }),
+    ];
+    state.performances = [];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("היום טופל במלואו!")).toBeTruthy();
+
+    // Switching to All Customers and clicking the brand logo returns to Today even when empty
+    await user.click(document.getElementById("tab-all")!);
+    expect(document.getElementById("tab-all")?.getAttribute("aria-selected")).toBe("true");
+    await user.click(document.getElementById("brandHomeBtn")!);
+    expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("displays Google Calendar sync status and triggers manual sync in PerformancesView", async () => {
+    const user = userEvent.setup();
+    state.config.google_calendar_configured = true;
+    state.config.google_calendar_target = "owner@gmail.com";
+    state.performances = [
+      {
+        id: 801,
+        customer_id: 1,
+        customer_name: "איתי לוי",
+        customer_organization: "",
+        customer_phone: "050-1112233",
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2026-12-28",
+        event_time: "20:00",
+        duration_minutes: 60,
+        location: "תל אביב",
+        price_ils: 2000,
+        status: "scheduled",
+        notes: "",
+        google_event_id: "evt_801",
+        google_synced_at: "2026-12-26T09:00:00",
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        created_at: "2026-12-25T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 802,
+        customer_id: 2,
+        customer_name: "נועה גל",
+        customer_organization: "",
+        customer_phone: "052-4445566",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2026-12-29",
+        event_time: "17:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 180,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        created_at: "2026-12-25T11:00:00",
+        updated_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Navigate to performances & lessons calendar
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await waitFor(() => {
+      expect(document.getElementById("googleCalendarSyncStatus")?.textContent).toContain(
+        "1 ממתינים לסנכרון ליומן",
+      );
+    });
+
+    const syncBtn = document.getElementById("syncGoogleCalendarBtn") as HTMLButtonElement;
+    expect(syncBtn).toBeTruthy();
+    await user.click(syncBtn);
+
+    await waitFor(() => {
+      expect(document.getElementById("googleCalendarSyncStatus")?.textContent).toContain(
+        "מסונכרן ליומן Google (2)",
+      );
+    });
+    expect(await screen.findByText(/יומן Google סונכרן: נוספו 1/)).toBeTruthy();
   });
 
   it("renders a Google Calendar-like 24-hour weekly view with proportional lesson blocks, overlaps, untimed bar, navigation, and slot time prefill", async () => {

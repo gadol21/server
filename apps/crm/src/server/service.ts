@@ -14,6 +14,7 @@ import type {
   CustomerTimelineItem,
   CustomerTimelineResponse,
   EmailPreviewResponse,
+  GoogleCalendarSyncResult,
   MessageLogEntry,
   NotificationItem,
   PaymentLinkPreviewResponse,
@@ -46,6 +47,11 @@ import {
   type RecurringSeriesCreateData,
   type RecurringSeriesUpdateFromDateData,
 } from "./db.js";
+import {
+  buildCalendarEventInput,
+  NoopGoogleCalendarClient,
+  type GoogleCalendarClient,
+} from "./googleCalendar.js";
 import {
   buildSheetRowDescriptor,
   NoopIncomeSheetClient,
@@ -110,6 +116,10 @@ export type CrmStorePort = Pick<
   | "dismissPerformanceReminder"
   | "updatePerformanceSheetSync"
   | "listEventsDueForSheetSync"
+  | "updatePerformanceGoogleSync"
+  | "markCustomerPerformancesCalendarStale"
+  | "markProductPerformancesCalendarStale"
+  | "listEventsDueForGoogleCalendarSync"
   | "getSumitReceipt"
   | "getSumitReceiptForUpdate"
   | "listSumitReceipts"
@@ -127,6 +137,7 @@ export type CrmStorePort = Pick<
 const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
 const REPEATING_SHEET_ROLLING_DAYS = 7;
 const SHEET_SWEEP_BACKOFF_MS = 5 * 60_000;
+const CALENDAR_SWEEP_BACKOFF_MS = 5 * 60_000;
 
 export function computeLastContactAt(
   activities: readonly CustomerActivity[],
@@ -155,6 +166,7 @@ export interface CrmServiceDeps {
   smtp: SmtpConfig;
   scheduler: FollowupRunner;
   incomeSheet?: IncomeSheetClient;
+  googleCalendar?: GoogleCalendarClient;
   aiCorrelator?: ReceiptAiCorrelator;
   sumitSync?: SumitSyncConfig;
   paymentSender?: PaymentMessageSender;
@@ -196,19 +208,24 @@ export class CrmService {
   readonly smtp: SmtpConfig;
   readonly scheduler: FollowupRunner;
   readonly incomeSheet: IncomeSheetClient;
+  readonly googleCalendar: GoogleCalendarClient;
   readonly aiCorrelator: ReceiptAiCorrelator;
   readonly sumitSync: SumitSyncConfig;
   readonly paymentSender: PaymentMessageSender;
   private readonly sheetSyncInFlight = new Set<number>();
+  private readonly calendarSyncInFlight = new Set<number>();
   private readonly resolvingReceiptIds = new Set<number>();
   private sumitIngestQueue: Promise<unknown> = Promise.resolve();
   private sheetSweepBackoffUntilMs = 0;
+  private calendarSweepBackoffUntilMs = 0;
+  private calendarBulkSyncInFlight: Promise<GoogleCalendarSyncResult> | null = null;
 
   constructor({
     store,
     smtp,
     scheduler,
     incomeSheet,
+    googleCalendar,
     aiCorrelator,
     sumitSync,
     paymentSender,
@@ -217,6 +234,7 @@ export class CrmService {
     this.smtp = smtp;
     this.scheduler = scheduler;
     this.incomeSheet = incomeSheet ?? new NoopIncomeSheetClient();
+    this.googleCalendar = googleCalendar ?? new NoopGoogleCalendarClient();
     this.aiCorrelator = aiCorrelator ?? new NoopReceiptAiCorrelator();
     this.sumitSync = sumitSync ?? { budgetInternalUrl: "", internalSecret: "" };
     this.paymentSender = paymentSender ?? defaultPaymentSender;
@@ -267,6 +285,8 @@ export class CrmService {
         business_name: cfg.settings.business_name,
         income_sheet_configured: this.incomeSheet.enabled,
         sumit_sync_configured: Boolean(this.sumitSync.budgetInternalUrl),
+        google_calendar_configured: this.googleCalendar.enabled,
+        google_calendar_target: this.googleCalendar.enabled ? this.googleCalendar.calendarId : "",
       },
     };
   }
@@ -339,32 +359,78 @@ export class CrmService {
   }
 
   async updateCustomer(id: number, data: CustomerUpdateData): Promise<Customer> {
-    const cfg = await this.store.loadRuntimeConfig();
-    return this.store.updateCustomer(id, data, cfg);
+    const [cfg, prev] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.googleCalendar.enabled ? this.store.getCustomer(id) : Promise.resolve(null),
+    ]);
+    const updated = await this.store.updateCustomer(id, data, cfg);
+    if (
+      prev &&
+      (prev.full_name !== updated.full_name ||
+        prev.organization !== updated.organization ||
+        prev.phone !== updated.phone)
+    ) {
+      const marked = await this.store.markCustomerPerformancesCalendarStale(id);
+      if (marked > 0) {
+        // Sync updated titles/contact details in the background without blocking customer edit.
+        void this.syncDueEventsToGoogleCalendar(true).catch((err) => {
+          console.warn(
+            "[calendar] background sync after customer update failed:",
+            err instanceof Error ? err.message : err,
+          );
+        });
+      }
+    }
+    return updated;
   }
 
-  async deleteCustomer(id: number): Promise<{ sheet_warning?: string }> {
+  async deleteCustomer(id: number): Promise<{ sheet_warning?: string; calendar_warning?: string }> {
     let unpaidLocators: SheetRowLocator[] = [];
-    if (this.incomeSheet.enabled) {
+    let calendarEventIds: string[] = [];
+    if (this.incomeSheet.enabled || this.googleCalendar.enabled) {
       const [cfg, perfs] = await Promise.all([
         this.store.loadRuntimeConfig(),
         this.store.listPerformances({ customerId: id }),
       ]);
-      unpaidLocators = perfs
-        .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
-        .map((p) => this.locatorOf(p, cfg))
-        .filter((l): l is SheetRowLocator => l !== null);
+      if (this.incomeSheet.enabled) {
+        unpaidLocators = perfs
+          .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
+          .map((p) => this.locatorOf(p, cfg))
+          .filter((l): l is SheetRowLocator => l !== null);
+      }
+      if (this.googleCalendar.enabled) {
+        calendarEventIds = perfs
+          .map((p) => p.google_event_id)
+          .filter((eid): eid is string => Boolean(eid));
+      }
     }
     await this.store.deleteCustomer(id);
+    let sheetWarning: string | undefined;
     if (this.incomeSheet.enabled && unpaidLocators.length > 0) {
       try {
         await this.incomeSheet.deleteMatchingRows(unpaidLocators);
       } catch (err) {
-        const warning = await this.recordSheetWarning(null, "הסרת שורות 'טרם' לאחר מחיקת לקוח", err);
-        return { sheet_warning: warning };
+        sheetWarning = await this.recordSheetWarning(null, "הסרת שורות 'טרם' לאחר מחיקת לקוח", err);
       }
     }
-    return {};
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled && calendarEventIds.length > 0) {
+      for (const eventId of calendarEventIds) {
+        const w = await this.deleteCalendarEventById(
+          eventId,
+          null,
+          "הסרת אירועים מיומן Google לאחר מחיקת לקוח",
+        );
+        if (w && !calendarWarning) {
+          calendarWarning = w;
+          break;
+        }
+      }
+    }
+    return {
+      ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
+    };
   }
 
   async getCustomerMessages(id: number, verifyExists = false): Promise<MessageLogEntry[]> {
@@ -770,6 +836,207 @@ export class CrmService {
     return synced;
   }
 
+  // ------------------------------------------------- Google Calendar helpers
+  private async recordCalendarWarning(
+    customerId: number | null,
+    actionDesc: string,
+    err: unknown,
+  ): Promise<string> {
+    const raw = err instanceof Error ? err.message : String(err);
+    const warning = `סנכרון יומן Google (${actionDesc}) נכשל: ${raw}`;
+    console.warn(`[calendar] ${warning}`);
+    await this.store.notifyOnceIfUnread(customerId, "error", warning).catch(() => {});
+    return warning;
+  }
+
+  private async deleteCalendarEventById(
+    eventId: string,
+    customerId: number | null,
+    actionDesc: string,
+  ): Promise<string | undefined> {
+    if (!this.googleCalendar.enabled || !eventId) return undefined;
+    try {
+      await this.googleCalendar.deleteEvent(eventId);
+      this.calendarSweepBackoffUntilMs = 0;
+      return undefined;
+    } catch (err) {
+      return this.recordCalendarWarning(customerId, actionDesc, err);
+    }
+  }
+
+  private async syncPerformanceToGoogleCalendar(
+    p: Performance,
+    cfg: RuntimeConfig,
+  ): Promise<{ action: "created" | "updated" | "deleted" | "noop"; warning?: string }> {
+    if (!this.googleCalendar.enabled) return { action: "noop" };
+    if (this.calendarSyncInFlight.has(p.id)) return { action: "noop" };
+
+    this.calendarSyncInFlight.add(p.id);
+    try {
+      const fresh = await this.store.getPerformance(p.id);
+      if (fresh.status === "canceled") {
+        if (!fresh.google_event_id) return { action: "noop" };
+        try {
+          await this.googleCalendar.deleteEvent(fresh.google_event_id);
+          await this.store.updatePerformanceGoogleSync(fresh.id, {
+            google_event_id: null,
+            google_synced_at: null,
+          });
+          this.calendarSweepBackoffUntilMs = 0;
+          return { action: "deleted" };
+        } catch (err) {
+          const warning = await this.recordCalendarWarning(
+            fresh.customer_id,
+            `הסרת אירוע מבוטל של ${fresh.customer_name}`,
+            err,
+          );
+          return { action: "noop", warning };
+        }
+      }
+
+      const hadEventId = Boolean(fresh.google_event_id);
+      const input = buildCalendarEventInput(fresh, cfg, this.store.tz);
+      try {
+        const eventId = await this.googleCalendar.upsertEvent(fresh.google_event_id, input);
+        const nowStamp = nowIso(this.store.tz);
+        const syncedAt =
+          fresh.updated_at && fresh.updated_at > nowStamp ? fresh.updated_at : nowStamp;
+        await this.store.updatePerformanceGoogleSync(fresh.id, {
+          google_event_id: eventId,
+          google_synced_at: syncedAt,
+        });
+        this.calendarSweepBackoffUntilMs = 0;
+        return { action: hadEventId ? "updated" : "created" };
+      } catch (err) {
+        // Keep google_event_id intact while clearing google_synced_at so sweeps retry the edit.
+        if (fresh.google_event_id && fresh.google_synced_at) {
+          await this.store
+            .updatePerformanceGoogleSync(fresh.id, {
+              google_event_id: fresh.google_event_id,
+              google_synced_at: null,
+            })
+            .catch(() => {});
+        }
+        const warning = await this.recordCalendarWarning(
+          fresh.customer_id,
+          `${hadEventId ? "עדכון" : "יצירת"} אירוע עבור ${fresh.customer_name}`,
+          err,
+        );
+        return { action: "noop", warning };
+      }
+    } finally {
+      this.calendarSyncInFlight.delete(p.id);
+    }
+  }
+
+  /** Sweeps unsynced, modified, or canceled performances & vocal lessons to Google Calendar. */
+  async syncDueEventsToGoogleCalendar(fromBackground = false): Promise<number> {
+    if (!this.googleCalendar.enabled) return 0;
+    if (fromBackground && Date.now() < this.calendarSweepBackoffUntilMs) return 0;
+
+    const cfg = await this.store.loadRuntimeConfig();
+    const due = await this.store.listEventsDueForGoogleCalendarSync();
+    let processed = 0;
+    for (const p of due) {
+      const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
+      if (res.warning) {
+        if (fromBackground) {
+          this.calendarSweepBackoffUntilMs = Date.now() + CALENDAR_SWEEP_BACKOFF_MS;
+        }
+        break;
+      }
+      if (res.action !== "noop") {
+        processed += 1;
+      }
+    }
+    if (processed > 0) {
+      console.log(`[calendar] background sweep synced ${processed} event(s)`);
+    }
+    return processed;
+  }
+
+  /**
+   * Manual / API sync of all performances & vocal lessons to Google Calendar.
+   * Coalesces concurrent runs so rapid clicks never double-create events.
+   */
+  async syncGoogleCalendarNow(options: { force?: boolean } = {}): Promise<GoogleCalendarSyncResult> {
+    if (!this.googleCalendar.enabled) {
+      throw new ApiError(
+        "סנכרון יומן Google אינו מוגדר בשרת (יש להגדיר GOOGLE_CALENDAR_ID ו-GOOGLE_SERVICE_ACCOUNT_JSON_B64)",
+        400,
+      );
+    }
+    if (this.calendarBulkSyncInFlight) {
+      return this.calendarBulkSyncInFlight;
+    }
+    const task = this.executeGoogleCalendarBulkSync(Boolean(options.force)).finally(() => {
+      this.calendarBulkSyncInFlight = null;
+    });
+    this.calendarBulkSyncInFlight = task;
+    return task;
+  }
+
+  private async executeGoogleCalendarBulkSync(force: boolean): Promise<GoogleCalendarSyncResult> {
+    await this.store.ensureSeriesHorizon();
+    const cfg = await this.store.loadRuntimeConfig();
+    const targets = force
+      ? (await this.store.listPerformances()).filter(
+          (p) => p.status !== "canceled" || Boolean(p.google_event_id),
+        )
+      : await this.store.listEventsDueForGoogleCalendarSync();
+
+    let created = 0;
+    let updated = 0;
+    let deleted = 0;
+    let failed = 0;
+    let firstWarning: string | undefined;
+
+    for (const p of targets) {
+      const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
+      if (res.warning) {
+        failed += 1;
+        if (!firstWarning) firstWarning = res.warning;
+        // Abort early on auth/permission/quota errors rather than repeating dozens of identical failures.
+        if (
+          res.warning.includes("HTTP 401") ||
+          res.warning.includes("HTTP 403") ||
+          res.warning.includes("HTTP 404") ||
+          res.warning.includes("HTTP 429")
+        ) {
+          break;
+        }
+        continue;
+      }
+      if (res.action === "created") created += 1;
+      else if (res.action === "updated") updated += 1;
+      else if (res.action === "deleted") deleted += 1;
+    }
+
+    const allPerformances = await this.store.listPerformances();
+    const active = allPerformances.filter((p) => p.status !== "canceled");
+    const syncedTotal = active.filter(
+      (p) =>
+        Boolean(p.google_event_id) &&
+        p.google_synced_at !== null &&
+        p.google_synced_at !== "" &&
+        (!p.updated_at || p.updated_at <= p.google_synced_at),
+    ).length;
+
+    console.log(
+      `[calendar] manual sync (force=${force}): created=${created} updated=${updated} deleted=${deleted} failed=${failed} synced=${syncedTotal}/${active.length}`,
+    );
+
+    return {
+      created,
+      updated,
+      deleted,
+      failed,
+      total_active: active.length,
+      synced_total: syncedTotal,
+      ...(firstWarning ? { warning: firstWarning } : {}),
+    };
+  }
+
   // ------------------------------------------------------------ performances
   async listPerformances(filters: PerformanceListFilters = {}): Promise<Performance[]> {
     await this.store.ensureSeriesHorizon();
@@ -782,7 +1049,12 @@ export class CrmService {
 
   async createPerformance(
     data: PerformanceCreateData,
-  ): Promise<{ performance: Performance; customer: Customer; sheet_warning?: string }> {
+  ): Promise<{
+    performance: Performance;
+    customer: Customer;
+    sheet_warning?: string;
+    calendar_warning?: string;
+  }> {
     const cfg = await this.store.loadRuntimeConfig();
     const result = await this.store.createPerformance(data, cfg);
     let sheetWarning: string | undefined;
@@ -807,17 +1079,21 @@ export class CrmService {
       });
       sheetWarning = res.warning;
     }
+    const calRes = await this.syncPerformanceToGoogleCalendar(result.performance, cfg);
     return {
       performance: await this.store.getPerformance(result.performance.id),
       customer: result.customer,
       ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calRes.warning ? { calendar_warning: calRes.warning } : {}),
     };
   }
 
   async updatePerformance(
     id: number,
     data: PerformanceUpdateData,
-  ): Promise<Performance & { sheet_warning?: string; refunded_credit?: boolean }> {
+  ): Promise<
+    Performance & { sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }
+  > {
     const [cfg, prev] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.getPerformance(id),
@@ -833,15 +1109,20 @@ export class CrmService {
     const payWarn = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
     if (payWarn) warnings.push(payWarn);
 
+    const calRes = await this.syncPerformanceToGoogleCalendar(next, cfg);
+
     const fresh = await this.store.getPerformance(id);
     return {
       ...fresh,
       ...(warnings.length > 0 ? { sheet_warning: warnings.join(" | ") } : {}),
+      ...(calRes.warning ? { calendar_warning: calRes.warning } : {}),
       ...(refundedCredit ? { refunded_credit: true } : {}),
     };
   }
 
-  async deletePerformance(id: number): Promise<{ sheet_warning?: string; refunded_credit?: boolean }> {
+  async deletePerformance(
+    id: number,
+  ): Promise<{ sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }> {
     const cfg = await this.store.loadRuntimeConfig();
     const deleted = await this.store.deletePerformance(id);
     const refundedCredit =
@@ -861,8 +1142,17 @@ export class CrmService {
         );
       }
     }
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled && deleted.google_event_id) {
+      calendarWarning = await this.deleteCalendarEventById(
+        deleted.google_event_id,
+        deleted.customer_id,
+        `הסרת אירוע שנמחק (${deleted.customer_name})`,
+      );
+    }
     return {
       ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
       ...(refundedCredit ? { refunded_credit: true } : {}),
     };
   }
@@ -879,6 +1169,7 @@ export class CrmService {
     performances: Performance[];
     customer: Customer;
     sheet_warning?: string;
+    calendar_warning?: string;
   }> {
     const cfg = await this.store.loadRuntimeConfig();
     const defaultLessonKey =
@@ -903,14 +1194,37 @@ export class CrmService {
         }
       }
     }
-    return sheetWarning ? { ...result, sheet_warning: sheetWarning } : result;
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled) {
+      for (const p of result.performances) {
+        const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
+        if (res.warning && !calendarWarning) {
+          calendarWarning = res.warning;
+          break;
+        }
+      }
+    }
+    const freshPerformances = this.googleCalendar.enabled || this.incomeSheet.enabled
+      ? await Promise.all(result.performances.map((p) => this.store.getPerformance(p.id)))
+      : result.performances;
+    return {
+      ...result,
+      performances: freshPerformances,
+      ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
+    };
   }
 
   async updateRecurringSeriesFromDate(
     seriesId: number,
     fromDate: string,
     data: RecurringSeriesUpdateFromDateData,
-  ): Promise<{ series: RecurringLessonSeries; updatedCount: number; sheet_warning?: string }> {
+  ): Promise<{
+    series: RecurringLessonSeries;
+    updatedCount: number;
+    sheet_warning?: string;
+    calendar_warning?: string;
+  }> {
     const cfg = await this.store.loadRuntimeConfig();
     const { series, updatedPerformances, previousSnapshots, removedPerformances } =
       await this.store.updateRecurringSeriesFromDate(seriesId, fromDate, data, cfg);
@@ -960,10 +1274,34 @@ export class CrmService {
         }
       }
     }
+
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled) {
+      for (const p of removedPerformances) {
+        if (p.google_event_id) {
+          const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
+          if (res.warning && !calendarWarning) {
+            calendarWarning = res.warning;
+            break;
+          }
+        }
+      }
+      if (!calendarWarning) {
+        for (const p of updatedPerformances) {
+          const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
+          if (res.warning && !calendarWarning) {
+            calendarWarning = res.warning;
+            break;
+          }
+        }
+      }
+    }
+
     return {
       series,
       updatedCount: updatedPerformances.length,
       ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
     };
   }
 
@@ -975,6 +1313,7 @@ export class CrmService {
     canceledCount: number;
     refundedCredits: number;
     sheet_warning?: string;
+    calendar_warning?: string;
   }> {
     const cfg = await this.store.loadRuntimeConfig();
     const { series, canceledPerformances, refundedCredits } =
@@ -1008,11 +1347,24 @@ export class CrmService {
         }
       }
     }
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled && canceledPerformances.length > 0) {
+      for (const p of canceledPerformances) {
+        if (p.google_event_id) {
+          const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
+          if (res.warning && !calendarWarning) {
+            calendarWarning = res.warning;
+            break;
+          }
+        }
+      }
+    }
     return {
       series,
       canceledCount: canceledPerformances.length,
       refundedCredits,
       ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
     };
   }
 
@@ -1020,7 +1372,9 @@ export class CrmService {
   async updateEventPayment(
     id: number,
     input: { payment_status: PaymentStatus; payment_source?: PaymentSource; paid_at?: string | null },
-  ): Promise<Performance & { sheet_warning?: string; refunded_credit?: boolean }> {
+  ): Promise<
+    Performance & { sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }
+  > {
     const cfg = await this.store.loadRuntimeConfig();
     const paidAt =
       input.payment_status === "paid"
@@ -1066,10 +1420,17 @@ export class CrmService {
       sheetWarning = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
     }
 
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled && next.status !== "canceled" && next.google_event_id) {
+      const calRes = await this.syncPerformanceToGoogleCalendar(next, cfg);
+      calendarWarning = calRes.warning;
+    }
+
     const fresh = await this.store.getPerformance(id);
     return {
       ...fresh,
       ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
       ...(refundedCredit ? { refunded_credit: true } : {}),
     };
   }
@@ -2036,7 +2397,22 @@ export class CrmService {
     if (!KEY_RE.test(key)) {
       throw new ApiError("מזהה מוצר חייב להכיל אותיות אנגליות קטנות, ספרות, מקף או קו תחתון בלבד");
     }
-    return this.store.upsertProduct({ key, ...input });
+    const prevTitle = this.googleCalendar.enabled
+      ? (await this.store.loadRuntimeConfig()).products[key]?.title
+      : undefined;
+    const saved = await this.store.upsertProduct({ key, ...input });
+    if (this.googleCalendar.enabled && prevTitle && prevTitle !== saved.title) {
+      const marked = await this.store.markProductPerformancesCalendarStale(key);
+      if (marked > 0) {
+        void this.syncDueEventsToGoogleCalendar(true).catch((err) => {
+          console.warn(
+            "[calendar] background sync after product rename failed:",
+            err instanceof Error ? err.message : err,
+          );
+        });
+      }
+    }
+    return saved;
   }
 
   async deleteProduct(rawKey: string): Promise<void> {

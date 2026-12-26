@@ -1,7 +1,7 @@
 FROM node:26-alpine AS source
 
 # Pinned commit on gadol21/mirotalk `dev` branch (restored webpage audio defaults & iOS AEC fix).
-ARG MIROTALK_REF=e413ee307368a0ba66d1083aa5aa74062b4ee7da
+ARG MIROTALK_REF=4a9d9eb5b1bcff8a74622db734de817b16194a0f
 
 ADD https://github.com/gadol21/mirotalk/archive/${MIROTALK_REF}.tar.gz /tmp/mirotalk.tar.gz
 

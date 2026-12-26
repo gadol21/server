@@ -1993,6 +1993,114 @@ describe("React CRM client", () => {
     });
   });
 
+  it("does not flash loading state or double-fetch receipts when ignoring a Sumit receipt", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7101,
+        doc_number: 501,
+        doc_date: "2026-12-25",
+        customer_name: "יעל שיר",
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 7102,
+        doc_number: 502,
+        doc_date: "2026-12-26",
+        customer_name: "עומר דן",
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור גיטרה",
+        total_agorot: 25000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור גיטרה", quantity: 1, total: 25000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-26T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    const countReceiptsGets = () =>
+      fetchMock.mock.calls.filter(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        return method === "GET" && url === "/api/sumit/receipts";
+      }).length;
+
+    const countStateGets = () =>
+      fetchMock.mock.calls.filter(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        return method === "GET" && url === "/api/state";
+      }).length;
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerSumitBadgeBtn")!);
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+    await waitFor(() => {
+      expect(countReceiptsGets()).toBe(1);
+    });
+    expect(within(dlg).getByText(/יעל שיר/)).toBeTruthy();
+    expect(within(dlg).getByText(/עומר דן/)).toBeTruthy();
+
+    let sawLoadingPlaceholder = false;
+    let remainingReceiptUnmounted = false;
+    const observer = new MutationObserver(() => {
+      if (dlg.textContent?.includes("טוען קבלות…")) {
+        sawLoadingPlaceholder = true;
+      }
+      if (!dlg.textContent?.includes("עומר דן")) {
+        remainingReceiptUnmounted = true;
+      }
+    });
+    observer.observe(dlg, { childList: true, subtree: true, characterData: true });
+
+    const stateGetsBefore = countStateGets();
+    const ignoreButtons = within(dlg).getAllByRole("button", { name: "התעלם מקבלה" });
+    await user.click(ignoreButtons[0]!);
+    const confirmDlg = screen.getByRole("dialog", { name: /להתעלם מהקבלה/ });
+    await user.click(within(confirmDlg).getByRole("button", { name: "כן, התעלם מקבלה" }));
+
+    await waitFor(() => {
+      expect(within(dlg).queryByText(/יעל שיר/)).toBeNull();
+      expect(countStateGets()).toBe(stateGetsBefore + 1);
+      expect(countReceiptsGets()).toBe(2);
+    });
+
+    // Give React effects a tick to ensure updating pendingSumitReceipts does not trigger a 3rd fetch
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    observer.disconnect();
+
+    expect(sawLoadingPlaceholder).toBe(false);
+    expect(remainingReceiptUnmounted).toBe(false);
+    expect(countReceiptsGets()).toBe(2);
+    expect(within(dlg).getByText(/עומר דן/)).toBeTruthy();
+    expect(within(dlg).getByRole("tab", { name: "היסטוריה (1)" })).toBeTruthy();
+  });
+
   it("uses an explicit 24-hour time input with normalization and validation", async () => {
     expect(normalizeTime24h("")).toBe("");
     expect(normalizeTime24h("18:00")).toBe("18:00");

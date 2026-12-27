@@ -12,6 +12,7 @@ import { OAuthServer } from "./oauth.js";
 import { FollowupScheduler } from "./scheduler.js";
 import { CrmService } from "./service.js";
 import { createReceiptAiCorrelator } from "./sumitCorrelator.js";
+import { createYCloudClient } from "./ycloud.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +32,7 @@ async function main(): Promise<void> {
   const incomeSheet = createIncomeSheetClient(env.incomeSheet);
   const googleCalendar = createGoogleCalendarClient(env.googleCalendar);
   const aiCorrelator = createReceiptAiCorrelator(env.gemini);
+  const ycloud = createYCloudClient(env.ycloud);
   const service = new CrmService({
     store,
     smtp: env.smtp,
@@ -39,6 +41,7 @@ async function main(): Promise<void> {
     googleCalendar,
     aiCorrelator,
     sumitSync: env.sumitSync,
+    ycloud,
   });
   let lastSumitCachePullMs = 0;
   const SUMIT_CACHE_PULL_INTERVAL_MS = 5 * 60_000;
@@ -46,6 +49,14 @@ async function main(): Promise<void> {
     await store.ensureSeriesHorizon();
     await service.syncDueEventsToIncomeSheet(true);
     await service.syncDueEventsToGoogleCalendar(true);
+    try {
+      await service.processDueWhatsappPaymentReminders();
+    } catch (err) {
+      console.warn(
+        "[whatsapp] background payment reminder sweep failed:",
+        err instanceof Error ? err.message : err,
+      );
+    }
     if (
       env.sumitSync.budgetInternalUrl &&
       Date.now() - lastSumitCachePullMs >= SUMIT_CACHE_PULL_INTERVAL_MS
@@ -88,7 +99,7 @@ async function main(): Promise<void> {
   const mode = env.smtp.host ? `real (${env.smtp.host})` : "simulated";
   const oauthMode = oauth ? `/oauth-mcp (${oauth.config.allowedEmails.size} account(s))` : "off";
   console.log(
-    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | oauth-mcp=${oauthMode} | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${googleCalendar.enabled ? "on" : "off"} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
+    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | oauth-mcp=${oauthMode} | email=${mode} | whatsapp=${ycloud.mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${googleCalendar.enabled ? "on" : "off"} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
   );
 
   let shuttingDown = false;

@@ -1123,6 +1123,8 @@ describe("CRM MCP server", () => {
         "resolve_sumit_receipt",
         "run_followups",
         "send_customer_email",
+        "send_payment_link",
+        "send_payment_reminder",
         "sync_google_calendar",
         "update_customer",
         "update_customer_activity",

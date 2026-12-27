@@ -31,6 +31,7 @@ import {
   quickProductSchema,
   resolveSumitReceiptSchema,
   sendOfferEmailSchema,
+  sendTestWhatsappSchema,
   settingsSchema,
   statusSchema,
   updateActivitySchema,
@@ -38,6 +39,7 @@ import {
   updatePaymentSchema,
   updatePerformanceSchema,
   updateRecurringSeriesFromDateSchema,
+  upsertYCloudTemplateSchema,
 } from "./schemas.js";
 import { CrmService } from "./service.js";
 
@@ -412,6 +414,11 @@ export function createApp({
     return c.json(await service.markPaymentLinkSent(performanceId));
   });
 
+  app.post("/api/performances/:id/payment-link/send", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.sendPaymentLinkViaYCloud(performanceId));
+  });
+
   app.post("/api/calendar/sync", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       force?: unknown;
@@ -474,6 +481,18 @@ export function createApp({
   app.post("/api/payment-reminders/:id/dismiss", async (c) => {
     const performanceId = parsePositiveId(c.req.param("id") ?? "");
     return c.json(await service.dismissPaymentReminder(performanceId));
+  });
+
+  app.post("/api/payment-reminders/:id/send", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    const body = (await c.req.json().catch(() => ({}))) as { phase?: unknown };
+    const phase = body.phase === "before" || body.phase === "after" ? body.phase : null;
+    if (!phase) throw new ApiError("יש לציין סוג תזכורת (before / after)", 400);
+    return c.json(await service.sendPaymentReminderViaYCloud(performanceId, phase, { source: "manual" }));
+  });
+
+  app.post("/api/whatsapp/run-reminders", async (c) => {
+    return c.json(await service.processDueWhatsappPaymentReminders());
   });
 
   // ---------------------------------------------------------- Sumit receipts
@@ -598,6 +617,34 @@ export function createApp({
     const body = (await c.req.json().catch(() => ({}))) as { to?: unknown };
     const to = typeof body.to === "string" ? body.to : undefined;
     return c.json(await service.sendTestEmail(to));
+  });
+
+  app.get("/api/settings/whatsapp/templates", async (c) => {
+    return c.json(await service.listYCloudTemplates());
+  });
+
+  app.post("/api/settings/whatsapp/templates", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = upsertYCloudTemplateSchema.parse(body);
+    return c.json(await service.upsertYCloudTemplate(parsed));
+  });
+
+  app.post("/api/settings/whatsapp/test", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = sendTestWhatsappSchema.parse(body);
+    return c.json(await service.sendTestWhatsapp(parsed));
+  });
+
+  // ------------------------------------------------------- YCloud webhook
+  // Public webhook receiver verified via YCloud-Signature HMAC-SHA256 (requires Cloudflare Access bypass on this exact path).
+  app.post("/api/webhooks/ycloud", async (c) => {
+    const rawBody = await c.req.text();
+    const signature = c.req.header("ycloud-signature");
+    return c.json(await service.handleYCloudWebhook(rawBody, signature));
   });
 
   // ------------------------------------------------------------------ import

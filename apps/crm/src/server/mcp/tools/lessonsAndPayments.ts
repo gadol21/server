@@ -187,6 +187,53 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
   );
 
   server.registerTool(
+    "send_payment_link",
+    {
+      title: "Send Payment Link via WhatsApp (YCloud)",
+      description:
+        "Send a Meta-approved payment link template message via YCloud WhatsApp API for a scheduled lesson or performance and mark the payment link as sent.",
+      inputSchema: z.object({
+        performance_id: positiveIntIdSchema.describe("Numeric performance or vocal lesson ID."),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ performance_id }) =>
+      runTool("send_payment_link", async () => {
+        return service.sendPaymentLinkViaYCloud(performance_id);
+      }),
+  );
+
+  server.registerTool(
+    "send_payment_reminder",
+    {
+      title: "Send Payment Reminder via WhatsApp (YCloud)",
+      description:
+        "Send a day-before ('before') or day-after ('after') payment reminder template message via YCloud WhatsApp API for an unpaid lesson or performance.",
+      inputSchema: z.object({
+        performance_id: positiveIntIdSchema.describe("Numeric performance or vocal lesson ID."),
+        phase: z
+          .enum(["before", "after"])
+          .describe("Reminder phase: 'before' (day before event) or 'after' (day after event)."),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({ performance_id, phase }) =>
+      runTool("send_payment_reminder", async () => {
+        return service.sendPaymentReminderViaYCloud(performance_id, phase, { source: "manual" });
+      }),
+  );
+
+  server.registerTool(
     "list_sumit_receipts",
     {
       title: "List Sumit Receipts",

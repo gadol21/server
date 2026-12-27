@@ -17,7 +17,15 @@ import type {
   ProductConfig,
   SettingsResponse,
   StatusConfig,
+  WhatsappMode,
 } from "../../shared/types.js";
+import {
+  DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+  DEFAULT_WHATSAPP_SEND_END,
+  DEFAULT_WHATSAPP_SEND_START,
+  normalizeWhatsappTemplateVars,
+  WHATSAPP_TEMPLATE_VAR_KEYS,
+} from "../../shared/whatsappTemplates.js";
 import { api, getErrorMessage } from "../api.js";
 import {
   applyThemePreference,
@@ -38,6 +46,7 @@ import {
   type ProductSubTab,
 } from "./SettingsProductsSection.js";
 import { SettingsTemplatesSection } from "./SettingsTemplatesSection.js";
+import { SettingsWhatsappSection } from "./SettingsWhatsappSection.js";
 import { useToast } from "./Toast.js";
 
 export type { SettingsSection };
@@ -65,6 +74,21 @@ const EMPTY_SETTINGS: BusinessSettings = {
   payment_link_whatsapp_template: "",
   payment_reminder_before_template: "",
   payment_reminder_after_template: "",
+  whatsapp_auto_reminders_enabled: false,
+  whatsapp_auto_reminders_enabled_at: null,
+  whatsapp_send_start_time: DEFAULT_WHATSAPP_SEND_START,
+  whatsapp_send_end_time: DEFAULT_WHATSAPP_SEND_END,
+  whatsapp_skip_shabbat: true,
+  whatsapp_friday_cutoff_time: DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+  whatsapp_template_payment_link_name: "",
+  whatsapp_template_payment_link_lang: "he",
+  whatsapp_template_payment_link_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
+  whatsapp_template_before_name: "",
+  whatsapp_template_before_lang: "he",
+  whatsapp_template_before_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
+  whatsapp_template_after_name: "",
+  whatsapp_template_after_lang: "he",
+  whatsapp_template_after_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
 };
 
 function generateProductKey(): string {
@@ -124,6 +148,8 @@ export function SettingsView({
   const [followupDaysText, setFollowupDaysText] = useState("4");
   const [followupDaysBaselineText, setFollowupDaysBaselineText] = useState("4");
   const [emailMode, setEmailMode] = useState<EmailMode>("simulated");
+  const [whatsappMode, setWhatsappMode] = useState<WhatsappMode>("simulated");
+  const [whatsappFrom, setWhatsappFrom] = useState("");
   const [testEmailTo, setTestEmailTo] = useState("");
   const [statuses, setStatuses] = useState<StatusConfig[]>([]);
   const [statusDrafts, setStatusDrafts] = useState<Record<string, string>>({});
@@ -164,6 +190,19 @@ export function SettingsView({
     }
   }, []);
 
+  const refreshWhatsappSettingsFromServer = useCallback(async () => {
+    try {
+      const data = await api<SettingsResponse>("GET", "/api/settings");
+      setGeneral(data.settings);
+      setGeneralBaseline(data.settings);
+      setWhatsappMode(data.whatsapp_mode ?? "simulated");
+      setWhatsappFrom(data.whatsapp_from ?? "");
+    } catch {
+      // Non-fatal refresh error
+    }
+    await onChanged();
+  }, [onChanged]);
+
   useEffect(() => {
     setLoadingSettings(true);
     let cancelled = false;
@@ -176,6 +215,8 @@ export function SettingsView({
         setFollowupDaysText(daysStr);
         setFollowupDaysBaselineText(daysStr);
         setEmailMode(data.email_mode);
+        setWhatsappMode(data.whatsapp_mode ?? "simulated");
+        setWhatsappFrom(data.whatsapp_from ?? "");
         setTestEmailTo((prev) => prev || data.smtp_from || "");
         setStatuses(data.statuses);
         setStatusDrafts(
@@ -219,18 +260,80 @@ export function SettingsView({
 
   const isFollowupDaysDirty = followupDaysText !== followupDaysBaselineText;
 
+  const isWhatsappDirty = useMemo(
+    () =>
+      Boolean(general.whatsapp_auto_reminders_enabled) !==
+        Boolean(generalBaseline.whatsapp_auto_reminders_enabled) ||
+      (general.whatsapp_send_start_time ?? DEFAULT_WHATSAPP_SEND_START) !==
+        (generalBaseline.whatsapp_send_start_time ?? DEFAULT_WHATSAPP_SEND_START) ||
+      (general.whatsapp_send_end_time ?? DEFAULT_WHATSAPP_SEND_END) !==
+        (generalBaseline.whatsapp_send_end_time ?? DEFAULT_WHATSAPP_SEND_END) ||
+      (general.whatsapp_skip_shabbat !== false) !==
+        (generalBaseline.whatsapp_skip_shabbat !== false) ||
+      (general.whatsapp_friday_cutoff_time ?? DEFAULT_WHATSAPP_FRIDAY_CUTOFF) !==
+        (generalBaseline.whatsapp_friday_cutoff_time ?? DEFAULT_WHATSAPP_FRIDAY_CUTOFF) ||
+      (general.whatsapp_template_payment_link_name ?? "") !==
+        (generalBaseline.whatsapp_template_payment_link_name ?? "") ||
+      (general.whatsapp_template_payment_link_lang ?? "he") !==
+        (generalBaseline.whatsapp_template_payment_link_lang ?? "he") ||
+      JSON.stringify(normalizeWhatsappTemplateVars(general.whatsapp_template_payment_link_vars)) !==
+        JSON.stringify(
+          normalizeWhatsappTemplateVars(generalBaseline.whatsapp_template_payment_link_vars),
+        ) ||
+      (general.whatsapp_template_before_name ?? "") !==
+        (generalBaseline.whatsapp_template_before_name ?? "") ||
+      (general.whatsapp_template_before_lang ?? "he") !==
+        (generalBaseline.whatsapp_template_before_lang ?? "he") ||
+      JSON.stringify(normalizeWhatsappTemplateVars(general.whatsapp_template_before_vars)) !==
+        JSON.stringify(
+          normalizeWhatsappTemplateVars(generalBaseline.whatsapp_template_before_vars),
+        ) ||
+      (general.whatsapp_template_after_name ?? "") !==
+        (generalBaseline.whatsapp_template_after_name ?? "") ||
+      (general.whatsapp_template_after_lang ?? "he") !==
+        (generalBaseline.whatsapp_template_after_lang ?? "he") ||
+      JSON.stringify(normalizeWhatsappTemplateVars(general.whatsapp_template_after_vars)) !==
+        JSON.stringify(normalizeWhatsappTemplateVars(generalBaseline.whatsapp_template_after_vars)),
+    [general, generalBaseline],
+  );
+
   const isProductDirty = useMemo(
     () => !isProductFormEqual(productForm, productBaseline),
     [productBaseline, productForm],
   );
 
   const hasAnyDirty =
-    isGeneralProfileDirty || isTemplatesDirty || isFollowupDaysDirty || isProductDirty;
+    isGeneralProfileDirty ||
+    isTemplatesDirty ||
+    isFollowupDaysDirty ||
+    isWhatsappDirty ||
+    isProductDirty;
 
   useEffect(() => {
     onDirtyChange?.(hasAnyDirty);
     return () => onDirtyChange?.(false);
   }, [hasAnyDirty, onDirtyChange]);
+
+  const resetWhatsappFieldsToBaseline = useCallback(() => {
+    setGeneral((prev) => ({
+      ...prev,
+      whatsapp_auto_reminders_enabled: generalBaseline.whatsapp_auto_reminders_enabled,
+      whatsapp_auto_reminders_enabled_at: generalBaseline.whatsapp_auto_reminders_enabled_at,
+      whatsapp_send_start_time: generalBaseline.whatsapp_send_start_time,
+      whatsapp_send_end_time: generalBaseline.whatsapp_send_end_time,
+      whatsapp_skip_shabbat: generalBaseline.whatsapp_skip_shabbat,
+      whatsapp_friday_cutoff_time: generalBaseline.whatsapp_friday_cutoff_time,
+      whatsapp_template_payment_link_name: generalBaseline.whatsapp_template_payment_link_name,
+      whatsapp_template_payment_link_lang: generalBaseline.whatsapp_template_payment_link_lang,
+      whatsapp_template_payment_link_vars: generalBaseline.whatsapp_template_payment_link_vars,
+      whatsapp_template_before_name: generalBaseline.whatsapp_template_before_name,
+      whatsapp_template_before_lang: generalBaseline.whatsapp_template_before_lang,
+      whatsapp_template_before_vars: generalBaseline.whatsapp_template_before_vars,
+      whatsapp_template_after_name: generalBaseline.whatsapp_template_after_name,
+      whatsapp_template_after_lang: generalBaseline.whatsapp_template_after_lang,
+      whatsapp_template_after_vars: generalBaseline.whatsapp_template_after_vars,
+    }));
+  }, [generalBaseline]);
 
   const confirmLeaveDirtySection = useCallback(
     async (currentSection: SettingsSection): Promise<boolean> => {
@@ -238,6 +341,7 @@ export function SettingsView({
         (currentSection === "general" && isGeneralProfileDirty) ||
         (currentSection === "templates" && isTemplatesDirty) ||
         (currentSection === "email" && isFollowupDaysDirty) ||
+        (currentSection === "whatsapp" && isWhatsappDirty) ||
         (currentSection === "products" && isProductDirty);
       if (!dirty) return true;
 
@@ -269,6 +373,8 @@ export function SettingsView({
         }));
       } else if (currentSection === "email") {
         setFollowupDaysText(followupDaysBaselineText);
+      } else if (currentSection === "whatsapp") {
+        resetWhatsappFieldsToBaseline();
       } else if (currentSection === "products") {
         setProductForm(productBaseline);
         setDurationLinksError(null);
@@ -283,7 +389,9 @@ export function SettingsView({
       isGeneralProfileDirty,
       isProductDirty,
       isTemplatesDirty,
+      isWhatsappDirty,
       productBaseline,
+      resetWhatsappFieldsToBaseline,
     ],
   );
 
@@ -335,6 +443,57 @@ export function SettingsView({
         overrides.payment_reminder_after_template ??
         generalBaseline.payment_reminder_after_template ??
         "",
+      whatsapp_auto_reminders_enabled:
+        overrides.whatsapp_auto_reminders_enabled ??
+        Boolean(generalBaseline.whatsapp_auto_reminders_enabled),
+      whatsapp_send_start_time:
+        overrides.whatsapp_send_start_time ??
+        generalBaseline.whatsapp_send_start_time ??
+        DEFAULT_WHATSAPP_SEND_START,
+      whatsapp_send_end_time:
+        overrides.whatsapp_send_end_time ??
+        generalBaseline.whatsapp_send_end_time ??
+        DEFAULT_WHATSAPP_SEND_END,
+      whatsapp_skip_shabbat:
+        overrides.whatsapp_skip_shabbat ?? (generalBaseline.whatsapp_skip_shabbat !== false),
+      whatsapp_friday_cutoff_time:
+        overrides.whatsapp_friday_cutoff_time ??
+        generalBaseline.whatsapp_friday_cutoff_time ??
+        DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+      whatsapp_template_payment_link_name:
+        overrides.whatsapp_template_payment_link_name ??
+        generalBaseline.whatsapp_template_payment_link_name ??
+        "",
+      whatsapp_template_payment_link_lang:
+        overrides.whatsapp_template_payment_link_lang ??
+        generalBaseline.whatsapp_template_payment_link_lang ??
+        "he",
+      whatsapp_template_payment_link_vars: normalizeWhatsappTemplateVars(
+        overrides.whatsapp_template_payment_link_vars ??
+          generalBaseline.whatsapp_template_payment_link_vars,
+      ),
+      whatsapp_template_before_name:
+        overrides.whatsapp_template_before_name ??
+        generalBaseline.whatsapp_template_before_name ??
+        "",
+      whatsapp_template_before_lang:
+        overrides.whatsapp_template_before_lang ??
+        generalBaseline.whatsapp_template_before_lang ??
+        "he",
+      whatsapp_template_before_vars: normalizeWhatsappTemplateVars(
+        overrides.whatsapp_template_before_vars ?? generalBaseline.whatsapp_template_before_vars,
+      ),
+      whatsapp_template_after_name:
+        overrides.whatsapp_template_after_name ??
+        generalBaseline.whatsapp_template_after_name ??
+        "",
+      whatsapp_template_after_lang:
+        overrides.whatsapp_template_after_lang ??
+        generalBaseline.whatsapp_template_after_lang ??
+        "he",
+      whatsapp_template_after_vars: normalizeWhatsappTemplateVars(
+        overrides.whatsapp_template_after_vars ?? generalBaseline.whatsapp_template_after_vars,
+      ),
     };
 
     if (!payload.business_name || !payload.sender_name) {
@@ -344,10 +503,10 @@ export function SettingsView({
 
     setSavingGeneral(true);
     try {
-      await api<BusinessSettings>("PUT", "/api/settings", payload);
-      setGeneral(payload);
-      setGeneralBaseline(payload);
-      const nextDaysText = String(payload.followup_days);
+      const saved = await api<BusinessSettings>("PUT", "/api/settings", payload);
+      setGeneral(saved);
+      setGeneralBaseline(saved);
+      const nextDaysText = String(saved.followup_days);
       setFollowupDaysText(nextDaysText);
       setFollowupDaysBaselineText(nextDaysText);
       toast(successMessage, "success");
@@ -399,6 +558,44 @@ export function SettingsView({
     await persistBusinessSettings(
       { followup_days: parsedDays },
       "תזמון מייל המעקב עודכן",
+    );
+  };
+
+  const handleWhatsappSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    await persistBusinessSettings(
+      {
+        whatsapp_auto_reminders_enabled: Boolean(general.whatsapp_auto_reminders_enabled),
+        whatsapp_send_start_time:
+          general.whatsapp_send_start_time || DEFAULT_WHATSAPP_SEND_START,
+        whatsapp_send_end_time:
+          general.whatsapp_send_end_time || DEFAULT_WHATSAPP_SEND_END,
+        whatsapp_skip_shabbat: general.whatsapp_skip_shabbat !== false,
+        whatsapp_friday_cutoff_time:
+          general.whatsapp_friday_cutoff_time || DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+        whatsapp_template_payment_link_name:
+          (general.whatsapp_template_payment_link_name ?? "").trim(),
+        whatsapp_template_payment_link_lang:
+          (general.whatsapp_template_payment_link_lang ?? "he").trim() || "he",
+        whatsapp_template_payment_link_vars: normalizeWhatsappTemplateVars(
+          general.whatsapp_template_payment_link_vars,
+        ),
+        whatsapp_template_before_name:
+          (general.whatsapp_template_before_name ?? "").trim(),
+        whatsapp_template_before_lang:
+          (general.whatsapp_template_before_lang ?? "he").trim() || "he",
+        whatsapp_template_before_vars: normalizeWhatsappTemplateVars(
+          general.whatsapp_template_before_vars,
+        ),
+        whatsapp_template_after_name:
+          (general.whatsapp_template_after_name ?? "").trim(),
+        whatsapp_template_after_lang:
+          (general.whatsapp_template_after_lang ?? "he").trim() || "he",
+        whatsapp_template_after_vars: normalizeWhatsappTemplateVars(
+          general.whatsapp_template_after_vars,
+        ),
+      },
+      "הגדרות WhatsApp נשמרו",
     );
   };
 
@@ -771,6 +968,14 @@ export function SettingsView({
       dirty: isFollowupDaysDirty,
     },
     {
+      id: "whatsapp",
+      label: "WhatsApp אוטומטי",
+      icon: "whatsapp",
+      badge: whatsappMode === "real" ? "פעיל" : "תרגול",
+      badgeTone: whatsappMode === "real" ? undefined : "warn",
+      dirty: isWhatsappDirty,
+    },
+    {
       id: "products",
       label: "מופעים ושיעורים",
       icon: "music",
@@ -1116,6 +1321,22 @@ export function SettingsView({
                     )}
                   </form>
                 </div>
+              )}
+
+              {/* Section 3b: Automatic WhatsApp */}
+              {activeSection === "whatsapp" && (
+                <SettingsWhatsappSection
+                  general={general}
+                  baseline={generalBaseline}
+                  whatsappMode={whatsappMode}
+                  whatsappFrom={whatsappFrom}
+                  saving={savingGeneral}
+                  isDirty={isWhatsappDirty}
+                  onChange={setGeneral}
+                  onReset={resetWhatsappFieldsToBaseline}
+                  onSubmit={(e) => void handleWhatsappSubmit(e)}
+                  onTemplatesAssigned={refreshWhatsappSettingsFromServer}
+                />
               )}
 
               {/* Section 4: Shows & Lessons */}

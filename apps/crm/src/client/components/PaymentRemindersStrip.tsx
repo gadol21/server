@@ -181,9 +181,19 @@ export function PaymentRemindersStrip({
           <div className="payment-reminders-list">
             {visibleReminders.map((item) => {
               const isBusy = busyId === item.performance_id;
-              const phaseLabel = item.phase === "before" ? "מחר" : "לאחר שיעור";
+              const tomorrowStr = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+              const phaseLabel =
+                item.phase === "after"
+                  ? "לאחר שיעור"
+                  : item.event_date === tomorrowStr
+                    ? "מחר"
+                    : "לפני שיעור";
+              const isFailed = item.last_delivery_status === "failed";
               return (
-                <div key={`${item.performance_id}-${item.phase}`} className="payment-reminder-row">
+                <div
+                  key={`${item.performance_id}-${item.phase}`}
+                  className={isFailed ? "payment-reminder-row is-failed" : "payment-reminder-row"}
+                >
                   <div className="payment-reminder-info">
                     <span
                       className={
@@ -194,6 +204,15 @@ export function PaymentRemindersStrip({
                     >
                       {phaseLabel}
                     </span>
+                    {isFailed && (
+                      <span
+                        className="reminder-failed-pill"
+                        title={item.last_delivery_error || "השליחה האוטומטית נכשלה"}
+                      >
+                        <Icon name="alert-triangle" size={12} />
+                        <span>שליחה נכשלה</span>
+                      </span>
+                    )}
                     {onOpenCustomer ? (
                       <button
                         type="button"
@@ -220,7 +239,7 @@ export function PaymentRemindersStrip({
                       onClick={() => void handleSendWhatsapp(item)}
                     >
                       <Icon name="whatsapp" size={14} />
-                      <span>תזכורת וואטסאפ</span>
+                      <span>{isFailed ? "נסה שוב / וואטסאפ" : "תזכורת וואטסאפ"}</span>
                     </button>
                     <button
                       type="button"

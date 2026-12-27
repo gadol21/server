@@ -73,6 +73,19 @@ export interface CustomerActivity {
 
 export type MessageChannel = "whatsapp" | "email" | "followup";
 export type MessageMode = "sent" | "simulated" | "failed" | "opened";
+export type MessageDirection = "outbound" | "inbound" | "outbound_app";
+export type WhatsappDeliveryStatus = "accepted" | "sent" | "delivered" | "read" | "failed";
+export type WhatsappMode = "real" | "simulated";
+export type WhatsappTemplateSlot =
+  | "payment_link"
+  | "payment_reminder_before"
+  | "payment_reminder_after";
+export type WhatsappTemplateVarKey =
+  | "first_name"
+  | "event_title"
+  | "date"
+  | "price"
+  | "payment_link";
 
 export interface MessageLogEntry {
   id: number;
@@ -83,6 +96,13 @@ export interface MessageLogEntry {
   mode: MessageMode;
   error: string;
   sent_at: string;
+  direction?: MessageDirection;
+  delivery_status?: WhatsappDeliveryStatus | null;
+  external_id?: string | null;
+  provider_message_id?: string | null;
+  wamid?: string | null;
+  performance_id?: number | null;
+  reminder_phase?: PaymentReminderPhase | "payment_link" | null;
 }
 
 export const PRODUCT_KINDS = ["performance", "lesson"] as const;
@@ -186,6 +206,15 @@ export interface PaymentReminderItem {
   message_text: string;
   whatsapp_url: string | null;
   delivery_mode: "manual_whatsapp" | "whatsapp_business_api";
+  whatsapp_mode?: WhatsappMode;
+  can_send_via_api?: boolean;
+  api_missing_fields?: string[];
+  api_template_name?: string;
+  api_template_language?: string;
+  api_template_params?: string[];
+  api_preview_text?: string;
+  last_delivery_status?: WhatsappDeliveryStatus | null;
+  last_delivery_error?: string | null;
 }
 
 export interface PaymentLinkPreviewResponse {
@@ -197,6 +226,41 @@ export interface PaymentLinkPreviewResponse {
   text: string;
   url: string | null;
   delivery_mode: "manual_whatsapp" | "whatsapp_business_api";
+  whatsapp_mode?: WhatsappMode;
+  can_send_via_api?: boolean;
+  api_missing_fields?: string[];
+  api_template_name?: string;
+  api_template_language?: string;
+  api_template_params?: string[];
+  api_preview_text?: string;
+}
+
+export interface YCloudTemplateRecord {
+  waba_id: string;
+  name: string;
+  language: string;
+  category: string;
+  status: string;
+  reason?: string;
+  body_text: string;
+  placeholder_count: number;
+}
+
+export interface YCloudTemplatesListResponse {
+  whatsapp_mode: WhatsappMode;
+  waba_id: string;
+  templates: YCloudTemplateRecord[];
+}
+
+export interface WhatsappApiSendResult {
+  mode: "sent" | "simulated";
+  delivery_status: WhatsappDeliveryStatus;
+  provider_message_id: string | null;
+  wamid: string | null;
+  external_id: string;
+  template_name: string;
+  template_language: string;
+  preview_text: string;
 }
 
 export interface SumitReceiptItem {
@@ -281,7 +345,9 @@ export type NotificationKind =
   | "sumit_review"
   | "sumit_refund"
   | "calendar_sync"
-  | "calendar_warning";
+  | "calendar_warning"
+  | "whatsapp_sent"
+  | "whatsapp_warning";
 
 export interface NotificationItem {
   id: number;
@@ -318,6 +384,21 @@ export interface BusinessSettings {
   payment_link_whatsapp_template?: string;
   payment_reminder_before_template?: string;
   payment_reminder_after_template?: string;
+  whatsapp_auto_reminders_enabled?: boolean;
+  whatsapp_auto_reminders_enabled_at?: string | null;
+  whatsapp_send_start_time?: string;
+  whatsapp_send_end_time?: string;
+  whatsapp_skip_shabbat?: boolean;
+  whatsapp_friday_cutoff_time?: string;
+  whatsapp_template_payment_link_name?: string;
+  whatsapp_template_payment_link_lang?: string;
+  whatsapp_template_payment_link_vars?: WhatsappTemplateVarKey[];
+  whatsapp_template_before_name?: string;
+  whatsapp_template_before_lang?: string;
+  whatsapp_template_before_vars?: WhatsappTemplateVarKey[];
+  whatsapp_template_after_name?: string;
+  whatsapp_template_after_lang?: string;
+  whatsapp_template_after_vars?: WhatsappTemplateVarKey[];
 }
 
 export interface RuntimeConfig {
@@ -362,6 +443,9 @@ export interface AppConfigSummary {
   sumit_sync_configured?: boolean;
   google_calendar_configured?: boolean;
   google_calendar_target?: string;
+  whatsapp_mode?: WhatsappMode;
+  whatsapp_from?: string;
+  whatsapp_auto_reminders_enabled?: boolean;
 }
 
 export interface AppStateResponse {
@@ -380,6 +464,9 @@ export interface SettingsResponse {
   statuses: StatusConfig[];
   email_mode: EmailMode;
   smtp_from: string;
+  whatsapp_mode?: WhatsappMode;
+  whatsapp_from?: string;
+  whatsapp_webhook_configured?: boolean;
 }
 
 export interface EmailPreviewResponse {

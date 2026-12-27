@@ -1,4 +1,10 @@
 import type { BusinessSettings, ProductConfig, StatusConfig } from "../shared/types.js";
+import {
+  DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+  DEFAULT_WHATSAPP_SEND_END,
+  DEFAULT_WHATSAPP_SEND_START,
+  WHATSAPP_TEMPLATE_VAR_KEYS,
+} from "../shared/whatsappTemplates.js";
 
 export const DEFAULT_STATUSES: StatusConfig[] = [
   { key: "active", label: "לקוח פעיל", sort_order: 0 },
@@ -29,6 +35,21 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   payment_link_whatsapp_template: DEFAULT_PAYMENT_LINK_TEMPLATE,
   payment_reminder_before_template: DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
   payment_reminder_after_template: DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
+  whatsapp_auto_reminders_enabled: false,
+  whatsapp_auto_reminders_enabled_at: null,
+  whatsapp_send_start_time: DEFAULT_WHATSAPP_SEND_START,
+  whatsapp_send_end_time: DEFAULT_WHATSAPP_SEND_END,
+  whatsapp_skip_shabbat: true,
+  whatsapp_friday_cutoff_time: DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+  whatsapp_template_payment_link_name: "",
+  whatsapp_template_payment_link_lang: "he",
+  whatsapp_template_payment_link_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
+  whatsapp_template_before_name: "",
+  whatsapp_template_before_lang: "he",
+  whatsapp_template_before_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
+  whatsapp_template_after_name: "",
+  whatsapp_template_after_lang: "he",
+  whatsapp_template_after_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
 };
 
 export const DEFAULT_VOCAL_LESSON_PRODUCT: ProductConfig = {

@@ -13,10 +13,12 @@ import {
   type ImportSkippedRow,
   type ManualActivityKind,
   type MessageChannel,
+  type MessageDirection,
   type MessageLogEntry,
   type MessageMode,
   type NotificationItem,
   type NotificationKind,
+  type PaymentReminderPhase,
   type PaymentSource,
   type PaymentStatus,
   type Performance,
@@ -30,7 +32,15 @@ import {
   type SumitReceiptItem,
   type SumitReceiptRecord,
   type SumitReceiptStatus,
+  type WhatsappDeliveryStatus,
+  type WhatsappTemplateVarKey,
 } from "../shared/types.js";
+import {
+  DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+  DEFAULT_WHATSAPP_SEND_END,
+  DEFAULT_WHATSAPP_SEND_START,
+  normalizeWhatsappTemplateVars,
+} from "../shared/whatsappTemplates.js";
 import {
   DEFAULT_PAYMENT_LINK_TEMPLATE,
   DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
@@ -41,6 +51,7 @@ import {
   DEFAULT_VOCAL_LESSON_PRODUCT,
 } from "./defaults.js";
 import * as ingest from "./ingest.js";
+import { normalizePhoneForWa } from "./mailer.js";
 import { addDaysIso, daysBetweenIso, isoWeekday, nowIso, shiftIsoDate, todayIso, todayStamp } from "./time.js";
 
 export class ApiError extends Error {
@@ -112,7 +123,18 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     mode VARCHAR(32) NOT NULL,
     error TEXT NOT NULL,
     sent_at VARCHAR(32) NOT NULL,
-    INDEX idx_message_log_lead (lead_id)
+    direction VARCHAR(24) NOT NULL DEFAULT 'outbound',
+    delivery_status VARCHAR(24) NULL,
+    external_id VARCHAR(128) NULL,
+    provider_message_id VARCHAR(128) NULL,
+    wamid VARCHAR(191) NULL,
+    performance_id BIGINT NULL,
+    reminder_phase VARCHAR(24) NULL,
+    INDEX idx_message_log_lead (lead_id),
+    INDEX idx_message_log_provider (provider_message_id),
+    INDEX idx_message_log_wamid (wamid),
+    INDEX idx_message_log_external (external_id),
+    INDEX idx_message_log_perf (performance_id, reminder_phase)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -133,7 +155,22 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     followup_body TEXT NOT NULL,
     payment_link_whatsapp_template TEXT NULL,
     payment_reminder_before_template TEXT NULL,
-    payment_reminder_after_template TEXT NULL
+    payment_reminder_after_template TEXT NULL,
+    whatsapp_auto_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0,
+    whatsapp_auto_reminders_enabled_at VARCHAR(32) NULL,
+    whatsapp_send_start_time VARCHAR(10) NOT NULL DEFAULT '10:00',
+    whatsapp_send_end_time VARCHAR(10) NOT NULL DEFAULT '20:00',
+    whatsapp_skip_shabbat TINYINT(1) NOT NULL DEFAULT 1,
+    whatsapp_friday_cutoff_time VARCHAR(10) NOT NULL DEFAULT '14:00',
+    whatsapp_template_payment_link_name VARCHAR(512) NOT NULL DEFAULT '',
+    whatsapp_template_payment_link_lang VARCHAR(32) NOT NULL DEFAULT 'he',
+    whatsapp_template_payment_link_vars VARCHAR(255) NULL DEFAULT NULL,
+    whatsapp_template_before_name VARCHAR(512) NOT NULL DEFAULT '',
+    whatsapp_template_before_lang VARCHAR(32) NOT NULL DEFAULT 'he',
+    whatsapp_template_before_vars VARCHAR(255) NULL DEFAULT NULL,
+    whatsapp_template_after_name VARCHAR(512) NOT NULL DEFAULT '',
+    whatsapp_template_after_lang VARCHAR(32) NOT NULL DEFAULT 'he',
+    whatsapp_template_after_vars VARCHAR(255) NULL DEFAULT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS products (
     product_key VARCHAR(64) PRIMARY KEY,
@@ -248,7 +285,49 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     sync_token TEXT NULL,
     updated_at VARCHAR(32) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_webhook_events (
+    event_id VARCHAR(191) PRIMARY KEY,
+    event_type VARCHAR(64) NOT NULL,
+    received_at VARCHAR(32) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_reminder_attempts (
+    performance_id BIGINT NOT NULL,
+    phase VARCHAR(16) NOT NULL,
+    attempt_count INT NOT NULL DEFAULT 0,
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    last_error TEXT NOT NULL,
+    next_retry_at VARCHAR(32) NULL,
+    updated_at VARCHAR(32) NOT NULL,
+    PRIMARY KEY (performance_id, phase)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
+
+export type WhatsappReminderAttemptStatus =
+  | "pending"
+  | "sent"
+  | "retry_scheduled"
+  | "failed"
+  | "skipped_missing";
+
+export interface WhatsappReminderAttempt {
+  performance_id: number;
+  phase: PaymentReminderPhase;
+  attempt_count: number;
+  status: WhatsappReminderAttemptStatus;
+  last_error: string;
+  next_retry_at: string | null;
+  updated_at: string;
+}
+
+export interface MessageLogMetadata {
+  direction?: MessageDirection;
+  delivery_status?: WhatsappDeliveryStatus | null;
+  external_id?: string | null;
+  provider_message_id?: string | null;
+  wamid?: string | null;
+  performance_id?: number | null;
+  reminder_phase?: PaymentReminderPhase | "payment_link" | null;
+}
 
 interface CustomerRow extends RowDataPacket {
   id: number;
@@ -306,6 +385,23 @@ interface MessageLogRow extends RowDataPacket {
   mode: MessageMode;
   error: string;
   sent_at: string;
+  direction?: string | null;
+  delivery_status?: string | null;
+  external_id?: string | null;
+  provider_message_id?: string | null;
+  wamid?: string | null;
+  performance_id?: number | null;
+  reminder_phase?: string | null;
+}
+
+interface WhatsappReminderAttemptRow extends RowDataPacket {
+  performance_id: number;
+  phase: PaymentReminderPhase;
+  attempt_count: number;
+  status: WhatsappReminderAttemptStatus;
+  last_error: string;
+  next_retry_at: string | null;
+  updated_at: string;
 }
 
 interface NotificationRow extends RowDataPacket {
@@ -327,6 +423,32 @@ interface SettingsRow extends RowDataPacket {
   payment_link_whatsapp_template?: string | null;
   payment_reminder_before_template?: string | null;
   payment_reminder_after_template?: string | null;
+  whatsapp_auto_reminders_enabled?: number;
+  whatsapp_auto_reminders_enabled_at?: string | null;
+  whatsapp_send_start_time?: string | null;
+  whatsapp_send_end_time?: string | null;
+  whatsapp_skip_shabbat?: number;
+  whatsapp_friday_cutoff_time?: string | null;
+  whatsapp_template_payment_link_name?: string | null;
+  whatsapp_template_payment_link_lang?: string | null;
+  whatsapp_template_payment_link_vars?: string | null;
+  whatsapp_template_before_name?: string | null;
+  whatsapp_template_before_lang?: string | null;
+  whatsapp_template_before_vars?: string | null;
+  whatsapp_template_after_name?: string | null;
+  whatsapp_template_after_lang?: string | null;
+  whatsapp_template_after_vars?: string | null;
+}
+
+function parseTemplateVarsJson(raw: string | null | undefined): WhatsappTemplateVarKey[] {
+  if (raw === null || raw === undefined) return normalizeWhatsappTemplateVars(null);
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) return normalizeWhatsappTemplateVars(parsed);
+  } catch {
+    // Fall back to default all-5 variables on corrupt legacy data.
+  }
+  return normalizeWhatsappTemplateVars(null);
 }
 
 interface ProductRow extends RowDataPacket {
@@ -548,6 +670,22 @@ function rowToNotification(row: NotificationRow): NotificationItem {
 }
 
 function rowToMessageLog(row: MessageLogRow): MessageLogEntry {
+  const direction: MessageDirection =
+    row.direction === "inbound" || row.direction === "outbound_app" ? row.direction : "outbound";
+  const deliveryStatus: WhatsappDeliveryStatus | null =
+    row.delivery_status === "accepted" ||
+    row.delivery_status === "sent" ||
+    row.delivery_status === "delivered" ||
+    row.delivery_status === "read" ||
+    row.delivery_status === "failed"
+      ? row.delivery_status
+      : null;
+  const reminderPhase =
+    row.reminder_phase === "before" ||
+    row.reminder_phase === "after" ||
+    row.reminder_phase === "payment_link"
+      ? row.reminder_phase
+      : null;
   return {
     id: Number(row.id),
     customer_id: Number(row.lead_id),
@@ -557,6 +695,28 @@ function rowToMessageLog(row: MessageLogRow): MessageLogEntry {
     mode: row.mode,
     error: row.error,
     sent_at: row.sent_at,
+    direction,
+    delivery_status: deliveryStatus,
+    external_id: row.external_id ?? null,
+    provider_message_id: row.provider_message_id ?? null,
+    wamid: row.wamid ?? null,
+    performance_id:
+      row.performance_id !== null && row.performance_id !== undefined
+        ? Number(row.performance_id)
+        : null,
+    reminder_phase: reminderPhase,
+  };
+}
+
+function rowToWhatsappAttempt(row: WhatsappReminderAttemptRow): WhatsappReminderAttempt {
+  return {
+    performance_id: Number(row.performance_id),
+    phase: row.phase === "after" ? "after" : "before",
+    attempt_count: Number(row.attempt_count) || 0,
+    status: row.status,
+    last_error: row.last_error ?? "",
+    next_retry_at: row.next_retry_at ?? null,
+    updated_at: row.updated_at,
   };
 }
 
@@ -1068,11 +1228,26 @@ export class CrmStore {
 
   private async ensureColumns(tableName: string, additions: ReadonlyArray<[string, string]>): Promise<Set<string>> {
     const existing = await this.getExistingColumns(tableName);
+    const prefixRe = new RegExp(`^ALTER\\s+TABLE\\s+${tableName}\\s+`, "i");
+    const batchClauses: string[] = [];
+    const fallbackSqls: string[] = [];
+
     for (const [col, sql] of additions) {
       if (!existing.has(col.toLowerCase())) {
-        await this.pool.query(sql);
+        if (prefixRe.test(sql)) {
+          batchClauses.push(sql.replace(prefixRe, ""));
+        } else {
+          fallbackSqls.push(sql);
+        }
         existing.add(col.toLowerCase());
       }
+    }
+
+    if (batchClauses.length > 0) {
+      await this.pool.query(`ALTER TABLE ${tableName} ${batchClauses.join(", ")}`);
+    }
+    for (const sql of fallbackSqls) {
+      await this.pool.query(sql);
     }
     return existing;
   }
@@ -1121,7 +1296,50 @@ export class CrmStore {
       ["payment_link_whatsapp_template", "ALTER TABLE app_settings ADD COLUMN payment_link_whatsapp_template TEXT NULL"],
       ["payment_reminder_before_template", "ALTER TABLE app_settings ADD COLUMN payment_reminder_before_template TEXT NULL"],
       ["payment_reminder_after_template", "ALTER TABLE app_settings ADD COLUMN payment_reminder_after_template TEXT NULL"],
+      ["whatsapp_auto_reminders_enabled", "ALTER TABLE app_settings ADD COLUMN whatsapp_auto_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0"],
+      ["whatsapp_auto_reminders_enabled_at", "ALTER TABLE app_settings ADD COLUMN whatsapp_auto_reminders_enabled_at VARCHAR(32) NULL"],
+      ["whatsapp_send_start_time", "ALTER TABLE app_settings ADD COLUMN whatsapp_send_start_time VARCHAR(10) NOT NULL DEFAULT '10:00'"],
+      ["whatsapp_send_end_time", "ALTER TABLE app_settings ADD COLUMN whatsapp_send_end_time VARCHAR(10) NOT NULL DEFAULT '20:00'"],
+      ["whatsapp_skip_shabbat", "ALTER TABLE app_settings ADD COLUMN whatsapp_skip_shabbat TINYINT(1) NOT NULL DEFAULT 1"],
+      ["whatsapp_friday_cutoff_time", "ALTER TABLE app_settings ADD COLUMN whatsapp_friday_cutoff_time VARCHAR(10) NOT NULL DEFAULT '14:00'"],
+      ["whatsapp_template_payment_link_name", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_payment_link_name VARCHAR(512) NOT NULL DEFAULT ''"],
+      ["whatsapp_template_payment_link_lang", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_payment_link_lang VARCHAR(32) NOT NULL DEFAULT 'he'"],
+      ["whatsapp_template_payment_link_vars", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_payment_link_vars VARCHAR(255) NULL DEFAULT NULL"],
+      ["whatsapp_template_before_name", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_before_name VARCHAR(512) NOT NULL DEFAULT ''"],
+      ["whatsapp_template_before_lang", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_before_lang VARCHAR(32) NOT NULL DEFAULT 'he'"],
+      ["whatsapp_template_before_vars", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_before_vars VARCHAR(255) NULL DEFAULT NULL"],
+      ["whatsapp_template_after_name", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_after_name VARCHAR(512) NOT NULL DEFAULT ''"],
+      ["whatsapp_template_after_lang", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_after_lang VARCHAR(32) NOT NULL DEFAULT 'he'"],
+      ["whatsapp_template_after_vars", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_after_vars VARCHAR(255) NULL DEFAULT NULL"],
     ]);
+  }
+
+  private async ensureMessageLogColumns(): Promise<void> {
+    await this.ensureColumns("message_log", [
+      ["direction", "ALTER TABLE message_log ADD COLUMN direction VARCHAR(24) NOT NULL DEFAULT 'outbound'"],
+      ["delivery_status", "ALTER TABLE message_log ADD COLUMN delivery_status VARCHAR(24) NULL"],
+      ["external_id", "ALTER TABLE message_log ADD COLUMN external_id VARCHAR(128) NULL"],
+      ["provider_message_id", "ALTER TABLE message_log ADD COLUMN provider_message_id VARCHAR(128) NULL"],
+      ["wamid", "ALTER TABLE message_log ADD COLUMN wamid VARCHAR(191) NULL"],
+      ["performance_id", "ALTER TABLE message_log ADD COLUMN performance_id BIGINT NULL"],
+      ["reminder_phase", "ALTER TABLE message_log ADD COLUMN reminder_phase VARCHAR(24) NULL"],
+    ]);
+    const [idxRows] = await this.pool.query<Array<RowDataPacket & { INDEX_NAME: string }>>(
+      `SELECT DISTINCT INDEX_NAME
+       FROM INFORMATION_SCHEMA.STATISTICS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'message_log'`,
+    );
+    const existingIdx = new Set(idxRows.map((r) => r.INDEX_NAME.toLowerCase()));
+    const indexDefs: ReadonlyArray<[string, string]> = [
+      ["idx_message_log_provider", "ADD INDEX idx_message_log_provider (provider_message_id)"],
+      ["idx_message_log_wamid", "ADD INDEX idx_message_log_wamid (wamid)"],
+      ["idx_message_log_external", "ADD INDEX idx_message_log_external (external_id)"],
+      ["idx_message_log_perf", "ADD INDEX idx_message_log_perf (performance_id, reminder_phase)"],
+    ];
+    const missingIdx = indexDefs.filter(([name]) => !existingIdx.has(name)).map(([, clause]) => clause);
+    if (missingIdx.length > 0) {
+      await this.pool.query(`ALTER TABLE message_log ${missingIdx.join(", ")}`);
+    }
   }
 
   private async ensurePerformanceColumns(): Promise<void> {
@@ -1332,6 +1550,7 @@ export class CrmStore {
     await this.ensureCustomerColumns();
     await this.ensureProductColumns();
     await this.ensureSettingsColumns();
+    await this.ensureMessageLogColumns();
     await this.ensurePerformanceColumns();
     await this.ensureRecurringSeriesColumns();
 
@@ -1432,7 +1651,13 @@ export class CrmStore {
   async loadRuntimeConfig(): Promise<RuntimeConfig> {
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
       `SELECT business_name, sender_name, followup_days, whatsapp_template, followup_subject, followup_body,
-              payment_link_whatsapp_template, payment_reminder_before_template, payment_reminder_after_template
+              payment_link_whatsapp_template, payment_reminder_before_template, payment_reminder_after_template,
+              whatsapp_auto_reminders_enabled, whatsapp_auto_reminders_enabled_at,
+              whatsapp_send_start_time, whatsapp_send_end_time,
+              whatsapp_skip_shabbat, whatsapp_friday_cutoff_time,
+              whatsapp_template_payment_link_name, whatsapp_template_payment_link_lang, whatsapp_template_payment_link_vars,
+              whatsapp_template_before_name, whatsapp_template_before_lang, whatsapp_template_before_vars,
+              whatsapp_template_after_name, whatsapp_template_after_lang, whatsapp_template_after_vars
        FROM app_settings WHERE id = 1`,
     );
     const sRow = settingsRows[0];
@@ -1450,6 +1675,28 @@ export class CrmStore {
             sRow.payment_reminder_before_template || DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
           payment_reminder_after_template:
             sRow.payment_reminder_after_template || DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
+          whatsapp_auto_reminders_enabled: Boolean(sRow.whatsapp_auto_reminders_enabled),
+          whatsapp_auto_reminders_enabled_at: sRow.whatsapp_auto_reminders_enabled_at ?? null,
+          whatsapp_send_start_time:
+            sRow.whatsapp_send_start_time?.trim() || DEFAULT_WHATSAPP_SEND_START,
+          whatsapp_send_end_time:
+            sRow.whatsapp_send_end_time?.trim() || DEFAULT_WHATSAPP_SEND_END,
+          whatsapp_skip_shabbat:
+            sRow.whatsapp_skip_shabbat !== undefined ? Boolean(sRow.whatsapp_skip_shabbat) : true,
+          whatsapp_friday_cutoff_time:
+            sRow.whatsapp_friday_cutoff_time?.trim() || DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
+          whatsapp_template_payment_link_name: sRow.whatsapp_template_payment_link_name ?? "",
+          whatsapp_template_payment_link_lang:
+            sRow.whatsapp_template_payment_link_lang?.trim() || "he",
+          whatsapp_template_payment_link_vars: parseTemplateVarsJson(
+            sRow.whatsapp_template_payment_link_vars,
+          ),
+          whatsapp_template_before_name: sRow.whatsapp_template_before_name ?? "",
+          whatsapp_template_before_lang: sRow.whatsapp_template_before_lang?.trim() || "he",
+          whatsapp_template_before_vars: parseTemplateVarsJson(sRow.whatsapp_template_before_vars),
+          whatsapp_template_after_name: sRow.whatsapp_template_after_name ?? "",
+          whatsapp_template_after_lang: sRow.whatsapp_template_after_lang?.trim() || "he",
+          whatsapp_template_after_vars: parseTemplateVarsJson(sRow.whatsapp_template_after_vars),
         }
       : { ...DEFAULT_SETTINGS };
 
@@ -1481,19 +1728,109 @@ export class CrmStore {
   }
 
   async updateSettings(settings: BusinessSettings): Promise<BusinessSettings> {
+    const existing = (await this.loadRuntimeConfig()).settings;
     const linkTemplate =
-      settings.payment_link_whatsapp_template?.trim() || DEFAULT_PAYMENT_LINK_TEMPLATE;
+      settings.payment_link_whatsapp_template?.trim() ||
+      existing.payment_link_whatsapp_template ||
+      DEFAULT_PAYMENT_LINK_TEMPLATE;
     const beforeTemplate =
-      settings.payment_reminder_before_template?.trim() || DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE;
+      settings.payment_reminder_before_template?.trim() ||
+      existing.payment_reminder_before_template ||
+      DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE;
     const afterTemplate =
-      settings.payment_reminder_after_template?.trim() || DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE;
+      settings.payment_reminder_after_template?.trim() ||
+      existing.payment_reminder_after_template ||
+      DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE;
+
+    const autoEnabled =
+      settings.whatsapp_auto_reminders_enabled !== undefined
+        ? Boolean(settings.whatsapp_auto_reminders_enabled)
+        : Boolean(existing.whatsapp_auto_reminders_enabled);
+    // Stamp go-live time when transitioning OFF -> ON so historical unpaid lessons are never backfilled.
+    const autoEnabledAt =
+      autoEnabled && !existing.whatsapp_auto_reminders_enabled
+        ? nowIso(this.tz)
+        : autoEnabled
+          ? (existing.whatsapp_auto_reminders_enabled_at ?? nowIso(this.tz))
+          : (existing.whatsapp_auto_reminders_enabled_at ?? null);
+    const sendStart =
+      settings.whatsapp_send_start_time?.trim() ||
+      existing.whatsapp_send_start_time ||
+      DEFAULT_WHATSAPP_SEND_START;
+    const sendEnd =
+      settings.whatsapp_send_end_time?.trim() ||
+      existing.whatsapp_send_end_time ||
+      DEFAULT_WHATSAPP_SEND_END;
+    const skipShabbat =
+      settings.whatsapp_skip_shabbat !== undefined
+        ? Boolean(settings.whatsapp_skip_shabbat)
+        : existing.whatsapp_skip_shabbat !== false;
+    const fridayCutoff =
+      settings.whatsapp_friday_cutoff_time?.trim() ||
+      existing.whatsapp_friday_cutoff_time ||
+      DEFAULT_WHATSAPP_FRIDAY_CUTOFF;
+    const tplLinkName =
+      settings.whatsapp_template_payment_link_name !== undefined
+        ? settings.whatsapp_template_payment_link_name.trim()
+        : (existing.whatsapp_template_payment_link_name ?? "");
+    const tplLinkLang =
+      settings.whatsapp_template_payment_link_lang?.trim() ||
+      existing.whatsapp_template_payment_link_lang ||
+      "he";
+    const tplLinkVars = normalizeWhatsappTemplateVars(
+      settings.whatsapp_template_payment_link_vars !== undefined
+        ? settings.whatsapp_template_payment_link_vars
+        : existing.whatsapp_template_payment_link_vars,
+    );
+    const tplBeforeName =
+      settings.whatsapp_template_before_name !== undefined
+        ? settings.whatsapp_template_before_name.trim()
+        : (existing.whatsapp_template_before_name ?? "");
+    const tplBeforeLang =
+      settings.whatsapp_template_before_lang?.trim() ||
+      existing.whatsapp_template_before_lang ||
+      "he";
+    const tplBeforeVars = normalizeWhatsappTemplateVars(
+      settings.whatsapp_template_before_vars !== undefined
+        ? settings.whatsapp_template_before_vars
+        : existing.whatsapp_template_before_vars,
+    );
+    const tplAfterName =
+      settings.whatsapp_template_after_name !== undefined
+        ? settings.whatsapp_template_after_name.trim()
+        : (existing.whatsapp_template_after_name ?? "");
+    const tplAfterLang =
+      settings.whatsapp_template_after_lang?.trim() ||
+      existing.whatsapp_template_after_lang ||
+      "he";
+    const tplAfterVars = normalizeWhatsappTemplateVars(
+      settings.whatsapp_template_after_vars !== undefined
+        ? settings.whatsapp_template_after_vars
+        : existing.whatsapp_template_after_vars,
+    );
+
     await this.pool.execute(
       `UPDATE app_settings
        SET business_name = ?, sender_name = ?, followup_days = ?,
            whatsapp_template = ?, followup_subject = ?, followup_body = ?,
            payment_link_whatsapp_template = ?,
            payment_reminder_before_template = ?,
-           payment_reminder_after_template = ?
+           payment_reminder_after_template = ?,
+           whatsapp_auto_reminders_enabled = ?,
+           whatsapp_auto_reminders_enabled_at = ?,
+           whatsapp_send_start_time = ?,
+           whatsapp_send_end_time = ?,
+           whatsapp_skip_shabbat = ?,
+           whatsapp_friday_cutoff_time = ?,
+           whatsapp_template_payment_link_name = ?,
+           whatsapp_template_payment_link_lang = ?,
+           whatsapp_template_payment_link_vars = ?,
+           whatsapp_template_before_name = ?,
+           whatsapp_template_before_lang = ?,
+           whatsapp_template_before_vars = ?,
+           whatsapp_template_after_name = ?,
+           whatsapp_template_after_lang = ?,
+           whatsapp_template_after_vars = ?
        WHERE id = 1`,
       [
         settings.business_name,
@@ -1505,6 +1842,21 @@ export class CrmStore {
         linkTemplate,
         beforeTemplate,
         afterTemplate,
+        autoEnabled ? 1 : 0,
+        autoEnabledAt,
+        sendStart,
+        sendEnd,
+        skipShabbat ? 1 : 0,
+        fridayCutoff,
+        tplLinkName,
+        tplLinkLang,
+        JSON.stringify(tplLinkVars),
+        tplBeforeName,
+        tplBeforeLang,
+        JSON.stringify(tplBeforeVars),
+        tplAfterName,
+        tplAfterLang,
+        JSON.stringify(tplAfterVars),
       ],
     );
     return {
@@ -1512,6 +1864,21 @@ export class CrmStore {
       payment_link_whatsapp_template: linkTemplate,
       payment_reminder_before_template: beforeTemplate,
       payment_reminder_after_template: afterTemplate,
+      whatsapp_auto_reminders_enabled: autoEnabled,
+      whatsapp_auto_reminders_enabled_at: autoEnabledAt,
+      whatsapp_send_start_time: sendStart,
+      whatsapp_send_end_time: sendEnd,
+      whatsapp_skip_shabbat: skipShabbat,
+      whatsapp_friday_cutoff_time: fridayCutoff,
+      whatsapp_template_payment_link_name: tplLinkName,
+      whatsapp_template_payment_link_lang: tplLinkLang,
+      whatsapp_template_payment_link_vars: tplLinkVars,
+      whatsapp_template_before_name: tplBeforeName,
+      whatsapp_template_before_lang: tplBeforeLang,
+      whatsapp_template_before_vars: tplBeforeVars,
+      whatsapp_template_after_name: tplAfterName,
+      whatsapp_template_after_lang: tplAfterLang,
+      whatsapp_template_after_vars: tplAfterVars,
     };
   }
 
@@ -2856,7 +3223,26 @@ export class CrmStore {
       now,
       performanceId,
     ]);
+    await this.pool.execute(
+      `INSERT INTO whatsapp_reminder_attempts (performance_id, phase, attempt_count, status, last_error, next_retry_at, updated_at)
+       VALUES (?, ?, 1, 'sent', '', NULL, ?)
+       ON DUPLICATE KEY UPDATE status = 'sent', last_error = '', next_retry_at = NULL, updated_at = VALUES(updated_at)`,
+      [performanceId, phase, now],
+    );
     return this.getPerformance(performanceId);
+  }
+
+  async clearPerformanceReminderSent(
+    performanceId: number,
+    phase: "before" | "after",
+  ): Promise<void> {
+    const now = nowIso(this.tz);
+    const col =
+      phase === "before" ? "payment_reminder_before_sent_at" : "payment_reminder_after_sent_at";
+    await this.pool.execute(`UPDATE performances SET ${col} = NULL, updated_at = ? WHERE id = ?`, [
+      now,
+      performanceId,
+    ]);
   }
 
   async dismissPerformanceReminder(performanceId: number): Promise<Performance> {
@@ -2865,6 +3251,9 @@ export class CrmStore {
       "UPDATE performances SET payment_reminder_dismissed_at = ?, updated_at = ? WHERE id = ?",
       [now, now, performanceId],
     );
+    await this.pool.execute("DELETE FROM whatsapp_reminder_attempts WHERE performance_id = ?", [
+      performanceId,
+    ]);
     return this.getPerformance(performanceId);
   }
 
@@ -3303,11 +3692,30 @@ export class CrmStore {
     mode: MessageMode,
     error = "",
     conn?: PoolConnection,
+    meta?: MessageLogMetadata,
   ): Promise<void> {
     const q = conn ?? this.pool;
     await q.execute(
-      "INSERT INTO message_log (lead_id, channel, subject, body, mode, error, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [customerId, channel, subject, body, mode, error, nowIso(this.tz)],
+      `INSERT INTO message_log
+        (lead_id, channel, subject, body, mode, error, sent_at,
+         direction, delivery_status, external_id, provider_message_id, wamid, performance_id, reminder_phase)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        customerId,
+        channel,
+        subject,
+        body,
+        mode,
+        error,
+        nowIso(this.tz),
+        meta?.direction ?? "outbound",
+        meta?.delivery_status ?? null,
+        meta?.external_id ?? null,
+        meta?.provider_message_id ?? null,
+        meta?.wamid ?? null,
+        meta?.performance_id ?? null,
+        meta?.reminder_phase ?? null,
+      ],
     );
   }
 
@@ -3317,6 +3725,164 @@ export class CrmStore {
       [customerId],
     );
     return rows.map(rowToMessageLog);
+  }
+
+  async hasMessageLogByWamid(wamid: string): Promise<boolean> {
+    if (!wamid) return false;
+    const [rows] = await this.pool.query<Array<RowDataPacket & { id: number }>>(
+      "SELECT id FROM message_log WHERE wamid = ? LIMIT 1",
+      [wamid],
+    );
+    return rows.length > 0;
+  }
+
+  async updateWhatsappMessageStatus(update: {
+    providerMessageId?: string | null;
+    wamid?: string | null;
+    externalId?: string | null;
+    status: WhatsappDeliveryStatus;
+    error?: string;
+  }): Promise<MessageLogEntry | null> {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (update.providerMessageId) {
+      clauses.push("provider_message_id = ?");
+      params.push(update.providerMessageId);
+    }
+    if (update.wamid) {
+      clauses.push("wamid = ?");
+      params.push(update.wamid);
+    }
+    if (update.externalId) {
+      clauses.push("external_id = ?");
+      params.push(update.externalId);
+    }
+    if (clauses.length === 0) return null;
+
+    const [rows] = await this.pool.query<MessageLogRow[]>(
+      `SELECT * FROM message_log WHERE channel = 'whatsapp' AND (${clauses.join(" OR ")}) ORDER BY id DESC LIMIT 1`,
+      params,
+    );
+    const matched = rows[0];
+    if (!matched) return null;
+
+    const statusRank = (s: string | null | undefined): number => {
+      switch (s) {
+        case "accepted":
+          return 1;
+        case "sent":
+          return 2;
+        case "delivered":
+          return 3;
+        case "read":
+          return 4;
+        case "failed":
+          return 2;
+        default:
+          return 0;
+      }
+    };
+    const currentStatus = (matched.delivery_status ?? null) as WhatsappDeliveryStatus | null;
+    const isOutOfOrderRegression =
+      currentStatus !== null &&
+      (update.status === "failed"
+        ? currentStatus === "delivered" || currentStatus === "read"
+        : statusRank(update.status) < statusRank(currentStatus));
+    const effectiveStatus = isOutOfOrderRegression ? currentStatus : update.status;
+
+    const nextMode: MessageMode = effectiveStatus === "failed" ? "failed" : matched.mode;
+    const nextError = effectiveStatus === "failed" ? (update.error ?? matched.error) : matched.error;
+    const nextWamid = update.wamid || matched.wamid || null;
+
+    await this.pool.execute(
+      `UPDATE message_log
+       SET delivery_status = ?, mode = ?, error = ?, wamid = ?
+       WHERE id = ?`,
+      [effectiveStatus, nextMode, nextError, nextWamid, matched.id],
+    );
+    return rowToMessageLog({
+      ...matched,
+      delivery_status: effectiveStatus,
+      mode: nextMode,
+      error: nextError,
+      wamid: nextWamid,
+    });
+  }
+
+  async recordWebhookEventOnce(eventId: string, eventType: string): Promise<boolean> {
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "INSERT IGNORE INTO whatsapp_webhook_events (event_id, event_type, received_at) VALUES (?, ?, ?)",
+      [eventId, eventType, nowIso(this.tz)],
+    );
+    return res.affectedRows === 1;
+  }
+
+  /** Matches CRM customers whose normalized `phone` or `payer_phone` equals `phoneDigits` (digits-only E.164). */
+  async findCustomersByPhoneDigits(phoneDigits: string): Promise<Customer[]> {
+    const target = normalizePhoneForWa(phoneDigits);
+    if (!target || target.length < 8) return [];
+    const all = await this.listCustomers();
+    const matched = all.filter((c) => {
+      const p1 = c.phone ? normalizePhoneForWa(c.phone) : "";
+      const p2 = c.payer_phone ? normalizePhoneForWa(c.payer_phone) : "";
+      return p1 === target || p2 === target;
+    });
+    // Prefer active/non-irrelevant records first if multiple customers share a parent payer phone.
+    const active = matched.filter((c) => c.status !== "irrelevant");
+    return active.length > 0 ? active : matched;
+  }
+
+  async listWhatsappReminderAttempts(): Promise<WhatsappReminderAttempt[]> {
+    const [rows] = await this.pool.query<WhatsappReminderAttemptRow[]>(
+      "SELECT * FROM whatsapp_reminder_attempts",
+    );
+    return rows.map(rowToWhatsappAttempt);
+  }
+
+  async getWhatsappReminderAttempt(
+    performanceId: number,
+    phase: PaymentReminderPhase,
+  ): Promise<WhatsappReminderAttempt | null> {
+    const [rows] = await this.pool.query<WhatsappReminderAttemptRow[]>(
+      "SELECT * FROM whatsapp_reminder_attempts WHERE performance_id = ? AND phase = ?",
+      [performanceId, phase],
+    );
+    return rows[0] ? rowToWhatsappAttempt(rows[0]) : null;
+  }
+
+  async upsertWhatsappReminderAttempt(data: {
+    performance_id: number;
+    phase: PaymentReminderPhase;
+    attempt_count: number;
+    status: WhatsappReminderAttemptStatus;
+    last_error: string;
+    next_retry_at: string | null;
+  }): Promise<WhatsappReminderAttempt> {
+    const now = nowIso(this.tz);
+    await this.pool.execute(
+      `INSERT INTO whatsapp_reminder_attempts
+        (performance_id, phase, attempt_count, status, last_error, next_retry_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         attempt_count = VALUES(attempt_count),
+         status = VALUES(status),
+         last_error = VALUES(last_error),
+         next_retry_at = VALUES(next_retry_at),
+         updated_at = VALUES(updated_at)`,
+      [
+        data.performance_id,
+        data.phase,
+        data.attempt_count,
+        data.status,
+        data.last_error,
+        data.next_retry_at,
+        now,
+      ],
+    );
+    return {
+      ...data,
+      updated_at: now,
+    };
   }
 
   async notify(

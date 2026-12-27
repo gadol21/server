@@ -6,10 +6,13 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8081:3000"
-    # Kept on the VM outside GitHub Secrets so existing VAPID web-push keys are never
-    # rotated unintentionally. infra/deploy.sh auto-creates this file on first run if missing.
+    # VAPID web-push keys stay on the VM in ~/ruti-menu.env so they are never rotated on
+    # redeploy (infra/deploy.sh auto-creates it if missing). Optional ../env/ruti.env carries
+    # MYTOWER_COOKIE written by deploy.yml from the RUTI_MYTOWER_COOKIE GitHub secret.
     env_file:
       - ${HOME}/ruti-menu.env
+      - path: ../env/ruti.env
+        required: false
     volumes:
       - ruti-menu-data:/data
     logging:

@@ -45,6 +45,8 @@ export interface OAuthConfig {
   tokenSecret: string;
 }
 
+import type { YCloudConfig } from "./ycloud.js";
+
 export interface EnvConfig {
   mysqlUrl: string;
   host: string;
@@ -56,6 +58,7 @@ export interface EnvConfig {
   gemini: GeminiConfig | null;
   sumitSync: SumitSyncConfig;
   oauth: OAuthConfig | null;
+  ycloud: YCloudConfig | null;
 }
 
 const envSchema = z.object({
@@ -84,6 +87,11 @@ const envSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().default(""),
   GOOGLE_CLIENT_SECRET: z.string().default(""),
   OAUTH_TOKEN_SECRET: z.string().default(""),
+  YCLOUD_API_KEY: z.string().default(""),
+  YCLOUD_WHATSAPP_FROM: z.string().default(""),
+  YCLOUD_WEBHOOK_SECRET: z.string().default(""),
+  YCLOUD_WABA_ID: z.string().default(""),
+  YCLOUD_BASE_URL: z.string().default("https://api.ycloud.com/v2"),
 });
 
 export function loadDotEnv(envPath = path.resolve(process.cwd(), ".env")): void {
@@ -228,5 +236,17 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
       internalSecret: parsed.INTERNAL_SUMIT_SECRET.trim(),
     },
     oauth,
+    ycloud:
+      parsed.YCLOUD_API_KEY.trim() ||
+      parsed.YCLOUD_WHATSAPP_FROM.trim() ||
+      parsed.YCLOUD_WEBHOOK_SECRET.trim()
+        ? {
+            apiKey: parsed.YCLOUD_API_KEY.trim(),
+            whatsappFrom: parsed.YCLOUD_WHATSAPP_FROM.trim(),
+            webhookSecret: parsed.YCLOUD_WEBHOOK_SECRET.trim(),
+            wabaId: parsed.YCLOUD_WABA_ID.trim(),
+            baseUrl: parsed.YCLOUD_BASE_URL.trim() || "https://api.ycloud.com/v2",
+          }
+        : null,
   };
 }

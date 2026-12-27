@@ -20,6 +20,7 @@ import type {
   NotificationItem,
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
+  PaymentReminderPhase,
   PaymentSource,
   PaymentStatus,
   Performance,
@@ -32,8 +33,17 @@ import type {
   SumitAiAction,
   SumitReceiptRecord,
   SumitReceiptStatus,
+  WhatsappApiSendResult,
   WhatsappPreviewResponse,
+  WhatsappTemplateSlot,
+  YCloudTemplateRecord,
+  YCloudTemplatesListResponse,
 } from "../shared/types.js";
+import {
+  defaultMetaTemplateSamples,
+  RECOMMENDED_META_TEMPLATES,
+  renderMetaTemplatePreview,
+} from "../shared/whatsappTemplates.js";
 import type { SmtpConfig, SumitSyncConfig } from "./config.js";
 import {
   ApiError,
@@ -66,10 +76,15 @@ import {
 import { normalizePhoneForWa, offerEmail, sendMail, whatsappMessage } from "./mailer.js";
 import {
   buildPaymentLinkPreview,
+  computeAutoSendablePaymentReminders,
   computePendingPaymentReminders,
   defaultPaymentSender,
+  evaluateWhatsappApiTemplate,
+  evaluateWhatsappSendWindow,
   resolveEventTitle,
+  resolveWhatsappTemplateSlotConfig,
   type PaymentMessageSender,
+  type ReminderDeliverySnapshot,
 } from "./messaging.js";
 import { KEY_RE } from "./schemas.js";
 import {
@@ -83,11 +98,20 @@ import {
   addDaysIso,
   extractSheetYear,
   formatHebrewDate,
+  formatLocalIso,
   formatSheetDate,
   nowIso,
   shiftIsoDate,
   todayIso,
 } from "./time.js";
+import {
+  normalizePhoneToE164,
+  parseYCloudWebhookEvent,
+  SimulatedYCloudClient,
+  verifyYCloudWebhookSignature,
+  YCloudApiError,
+  type YCloudClient,
+} from "./ycloud.js";
 
 export type CrmStorePort = Pick<
   CrmStore,
@@ -150,12 +174,26 @@ export type CrmStorePort = Pick<
   | "notify"
   | "notifyOnceIfUnread"
   | "markNotificationRead"
->;
+> &
+  Partial<
+    Pick<
+      CrmStore,
+      | "clearPerformanceReminderSent"
+      | "hasMessageLogByWamid"
+      | "updateWhatsappMessageStatus"
+      | "recordWebhookEventOnce"
+      | "findCustomersByPhoneDigits"
+      | "listWhatsappReminderAttempts"
+      | "getWhatsappReminderAttempt"
+      | "upsertWhatsappReminderAttempt"
+    >
+  >;
 
 const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
 const REPEATING_SHEET_ROLLING_DAYS = 7;
 const SHEET_SWEEP_BACKOFF_MS = 5 * 60_000;
 const CALENDAR_SWEEP_BACKOFF_MS = 5 * 60_000;
+const WHATSAPP_TRANSIENT_RETRY_MS = 15 * 60_000;
 
 export function computeLastContactAt(
   activities: readonly CustomerActivity[],
@@ -188,6 +226,7 @@ export interface CrmServiceDeps {
   aiCorrelator?: ReceiptAiCorrelator;
   sumitSync?: SumitSyncConfig;
   paymentSender?: PaymentMessageSender;
+  ycloud?: YCloudClient;
 }
 
 export interface ListCustomersOptions {
@@ -230,9 +269,11 @@ export class CrmService {
   readonly aiCorrelator: ReceiptAiCorrelator;
   readonly sumitSync: SumitSyncConfig;
   readonly paymentSender: PaymentMessageSender;
+  readonly ycloud: YCloudClient;
   private readonly sheetSyncInFlight = new Set<number>();
   private readonly calendarSyncInFlight = new Set<number>();
   private readonly resolvingReceiptIds = new Set<number>();
+  private readonly reminderSendInFlight = new Set<string>();
   private sumitIngestQueue: Promise<unknown> = Promise.resolve();
   private sheetSweepBackoffUntilMs = 0;
   private calendarSweepBackoffUntilMs = 0;
@@ -253,6 +294,7 @@ export class CrmService {
     aiCorrelator,
     sumitSync,
     paymentSender,
+    ycloud,
   }: CrmServiceDeps) {
     this.store = store;
     this.smtp = smtp;
@@ -262,19 +304,42 @@ export class CrmService {
     this.aiCorrelator = aiCorrelator ?? new NoopReceiptAiCorrelator();
     this.sumitSync = sumitSync ?? { budgetInternalUrl: "", internalSecret: "" };
     this.paymentSender = paymentSender ?? defaultPaymentSender;
+    this.ycloud = ycloud ?? new SimulatedYCloudClient();
+  }
+
+  private async buildLatestDeliveryMap(): Promise<Map<string, ReminderDeliverySnapshot>> {
+    const map = new Map<string, ReminderDeliverySnapshot>();
+    const attempts = (await this.store.listWhatsappReminderAttempts?.()) ?? [];
+    for (const a of attempts) {
+      if (a.status === "failed" || a.status === "retry_scheduled") {
+        map.set(`${a.performance_id}:${a.phase}`, {
+          status: "failed",
+          error: a.last_error,
+        });
+      }
+    }
+    return map;
   }
 
   async getState(): Promise<AppStateResponse> {
     await this.store.ensureSeriesHorizon();
-    const [cfg, customers, performances, recurringSeries, pendingSumitReceipts, notifications] =
-      await Promise.all([
-        this.store.loadRuntimeConfig(),
-        this.store.listCustomers(),
-        this.store.listPerformances(),
-        this.store.listRecurringSeries(),
-        this.store.listPendingSumitReceipts(),
-        this.store.listUnreadNotifications(),
-      ]);
+    const [
+      cfg,
+      customers,
+      performances,
+      recurringSeries,
+      pendingSumitReceipts,
+      notifications,
+      latestDeliveryByKey,
+    ] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.listCustomers(),
+      this.store.listPerformances(),
+      this.store.listRecurringSeries(),
+      this.store.listPendingSumitReceipts(),
+      this.store.listUnreadNotifications(),
+      this.buildLatestDeliveryMap(),
+    ]);
     const productsSummary: Record<string, AppConfigProductSummary> = {};
     for (const key of cfg.productOrder) {
       const p = cfg.products[key];
@@ -294,6 +359,7 @@ export class CrmService {
       cfg,
       todayIso(this.store.tz),
       this.paymentSender,
+      { whatsappMode: this.ycloud.mode, latestDeliveryByKey },
     );
     return {
       customers,
@@ -312,6 +378,9 @@ export class CrmService {
         sumit_sync_configured: Boolean(this.sumitSync.budgetInternalUrl),
         google_calendar_configured: this.googleCalendar.enabled,
         google_calendar_target: this.googleCalendar.enabled ? this.googleCalendar.calendarId : "",
+        whatsapp_mode: this.ycloud.mode,
+        whatsapp_from: this.ycloud.fromNumber,
+        whatsapp_auto_reminders_enabled: Boolean(cfg.settings.whatsapp_auto_reminders_enabled),
       },
     };
   }
@@ -324,6 +393,9 @@ export class CrmService {
       statuses: cfg.statusOrder.map((k) => cfg.statuses[k]!),
       email_mode: this.smtp.host ? "real" : "simulated",
       smtp_from: this.smtp.from_email || this.smtp.user || "",
+      whatsapp_mode: this.ycloud.mode,
+      whatsapp_from: this.ycloud.fromNumber,
+      whatsapp_webhook_configured: Boolean(this.ycloud.webhookSecret),
     };
   }
 
@@ -1806,7 +1878,7 @@ export class CrmService {
       this.store.loadRuntimeConfig(),
       this.store.getPerformance(performanceId),
     ]);
-    return buildPaymentLinkPreview(performance, cfg, this.paymentSender);
+    return buildPaymentLinkPreview(performance, cfg, this.paymentSender, this.ycloud.mode);
   }
 
   async markPaymentLinkSent(performanceId: number): Promise<Performance> {
@@ -1814,15 +1886,17 @@ export class CrmService {
   }
 
   async listPaymentReminders(): Promise<PaymentReminderItem[]> {
-    const [cfg, performances] = await Promise.all([
+    const [cfg, performances, latestDeliveryByKey] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.listPerformances(),
+      this.buildLatestDeliveryMap(),
     ]);
     return computePendingPaymentReminders(
       performances,
       cfg,
       todayIso(this.store.tz),
       this.paymentSender,
+      { whatsappMode: this.ycloud.mode, latestDeliveryByKey },
     );
   }
 
@@ -1835,6 +1909,672 @@ export class CrmService {
 
   async dismissPaymentReminder(performanceId: number): Promise<Performance> {
     return this.store.dismissPerformanceReminder(performanceId);
+  }
+
+  // ------------------------------------ YCloud WhatsApp sending & templates
+  async sendPaymentLinkViaYCloud(performanceId: number): Promise<{
+    performance: Performance;
+    send_result: WhatsappApiSendResult;
+  }> {
+    const [cfg, performance] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getPerformance(performanceId),
+    ]);
+    if (performance.status === "canceled") {
+      throw new ApiError("לא ניתן לשלוח קישור תשלום לאירוע שבוטל", 400);
+    }
+    const ev = evaluateWhatsappApiTemplate(performance, "payment_link", cfg);
+    if (!ev.canSend || !ev.recipientE164) {
+      throw new ApiError(
+        `לא ניתן לשלוח דרך YCloud — חסרים: ${ev.missingFields.join(", ")}`,
+        400,
+      );
+    }
+
+    const externalId = `crm:payment_link:${performance.id}:${Date.now()}`;
+    const subject = `קישור תשלום ב-WhatsApp (${ev.templateName})`;
+    try {
+      const res = await this.ycloud.sendTemplateMessage({
+        to: ev.recipientE164,
+        templateName: ev.templateName,
+        language: ev.templateLanguage,
+        bodyParams: ev.params,
+        externalId,
+      });
+      await this.store.logMessage(
+        performance.customer_id,
+        "whatsapp",
+        subject,
+        ev.previewText,
+        res.mode,
+        "",
+        undefined,
+        {
+          direction: "outbound",
+          delivery_status: res.status,
+          external_id: externalId,
+          provider_message_id: res.providerMessageId,
+          wamid: res.wamid,
+          performance_id: performance.id,
+          reminder_phase: "payment_link",
+        },
+      );
+      const updatedPerformance = await this.store.markPerformancePaymentLinkSent(performance.id);
+      return {
+        performance: updatedPerformance,
+        send_result: {
+          mode: res.mode,
+          delivery_status: res.status,
+          provider_message_id: res.providerMessageId,
+          wamid: res.wamid,
+          external_id: externalId,
+          template_name: ev.templateName,
+          template_language: ev.templateLanguage,
+          preview_text: ev.previewText,
+        },
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.store.logMessage(
+        performance.customer_id,
+        "whatsapp",
+        subject,
+        ev.previewText,
+        "failed",
+        msg,
+        undefined,
+        {
+          direction: "outbound",
+          delivery_status: "failed",
+          external_id: externalId,
+          performance_id: performance.id,
+          reminder_phase: "payment_link",
+        },
+      );
+      const statusCode =
+        err instanceof YCloudApiError && err.statusCode >= 400 && err.statusCode < 500 ? 400 : 502;
+      throw new ApiError(`שליחת קישור התשלום ב-WhatsApp נכשלה: ${msg}`, statusCode);
+    }
+  }
+
+  async sendPaymentReminderViaYCloud(
+    performanceId: number,
+    phase: PaymentReminderPhase,
+    options: { source?: "manual" | "auto" } = {},
+  ): Promise<{
+    performance: Performance;
+    send_result: WhatsappApiSendResult;
+  }> {
+    const lockKey = `${performanceId}:${phase}`;
+    if (this.reminderSendInFlight.has(lockKey)) {
+      throw new ApiError("שליחת תזכורת זו כבר מתבצעת כרגע", 409);
+    }
+    this.reminderSendInFlight.add(lockKey);
+    try {
+      const [cfg, performance] = await Promise.all([
+        this.store.loadRuntimeConfig(),
+        this.store.getPerformance(performanceId),
+      ]);
+      if (performance.status === "canceled") {
+        throw new ApiError("לא ניתן לשלוח תזכורת לאירוע שבוטל", 400);
+      }
+      if ((performance.payment_status ?? "unpaid") !== "unpaid") {
+        throw new ApiError("האירוע כבר סומן כשולם", 400);
+      }
+      const slot: WhatsappTemplateSlot =
+        phase === "before" ? "payment_reminder_before" : "payment_reminder_after";
+      const ev = evaluateWhatsappApiTemplate(performance, slot, cfg);
+      if (!ev.canSend || !ev.recipientE164) {
+        throw new ApiError(
+          `לא ניתן לשלוח דרך YCloud — חסרים: ${ev.missingFields.join(", ")}`,
+          400,
+        );
+      }
+
+      const externalId = `crm:reminder:${phase}:${performance.id}:${Date.now()}`;
+      const phaseLabel = phase === "before" ? "לפני" : "אחרי";
+      const subject = `תזכורת תשלום (${phaseLabel}) ב-WhatsApp (${ev.templateName})`;
+      try {
+        const res = await this.ycloud.sendTemplateMessage({
+          to: ev.recipientE164,
+          templateName: ev.templateName,
+          language: ev.templateLanguage,
+          bodyParams: ev.params,
+          externalId,
+        });
+        await this.store.logMessage(
+          performance.customer_id,
+          "whatsapp",
+          subject,
+          ev.previewText,
+          res.mode,
+          "",
+          undefined,
+          {
+            direction: "outbound",
+            delivery_status: res.status,
+            external_id: externalId,
+            provider_message_id: res.providerMessageId,
+            wamid: res.wamid,
+            performance_id: performance.id,
+            reminder_phase: phase,
+          },
+        );
+        const updatedPerformance = await this.store.markPerformanceReminderSent(
+          performance.id,
+          phase,
+        );
+        if (this.store.upsertWhatsappReminderAttempt) {
+          const prev = (await this.store.getWhatsappReminderAttempt?.(performance.id, phase)) ?? null;
+          await this.store.upsertWhatsappReminderAttempt({
+            performance_id: performance.id,
+            phase,
+            attempt_count: (prev?.attempt_count ?? 0) + 1,
+            status: "sent",
+            last_error: "",
+            next_retry_at: null,
+          });
+        }
+        return {
+          performance: updatedPerformance,
+          send_result: {
+            mode: res.mode,
+            delivery_status: res.status,
+            provider_message_id: res.providerMessageId,
+            wamid: res.wamid,
+            external_id: externalId,
+            template_name: ev.templateName,
+            template_language: ev.templateLanguage,
+            preview_text: ev.previewText,
+          },
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await this.store.logMessage(
+          performance.customer_id,
+          "whatsapp",
+          subject,
+          ev.previewText,
+          "failed",
+          msg,
+          undefined,
+          {
+            direction: "outbound",
+            delivery_status: "failed",
+            external_id: externalId,
+            performance_id: performance.id,
+            reminder_phase: phase,
+          },
+        );
+        if (options.source === "auto") {
+          throw err;
+        }
+        if (this.store.upsertWhatsappReminderAttempt) {
+          const prev = (await this.store.getWhatsappReminderAttempt?.(performance.id, phase)) ?? null;
+          await this.store.upsertWhatsappReminderAttempt({
+            performance_id: performance.id,
+            phase,
+            attempt_count: (prev?.attempt_count ?? 0) + 1,
+            status: "failed",
+            last_error: msg,
+            next_retry_at: null,
+          });
+        }
+        const statusCode =
+          err instanceof YCloudApiError && err.statusCode >= 400 && err.statusCode < 500
+            ? 400
+            : 502;
+        throw new ApiError(`שליחת תזכורת התשלום ב-WhatsApp נכשלה: ${msg}`, statusCode);
+      }
+    } finally {
+      this.reminderSendInFlight.delete(lockKey);
+    }
+  }
+
+  async processDueWhatsappPaymentReminders(now = new Date()): Promise<{
+    checked: number;
+    sent: number;
+    skipped_disabled: boolean;
+    skipped_window: boolean;
+    window_reason?: "outside_hours" | "shabbat";
+    skipped_missing: number;
+    retry_scheduled: number;
+    failed: number;
+  }> {
+    const cfg = await this.store.loadRuntimeConfig();
+    if (!cfg.settings.whatsapp_auto_reminders_enabled) {
+      return {
+        checked: 0,
+        sent: 0,
+        skipped_disabled: true,
+        skipped_window: false,
+        skipped_missing: 0,
+        retry_scheduled: 0,
+        failed: 0,
+      };
+    }
+
+    const win = evaluateWhatsappSendWindow(cfg.settings, now, this.store.tz);
+    if (!win.allowed) {
+      return {
+        checked: 0,
+        sent: 0,
+        skipped_disabled: false,
+        skipped_window: true,
+        window_reason: win.reason === "ok" ? undefined : win.reason,
+        skipped_missing: 0,
+        retry_scheduled: 0,
+        failed: 0,
+      };
+    }
+
+    const performances = await this.store.listPerformances();
+    const candidates = computeAutoSendablePaymentReminders(performances, cfg, now, this.store.tz);
+
+    let sent = 0;
+    let skippedMissing = 0;
+    let retryScheduled = 0;
+    let failed = 0;
+
+    for (const candidate of candidates) {
+      const { performance, phase, evaluation } = candidate;
+      const attempt =
+        (await this.store.getWhatsappReminderAttempt?.(performance.id, phase)) ?? null;
+
+      if (attempt?.status === "sent" || attempt?.status === "failed") {
+        continue;
+      }
+      if (attempt?.status === "retry_scheduled" && attempt.next_retry_at) {
+        const retryAtMs = Date.parse(attempt.next_retry_at);
+        if (Number.isFinite(retryAtMs) && retryAtMs > now.getTime()) {
+          continue;
+        }
+      }
+
+      if (!evaluation.canSend) {
+        const missingSummary = evaluation.missingFields.join(", ");
+        if (attempt?.status !== "skipped_missing" || attempt.last_error !== missingSummary) {
+          await this.store.upsertWhatsappReminderAttempt?.({
+            performance_id: performance.id,
+            phase,
+            attempt_count: attempt?.attempt_count ?? 0,
+            status: "skipped_missing",
+            last_error: missingSummary,
+            next_retry_at: null,
+          });
+          await this.store.notifyOnceIfUnread(
+            performance.customer_id,
+            "whatsapp_warning",
+            `לא ניתן לשלוח תזכורת תשלום אוטומטית ל-${performance.customer_name} (${formatHebrewDate(performance.event_date)}): חסרים ${missingSummary}`,
+          );
+        }
+        skippedMissing += 1;
+        continue;
+      }
+
+      try {
+        await this.sendPaymentReminderViaYCloud(performance.id, phase, { source: "auto" });
+        sent += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const prevCount = attempt?.attempt_count ?? 0;
+        const isRetryable = err instanceof YCloudApiError && err.retryable;
+
+        if (isRetryable && prevCount === 0) {
+          const retryAt = new Date(now.getTime() + WHATSAPP_TRANSIENT_RETRY_MS).toISOString();
+          await this.store.upsertWhatsappReminderAttempt?.({
+            performance_id: performance.id,
+            phase,
+            attempt_count: 1,
+            status: "retry_scheduled",
+            last_error: msg,
+            next_retry_at: retryAt,
+          });
+          retryScheduled += 1;
+        } else {
+          await this.store.upsertWhatsappReminderAttempt?.({
+            performance_id: performance.id,
+            phase,
+            attempt_count: prevCount + 1,
+            status: "failed",
+            last_error: msg,
+            next_retry_at: null,
+          });
+          await this.store.notifyOnceIfUnread(
+            performance.customer_id,
+            "error",
+            `שליחת תזכורת תשלום ב-WhatsApp ל-${performance.customer_name} (${formatHebrewDate(performance.event_date)}) נכשלה: ${msg}`,
+          );
+          failed += 1;
+        }
+      }
+    }
+
+    return {
+      checked: candidates.length,
+      sent,
+      skipped_disabled: false,
+      skipped_window: false,
+      skipped_missing: skippedMissing,
+      retry_scheduled: retryScheduled,
+      failed,
+    };
+  }
+
+  async listYCloudTemplates(): Promise<YCloudTemplatesListResponse> {
+    try {
+      const res = await this.ycloud.listTemplates();
+      return {
+        whatsapp_mode: this.ycloud.mode,
+        waba_id: res.wabaId,
+        templates: res.templates,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const statusCode =
+        err instanceof YCloudApiError && err.statusCode >= 400 && err.statusCode < 500 ? 400 : 502;
+      throw new ApiError(`טעינת תבניות מ-YCloud נכשלה: ${msg}`, statusCode);
+    }
+  }
+
+  async upsertYCloudTemplate(input: {
+    mode: "create" | "edit";
+    slot?: WhatsappTemplateSlot;
+    name: string;
+    language: string;
+    body_text: string;
+    sample_values?: string[];
+    assign_to_slot?: boolean;
+  }): Promise<{ template: YCloudTemplateRecord; assigned_slot: WhatsappTemplateSlot | null }> {
+    let template: YCloudTemplateRecord;
+    try {
+      if (input.mode === "edit") {
+        template = await this.ycloud.editTemplate({
+          name: input.name,
+          language: input.language,
+          bodyText: input.body_text,
+          sampleValues: input.sample_values,
+        });
+      } else {
+        template = await this.ycloud.createTemplate({
+          name: input.name,
+          language: input.language,
+          bodyText: input.body_text,
+          sampleValues: input.sample_values,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const statusCode =
+        err instanceof YCloudApiError && err.statusCode >= 400 && err.statusCode < 500 ? 400 : 502;
+      throw new ApiError(`שמירת התבנית ב-YCloud נכשלה: ${msg}`, statusCode);
+    }
+
+    let assignedSlot: WhatsappTemplateSlot | null = null;
+    if (input.assign_to_slot && input.slot) {
+      const cfg = await this.store.loadRuntimeConfig();
+      const nextSettings: BusinessSettings = { ...cfg.settings };
+      if (input.slot === "payment_link") {
+        nextSettings.whatsapp_template_payment_link_name = template.name;
+        nextSettings.whatsapp_template_payment_link_lang = template.language;
+      } else if (input.slot === "payment_reminder_before") {
+        nextSettings.whatsapp_template_before_name = template.name;
+        nextSettings.whatsapp_template_before_lang = template.language;
+      } else {
+        nextSettings.whatsapp_template_after_name = template.name;
+        nextSettings.whatsapp_template_after_lang = template.language;
+      }
+      await this.store.updateSettings(nextSettings);
+      assignedSlot = input.slot;
+    }
+
+    return { template, assigned_slot: assignedSlot };
+  }
+
+  async sendTestWhatsapp(input: {
+    to: string;
+    slot: WhatsappTemplateSlot;
+    template_name?: string;
+    template_language?: string;
+  }): Promise<WhatsappApiSendResult> {
+    const e164 = normalizePhoneToE164(input.to);
+    if (!e164) {
+      throw new ApiError("מספר הטלפון לשליחת בדיקה אינו תקין", 400);
+    }
+    const cfg = await this.store.loadRuntimeConfig();
+    const slotCfg = resolveWhatsappTemplateSlotConfig(cfg.settings, input.slot);
+    const templateName = input.template_name?.trim() || slotCfg.name;
+    const templateLanguage = input.template_language?.trim() || slotCfg.language || "he";
+    if (!templateName) {
+      throw new ApiError("יש לבחור או לשמור שם תבנית WhatsApp לפני שליחת בדיקה", 400);
+    }
+
+    const params = defaultMetaTemplateSamples();
+    const previewText = renderMetaTemplatePreview(
+      RECOMMENDED_META_TEMPLATES[input.slot].recommendedBody,
+      params,
+    );
+    const externalId = `crm:test:${input.slot}:${Date.now()}`;
+    try {
+      const res = await this.ycloud.sendTemplateMessage({
+        to: e164,
+        templateName,
+        language: templateLanguage,
+        bodyParams: params,
+        externalId,
+      });
+      return {
+        mode: res.mode,
+        delivery_status: res.status,
+        provider_message_id: res.providerMessageId,
+        wamid: res.wamid,
+        external_id: externalId,
+        template_name: templateName,
+        template_language: templateLanguage,
+        preview_text: previewText,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const statusCode =
+        err instanceof YCloudApiError && err.statusCode >= 400 && err.statusCode < 500 ? 400 : 502;
+      throw new ApiError(`שליחת הודעת הבדיקה ב-WhatsApp נכשלה: ${msg}`, statusCode);
+    }
+  }
+
+  async handleYCloudWebhook(
+    rawBody: string,
+    signatureHeader: string | undefined,
+  ): Promise<Record<string, unknown>> {
+    if (!this.ycloud.webhookSecret) {
+      throw new ApiError("YCLOUD_WEBHOOK_SECRET אינו מוגדר בשרת", 503);
+    }
+    const validSig = verifyYCloudWebhookSignature(
+      rawBody,
+      signatureHeader,
+      this.ycloud.webhookSecret,
+    );
+    if (!validSig) {
+      throw new ApiError("חתימת Webhook של YCloud לא תקינה", 401);
+    }
+
+    let payload: unknown;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      throw new ApiError("גוף בקשת Webhook אינו JSON תקין", 400);
+    }
+
+    const evt = parseYCloudWebhookEvent(payload);
+    if (!evt) {
+      return { ok: true, handled: "ignored" };
+    }
+
+    if (this.store.recordWebhookEventOnce) {
+      const isNew = await this.store.recordWebhookEventOnce(evt.eventId, evt.kind);
+      if (!isNew) {
+        return { ok: true, duplicate: true, event_id: evt.eventId };
+      }
+    }
+
+    switch (evt.kind) {
+      case "message_updated": {
+        const updated =
+          (await this.store.updateWhatsappMessageStatus?.({
+            providerMessageId: evt.providerMessageId,
+            wamid: evt.wamid,
+            externalId: evt.externalId,
+            status: evt.status,
+            error: evt.errorMessage,
+          })) ?? null;
+
+        if (
+          evt.status === "failed" &&
+          updated &&
+          updated.performance_id &&
+          (updated.reminder_phase === "before" || updated.reminder_phase === "after")
+        ) {
+          await this.store.clearPerformanceReminderSent?.(
+            updated.performance_id,
+            updated.reminder_phase,
+          );
+          const prevAttempt =
+            (await this.store.getWhatsappReminderAttempt?.(
+              updated.performance_id,
+              updated.reminder_phase,
+            )) ?? null;
+          await this.store.upsertWhatsappReminderAttempt?.({
+            performance_id: updated.performance_id,
+            phase: updated.reminder_phase,
+            attempt_count: Math.max(1, prevAttempt?.attempt_count ?? 1),
+            status: "failed",
+            last_error: evt.errorMessage || "המסירה ב-WhatsApp נכשלה",
+            next_retry_at: null,
+          });
+          await this.store.notifyOnceIfUnread(
+            updated.customer_id,
+            "error",
+            `הודעת תזכורת התשלום ב-WhatsApp נכשלה במסירה: ${evt.errorMessage || "שגיאת מסירה"}`,
+          );
+        }
+
+        return {
+          ok: true,
+          handled: "message_updated",
+          matched: Boolean(updated),
+          status: evt.status,
+        };
+      }
+
+      case "inbound_message": {
+        if (!evt.fromPhone) {
+          return { ok: true, handled: "inbound_discarded" };
+        }
+        if (evt.wamid && (await this.store.hasMessageLogByWamid?.(evt.wamid))) {
+          return { ok: true, handled: "inbound_duplicate" };
+        }
+        const matched = (await this.store.findCustomersByPhoneDigits?.(evt.fromPhone)) ?? [];
+        // Privacy invariant: non-CRM phone numbers are immediately discarded without storing anything.
+        if (matched.length === 0) {
+          return { ok: true, handled: "inbound_discarded" };
+        }
+        const subject = evt.senderName
+          ? `הודעת WhatsApp נכנסת (${evt.senderName})`
+          : "הודעת WhatsApp נכנסת";
+        for (const customer of matched) {
+          await this.store.logMessage(
+            customer.id,
+            "whatsapp",
+            subject,
+            evt.body,
+            "sent",
+            "",
+            undefined,
+            {
+              direction: "inbound",
+              delivery_status: "delivered",
+              provider_message_id: evt.providerMessageId,
+              wamid: evt.wamid,
+            },
+          );
+        }
+        return {
+          ok: true,
+          handled: "inbound_logged",
+          customer_ids: matched.map((c) => c.id),
+        };
+      }
+
+      case "smb_message_echo": {
+        if (evt.wamid && (await this.store.hasMessageLogByWamid?.(evt.wamid))) {
+          return { ok: true, handled: "echo_deduped" };
+        }
+        if (!evt.toPhone) {
+          return { ok: true, handled: "echo_discarded" };
+        }
+        const matched = (await this.store.findCustomersByPhoneDigits?.(evt.toPhone)) ?? [];
+        // Privacy invariant: non-CRM chats from the phone app are immediately discarded.
+        if (matched.length === 0) {
+          return { ok: true, handled: "echo_discarded" };
+        }
+        for (const customer of matched) {
+          await this.store.logMessage(
+            customer.id,
+            "whatsapp",
+            "הודעה שנשלחה מהטלפון (WhatsApp Business)",
+            evt.body,
+            "sent",
+            "",
+            undefined,
+            {
+              direction: "outbound_app",
+              delivery_status: "sent",
+              provider_message_id: evt.providerMessageId,
+              wamid: evt.wamid,
+            },
+          );
+        }
+        return {
+          ok: true,
+          handled: "echo_logged",
+          customer_ids: matched.map((c) => c.id),
+        };
+      }
+
+      case "template_reviewed": {
+        if (evt.status === "APPROVED") {
+          await this.store.notifyOnceIfUnread(
+            null,
+            "whatsapp_sent",
+            `תבנית ה-WhatsApp "${evt.name}" (${evt.language}) אושרה על ידי Meta ומוכנה לשימוש`,
+          );
+        } else if (
+          evt.status === "REJECTED" ||
+          evt.status === "PAUSED" ||
+          evt.status === "DISABLED"
+        ) {
+          await this.store.notifyOnceIfUnread(
+            null,
+            "whatsapp_warning",
+            `תבנית ה-WhatsApp "${evt.name}" (${evt.language}) במצב ${evt.status}${evt.reason ? ` (${evt.reason})` : ""}`,
+          );
+        }
+        return { ok: true, handled: "template_reviewed", status: evt.status };
+      }
+
+      case "template_category_updated": {
+        if (evt.newCategory && evt.newCategory !== "UTILITY") {
+          await this.store.notifyOnceIfUnread(
+            null,
+            "whatsapp_warning",
+            `Meta שינתה את קטגוריית תבנית ה-WhatsApp "${evt.name}" ל-${evt.newCategory} (במקום UTILITY) — ייתכן חיוב גבוה יותר להודעה`,
+          );
+        }
+        return { ok: true, handled: "template_category_updated", category: evt.newCategory };
+      }
+
+      default:
+        return { ok: true, handled: "ignored", event_type: evt.eventType };
+    }
   }
 
   // ------------------------------------ Sumit receipt ingestion & correlation

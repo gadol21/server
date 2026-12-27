@@ -22,17 +22,20 @@ export function AlertsBar({ notifications, onDismiss }: AlertsBarProps) {
     <section id="alerts" aria-label="התראות">
       {notifications.map((n) => {
         const iconName: IconName =
-          n.kind === "error" || n.kind === "sumit_refund"
+          n.kind === "error" || n.kind === "sumit_refund" || n.kind === "whatsapp_warning"
             ? "alert-triangle"
             : n.kind === "followup_manual"
               ? "phone"
               : n.kind === "calendar_sync" || n.kind === "calendar_warning"
                 ? "calendar"
-                : "bell";
+                : n.kind === "whatsapp_sent"
+                  ? "whatsapp"
+                  : "bell";
         const kindClass =
           n.kind === "followup_manual" ||
           n.kind === "sumit_refund" ||
-          n.kind === "calendar_warning"
+          n.kind === "calendar_warning" ||
+          n.kind === "whatsapp_warning"
             ? "manual"
             : n.kind === "error"
               ? "error"

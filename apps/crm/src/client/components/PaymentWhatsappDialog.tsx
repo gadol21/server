@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import type {
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
+  WhatsappApiSendResult,
+  WhatsappMode,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDayMonth } from "../dateUtils.js";
@@ -25,6 +27,8 @@ export interface PaymentWhatsappDialogProps {
   onSent: (customerId: number) => Promise<void>;
 }
 
+type SendChannelMode = "ycloud" | "manual";
+
 interface ResolvedPaymentPreview {
   customerId: number;
   customerName: string;
@@ -33,6 +37,12 @@ interface ResolvedPaymentPreview {
   paymentLink: string;
   initialText: string;
   contextLine: string | null;
+  whatsappMode: WhatsappMode;
+  canSendViaApi: boolean;
+  apiMissingFields: string[];
+  apiTemplateName: string;
+  apiTemplateLanguage: string;
+  apiPreviewText: string;
 }
 
 function extractWaBaseUrl(url: string | null | undefined): string | null {
@@ -51,6 +61,7 @@ export function PaymentWhatsappDialog({
   const toast = useToast();
 
   const [preview, setPreview] = useState<ResolvedPaymentPreview | null>(null);
+  const [channelMode, setChannelMode] = useState<SendChannelMode>("manual");
   const [messageText, setMessageText] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -64,6 +75,7 @@ export function PaymentWhatsappDialog({
         "GET",
         `/api/performances/${performanceId}/payment-link`,
       );
+      const canApi = Boolean(data.can_send_via_api);
       setPreview({
         customerId: data.customer_id,
         customerName: data.customer_name,
@@ -72,7 +84,14 @@ export function PaymentWhatsappDialog({
         paymentLink: data.payment_link,
         initialText: data.text,
         contextLine: null,
+        whatsappMode: data.whatsapp_mode ?? "simulated",
+        canSendViaApi: canApi,
+        apiMissingFields: data.api_missing_fields ?? [],
+        apiTemplateName: data.api_template_name ?? "",
+        apiTemplateLanguage: data.api_template_language ?? "he",
+        apiPreviewText: data.api_preview_text ?? data.text,
       });
+      setChannelMode(canApi ? "ycloud" : "manual");
       setMessageText(data.text);
     } catch (err) {
       setLoadError(getErrorMessage(err));
@@ -84,6 +103,7 @@ export function PaymentWhatsappDialog({
   useEffect(() => {
     if (!target) {
       setPreview(null);
+      setChannelMode("manual");
       setMessageText("");
       setLoadError(null);
       setLoading(false);
@@ -100,6 +120,7 @@ export function PaymentWhatsappDialog({
         `${fmtDayMonth(item.event_date)}${item.event_time ? ` ${item.event_time}` : ""}`,
         item.price_ils !== null ? fmtCurrencyIls(item.price_ils) : "",
       ].filter(Boolean);
+      const canApi = Boolean(item.can_send_via_api);
       setPreview({
         customerId: item.customer_id,
         customerName: item.customer_name,
@@ -108,7 +129,14 @@ export function PaymentWhatsappDialog({
         paymentLink: item.payment_link,
         initialText: item.message_text,
         contextLine: contextParts.join(" · "),
+        whatsappMode: item.whatsapp_mode ?? "simulated",
+        canSendViaApi: canApi,
+        apiMissingFields: item.api_missing_fields ?? [],
+        apiTemplateName: item.api_template_name ?? "",
+        apiTemplateLanguage: item.api_template_language ?? "he",
+        apiPreviewText: item.api_preview_text ?? item.message_text,
       });
+      setChannelMode(canApi ? "ycloud" : "manual");
       setMessageText(item.message_text);
       setLoadError(null);
       setLoading(false);
@@ -121,6 +149,49 @@ export function PaymentWhatsappDialog({
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!target || !preview || submitting) return;
+
+    if (channelMode === "ycloud") {
+      if (!preview.canSendViaApi) return;
+      setSubmitting(true);
+      try {
+        const res =
+          target.mode === "payment_link"
+            ? await api<{ send_result: WhatsappApiSendResult }>(
+                "POST",
+                `/api/performances/${target.performanceId}/payment-link/send`,
+              )
+            : await api<{ send_result: WhatsappApiSendResult }>(
+                "POST",
+                `/api/payment-reminders/${target.reminder.performance_id}/send`,
+                { phase: target.reminder.phase },
+              );
+        const simulated = res.send_result?.mode === "simulated";
+        if (target.mode === "payment_link") {
+          toast(
+            simulated
+              ? `מצב תרגול: קישור התשלום ל${preview.customerName} נרשם בהיסטוריה (לא נשלח בפועל)`
+              : `קישור התשלום נשלח ל${preview.customerName} ב-WhatsApp`,
+            simulated ? undefined : "success",
+          );
+        } else {
+          toast(
+            simulated
+              ? `מצב תרגול: תזכורת התשלום ל${preview.customerName} נרשמה בהיסטוריה (לא נשלחה בפועל)`
+              : `תזכורת התשלום נשלחה ל${preview.customerName} ב-WhatsApp`,
+            simulated ? undefined : "success",
+          );
+        }
+        const customerId = preview.customerId;
+        onClose();
+        await onSent(customerId);
+      } catch (err) {
+        toast(getErrorMessage(err), "error");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const trimmed = messageText.trim();
     if (!trimmed) return;
     if (!preview.waBaseUrl) {
@@ -154,11 +225,12 @@ export function PaymentWhatsappDialog({
 
   const heading =
     target?.mode === "payment_reminder"
-      ? "תצוגה מקדימה לתזכורת תשלום ב-WhatsApp"
-      : "תצוגה מקדימה לקישור תשלום ב-WhatsApp";
+      ? "שליחת תזכורת תשלום ב-WhatsApp"
+      : "שליחת קישור תשלום ב-WhatsApp";
 
   const hasValidPhone = Boolean(preview?.waBaseUrl);
   const missingPaymentLink = Boolean(preview && !preview.paymentLink.trim());
+  const isYCloudMode = channelMode === "ycloud" && Boolean(preview?.canSendViaApi);
 
   return (
     <ModalDialog
@@ -213,6 +285,35 @@ export function PaymentWhatsappDialog({
               className="email-preview-form"
               onSubmit={(e) => void handleSubmit(e)}
             >
+              {preview.canSendViaApi && (
+                <div
+                  className="wa-mode-switch"
+                  role="tablist"
+                  aria-label="אופן שליחת הודעת WhatsApp"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isYCloudMode}
+                    className={isYCloudMode ? "wa-mode-tab active" : "wa-mode-tab"}
+                    onClick={() => setChannelMode("ycloud")}
+                  >
+                    <Icon name="send" size={14} />
+                    <span>שליחה ישירה (YCloud)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={!isYCloudMode}
+                    className={!isYCloudMode ? "wa-mode-tab active" : "wa-mode-tab"}
+                    onClick={() => setChannelMode("manual")}
+                  >
+                    <Icon name="whatsapp" size={14} />
+                    <span>ערוך ופתח ב-WhatsApp ידנית (wa.me)</span>
+                  </button>
+                </div>
+              )}
+
               <div className="email-recipient-box">
                 <div className="email-recipient-row">
                   <span className="muted">נמען:</span>
@@ -226,21 +327,46 @@ export function PaymentWhatsappDialog({
                 {preview.contextLine && (
                   <small className="field-hint tabular-nums">{preview.contextLine}</small>
                 )}
-                <small className="field-hint">
-                  שום הודעה לא נשלחת אוטומטית — הכפתור פותח את WhatsApp עם הטקסט המוכן לאישורך הסופי.
-                </small>
+                {isYCloudMode ? (
+                  <small className="field-hint">
+                    ההודעה תישלח ישירות ממספר ה-WhatsApp Business באמצעות תבנית Meta מאושרת (
+                    <code dir="ltr">{preview.apiTemplateName}</code>) ותופיע גם בשיחה בטלפון.
+                  </small>
+                ) : (
+                  <small className="field-hint">
+                    שום הודעה לא נשלחת אוטומטית — הכפתור פותח את WhatsApp עם הטקסט המוכן לאישורך הסופי.
+                  </small>
+                )}
               </div>
+
+              {isYCloudMode && preview.whatsappMode === "simulated" && (
+                <div className="payment-wa-alert payment-wa-alert-warn" role="status">
+                  <Icon name="alert-triangle" size={16} />
+                  <span>
+                    מצב תרגול: חיבור YCloud אינו מוגדר בשרת, ולכן הלחיצה תרשום שליחת הדגמה בלבד בלי לשלוח הודעה אמיתית.
+                  </span>
+                </div>
+              )}
+
+              {!preview.canSendViaApi && preview.apiMissingFields.length > 0 && (
+                <div className="payment-wa-alert payment-wa-alert-warn" role="status">
+                  <Icon name="alert-triangle" size={16} />
+                  <span>
+                    שליחה ישירה דרך YCloud אינה זמינה כרגע (חסרים: {preview.apiMissingFields.join(", ")}) — ניתן לשלוח ידנית דרך wa.me למטה.
+                  </span>
+                </div>
+              )}
 
               {!hasValidPhone && (
                 <div className="payment-wa-alert payment-wa-alert-error" role="alert">
                   <Icon name="alert-triangle" size={16} />
                   <span>
-                    אין מספר טלפון תקין בכרטיס התלמיד/ה. עדכני את מספר הטלפון בכרטיס כדי לפתוח בוואטסאפ.
+                    אין מספר טלפון תקין בכרטיס התלמיד/ה. עדכני את מספר הטלפון בכרטיס כדי לשלוח בוואטסאפ.
                   </span>
                 </div>
               )}
 
-              {missingPaymentLink && (
+              {!isYCloudMode && missingPaymentLink && (
                 <div className="payment-wa-alert payment-wa-alert-warn" role="status">
                   <Icon name="alert-triangle" size={16} />
                   <span>
@@ -249,21 +375,35 @@ export function PaymentWhatsappDialog({
                 </div>
               )}
 
-              <div className="email-fields">
-                <label htmlFor={bodyId}>
-                  <span>נוסח ההודעה (ניתן לעריכה לפני הפתיחה ב-WhatsApp)</span>
-                  <textarea
-                    id={bodyId}
-                    name="body"
-                    rows={7}
-                    dir="rtl"
-                    required
-                    className="template-textarea"
-                    value={messageText}
-                    onChange={(e) => setMessageText(e.target.value)}
-                  />
-                </label>
-              </div>
+              {isYCloudMode ? (
+                <div className="wa-api-preview-card">
+                  <div className="wa-api-preview-head">
+                    <span>תצוגה מקדימה לתבנית Meta</span>
+                    <span className="wa-tpl-code-badge" dir="ltr">
+                      {preview.apiTemplateName} ({preview.apiTemplateLanguage})
+                    </span>
+                  </div>
+                  <div className="wa-api-preview-bubble" dir="rtl">
+                    {preview.apiPreviewText}
+                  </div>
+                </div>
+              ) : (
+                <div className="email-fields">
+                  <label htmlFor={bodyId}>
+                    <span>נוסח ההודעה (ניתן לעריכה לפני הפתיחה ב-WhatsApp)</span>
+                    <textarea
+                      id={bodyId}
+                      name="body"
+                      rows={7}
+                      dir="rtl"
+                      required
+                      className="template-textarea"
+                      value={messageText}
+                      onChange={(e) => setMessageText(e.target.value)}
+                    />
+                  </label>
+                </div>
+              )}
             </form>
           ) : null}
         </div>
@@ -278,10 +418,22 @@ export function PaymentWhatsappDialog({
               type="submit"
               form="paymentWhatsappForm"
               className="wa-primary-btn"
-              disabled={!hasValidPhone || !messageText.trim() || loading || submitting}
+              disabled={
+                loading ||
+                submitting ||
+                (isYCloudMode ? !preview.canSendViaApi : !hasValidPhone || !messageText.trim())
+              }
             >
-              <Icon name="whatsapp" size={16} />
-              <span>{submitting ? "פותח…" : "פתח ב-WhatsApp"}</span>
+              <Icon name={isYCloudMode ? "send" : "whatsapp"} size={16} />
+              <span>
+                {submitting
+                  ? isYCloudMode
+                    ? "שולח…"
+                    : "פותח…"
+                  : isYCloudMode
+                    ? "שלח ב-WhatsApp (YCloud)"
+                    : "פתח ב-WhatsApp"}
+              </span>
             </button>
           )}
         </div>

@@ -160,6 +160,21 @@ describe("urlState helper", () => {
       settingsTab: "templates",
     });
 
+    const whatsappSearch = buildWorkspaceUrlSearch({
+      tab: "all",
+      filters: baseFilters,
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+      section: "settings",
+      settingsTab: "whatsapp",
+    });
+    expect(whatsappSearch).toBe("?section=settings&stab=whatsapp");
+    expect(readWorkspaceUrlState(whatsappSearch)).toMatchObject({
+      section: "settings",
+      settingsTab: "whatsapp",
+    });
+
     const invalidTab = readWorkspaceUrlState("?section=settings&stab=bogus");
     expect(invalidTab.section).toBe("settings");
     expect(invalidTab.settingsTab).toBeUndefined();

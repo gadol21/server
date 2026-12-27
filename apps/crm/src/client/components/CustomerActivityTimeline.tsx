@@ -8,8 +8,10 @@ import {
   type CustomerTimelineItem,
   type ManualActivityKind,
   type MessageChannel,
+  type MessageDirection,
   type MessageMode,
   type Performance,
+  type WhatsappDeliveryStatus,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDateTime, fmtDateWithWeekday } from "../dateUtils.js";
@@ -67,6 +69,20 @@ const MODE_LABELS: Record<MessageMode, string> = {
   simulated: "הדגמה",
   failed: "נכשל",
   opened: "נפתח",
+};
+
+const DIRECTION_LABELS: Record<MessageDirection, string> = {
+  outbound: "",
+  inbound: "התקבל מ-WhatsApp",
+  outbound_app: "נשלח מהטלפון",
+};
+
+const DELIVERY_STATUS_LABELS: Record<WhatsappDeliveryStatus, string> = {
+  accepted: "התקבל ב-WhatsApp",
+  sent: "נשלח",
+  delivered: "נמסר",
+  read: "נקרא",
+  failed: "נכשל",
 };
 
 const COMPOSER_DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = [
@@ -655,6 +671,24 @@ export function CustomerActivityTimeline({
                 const ch = CHANNEL_META[m.channel];
                 const expanded = expandedMessages.has(m.id);
                 const hasBody = Boolean(m.body?.trim());
+                const dirLabel =
+                  m.channel === "whatsapp" && m.direction ? DIRECTION_LABELS[m.direction] : "";
+                const deliveryLabel =
+                  m.channel === "whatsapp" && m.delivery_status
+                    ? DELIVERY_STATUS_LABELS[m.delivery_status]
+                    : "";
+                const showDeliveryPill =
+                  Boolean(deliveryLabel) &&
+                  m.mode !== "simulated" &&
+                  m.direction !== "inbound";
+                const pillLabel = showDeliveryPill ? deliveryLabel : MODE_LABELS[m.mode];
+                const pillTone = showDeliveryPill
+                  ? m.delivery_status === "failed"
+                    ? "mode-failed"
+                    : m.delivery_status === "read" || m.delivery_status === "delivered"
+                      ? "mode-sent"
+                      : "mode-opened"
+                  : `mode-${m.mode}`;
                 return (
                   <li key={`msg-${m.id}`} className={`tl-item tl-message tl-ch-${m.channel}`}>
                     <div className="tl-dot">
@@ -663,7 +697,12 @@ export function CustomerActivityTimeline({
                     <div className="tl-card">
                       <div className="tl-card-head">
                         <span className="tl-kind-label">{ch.label}</span>
-                        <span className={`tl-mode-pill mode-${m.mode}`}>{MODE_LABELS[m.mode]}</span>
+                        {dirLabel && (
+                          <span className={`tl-dir-pill dir-${m.direction}`}>{dirLabel}</span>
+                        )}
+                        {m.direction !== "inbound" && (
+                          <span className={`tl-mode-pill ${pillTone}`}>{pillLabel}</span>
+                        )}
                         <time className="tl-time" dir="ltr">
                           {fmtDateTime(m.sent_at)}
                         </time>

@@ -41,6 +41,32 @@ export function todayStamp(timeZone = process.env.TZ || "Asia/Jerusalem"): strin
   return `${p.day}/${p.month}/${p.year}`;
 }
 
+export interface LocalTimeParts {
+  isoDate: string;
+  /** 0 = Sunday .. 6 = Saturday */
+  weekday: number;
+  hour: number;
+  minute: number;
+  minutesOfDay: number;
+}
+
+export function localTimeParts(
+  date = new Date(),
+  timeZone = process.env.TZ || "Asia/Jerusalem",
+): LocalTimeParts {
+  const p = partsInTz(date, timeZone);
+  const isoDate = `${p.year}-${p.month}-${p.day}`;
+  const hour = Number.parseInt(p.hour ?? "0", 10);
+  const minute = Number.parseInt(p.minute ?? "0", 10);
+  return {
+    isoDate,
+    weekday: isoWeekday(isoDate),
+    hour,
+    minute,
+    minutesOfDay: hour * 60 + minute,
+  };
+}
+
 export function addDaysIso(days: number, from = new Date(), timeZone?: string): string {
   return formatLocalIso(new Date(from.getTime() + days * 86_400_000), timeZone);
 }

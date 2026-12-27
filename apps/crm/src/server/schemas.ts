@@ -216,6 +216,38 @@ export const settingsSchema = z.object({
     .string()
     .optional()
     .describe("WhatsApp template used for day-after unpaid payment reminders."),
+  whatsapp_auto_reminders_enabled: z
+    .boolean()
+    .optional()
+    .describe("Enable automatic WhatsApp payment reminders via YCloud during the configured send window."),
+  whatsapp_send_start_time: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "שעת התחלה לא תקינה (HH:MM)")
+    .optional()
+    .describe("Start of daily allowed WhatsApp send window in HH:MM (Israel time)."),
+  whatsapp_send_end_time: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "שעת סיום לא תקינה (HH:MM)")
+    .optional()
+    .describe("End of daily allowed WhatsApp send window in HH:MM (Israel time)."),
+  whatsapp_skip_shabbat: z
+    .boolean()
+    .optional()
+    .describe("Skip sending automatic WhatsApp reminders on Friday afternoon and Saturday."),
+  whatsapp_friday_cutoff_time: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "שעת עצירה ביום שישי לא תקינה (HH:MM)")
+    .optional()
+    .describe("Friday cutoff hour (HH:MM) after which Shabbat pause begins."),
+  whatsapp_template_payment_link_name: trimmedString.max(512).optional(),
+  whatsapp_template_payment_link_lang: trimmedString.max(32).optional(),
+  whatsapp_template_before_name: trimmedString.max(512).optional(),
+  whatsapp_template_before_lang: trimmedString.max(32).optional(),
+  whatsapp_template_after_name: trimmedString.max(512).optional(),
+  whatsapp_template_after_lang: trimmedString.max(32).optional(),
 });
 
 export const statusSchema = z.object({
@@ -658,3 +690,33 @@ export const resolveSumitReceiptSchema = z.object({
   sheet_title: trimmedString.max(255, "תיאור השורה ארוך מדי (עד 255 תווים)").optional(),
   note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
 });
+
+export const whatsappTemplateSlotSchema = z.enum([
+  "payment_link",
+  "payment_reminder_before",
+  "payment_reminder_after",
+]);
+
+export const upsertYCloudTemplateSchema = z.object({
+  mode: z.enum(["create", "edit"]).default("create"),
+  slot: whatsappTemplateSlotSchema.optional(),
+  name: trimmedString
+    .min(1, "יש להזין שם תבנית")
+    .max(512, "שם התבנית ארוך מדי")
+    .regex(
+      /^[a-z0-9_]+$/,
+      "שם תבנית Meta חייב להכיל אותיות אנגליות קטנות, ספרות וקו תחתון בלבד",
+    ),
+  language: trimmedString.min(2).max(32).default("he"),
+  body_text: z.string().trim().min(1, "תוכן התבנית לא יכול להיות ריק").max(1024),
+  sample_values: z.array(trimmedString.min(1)).max(10).optional(),
+  assign_to_slot: z.boolean().optional(),
+});
+
+export const sendTestWhatsappSchema = z.object({
+  to: trimmedString.min(6, "יש להזין מספר טלפון תקין"),
+  slot: whatsappTemplateSlotSchema.default("payment_reminder_before"),
+  template_name: trimmedString.max(512).optional(),
+  template_language: trimmedString.max(32).optional(),
+});
+

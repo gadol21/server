@@ -260,6 +260,7 @@ jobs:
           CRM_ENV: ${{ secrets.CRM_ENV }}
           BUDGET_ENV: ${{ secrets.BUDGET_ENV }}
           LEADS_ENV: ${{ secrets.LEADS_ENV }}
+          RUTI_MYTOWER_COOKIE: ${{ secrets.RUTI_MYTOWER_COOKIE }}
         run: |
           ssh="ssh -i $HOME/.ssh/id_deploy -o BatchMode=yes $TARGET"
 
@@ -302,7 +303,14 @@ jobs:
                   META_APP_SECRET META_VERIFY_TOKEN VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY
                 ;;
               ruti)
-                echo "ruti uses VM-local ~/ruti-menu.env (managed on the VM to preserve VAPID keys)"
+                echo "ruti keeps VAPID keys in VM-local ~/ruti-menu.env"
+                if [ -n "$RUTI_MYTOWER_COOKIE" ]; then
+                  printf 'MYTOWER_COOKIE=%s\n' "$(printf '%s' "$RUTI_MYTOWER_COOKIE" | tr -d '\r\n')" \
+                    | $ssh "umask 077 && mkdir -p ~/infra/env && cat > ~/infra/env/ruti.env.new && mv ~/infra/env/ruti.env.new ~/infra/env/ruti.env"
+                  echo "Wrote MYTOWER_COOKIE to ~/infra/env/ruti.env"
+                else
+                  echo "::warning::Secret RUTI_MYTOWER_COOKIE is not set; ~/infra/env/ruti.env was not updated"
+                fi
                 ;;
               beszel)
                 echo "beszel uses VM-local ~/beszel-agent.env (auto-bootstrapped from hub SSH key) and optional ~/beszel.env"

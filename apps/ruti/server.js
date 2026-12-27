@@ -5,11 +5,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const UPSTREAM =
-  process.env.MENU_UPSTREAM ||
-  'https://orderapi.r2mordersystem.com/api/orderSystem/1.0/website/generalDeclaration';
-const CACHE_MS = 60_000;
+const R2M_API_BASE = (
+  process.env.R2M_API_BASE || 'https://orderapi.r2mordersystem.com/api/orderSystem/1.0/website'
+).replace(/\/+$/, '');
+const UPSTREAM = process.env.MENU_UPSTREAM || `${R2M_API_BASE}/generalDeclaration`;
+const R2M_MENUS_URL = `${R2M_API_BASE}/menus`;
+const R2M_LOGIN_URL = `${R2M_API_BASE}/login`;
+const MYTOWER_RESTAURANT_URL =
+  process.env.MYTOWER_RESTAURANT_URL || 'https://my-wiz.my-tower.co.il/restaurant?pmode=inner';
+const CACHE_MS = Number(process.env.CACHE_MS) || 60_000;
+const DECLARATION_CACHE_MS = Number(process.env.DECLARATION_CACHE_MS) || 60 * 60 * 1000;
 const PORT = process.env.PORT || 3000;
+const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
+const AUTH_FILE = path.join(DATA_DIR, 'r2m-auth.json');
+
+const R2M_ORIGIN = 'https://order.r2mordersystem.com';
+const R2M_HEADERS = {
+  Accept: 'application/json',
+  'Content-Type': 'application/json',
+  Origin: R2M_ORIGIN,
+  Referer: `${R2M_ORIGIN}/`,
+};
+const MYTOWER_HEADERS = {
+  Accept: '*/*',
+  'User-Agent':
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+  'mt-mobile': 'uDqMjCoqMkUi8IqsAeqPHD3mtUXqSjOG',
+  'X-Requested-With': 'XMLHttpRequest',
+};
 
 const israelParts = () =>
   Object.fromEntries(
@@ -37,7 +60,7 @@ const logError = (...args) => console.error(`[${ts()}]`, ...args);
 // The API lists every restaurant's menu under data.menus (it used to be a single data.menu).
 // Each one becomes a section titled with its Hebrew name; restaurants the API flags as not
 // displayed (IS_<KEY>_RESTAURANT_DISPLAY = 0) are skipped.
-const FALLBACK_TITLES = { evening: 'תפריט ערב' };
+const FALLBACK_TITLES = { bistro: 'ביסטרו', grill: 'גריל', evening: 'תפריט ערב' };
 
 function toSections(data) {
   const titles = Object.fromEntries(
@@ -53,22 +76,328 @@ function toSections(data) {
     }));
 }
 
+// ---- R2M & MyTower auth state (reused across requests and persisted across restarts) --------
+const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+function parseCookieString(raw) {
+  if (!raw) return {};
+  const cleaned = String(raw).trim().replace(/^cookie:\s*/i, '').trim();
+  if (!cleaned) return {};
+  if (!cleaned.includes('=')) return { PHPSESSID: cleaned };
+  const jar = {};
+  for (const part of cleaned.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (name) jar[name] = value;
+  }
+  return jar;
+}
+
+function serializeCookies(jar) {
+  return Object.entries(jar ?? {})
+    .filter(([k, v]) => k && v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+function mergeSetCookies(jar, res) {
+  const setCookies = typeof res.headers?.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  let changed = false;
+  for (const header of setCookies) {
+    const parts = header.split(';');
+    const pair = parts[0] ?? '';
+    const idx = pair.indexOf('=');
+    if (idx <= 0) continue;
+    const name = pair.slice(0, idx).trim();
+    const value = pair.slice(idx + 1).trim();
+    const attrs = parts.slice(1).map((p) => p.trim().toLowerCase());
+    const expired = value === '' || value === 'deleted' || attrs.includes('max-age=0');
+    if (expired) {
+      if (name in jar) {
+        delete jar[name];
+        changed = true;
+      }
+    } else if (jar[name] !== value) {
+      jar[name] = value;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function extractAccessCode(html) {
+  const iframeMatch = html.match(/https?:\/\/order\.r2mordersystem\.com[^\s"'<>]*/i);
+  if (iframeMatch) {
+    try {
+      const url = new URL(iframeMatch[0].replace(/&amp;/gi, '&'));
+      const code = url.searchParams.get('access_code');
+      if (code) return code.trim();
+    } catch {
+      // Fall through to regex fallback
+    }
+  }
+  const paramMatch = html.match(/[?&]access_code=([A-Za-z0-9_-]+)/);
+  return paramMatch ? paramMatch[1] : null;
+}
+
+function loadAuthState() {
+  let persisted = {};
+  try {
+    persisted = JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8'));
+  } catch {
+    persisted = {};
+  }
+  const next = {
+    mytowerCookieSourceHash:
+      typeof persisted.mytowerCookieSourceHash === 'string' ? persisted.mytowerCookieSourceHash : null,
+    mytowerCookies:
+      persisted.mytowerCookies && typeof persisted.mytowerCookies === 'object' ? { ...persisted.mytowerCookies } : {},
+    accessCode: typeof persisted.accessCode === 'string' && persisted.accessCode ? persisted.accessCode : null,
+    sessionId: typeof persisted.sessionId === 'string' && persisted.sessionId ? persisted.sessionId : null,
+    r2mCookies: persisted.r2mCookies && typeof persisted.r2mCookies === 'object' ? { ...persisted.r2mCookies } : {},
+  };
+  let dirty = false;
+  const envCookie = process.env.MYTOWER_COOKIE?.trim() ?? '';
+  if (envCookie) {
+    const envHash = sha256(envCookie);
+    if (envHash !== next.mytowerCookieSourceHash) {
+      next.mytowerCookies = parseCookieString(envCookie);
+      next.mytowerCookieSourceHash = envHash;
+      dirty = true;
+    }
+  }
+  if (!next.accessCode && process.env.R2M_ACCESS_CODE?.trim()) {
+    next.accessCode = process.env.R2M_ACCESS_CODE.trim();
+    dirty = true;
+  }
+  if (!next.sessionId && process.env.R2M_SESSION_ID?.trim()) {
+    next.sessionId = process.env.R2M_SESSION_ID.trim();
+    next.r2mCookies.PHPSESSID = next.sessionId;
+    dirty = true;
+  }
+  return { state: next, dirty };
+}
+
+const initialAuth = loadAuthState();
+const authState = initialAuth.state;
+function saveAuthState() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(`${AUTH_FILE}.tmp`, JSON.stringify(authState), { mode: 0o600 });
+    fs.renameSync(`${AUTH_FILE}.tmp`, AUTH_FILE);
+  } catch (err) {
+    logError('failed to persist auth state', err.message);
+  }
+}
+if (initialAuth.dirty) saveAuthState();
+
+async function refreshAccessCodeFromMyTower() {
+  const cookieHeader = serializeCookies(authState.mytowerCookies);
+  if (!cookieHeader) {
+    throw new Error('MYTOWER_COOKIE is not configured');
+  }
+  const r = await fetch(MYTOWER_RESTAURANT_URL, {
+    headers: { ...MYTOWER_HEADERS, Cookie: cookieHeader },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (mergeSetCookies(authState.mytowerCookies, r)) saveAuthState();
+  if (r.status >= 300 && r.status < 400) {
+    const loc = (r.headers.get('location') || 'unknown').split('?')[0];
+    throw new Error(`MyTower session expired (HTTP ${r.status} redirect to ${loc})`);
+  }
+  if (!r.ok) {
+    throw new Error(`MyTower restaurant endpoint responded ${r.status}`);
+  }
+  const html = await r.text();
+  const code = extractAccessCode(html);
+  if (!code) {
+    throw new Error('Could not find access_code in MyTower restaurant page');
+  }
+  authState.accessCode = code;
+  saveAuthState();
+  log('r2m auth: refreshed access_code from MyTower');
+  return code;
+}
+
+async function loginToR2m(accessCode) {
+  const url = `${R2M_LOGIN_URL}?access_code=${encodeURIComponent(accessCode)}`;
+  const headers = { ...R2M_HEADERS };
+  const cookieHeader = serializeCookies(authState.r2mCookies);
+  if (cookieHeader) headers.Cookie = cookieHeader;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const cookiesChanged = mergeSetCookies(authState.r2mCookies, r);
+  let json = null;
+  try {
+    json = await r.json();
+  } catch {
+    json = null;
+  }
+  if (r.ok && json?.status === 1 && json?.data?.success && json?.data?.session_id) {
+    authState.sessionId = String(json.data.session_id);
+    authState.r2mCookies.PHPSESSID = authState.sessionId;
+    saveAuthState();
+    log('r2m auth: obtained new session_id');
+    return { ok: true, sessionId: authState.sessionId };
+  }
+  if (cookiesChanged) saveAuthState();
+  const errId = String(json?.err?.id ?? '');
+  const errContent = String(json?.err?.content ?? json?.message ?? '');
+  if (errId === '805') {
+    return {
+      ok: false,
+      closed: true,
+      error: new Error(`R2M login unavailable (805): ${errContent || 'outside operating hours'}`),
+    };
+  }
+  return {
+    ok: false,
+    closed: false,
+    error: new Error(
+      `R2M login failed (${r.status}${errId ? `, err ${errId}` : ''}): ${errContent || 'unexpected response'}`,
+    ),
+  };
+}
+
+async function requestR2mMenus(sessionId) {
+  const jar = { ...authState.r2mCookies, PHPSESSID: sessionId };
+  const r = await fetch(R2M_MENUS_URL, {
+    headers: {
+      ...R2M_HEADERS,
+      'X-Session-ID': sessionId,
+      Cookie: serializeCookies(jar),
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (mergeSetCookies(authState.r2mCookies, r)) saveAuthState();
+  let json = null;
+  try {
+    json = await r.json();
+  } catch {
+    json = null;
+  }
+  if (r.ok && json?.status === 1 && json?.data?.success && json?.data?.menus) {
+    return { ok: true, menus: json.data.menus };
+  }
+  const errId = String(json?.err?.id ?? '');
+  const errContent = String(json?.err?.content ?? json?.message ?? '');
+  if (errId === '805') {
+    return {
+      ok: false,
+      authExpired: false,
+      error: new Error(`R2M menus unavailable (805): ${errContent || 'outside operating hours'}`),
+    };
+  }
+  const authExpired =
+    r.status === 401 ||
+    r.status === 403 ||
+    errId === 'session_required' ||
+    errId === '801' ||
+    /session/i.test(`${errId} ${errContent}`);
+  return {
+    ok: false,
+    authExpired,
+    error: new Error(
+      `R2M menus failed (${r.status}${errId ? `, err ${errId}` : ''}): ${errContent || 'unexpected response'}`,
+    ),
+  };
+}
+
+// Reuses session_id first, falls back to cached access_code, and only hits MyTower when both fail.
+async function fetchR2mMenusWithAuth() {
+  if (authState.sessionId) {
+    const res = await requestR2mMenus(authState.sessionId);
+    if (res.ok) return res.menus;
+    if (!res.authExpired) throw res.error;
+    log('r2m auth: session expired, re-authenticating');
+    authState.sessionId = null;
+    delete authState.r2mCookies.PHPSESSID;
+    saveAuthState();
+  }
+
+  if (authState.accessCode) {
+    const loginRes = await loginToR2m(authState.accessCode);
+    if (loginRes.ok) {
+      const menuRes = await requestR2mMenus(loginRes.sessionId);
+      if (menuRes.ok) return menuRes.menus;
+      throw menuRes.error;
+    }
+    if (loginRes.closed) throw loginRes.error;
+    log('r2m auth: cached access_code expired, refreshing from MyTower');
+    authState.accessCode = null;
+    saveAuthState();
+  }
+
+  const freshCode = await refreshAccessCodeFromMyTower();
+  const loginRes = await loginToR2m(freshCode);
+  if (!loginRes.ok) throw loginRes.error;
+  const menuRes = await requestR2mMenus(loginRes.sessionId);
+  if (!menuRes.ok) throw menuRes.error;
+  return menuRes.menus;
+}
+
 const app = express();
 let cache = { at: 0, body: null };
+let declarationCache = { at: 0, data: null };
+let inflightMenu = null;
+
+async function getDeclaration({ fresh = false } = {}) {
+  if (!fresh && declarationCache.data && Date.now() - declarationCache.at <= DECLARATION_CACHE_MS) {
+    return declarationCache.data;
+  }
+  try {
+    const r = await fetch(UPSTREAM, {
+      headers: R2M_HEADERS,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!r.ok) throw new Error(`Upstream generalDeclaration responded ${r.status}`);
+    const json = await r.json();
+    if (json?.data) {
+      declarationCache = { at: Date.now(), data: json.data };
+      return declarationCache.data;
+    }
+    throw new Error('Unexpected generalDeclaration payload');
+  } catch (err) {
+    logError('generalDeclaration fetch failed:', err.message);
+    return declarationCache.data ?? {};
+  }
+}
 
 // The upstream API doesn't allow cross-origin browser requests, so we fetch it server-side.
 async function getMenu({ fresh = false } = {}) {
-  if (fresh || !cache.body || Date.now() - cache.at > CACHE_MS) {
-    const r = await fetch(UPSTREAM, { headers: { Accept: 'application/json' } });
-    if (!r.ok) throw new Error(`Upstream responded ${r.status}`);
-    const json = await r.json();
-    const sections = toSections(json?.data);
+  if (!fresh && cache.body && Date.now() - cache.at <= CACHE_MS) {
+    return cache.body;
+  }
+  if (inflightMenu) return inflightMenu;
+
+  inflightMenu = (async () => {
+    const declaration = await getDeclaration({ fresh: false });
+    let combined;
+    if (declaration?.menus || declaration?.menu) {
+      combined = declaration;
+    } else {
+      const menus = await fetchR2mMenusWithAuth();
+      combined = { ...declaration, menus };
+    }
+    const sections = toSections(combined);
     if (!sections.length) {
-      throw new Error(`Unexpected upstream payload (data keys: ${Object.keys(json?.data ?? {})})`);
+      throw new Error(`Unexpected upstream payload (data keys: ${Object.keys(combined ?? {})})`);
     }
     cache = { at: Date.now(), body: { sections } };
+    return cache.body;
+  })();
+
+  try {
+    return await inflightMenu;
+  } finally {
+    inflightMenu = null;
   }
-  return cache.body;
 }
 
 app.get('/api/menu', async (_req, res) => {
@@ -91,7 +420,6 @@ const pushEnabled = Boolean(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
 if (pushEnabled) {
   webpush.setVapidDetails(VAPID_SUBJECT || 'mailto:admin@example.com', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
 }
-const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 const SUBS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 // Hard cap, so a flood of fake subscriptions can't grow the file or the 7:00 send without limit.
 const MAX_SUBSCRIPTIONS = Number(process.env.MAX_SUBSCRIPTIONS) || 2000;

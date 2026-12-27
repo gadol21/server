@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,11 +23,10 @@ function getFreePort() {
   });
 }
 
-test('server starts with VAPID keys and serves SPA and push endpoints', async (t) => {
+async function startServer(t, extraEnv = {}) {
   const port = await getFreePort();
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruti-test-'));
-  const vapid = generateVAPIDKeys();
-  const adminToken = 'smoke-test-token';
+  const dataDir = extraEnv.DATA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'ruti-test-'));
+  const ownsDataDir = !extraEnv.DATA_DIR;
 
   const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
     cwd: __dirname,
@@ -34,18 +34,19 @@ test('server starts with VAPID keys and serves SPA and push endpoints', async (t
       ...process.env,
       PORT: String(port),
       DATA_DIR: dataDir,
-      VAPID_PUBLIC_KEY: vapid.publicKey,
-      VAPID_PRIVATE_KEY: vapid.privateKey,
-      PUSH_ADMIN_TOKEN: adminToken,
-      // Avoid background upstream fetch during the smoke test.
       POLL_MS: String(60 * 60 * 1000),
+      ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-  t.after(() => {
+  const stop = () => {
     if (!child.killed) child.kill('SIGTERM');
-    fs.rmSync(dataDir, { recursive: true, force: true });
+  };
+
+  t.after(() => {
+    stop();
+    if (ownsDataDir) fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
   let stderr = '';
@@ -73,7 +74,162 @@ test('server starts with VAPID keys and serves SPA and push endpoints', async (t
     });
   });
 
-  const base = `http://127.0.0.1:${port}`;
+  return { base: `http://127.0.0.1:${port}`, dataDir, stop };
+}
+
+function sampleMenus(dishName = 'פילה סלמון') {
+  return {
+    bistro: {
+      id: 1,
+      menu_date: '2026-12-27',
+      is_active: true,
+      dishes: [
+        {
+          menu_dish_id: 101,
+          dish: { id: 1, is_active: true, translations: { 1: { name: dishName } } },
+        },
+      ],
+      starter_dishes: [],
+    },
+    grill: null,
+  };
+}
+
+async function startMockUpstreams(t, state) {
+  const counts = { declaration: 0, mytower: 0, login: 0, menus: 0 };
+  const lastSeen = { mytowerCookie: null, mytowerUa: null, menusSession: null, menusCookie: null };
+
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+
+    if (u.pathname === '/api/generalDeclaration') {
+      counts.declaration++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          status: 1,
+          data: {
+            success: true,
+            translations: [{ key_code: 'dashboard_section_bistro', translations: { 1: 'ביסטרו' } }],
+            parameters: { IS_BISTRO_RESTAURANT_DISPLAY: '1' },
+          },
+        }),
+      );
+      return;
+    }
+
+    if (u.pathname === '/restaurant') {
+      counts.mytower++;
+      lastSeen.mytowerCookie = req.headers.cookie || '';
+      lastSeen.mytowerUa = req.headers['user-agent'] || '';
+      if (!lastSeen.mytowerCookie.includes(`PHPSESSID=${state.expectedMyTowerCookie}`)) {
+        res.writeHead(302, { Location: 'https://il-central-1.amazoncognito.com/oauth2/authorize?state=abc' });
+        res.end();
+        return;
+      }
+      const headers = { 'Content-Type': 'text/html; charset=utf-8' };
+      if (state.rotateMyTowerCookieTo) {
+        headers['Set-Cookie'] = `PHPSESSID=${state.rotateMyTowerCookieTo}; path=/; secure; HttpOnly`;
+        state.expectedMyTowerCookie = state.rotateMyTowerCookieTo;
+        state.rotateMyTowerCookieTo = null;
+      }
+      res.writeHead(200, headers);
+      res.end(
+        `<iframe id='restaurantFrame' src="https://order.r2mordersystem.com?access_code=${state.currentAccessCode}&lang_id=1&restaurant_access=all"></iframe>`,
+      );
+      return;
+    }
+
+    if (u.pathname === '/api/login' && req.method === 'POST') {
+      counts.login++;
+      const code = u.searchParams.get('access_code');
+      if (state.closed) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 0,
+            data: [],
+            err: { id: '805', content: 'מחוץ לשעות הפעילות' },
+          }),
+        );
+        return;
+      }
+      if (code !== state.validAccessCode) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 0,
+            data: [],
+            err: { id: '801', content: 'תוקף ההתחברות פג' },
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Set-Cookie': [
+          `PHPSESSID=${state.currentSessionId}; path=/; HttpOnly`,
+          'nlbi_3304347=sticky123; path=/; HttpOnly',
+        ],
+      });
+      res.end(
+        JSON.stringify({
+          status: 1,
+          data: { success: true, session_id: state.currentSessionId },
+        }),
+      );
+      return;
+    }
+
+    if (u.pathname === '/api/menus') {
+      counts.menus++;
+      lastSeen.menusSession = req.headers['x-session-id'] || '';
+      lastSeen.menusCookie = req.headers.cookie || '';
+      if (!lastSeen.menusSession || lastSeen.menusSession !== state.validSessionId) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 0,
+            data: [],
+            err: { id: 'session_required', content: 'Session ID header (X-Session-ID) is required' },
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          status: 1,
+          data: { success: true, menus: sampleMenus(state.dishName) },
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  t.after(() => server.close());
+
+  return {
+    r2mBase: `http://127.0.0.1:${port}/api`,
+    mytowerUrl: `http://127.0.0.1:${port}/restaurant?pmode=inner`,
+    counts,
+    lastSeen,
+  };
+}
+
+test('server starts with VAPID keys and serves SPA and push endpoints', async (t) => {
+  const vapid = generateVAPIDKeys();
+  const adminToken = 'smoke-test-token';
+  const { base } = await startServer(t, {
+    VAPID_PUBLIC_KEY: vapid.publicKey,
+    VAPID_PRIVATE_KEY: vapid.privateKey,
+    PUSH_ADMIN_TOKEN: adminToken,
+  });
 
   // Root and SPA catch-all route (exercises Express 5 /{*splat} wildcard)
   for (const route of ['/', '/some/nested/path']) {
@@ -111,4 +267,121 @@ test('server starts with VAPID keys and serves SPA and push endpoints', async (t
   });
   assert.equal(auth.status, 200);
   assert.deepEqual(await auth.json(), { subscribers: 0, max: 2000 });
+});
+
+test('reuses session_id, access_code, and rotated MyTower cookie across expiry and restarts', async (t) => {
+  const mockState = {
+    expectedMyTowerCookie: 'mt_cookie_1',
+    rotateMyTowerCookieTo: 'mt_cookie_2',
+    currentAccessCode: 'code_1',
+    validAccessCode: 'code_1',
+    currentSessionId: 'sess_1',
+    validSessionId: 'sess_1',
+    closed: false,
+    dishName: 'פילה סלמון',
+  };
+  const mock = await startMockUpstreams(t, mockState);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruti-auth-test-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+  const envBase = {
+    DATA_DIR: dataDir,
+    R2M_API_BASE: mock.r2mBase,
+    MYTOWER_RESTAURANT_URL: mock.mytowerUrl,
+    MYTOWER_COOKIE: 'mt_cookie_1',
+    CACHE_MS: '50',
+  };
+
+  const srv1 = await startServer(t, envBase);
+
+  // 1. Concurrent initial requests deduplicate into a single MyTower -> login -> menus flow.
+  const [r1, r2] = await Promise.all([fetch(`${srv1.base}/api/menu`), fetch(`${srv1.base}/api/menu`)]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  const body1 = await r1.json();
+  assert.equal(body1.sections.length, 1);
+  assert.equal(body1.sections[0].title, 'ביסטרו');
+  assert.equal(body1.sections[0].menu.dishes[0].dish.translations['1'].name, 'פילה סלמון');
+  assert.equal(mock.counts.mytower, 1);
+  assert.equal(mock.counts.login, 1);
+  assert.equal(mock.counts.menus, 1);
+  assert.match(mock.lastSeen.mytowerUa, /Android/);
+  assert.equal(mock.lastSeen.menusSession, 'sess_1');
+  assert.match(mock.lastSeen.menusCookie, /PHPSESSID=sess_1/);
+  assert.match(mock.lastSeen.menusCookie, /nlbi_3304347=sticky123/);
+
+  // 2. After menu cache expires, session_id is reused with zero re-auth calls.
+  await new Promise((r) => setTimeout(r, 70));
+  mockState.dishName = 'שניצל עוף';
+  const r3 = await fetch(`${srv1.base}/api/menu`);
+  assert.equal(r3.status, 200);
+  assert.equal((await r3.json()).sections[0].menu.dishes[0].dish.translations['1'].name, 'שניצל עוף');
+  assert.equal(mock.counts.mytower, 1);
+  assert.equal(mock.counts.login, 1);
+  assert.equal(mock.counts.menus, 2);
+
+  // 3. When session_id expires, server re-logs in using cached access_code without hitting MyTower.
+  await new Promise((r) => setTimeout(r, 70));
+  mockState.currentSessionId = 'sess_2';
+  mockState.validSessionId = 'sess_2';
+  const r4 = await fetch(`${srv1.base}/api/menu`);
+  assert.equal(r4.status, 200);
+  assert.equal(mock.counts.mytower, 1);
+  assert.equal(mock.counts.login, 2);
+  assert.equal(mock.lastSeen.menusSession, 'sess_2');
+
+  // 4. When both session_id and access_code expire, server refreshes access_code via the rotated MyTower cookie.
+  await new Promise((r) => setTimeout(r, 70));
+  mockState.currentAccessCode = 'code_2';
+  mockState.validAccessCode = 'code_2';
+  mockState.currentSessionId = 'sess_3';
+  mockState.validSessionId = 'sess_3';
+  const r5 = await fetch(`${srv1.base}/api/menu`);
+  assert.equal(r5.status, 200);
+  assert.equal(mock.counts.mytower, 2);
+  assert.match(mock.lastSeen.mytowerCookie, /PHPSESSID=mt_cookie_2/);
+  assert.equal(mock.lastSeen.menusSession, 'sess_3');
+
+  // 5. Outside operating hours (err 805) does not wipe access_code or hit MyTower, and serves stale cache.
+  await new Promise((r) => setTimeout(r, 70));
+  mockState.validSessionId = 'sess_other';
+  mockState.closed = true;
+  const r6 = await fetch(`${srv1.base}/api/menu`);
+  assert.equal(r6.status, 200); // stale cache served
+  assert.equal(mock.counts.mytower, 2); // did NOT hit MyTower while closed
+
+  // Once open again, the preserved access_code still works without calling MyTower.
+  await new Promise((r) => setTimeout(r, 70));
+  mockState.closed = false;
+  mockState.currentSessionId = 'sess_4';
+  mockState.validSessionId = 'sess_4';
+  const r7 = await fetch(`${srv1.base}/api/menu`);
+  assert.equal(r7.status, 200);
+  assert.equal(mock.counts.mytower, 2);
+  assert.equal(mock.lastSeen.menusSession, 'sess_4');
+
+  // 6. Restarting the server against the same DATA_DIR reuses persisted session_id immediately.
+  srv1.stop();
+  await new Promise((r) => setTimeout(r, 100));
+  const countsBeforeRestart = { ...mock.counts };
+  const srv2 = await startServer(t, envBase);
+  const r8 = await fetch(`${srv2.base}/api/menu`);
+  assert.equal(r8.status, 200);
+  assert.equal(mock.counts.mytower, countsBeforeRestart.mytower);
+  assert.equal(mock.counts.login, countsBeforeRestart.login);
+  assert.equal(mock.counts.menus, countsBeforeRestart.menus + 1);
+
+  // 7. Updating MYTOWER_COOKIE env var overrides persisted cookie on restart.
+  srv2.stop();
+  await new Promise((r) => setTimeout(r, 100));
+  mockState.expectedMyTowerCookie = 'mt_cookie_3';
+  mockState.currentAccessCode = 'code_3';
+  mockState.validAccessCode = 'code_3';
+  mockState.currentSessionId = 'sess_5';
+  mockState.validSessionId = 'sess_5';
+  const srv3 = await startServer(t, { ...envBase, MYTOWER_COOKIE: 'Cookie: PHPSESSID=mt_cookie_3; _admin_lang=he' });
+  const r9 = await fetch(`${srv3.base}/api/menu`);
+  assert.equal(r9.status, 200);
+  assert.match(mock.lastSeen.mytowerCookie, /PHPSESSID=mt_cookie_3/);
+  assert.equal(mock.lastSeen.menusSession, 'sess_5');
 });

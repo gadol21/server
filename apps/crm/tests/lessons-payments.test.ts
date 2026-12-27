@@ -868,6 +868,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(capturedBody.model).toBe("gemini-3.5-flash-lite");
     expect(capturedBody.store).toBe(false);
     expect(typeof capturedBody.system_instruction).toBe("string");
+    expect(capturedBody.generation_config).toEqual({ thinking_level: "medium" });
     expect(capturedBody.response_format).toMatchObject({
       type: "text",
       mime_type: "application/json",

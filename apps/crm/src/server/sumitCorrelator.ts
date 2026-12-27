@@ -428,13 +428,16 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
           store: false,
           system_instruction: systemPrompt,
           input: JSON.stringify(userPayload),
+          generation_config: {
+            thinking_level: "medium",
+          },
           response_format: {
             type: "text",
             mime_type: "application/json",
             schema: responseSchema,
           },
         }),
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(45_000),
       });
       if (!resp.ok) {
         const body = await resp.text().catch(() => "");

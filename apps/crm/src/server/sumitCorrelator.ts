@@ -261,6 +261,46 @@ function scoreCustomerRelevance(
   return score;
 }
 
+interface GeminiInteractionStep {
+  type?: string;
+  content?: Array<{ type?: string; text?: string }>;
+  error?: { message?: string };
+}
+
+interface GeminiInteractionResponse {
+  status?: string;
+  error?: { message?: string };
+  steps?: GeminiInteractionStep[];
+}
+
+function extractInteractionOutputText(data: GeminiInteractionResponse): string | null {
+  const steps = Array.isArray(data.steps) ? data.steps : [];
+  let lastModelIdx = -1;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i]?.type === "model_output") {
+      lastModelIdx = i;
+      break;
+    }
+  }
+  if (lastModelIdx === -1) return null;
+  let firstModelIdx = lastModelIdx;
+  while (firstModelIdx > 0 && steps[firstModelIdx - 1]?.type === "model_output") {
+    firstModelIdx--;
+  }
+  const chunks: string[] = [];
+  for (let i = firstModelIdx; i <= lastModelIdx; i++) {
+    const content = steps[i]?.content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part?.type === "text" && typeof part.text === "string") {
+        chunks.push(part.text);
+      }
+    }
+  }
+  const combined = chunks.join("");
+  return combined.length > 0 ? combined : null;
+}
+
 export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
   private readonly cfg: GeminiConfig;
   private readonly fetchImpl: typeof fetch;
@@ -352,40 +392,46 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
     };
 
     const responseSchema = {
-      type: "OBJECT",
+      type: "object",
       properties: {
         action: {
-          type: "STRING",
+          type: "string",
           enum: ["match_events", "prepaid_bundle", "append_sheet", "ignore"],
         },
-        customer_id: { type: "INTEGER", nullable: true },
+        customer_id: { type: ["integer", "null"] },
         performance_ids: {
-          type: "ARRAY",
-          items: { type: "INTEGER" },
+          type: "array",
+          items: { type: "integer" },
         },
-        bundle_lesson_count: { type: "INTEGER", nullable: true },
-        confidence: { type: "STRING", enum: ["high", "medium", "low"] },
-        reason: { type: "STRING" },
-        sheet_title: { type: "STRING", nullable: true },
+        bundle_lesson_count: { type: ["integer", "null"] },
+        confidence: { type: "string", enum: ["high", "medium", "low"] },
+        reason: { type: "string" },
+        sheet_title: { type: ["string", "null"] },
       },
       required: ["action", "performance_ids", "confidence", "reason"],
     };
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      this.cfg.model,
-    )}:generateContent?key=${encodeURIComponent(this.cfg.apiKey)}`;
+    const model = this.cfg.model.trim().replace(/^models\//, "");
+    const url = "https://generativelanguage.googleapis.com/v1/interactions";
 
     try {
       const resp = await this.fetchImpl(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": this.cfg.apiKey,
+          "Api-Revision": "2026-05-20",
+        },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: "user", parts: [{ text: JSON.stringify(userPayload) }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseSchema,
-            temperature: 0.1,
+          model,
+          // Single-turn correlation contains customer PII; opt out of server-side interaction storage.
+          store: false,
+          system_instruction: systemPrompt,
+          input: JSON.stringify(userPayload),
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: responseSchema,
           },
         }),
         signal: AbortSignal.timeout(25_000),
@@ -408,10 +454,14 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
         console.warn(`[sumit-ai] ${errorMsg}`);
         return { suggestion: null, error: errorMsg };
       }
-      const data = (await resp.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const data = (await resp.json()) as GeminiInteractionResponse;
+      if (data.status === "failed" || data.error?.message) {
+        const detail = data.error?.message?.trim() || "interaction failed";
+        const errorMsg = `שגיאת Gemini AI (${detail})`;
+        console.warn(`[sumit-ai] ${errorMsg}`);
+        return { suggestion: null, error: errorMsg };
+      }
+      const text = extractInteractionOutputText(data);
       if (!text) {
         return { suggestion: null, error: "Gemini החזיר תגובה ריקה" };
       }

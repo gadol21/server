@@ -2,7 +2,12 @@ import crypto from "node:crypto";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
-import type { SmtpConfig } from "../src/server/config.js";
+import {
+  DEFAULT_GEMINI_MODEL,
+  loadEnvConfig,
+  resolveGeminiModel,
+  type SmtpConfig,
+} from "../src/server/config.js";
 import { CrmStore } from "../src/server/db.js";
 import {
   buildSheetRowDescriptor,
@@ -723,7 +728,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
 
     // Gemini AI failure returns descriptive Hebrew diagnostics instead of crashing or silently hiding cause
     const failingGemini = new GeminiReceiptAiCorrelator(
-      { apiKey: "bad-key", model: "gemini-2.5-flash" },
+      { apiKey: "bad-key", model: DEFAULT_GEMINI_MODEL },
       async () =>
         new Response(JSON.stringify({ error: { message: "API key not valid" } }), { status: 403 }),
     );
@@ -745,6 +750,162 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     );
     expect(diag.suggestion).toBeNull();
     expect(diag.error).toContain("GEMINI_API_KEY");
+  });
+
+  it("calls Gemini Interactions API v1 with structured JSON schema and parses model_output steps", async () => {
+    let capturedUrl = "";
+    let capturedHeaders: Record<string, string> = {};
+    let capturedBody: Record<string, unknown> = {};
+
+    const correlator = new GeminiReceiptAiCorrelator(
+      { apiKey: "test-secret-key", model: "models/gemini-3.5-flash-lite" },
+      async (input, init) => {
+        capturedUrl = typeof input === "string" ? input : input.toString();
+        capturedHeaders = Object.fromEntries(new Headers(init?.headers).entries());
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            id: "v1_int_123",
+            status: "completed",
+            steps: [
+              { type: "thought", signature: "sig_1", summary: [{ type: "text", text: "matching parent to child" }] },
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      action: "match_events",
+                      customer_id: 10,
+                      performance_ids: [101, 999],
+                      bundle_lesson_count: null,
+                      confidence: "high",
+                      reason: "הורה משלם עבור שני שיעורים של נועה",
+                      sheet_title: null,
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    );
+
+    const customer: Customer = {
+      id: 10,
+      full_name: "נועה ישראלי",
+      role: "",
+      id_number: "",
+      phone: "052-1111111",
+      email: "noa@example.com",
+      address: "",
+      city: "",
+      region: "",
+      organization: "",
+      status: "in_process",
+      products: ["vocal_lesson"],
+      next_contact_date: null,
+      notes: "",
+      followup_due_at: null,
+      followup_sent_at: null,
+      created_at: "2026-05-01T10:00:00",
+      tags: "",
+      source: "manual",
+      payer_name: "דנה ישראלי",
+      lesson_default_price_ils: 200,
+    };
+    const unpaidLesson: Performance = {
+      id: 101,
+      customer_id: 10,
+      customer_name: "נועה ישראלי",
+      customer_payer_name: "דנה ישראלי",
+      customer_organization: "",
+      customer_phone: "052-1111111",
+      product_key: "vocal_lesson",
+      event_kind: "lesson",
+      event_date: "2026-05-02",
+      event_time: "17:00",
+      duration_minutes: 45,
+      location: "סטודיו",
+      price_ils: 200,
+      status: "scheduled",
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status: "unpaid",
+      payment_source: "none",
+      payment_reminders_enabled: true,
+      created_at: "2026-05-01T10:00:00",
+      updated_at: null,
+    };
+
+    const outcome = await runReceiptAiCorrelator(
+      correlator,
+      {
+        doc_id: 55,
+        number: 5501,
+        date: "2026-05-01",
+        customer: "דנה ישראלי",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [],
+      },
+      [customer],
+      [unpaidLesson],
+      makeTestConfig(),
+    );
+
+    expect(capturedUrl).toBe("https://generativelanguage.googleapis.com/v1/interactions");
+    expect(capturedUrl).not.toContain("test-secret-key");
+    expect(capturedHeaders["x-goog-api-key"]).toBe("test-secret-key");
+    expect(capturedHeaders["api-revision"]).toBe("2026-05-20");
+    expect(capturedBody.model).toBe("gemini-3.5-flash-lite");
+    expect(capturedBody.store).toBe(false);
+    expect(typeof capturedBody.system_instruction).toBe("string");
+    expect(capturedBody.response_format).toMatchObject({
+      type: "text",
+      mime_type: "application/json",
+      schema: { type: "object" },
+    });
+
+    expect(outcome.error).toBeNull();
+    expect(outcome.suggestion).toEqual({
+      action: "match_events",
+      customer_id: 10,
+      performance_ids: [101], // hallucinated ID 999 filtered out
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason: "הורה משלם עבור שני שיעורים של נועה",
+      sheet_title: undefined,
+    });
+  });
+
+  it("defaults GEMINI_MODEL to gemini-3.5-flash-lite and upgrades deprecated gemini-2.5-flash-lite", () => {
+    expect(DEFAULT_GEMINI_MODEL).toBe("gemini-3.5-flash-lite");
+    expect(resolveGeminiModel("")).toBe("gemini-3.5-flash-lite");
+    expect(resolveGeminiModel("gemini-2.5-flash-lite")).toBe("gemini-3.5-flash-lite");
+    expect(resolveGeminiModel("models/gemini-2.5-flash-lite")).toBe("gemini-3.5-flash-lite");
+    expect(resolveGeminiModel("models/gemini-3.5-flash-lite")).toBe("gemini-3.5-flash-lite");
+    expect(resolveGeminiModel("gemini-helium")).toBe("gemini-helium");
+
+    const cfgDefault = loadEnvConfig({
+      MYSQL_URL: "mysql://root:pass@127.0.0.1:3306/crm",
+      GEMINI_API_KEY: "key-123",
+    });
+    expect(cfgDefault.gemini?.model).toBe("gemini-3.5-flash-lite");
+
+    const cfgDeprecated = loadEnvConfig({
+      MYSQL_URL: "mysql://root:pass@127.0.0.1:3306/crm",
+      GEMINI_API_KEY: "key-123",
+      GEMINI_MODEL: "gemini-2.5-flash-lite",
+    });
+    expect(cfgDeprecated.gemini?.model).toBe("gemini-3.5-flash-lite");
   });
 
   it("renders payment link WhatsApp preview and computes day-before / day-after unpaid reminders", () => {

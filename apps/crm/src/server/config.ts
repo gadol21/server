@@ -58,6 +58,8 @@ export interface EnvConfig {
   oauth: OAuthConfig | null;
 }
 
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
 const envSchema = z.object({
   MYSQL_URL: z.string().min(1, "MYSQL_URL is required (see .env.example)"),
   BIND_ADDR: z.string().optional(),
@@ -76,7 +78,7 @@ const envSchema = z.object({
   INCOME_SHEET_TAB: z.string().default(""),
   GOOGLE_CALENDAR_ID: z.string().default(""),
   GEMINI_API_KEY: z.string().default(""),
-  GEMINI_MODEL: z.string().default("gemini-2.5-flash-lite"),
+  GEMINI_MODEL: z.string().default(DEFAULT_GEMINI_MODEL),
   BUDGET_INTERNAL_URL: z.string().default("http://budget-tracking:3000"),
   INTERNAL_SUMIT_SECRET: z.string().default(""),
   OAUTH_PUBLIC_URL: z.string().default(""),
@@ -177,6 +179,18 @@ function parseOAuthConfig(parsed: z.infer<typeof envSchema>): OAuthConfig | null
   };
 }
 
+export function resolveGeminiModel(raw: string): string {
+  const normalized = raw.trim().replace(/^models\//, "");
+  if (!normalized) return DEFAULT_GEMINI_MODEL;
+  if (normalized === "gemini-2.5-flash-lite" || normalized.startsWith("gemini-2.5-flash-lite-")) {
+    console.warn(
+      `[config] GEMINI_MODEL=${normalized} is deprecated and unavailable; using ${DEFAULT_GEMINI_MODEL} instead. Please update GEMINI_MODEL in your environment.`,
+    );
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return normalized;
+}
+
 export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   const parsed = envSchema.parse(env);
   const { host, port } = parseBindAddr(parsed.BIND_ADDR, parsed.HOST, parsed.PORT);
@@ -220,7 +234,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     gemini: geminiKey
       ? {
           apiKey: geminiKey,
-          model: parsed.GEMINI_MODEL.trim() || "gemini-2.5-flash-lite",
+          model: resolveGeminiModel(parsed.GEMINI_MODEL),
         }
       : null,
     sumitSync: {

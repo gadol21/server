@@ -384,7 +384,15 @@ export function PaymentWhatsappDialog({
                     </span>
                   </div>
                   <div className="wa-api-preview-bubble" dir="rtl">
-                    {preview.apiPreviewText}
+                    {preview.apiPreviewText.split(/(https?:\/\/\S+)/g).map((part, idx) =>
+                      /^https?:\/\/\S+$/.test(part) ? (
+                        <bdi key={idx} dir="ltr" className="wa-url-inline">
+                          {part}
+                        </bdi>
+                      ) : (
+                        part
+                      ),
+                    )}
                   </div>
                 </div>
               ) : (

@@ -81,7 +81,7 @@ export interface YCloudClient {
 }
 
 const DEFAULT_YCLOUD_BASE_URL = "https://api.ycloud.com/v2";
-const REQUEST_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 25_000;
 const WEBHOOK_TOLERANCE_SECONDS = 5 * 60;
 
 /** Normalizes any Israeli/international phone string to E.164 (`+9725...`), or returns null if invalid. */
@@ -232,11 +232,11 @@ export class HttpYCloudClient implements YCloudClient {
       if (err instanceof YCloudApiError) throw err;
       const isAbort = err instanceof Error && err.name === "AbortError";
       const msg = isAbort
-        ? "חלף הזמן המוקצב לבקשה ל-YCloud"
+        ? "חלף הזמן המוקצב לבקשה ל-YCloud — בדקו ב-WhatsApp אם ההודעה נשלחה לפני ניסיון חוזר"
         : err instanceof Error
           ? err.message
           : String(err);
-      throw new YCloudApiError(msg, { statusCode: 503, retryable: true });
+      throw new YCloudApiError(msg, { statusCode: 503, retryable: !isAbort });
     } finally {
       clearTimeout(timer);
     }
@@ -407,11 +407,11 @@ export class HttpYCloudClient implements YCloudClient {
         ? input.sampleValues.map((s) => sanitizeMetaParam(s))
         : defaultMetaTemplateSamples().slice(0, validation.placeholderCount);
 
+    // Meta forbids modifying `category` on APPROVED templates; PATCH updates body components only.
     const raw = await this.requestJson<RawYCloudTemplate>(
       "PATCH",
       `/whatsapp/templates/${encodeURIComponent(wabaId)}/${encodeURIComponent(name)}/${encodeURIComponent(language)}`,
       {
-        category: "UTILITY",
         components: [
           {
             type: "BODY",
@@ -740,7 +740,10 @@ export function parseYCloudWebhookEvent(payload: unknown): ParsedYCloudWebhookEv
     };
   }
 
-  if (eventType === "whatsapp.smb.message.echoes") {
+  if (
+    eventType === "whatsapp.smb.message.echoes" ||
+    eventType === "whatsapp.smb.message.created"
+  ) {
     const msg = (obj.whatsappMessage ?? {}) as Record<string, unknown>;
     return {
       kind: "smb_message_echo",

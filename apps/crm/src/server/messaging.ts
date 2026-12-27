@@ -23,7 +23,7 @@ import {
   DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
 } from "./defaults.js";
 import { firstName, normalizePhoneForWa } from "./mailer.js";
-import { daysBetweenIso, formatHebrewDate, localTimeParts } from "./time.js";
+import { daysBetweenIso, formatHebrewDate, isoWeekday, localTimeParts } from "./time.js";
 import { normalizePhoneToE164, sanitizeMetaParam } from "./ycloud.js";
 
 export type PaymentDeliveryMode = "manual_whatsapp" | "whatsapp_business_api";
@@ -411,6 +411,7 @@ export function buildPaymentLinkPreview(
   cfg: RuntimeConfig,
   sender: PaymentMessageSender = defaultPaymentSender,
   whatsappMode: WhatsappMode = "simulated",
+  templateBodiesByKey?: ReadonlyMap<string, string>,
 ): PaymentLinkPreviewResponse {
   const template =
     cfg.settings.payment_link_whatsapp_template?.trim() || DEFAULT_PAYMENT_LINK_TEMPLATE;
@@ -420,7 +421,9 @@ export function buildPaymentLinkPreview(
     (performance.customer_payer_phone ?? "").trim() || performance.customer_phone;
   const { text, paymentLink } = renderPaymentTemplate(template, performance, cfg);
   const prepared = sender.prepare(recipientPhone, text, paymentLink);
-  const apiEval = evaluateWhatsappApiTemplate(performance, "payment_link", cfg);
+  const slotCfg = resolveWhatsappTemplateSlotConfig(cfg.settings, "payment_link");
+  const customBody = templateBodiesByKey?.get(`${slotCfg.name}:${slotCfg.language}`);
+  const apiEval = evaluateWhatsappApiTemplate(performance, "payment_link", cfg, customBody);
   return {
     performance_id: performance.id,
     customer_id: performance.customer_id,
@@ -449,8 +452,8 @@ export interface ReminderDeliverySnapshot {
 /**
  * Computes actionable day-before and day-after payment reminders for unpaid, non-canceled events.
  * Past non-canceled lessons qualify for day-after reminders even before manually clicked "התקיים".
- * When `latestDeliveryByKey` is provided (key: `${performance_id}:${phase}`), surfaces delivery
- * failure status/error on the reminder item so the user can retry or fall back to manual `wa.me`.
+ * On Fridays (when Shabbat skip is enabled), also surfaces Sunday's day-before reminders (`daysDiff === 2`)
+ * so failed or manual Friday-morning reminders appear immediately in the reminders strip.
  */
 export function computePendingPaymentReminders(
   performances: readonly Performance[],
@@ -460,11 +463,15 @@ export function computePendingPaymentReminders(
   options?: {
     whatsappMode?: WhatsappMode;
     latestDeliveryByKey?: ReadonlyMap<string, ReminderDeliverySnapshot>;
+    templateBodiesByKey?: ReadonlyMap<string, string>;
   },
 ): PaymentReminderItem[] {
   const items: PaymentReminderItem[] = [];
   const whatsappMode = options?.whatsappMode ?? "simulated";
   const latestDeliveryByKey = options?.latestDeliveryByKey;
+  const templateBodiesByKey = options?.templateBodiesByKey;
+  const skipShabbat = cfg.settings.whatsapp_skip_shabbat !== false;
+  const isFriday = isoWeekday(todayIsoDate) === 5;
 
   for (const p of performances) {
     if (p.status === "canceled") continue;
@@ -482,11 +489,12 @@ export function computePendingPaymentReminders(
         : Boolean(p.payment_reminders_enabled);
     if (!beforeEnabled && !afterEnabled) continue;
 
-    // daysDiff = event_date - today: +1 means tomorrow (day-before), <= -1 means yesterday or earlier (day-after)
+    // daysDiff = event_date - today: +1 means tomorrow (or +2 on Friday for Sunday when Shabbat skip is on)
     const daysDiff = daysBetweenIso(todayIsoDate, p.event_date);
     let phase: PaymentReminderPhase | null = null;
 
-    if (daysDiff === 1 && beforeEnabled && !p.payment_reminder_before_sent_at) {
+    const isBeforeEligible = daysDiff === 1 || (skipShabbat && isFriday && daysDiff === 2);
+    if (isBeforeEligible && beforeEnabled && !p.payment_reminder_before_sent_at) {
       phase = "before";
     } else if (daysDiff <= -1 && daysDiff >= -60 && afterEnabled && !p.payment_reminder_after_sent_at) {
       phase = "after";
@@ -506,7 +514,9 @@ export function computePendingPaymentReminders(
 
     const slot: WhatsappTemplateSlot =
       phase === "before" ? "payment_reminder_before" : "payment_reminder_after";
-    const apiEval = evaluateWhatsappApiTemplate(p, slot, cfg);
+    const slotCfg = resolveWhatsappTemplateSlotConfig(cfg.settings, slot);
+    const customBody = templateBodiesByKey?.get(`${slotCfg.name}:${slotCfg.language}`);
+    const apiEval = evaluateWhatsappApiTemplate(p, slot, cfg, customBody);
     const delivery = latestDeliveryByKey?.get(`${p.id}:${phase}`);
 
     items.push({

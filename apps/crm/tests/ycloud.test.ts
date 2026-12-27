@@ -15,6 +15,7 @@ import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/ser
 import { normalizePhoneForWa } from "../src/server/mailer.js";
 import {
   computeAutoSendablePaymentReminders,
+  computePendingPaymentReminders,
   evaluateWhatsappSendWindow,
 } from "../src/server/messaging.js";
 import type { FollowupScheduler } from "../src/server/scheduler.js";
@@ -1180,5 +1181,131 @@ describe("CrmService + Hono API + Webhook + MCP end-to-end YCloud flows", () => 
     });
     expect(send.mode).toBe("simulated");
     expect(send.status).toBe("sent");
+  });
+
+  it("handles YCloud/Meta edge cases: PATCH omits category, AbortError is non-retryable, smb.message.created logs silently, Friday surfaces Sunday reminders, custom template body updates preview, and async payment_link failure alerts", async () => {
+    // 1. PATCH /whatsapp/templates omits category & AbortError is non-retryable
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            wabaId: "waba_1",
+            name: "crm_payment_link",
+            language: "he",
+            category: "UTILITY",
+            status: "PENDING",
+            components: [
+              { type: "BODY", text: RECOMMENDED_META_TEMPLATES.payment_link.recommendedBody },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockRejectedValueOnce(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const httpClient = new HttpYCloudClient({
+      apiKey: "yk_live_test",
+      whatsappFrom: "+972501112233",
+      webhookSecret: WEBHOOK_SECRET,
+      wabaId: "waba_1",
+      baseUrl: "https://api.ycloud.com/v2",
+    });
+
+    await httpClient.editTemplate({
+      name: "crm_payment_link",
+      language: "he",
+      bodyText: RECOMMENDED_META_TEMPLATES.payment_link.recommendedBody,
+    });
+    const patchBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? "{}")) as Record<
+      string,
+      unknown
+    >;
+    expect(patchBody.category).toBeUndefined();
+    expect(patchBody.components).toBeDefined();
+
+    await expect(
+      httpClient.sendTemplateMessage({
+        to: "+972521234567",
+        templateName: "crm_payment_link",
+        language: "he",
+        bodyParams: ["דנה", "שיעור", "12/05", "₪180", "https://pay.me"],
+        externalId: "crm:abort",
+      }),
+    ).rejects.toMatchObject({ retryable: false });
+
+    // 2. Friday with Shabbat skip surfaces Sunday's reminder in computePendingPaymentReminders
+    const cfg = makeRuntimeConfig({ whatsapp_skip_shabbat: true });
+    const sundayPerf = makePerformance({ id: 50, event_date: "2026-05-17" }); // Sunday
+    const fridayReminders = computePendingPaymentReminders([sundayPerf], cfg, "2026-05-15"); // Friday
+    expect(fridayReminders.map((r) => [r.performance_id, r.phase])).toEqual([[50, "before"]]);
+
+    // 3. Custom edited template body is cached and reflected in previewPaymentLink,
+    //    whatsapp.smb.message.created is logged silently, and async payment_link failure alerts.
+    const { store, app } = setup();
+    store.performances.push(makePerformance({ id: 60, event_date: "2026-05-14" }));
+
+    const customBody =
+      "שלום {{1}} היקרה! שיעור {{2}} נקבע ל-{{3}} במחיר {{4}}. לתשלום מהיר: {{5}} תודה!";
+    const editRes = await app.request("/api/settings/whatsapp/templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "edit",
+        slot: "payment_link",
+        name: "crm_payment_link",
+        language: "he",
+        body_text: customBody,
+        assign_to_slot: true,
+      }),
+    });
+    expect(editRes.status).toBe(200);
+
+    const previewRes = await app.request("/api/performances/60/payment-link");
+    const previewJson = (await previewRes.json()) as { api_preview_text?: string };
+    expect(previewJson.api_preview_text).toContain("שלום דנה היקרה!");
+
+    // Send payment link then deliver async webhook failure -> creates error notification
+    await app.request("/api/performances/60/payment-link/send", { method: "POST" });
+    const failLinkPayload = JSON.stringify({
+      id: "evt_link_fail_60",
+      type: "whatsapp.message.updated",
+      whatsappMessage: {
+        id: "yc_msg_1",
+        wamid: "wamid.test_1",
+        status: "failed",
+        errorMessage: "Undeliverable",
+      },
+    });
+    await app.request("/api/webhooks/ycloud", {
+      method: "POST",
+      headers: { "ycloud-signature": signYCloudBody(failLinkPayload) },
+      body: failLinkPayload,
+    });
+    expect(
+      store.notifications.some((n) => n.kind === "error" && n.text.includes("קישור התשלום")),
+    ).toBe(true);
+
+    // whatsapp.smb.message.created event logs phone-app message silently
+    const smbCreatedPayload = JSON.stringify({
+      id: "evt_smb_created_1",
+      type: "whatsapp.smb.message.created",
+      whatsappMessage: {
+        id: "smb_1",
+        wamid: "wamid.smb_created_1",
+        from: "+972501112233",
+        to: "+972521234567",
+        type: "text",
+        text: { body: "נשלח ישירות מאפליקציית העסק בטלפון" },
+      },
+    });
+    const smbRes = await app.request("/api/webhooks/ycloud", {
+      method: "POST",
+      headers: { "ycloud-signature": signYCloudBody(smbCreatedPayload) },
+      body: smbCreatedPayload,
+    });
+    expect(await smbRes.json()).toMatchObject({ ok: true, handled: "echo_logged" });
+    expect(store.messages[0]?.direction).toBe("outbound_app");
   });
 });

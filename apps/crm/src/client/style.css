@@ -6929,6 +6929,53 @@ dialog.drawer-dialog::backdrop {
   min-height: 40px;
 }
 
+.settings-nav-main {
+  text-align: start;
+}
+
+.payment-wa-alert {
+  text-align: start;
+}
+
+.wa-slot-select-row {
+  display: grid;
+  gap: 4px;
+}
+
+.wa-slot-select-row label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.wa-slot-select-row select {
+  width: 100%;
+  text-align: left;
+}
+
+.wa-slot-card.is-editing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.wa-inline-var {
+  display: inline-block;
+  padding: 0 5px;
+  margin-inline: 1px;
+  border-radius: 5px;
+  font-size: 12px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.14));
+  color: var(--ink);
+  border: 1px solid var(--line-soft);
+}
+
+.wa-url-inline {
+  display: inline-block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--accent);
+}
+
 @media (max-width: 680px) {
   .wa-mode-switch {
     grid-template-columns: 1fr;

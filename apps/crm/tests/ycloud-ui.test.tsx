@@ -2,10 +2,12 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CustomerActivityTimeline } from "../src/client/components/CustomerActivityTimeline.js";
+import { ConfirmProvider } from "../src/client/components/ConfirmDialog.js";
 import { PaymentRemindersStrip } from "../src/client/components/PaymentRemindersStrip.js";
 import { PaymentWhatsappDialog } from "../src/client/components/PaymentWhatsappDialog.js";
 import { ToastProvider } from "../src/client/components/Toast.js";
-import type { PaymentReminderItem } from "../src/shared/types.js";
+import type { CustomerTimelineItem, PaymentReminderItem } from "../src/shared/types.js";
 
 function makeReminder(overrides: Partial<PaymentReminderItem> = {}): PaymentReminderItem {
   return {
@@ -112,5 +114,94 @@ describe("YCloud WhatsApp UI components", () => {
 
     expect(screen.getByText("שליחה נכשלה")).toBeTruthy();
     expect(screen.getByRole("button", { name: /נסה שוב \/ וואטסאפ/ })).toBeTruthy();
+  });
+
+  it("renders WhatsApp inbound, phone-app echo, read, and failed delivery pills in CustomerActivityTimeline", () => {
+    const items: CustomerTimelineItem[] = [
+      {
+        item_type: "message",
+        timestamp: "2026-05-13T11:00:00",
+        message: {
+          id: 1,
+          customer_id: 7,
+          channel: "whatsapp",
+          subject: "תזכורת תשלום",
+          body: "היי דנה",
+          mode: "sent",
+          error: "",
+          sent_at: "2026-05-13T11:00:00",
+          direction: "outbound",
+          delivery_status: "read",
+        },
+      },
+      {
+        item_type: "message",
+        timestamp: "2026-05-13T11:10:00",
+        message: {
+          id: 2,
+          customer_id: 7,
+          channel: "whatsapp",
+          subject: "הודעת WhatsApp נכנסת",
+          body: "שילמתי!",
+          mode: "sent",
+          error: "",
+          sent_at: "2026-05-13T11:10:00",
+          direction: "inbound",
+          delivery_status: "delivered",
+        },
+      },
+      {
+        item_type: "message",
+        timestamp: "2026-05-13T11:15:00",
+        message: {
+          id: 3,
+          customer_id: 7,
+          channel: "whatsapp",
+          subject: "הודעה שנשלחה מהטלפון",
+          body: "מעולה תודה!",
+          mode: "sent",
+          error: "",
+          sent_at: "2026-05-13T11:15:00",
+          direction: "outbound_app",
+          delivery_status: "sent",
+        },
+      },
+      {
+        item_type: "message",
+        timestamp: "2026-05-13T11:20:00",
+        message: {
+          id: 4,
+          customer_id: 7,
+          channel: "whatsapp",
+          subject: "תזכורת תשלום",
+          body: "היי דנה",
+          mode: "failed",
+          error: "Not on WhatsApp",
+          sent_at: "2026-05-13T11:20:00",
+          direction: "outbound",
+          delivery_status: "failed",
+        },
+      },
+    ];
+
+    render(
+      <ToastProvider>
+        <ConfirmProvider>
+          <CustomerActivityTimeline
+            customerId={7}
+            items={items}
+            loading={false}
+            error={false}
+            onRefresh={async () => {}}
+            onCustomerUpdated={() => {}}
+          />
+        </ConfirmProvider>
+      </ToastProvider>,
+    );
+
+    expect(screen.getByText("נקרא")).toBeTruthy();
+    expect(screen.getByText("התקבל מ-WhatsApp")).toBeTruthy();
+    expect(screen.getByText("נשלח מהטלפון")).toBeTruthy();
+    expect(screen.getByText("נכשל")).toBeTruthy();
   });
 });

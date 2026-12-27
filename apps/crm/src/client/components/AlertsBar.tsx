@@ -15,6 +15,22 @@ function humanizeNotificationText(text: string): string {
   return text;
 }
 
+/** Isolates LTR identifiers/quoted template names/language codes inside RTL Hebrew alert text. */
+function renderBidiSafeAlertText(text: string) {
+  const parts = text.split(/("[^"]+"|\([a-zA-Z0-9_-]{2,16}\)|[A-Za-z][A-Za-z0-9_.-]{2,})/g);
+  return parts.map((part, i) => {
+    if (!part) return null;
+    if (/^("[^"]+"|\([a-zA-Z0-9_-]{2,16}\)|[A-Za-z][A-Za-z0-9_.-]{2,})$/.test(part)) {
+      return (
+        <bdi key={i} dir="ltr">
+          {part}
+        </bdi>
+      );
+    }
+    return part;
+  });
+}
+
 export function AlertsBar({ notifications, onDismiss }: AlertsBarProps) {
   if (notifications.length === 0) return null;
 
@@ -50,7 +66,9 @@ export function AlertsBar({ notifications, onDismiss }: AlertsBarProps) {
             <span className="alert-icon">
               <Icon name={iconName} size={17} />
             </span>
-            <span className="alert-text">{humanizeNotificationText(n.text)}</span>
+            <span className="alert-text">
+              {renderBidiSafeAlertText(humanizeNotificationText(n.text))}
+            </span>
             <button type="button" onClick={() => onDismiss(n.id)}>
               הבנתי
             </button>

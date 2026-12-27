@@ -181,7 +181,13 @@ export function PaymentRemindersStrip({
           <div className="payment-reminders-list">
             {visibleReminders.map((item) => {
               const isBusy = busyId === item.performance_id;
-              const phaseLabel = item.phase === "before" ? "מחר" : "לאחר שיעור";
+              const tomorrowStr = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+              const phaseLabel =
+                item.phase === "after"
+                  ? "לאחר שיעור"
+                  : item.event_date === tomorrowStr
+                    ? "מחר"
+                    : "לפני שיעור";
               const isFailed = item.last_delivery_status === "failed";
               return (
                 <div

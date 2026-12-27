@@ -3715,19 +3715,43 @@ export class CrmStore {
     const matched = rows[0];
     if (!matched) return null;
 
-    const nextMode: MessageMode = update.status === "failed" ? "failed" : matched.mode;
-    const nextError = update.status === "failed" ? (update.error ?? matched.error) : matched.error;
+    const statusRank = (s: string | null | undefined): number => {
+      switch (s) {
+        case "accepted":
+          return 1;
+        case "sent":
+          return 2;
+        case "delivered":
+          return 3;
+        case "read":
+          return 4;
+        case "failed":
+          return 2;
+        default:
+          return 0;
+      }
+    };
+    const currentStatus = (matched.delivery_status ?? null) as WhatsappDeliveryStatus | null;
+    const isOutOfOrderRegression =
+      currentStatus !== null &&
+      (update.status === "failed"
+        ? currentStatus === "delivered" || currentStatus === "read"
+        : statusRank(update.status) < statusRank(currentStatus));
+    const effectiveStatus = isOutOfOrderRegression ? currentStatus : update.status;
+
+    const nextMode: MessageMode = effectiveStatus === "failed" ? "failed" : matched.mode;
+    const nextError = effectiveStatus === "failed" ? (update.error ?? matched.error) : matched.error;
     const nextWamid = update.wamid || matched.wamid || null;
 
     await this.pool.execute(
       `UPDATE message_log
        SET delivery_status = ?, mode = ?, error = ?, wamid = ?
        WHERE id = ?`,
-      [update.status, nextMode, nextError, nextWamid, matched.id],
+      [effectiveStatus, nextMode, nextError, nextWamid, matched.id],
     );
     return rowToMessageLog({
       ...matched,
-      delivery_status: update.status,
+      delivery_status: effectiveStatus,
       mode: nextMode,
       error: nextError,
       wamid: nextWamid,

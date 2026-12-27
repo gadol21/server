@@ -3,6 +3,7 @@ import {
   DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
   DEFAULT_WHATSAPP_SEND_END,
   DEFAULT_WHATSAPP_SEND_START,
+  WHATSAPP_TEMPLATE_VAR_KEYS,
 } from "../shared/whatsappTemplates.js";
 
 export const DEFAULT_STATUSES: StatusConfig[] = [
@@ -42,10 +43,13 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   whatsapp_friday_cutoff_time: DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
   whatsapp_template_payment_link_name: "",
   whatsapp_template_payment_link_lang: "he",
+  whatsapp_template_payment_link_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
   whatsapp_template_before_name: "",
   whatsapp_template_before_lang: "he",
+  whatsapp_template_before_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
   whatsapp_template_after_name: "",
   whatsapp_template_after_lang: "he",
+  whatsapp_template_after_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
 };
 
 export const DEFAULT_VOCAL_LESSON_PRODUCT: ProductConfig = {

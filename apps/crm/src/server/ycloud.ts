@@ -232,7 +232,7 @@ export class HttpYCloudClient implements YCloudClient {
       if (err instanceof YCloudApiError) throw err;
       const isAbort = err instanceof Error && err.name === "AbortError";
       const msg = isAbort
-        ? "חלף הזמן המוקצב לבקשה ל-YCloud — בדקו ב-WhatsApp אם ההודעה נשלחה לפני ניסיון חוזר"
+        ? "חלף הזמן המוקצב לשליחה ב-WhatsApp — בדקו בטלפון אם ההודעה נשלחה לפני ניסיון חוזר"
         : err instanceof Error
           ? err.message
           : String(err);
@@ -258,7 +258,7 @@ export class HttpYCloudClient implements YCloudClient {
       ) ?? items.find((item) => Boolean(item.wabaId));
     if (!matched?.wabaId) {
       throw new YCloudApiError(
-        "לא נמצא חשבון WhatsApp Business (WABA) מחובר ב-YCloud עבור המספר המוגדר. הגדירו YCLOUD_WABA_ID או בדקו את החיבור ב-YCloud.",
+        "לא נמצא חשבון WhatsApp Business מחובר עבור המספר המוגדר בשרת.",
         { statusCode: 400, retryable: false },
       );
     }
@@ -373,20 +373,20 @@ export class HttpYCloudClient implements YCloudClient {
         ? input.sampleValues.map((s) => sanitizeMetaParam(s))
         : defaultMetaTemplateSamples().slice(0, validation.placeholderCount);
 
+    const bodyComponent: Record<string, unknown> = {
+      type: "BODY",
+      text: input.bodyText.trim(),
+    };
+    if (validation.placeholderCount > 0) {
+      bodyComponent.example = { body_text: [samples] };
+    }
+
     const raw = await this.requestJson<RawYCloudTemplate>("POST", "/whatsapp/templates", {
       wabaId,
       name,
       language: input.language.trim() || "he",
       category: "UTILITY",
-      components: [
-        {
-          type: "BODY",
-          text: input.bodyText.trim(),
-          example: {
-            body_text: [samples],
-          },
-        },
-      ],
+      components: [bodyComponent],
     });
     return mapRawTemplate(raw, wabaId);
   }
@@ -407,20 +407,20 @@ export class HttpYCloudClient implements YCloudClient {
         ? input.sampleValues.map((s) => sanitizeMetaParam(s))
         : defaultMetaTemplateSamples().slice(0, validation.placeholderCount);
 
+    const bodyComponent: Record<string, unknown> = {
+      type: "BODY",
+      text: input.bodyText.trim(),
+    };
+    if (validation.placeholderCount > 0) {
+      bodyComponent.example = { body_text: [samples] };
+    }
+
     // Meta forbids modifying `category` on APPROVED templates; PATCH updates body components only.
     const raw = await this.requestJson<RawYCloudTemplate>(
       "PATCH",
       `/whatsapp/templates/${encodeURIComponent(wabaId)}/${encodeURIComponent(name)}/${encodeURIComponent(language)}`,
       {
-        components: [
-          {
-            type: "BODY",
-            text: input.bodyText.trim(),
-            example: {
-              body_text: [samples],
-            },
-          },
-        ],
+        components: [bodyComponent],
       },
     );
     return mapRawTemplate(raw, wabaId);

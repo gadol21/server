@@ -23,6 +23,8 @@ import {
   DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
   DEFAULT_WHATSAPP_SEND_END,
   DEFAULT_WHATSAPP_SEND_START,
+  normalizeWhatsappTemplateVars,
+  WHATSAPP_TEMPLATE_VAR_KEYS,
 } from "../../shared/whatsappTemplates.js";
 import { api, getErrorMessage } from "../api.js";
 import {
@@ -80,10 +82,13 @@ const EMPTY_SETTINGS: BusinessSettings = {
   whatsapp_friday_cutoff_time: DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
   whatsapp_template_payment_link_name: "",
   whatsapp_template_payment_link_lang: "he",
+  whatsapp_template_payment_link_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
   whatsapp_template_before_name: "",
   whatsapp_template_before_lang: "he",
+  whatsapp_template_before_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
   whatsapp_template_after_name: "",
   whatsapp_template_after_lang: "he",
+  whatsapp_template_after_vars: [...WHATSAPP_TEMPLATE_VAR_KEYS],
 };
 
 function generateProductKey(): string {
@@ -145,7 +150,6 @@ export function SettingsView({
   const [emailMode, setEmailMode] = useState<EmailMode>("simulated");
   const [whatsappMode, setWhatsappMode] = useState<WhatsappMode>("simulated");
   const [whatsappFrom, setWhatsappFrom] = useState("");
-  const [whatsappWebhookConfigured, setWhatsappWebhookConfigured] = useState(false);
   const [testEmailTo, setTestEmailTo] = useState("");
   const [statuses, setStatuses] = useState<StatusConfig[]>([]);
   const [statusDrafts, setStatusDrafts] = useState<Record<string, string>>({});
@@ -193,7 +197,6 @@ export function SettingsView({
       setGeneralBaseline(data.settings);
       setWhatsappMode(data.whatsapp_mode ?? "simulated");
       setWhatsappFrom(data.whatsapp_from ?? "");
-      setWhatsappWebhookConfigured(Boolean(data.whatsapp_webhook_configured));
     } catch {
       // Non-fatal refresh error
     }
@@ -214,7 +217,6 @@ export function SettingsView({
         setEmailMode(data.email_mode);
         setWhatsappMode(data.whatsapp_mode ?? "simulated");
         setWhatsappFrom(data.whatsapp_from ?? "");
-        setWhatsappWebhookConfigured(Boolean(data.whatsapp_webhook_configured));
         setTestEmailTo((prev) => prev || data.smtp_from || "");
         setStatuses(data.statuses);
         setStatusDrafts(
@@ -274,14 +276,24 @@ export function SettingsView({
         (generalBaseline.whatsapp_template_payment_link_name ?? "") ||
       (general.whatsapp_template_payment_link_lang ?? "he") !==
         (generalBaseline.whatsapp_template_payment_link_lang ?? "he") ||
+      JSON.stringify(normalizeWhatsappTemplateVars(general.whatsapp_template_payment_link_vars)) !==
+        JSON.stringify(
+          normalizeWhatsappTemplateVars(generalBaseline.whatsapp_template_payment_link_vars),
+        ) ||
       (general.whatsapp_template_before_name ?? "") !==
         (generalBaseline.whatsapp_template_before_name ?? "") ||
       (general.whatsapp_template_before_lang ?? "he") !==
         (generalBaseline.whatsapp_template_before_lang ?? "he") ||
+      JSON.stringify(normalizeWhatsappTemplateVars(general.whatsapp_template_before_vars)) !==
+        JSON.stringify(
+          normalizeWhatsappTemplateVars(generalBaseline.whatsapp_template_before_vars),
+        ) ||
       (general.whatsapp_template_after_name ?? "") !==
         (generalBaseline.whatsapp_template_after_name ?? "") ||
       (general.whatsapp_template_after_lang ?? "he") !==
-        (generalBaseline.whatsapp_template_after_lang ?? "he"),
+        (generalBaseline.whatsapp_template_after_lang ?? "he") ||
+      JSON.stringify(normalizeWhatsappTemplateVars(general.whatsapp_template_after_vars)) !==
+        JSON.stringify(normalizeWhatsappTemplateVars(generalBaseline.whatsapp_template_after_vars)),
     [general, generalBaseline],
   );
 
@@ -313,10 +325,13 @@ export function SettingsView({
       whatsapp_friday_cutoff_time: generalBaseline.whatsapp_friday_cutoff_time,
       whatsapp_template_payment_link_name: generalBaseline.whatsapp_template_payment_link_name,
       whatsapp_template_payment_link_lang: generalBaseline.whatsapp_template_payment_link_lang,
+      whatsapp_template_payment_link_vars: generalBaseline.whatsapp_template_payment_link_vars,
       whatsapp_template_before_name: generalBaseline.whatsapp_template_before_name,
       whatsapp_template_before_lang: generalBaseline.whatsapp_template_before_lang,
+      whatsapp_template_before_vars: generalBaseline.whatsapp_template_before_vars,
       whatsapp_template_after_name: generalBaseline.whatsapp_template_after_name,
       whatsapp_template_after_lang: generalBaseline.whatsapp_template_after_lang,
+      whatsapp_template_after_vars: generalBaseline.whatsapp_template_after_vars,
     }));
   }, [generalBaseline]);
 
@@ -453,6 +468,10 @@ export function SettingsView({
         overrides.whatsapp_template_payment_link_lang ??
         generalBaseline.whatsapp_template_payment_link_lang ??
         "he",
+      whatsapp_template_payment_link_vars: normalizeWhatsappTemplateVars(
+        overrides.whatsapp_template_payment_link_vars ??
+          generalBaseline.whatsapp_template_payment_link_vars,
+      ),
       whatsapp_template_before_name:
         overrides.whatsapp_template_before_name ??
         generalBaseline.whatsapp_template_before_name ??
@@ -461,6 +480,9 @@ export function SettingsView({
         overrides.whatsapp_template_before_lang ??
         generalBaseline.whatsapp_template_before_lang ??
         "he",
+      whatsapp_template_before_vars: normalizeWhatsappTemplateVars(
+        overrides.whatsapp_template_before_vars ?? generalBaseline.whatsapp_template_before_vars,
+      ),
       whatsapp_template_after_name:
         overrides.whatsapp_template_after_name ??
         generalBaseline.whatsapp_template_after_name ??
@@ -469,6 +491,9 @@ export function SettingsView({
         overrides.whatsapp_template_after_lang ??
         generalBaseline.whatsapp_template_after_lang ??
         "he",
+      whatsapp_template_after_vars: normalizeWhatsappTemplateVars(
+        overrides.whatsapp_template_after_vars ?? generalBaseline.whatsapp_template_after_vars,
+      ),
     };
 
     if (!payload.business_name || !payload.sender_name) {
@@ -552,16 +577,25 @@ export function SettingsView({
           (general.whatsapp_template_payment_link_name ?? "").trim(),
         whatsapp_template_payment_link_lang:
           (general.whatsapp_template_payment_link_lang ?? "he").trim() || "he",
+        whatsapp_template_payment_link_vars: normalizeWhatsappTemplateVars(
+          general.whatsapp_template_payment_link_vars,
+        ),
         whatsapp_template_before_name:
           (general.whatsapp_template_before_name ?? "").trim(),
         whatsapp_template_before_lang:
           (general.whatsapp_template_before_lang ?? "he").trim() || "he",
+        whatsapp_template_before_vars: normalizeWhatsappTemplateVars(
+          general.whatsapp_template_before_vars,
+        ),
         whatsapp_template_after_name:
           (general.whatsapp_template_after_name ?? "").trim(),
         whatsapp_template_after_lang:
           (general.whatsapp_template_after_lang ?? "he").trim() || "he",
+        whatsapp_template_after_vars: normalizeWhatsappTemplateVars(
+          general.whatsapp_template_after_vars,
+        ),
       },
-      "הגדרות WhatsApp (YCloud) נשמרו",
+      "הגדרות WhatsApp נשמרו",
     );
   };
 
@@ -935,7 +969,7 @@ export function SettingsView({
     },
     {
       id: "whatsapp",
-      label: "WhatsApp (YCloud)",
+      label: "WhatsApp אוטומטי",
       icon: "whatsapp",
       badge: whatsappMode === "real" ? "פעיל" : "תרגול",
       badgeTone: whatsappMode === "real" ? undefined : "warn",
@@ -1289,14 +1323,13 @@ export function SettingsView({
                 </div>
               )}
 
-              {/* Section 3b: WhatsApp (YCloud) */}
+              {/* Section 3b: Automatic WhatsApp */}
               {activeSection === "whatsapp" && (
                 <SettingsWhatsappSection
                   general={general}
                   baseline={generalBaseline}
                   whatsappMode={whatsappMode}
                   whatsappFrom={whatsappFrom}
-                  whatsappWebhookConfigured={whatsappWebhookConfigured}
                   saving={savingGeneral}
                   isDirty={isWhatsappDirty}
                   onChange={setGeneral}

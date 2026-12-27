@@ -80,6 +80,12 @@ export type WhatsappTemplateSlot =
   | "payment_link"
   | "payment_reminder_before"
   | "payment_reminder_after";
+export type WhatsappTemplateVarKey =
+  | "first_name"
+  | "event_title"
+  | "date"
+  | "price"
+  | "payment_link";
 
 export interface MessageLogEntry {
   id: number;
@@ -386,10 +392,13 @@ export interface BusinessSettings {
   whatsapp_friday_cutoff_time?: string;
   whatsapp_template_payment_link_name?: string;
   whatsapp_template_payment_link_lang?: string;
+  whatsapp_template_payment_link_vars?: WhatsappTemplateVarKey[];
   whatsapp_template_before_name?: string;
   whatsapp_template_before_lang?: string;
+  whatsapp_template_before_vars?: WhatsappTemplateVarKey[];
   whatsapp_template_after_name?: string;
   whatsapp_template_after_lang?: string;
+  whatsapp_template_after_vars?: WhatsappTemplateVarKey[];
 }
 
 export interface RuntimeConfig {

@@ -36,13 +36,17 @@ import type {
   WhatsappApiSendResult,
   WhatsappPreviewResponse,
   WhatsappTemplateSlot,
+  WhatsappTemplateVarKey,
   YCloudTemplateRecord,
   YCloudTemplatesListResponse,
 } from "../shared/types.js";
 import {
+  compileWhatsappTemplateBody,
   defaultMetaTemplateSamples,
+  extractMetaPlaceholderIndices,
   RECOMMENDED_META_TEMPLATES,
   renderMetaTemplatePreview,
+  WHATSAPP_TEMPLATE_VAR_KEYS,
 } from "../shared/whatsappTemplates.js";
 import type { SmtpConfig, SumitSyncConfig } from "./config.js";
 import {
@@ -1960,7 +1964,7 @@ export class CrmService {
     );
     if (!ev.canSend || !ev.recipientE164) {
       throw new ApiError(
-        `לא ניתן לשלוח דרך YCloud — חסרים: ${ev.missingFields.join(", ")}`,
+        `לא ניתן לשלוח ישירות ב-WhatsApp — חסרים: ${ev.missingFields.join(", ")}`,
         400,
       );
     }
@@ -2065,7 +2069,7 @@ export class CrmService {
       );
       if (!ev.canSend || !ev.recipientE164) {
         throw new ApiError(
-          `לא ניתן לשלוח דרך YCloud — חסרים: ${ev.missingFields.join(", ")}`,
+          `לא ניתן לשלוח ישירות ב-WhatsApp — חסרים: ${ev.missingFields.join(", ")}`,
           400,
         );
       }
@@ -2313,7 +2317,7 @@ export class CrmService {
       const msg = err instanceof Error ? err.message : String(err);
       const statusCode =
         err instanceof YCloudApiError && err.statusCode >= 400 && err.statusCode < 500 ? 400 : 502;
-      throw new ApiError(`טעינת תבניות מ-YCloud נכשלה: ${msg}`, statusCode);
+      throw new ApiError(`טעינת תבניות WhatsApp נכשלה: ${msg}`, statusCode);
     }
   }
 
@@ -2323,31 +2327,45 @@ export class CrmService {
     name: string;
     language: string;
     body_text: string;
+    variables?: WhatsappTemplateVarKey[];
     sample_values?: string[];
     assign_to_slot?: boolean;
-  }): Promise<{ template: YCloudTemplateRecord; assigned_slot: WhatsappTemplateSlot | null }> {
+  }): Promise<{
+    template: YCloudTemplateRecord;
+    assigned_slot: WhatsappTemplateSlot | null;
+    variables: WhatsappTemplateVarKey[];
+  }> {
+    const compiled = compileWhatsappTemplateBody(input.body_text, input.variables);
+    if (!compiled.ok) {
+      throw new ApiError(compiled.error, 400);
+    }
+    const sampleValues =
+      input.sample_values && input.sample_values.length === compiled.placeholderCount
+        ? input.sample_values
+        : compiled.samples;
+
     let template: YCloudTemplateRecord;
     try {
       if (input.mode === "edit") {
         template = await this.ycloud.editTemplate({
           name: input.name,
           language: input.language,
-          bodyText: input.body_text,
-          sampleValues: input.sample_values,
+          bodyText: compiled.metaBody,
+          sampleValues,
         });
       } else {
         template = await this.ycloud.createTemplate({
           name: input.name,
           language: input.language,
-          bodyText: input.body_text,
-          sampleValues: input.sample_values,
+          bodyText: compiled.metaBody,
+          sampleValues,
         });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const statusCode =
         err instanceof YCloudApiError && err.statusCode >= 400 && err.statusCode < 500 ? 400 : 502;
-      throw new ApiError(`שמירת התבנית ב-YCloud נכשלה: ${msg}`, statusCode);
+      throw new ApiError(`שמירת התבנית נכשלה: ${msg}`, statusCode);
     }
 
     this.cacheYCloudTemplates([template]);
@@ -2359,18 +2377,21 @@ export class CrmService {
       if (input.slot === "payment_link") {
         nextSettings.whatsapp_template_payment_link_name = template.name;
         nextSettings.whatsapp_template_payment_link_lang = template.language;
+        nextSettings.whatsapp_template_payment_link_vars = compiled.variables;
       } else if (input.slot === "payment_reminder_before") {
         nextSettings.whatsapp_template_before_name = template.name;
         nextSettings.whatsapp_template_before_lang = template.language;
+        nextSettings.whatsapp_template_before_vars = compiled.variables;
       } else {
         nextSettings.whatsapp_template_after_name = template.name;
         nextSettings.whatsapp_template_after_lang = template.language;
+        nextSettings.whatsapp_template_after_vars = compiled.variables;
       }
       await this.store.updateSettings(nextSettings);
       assignedSlot = input.slot;
     }
 
-    return { template, assigned_slot: assignedSlot };
+    return { template, assigned_slot: assignedSlot, variables: compiled.variables };
   }
 
   async sendTestWhatsapp(input: {
@@ -2391,12 +2412,25 @@ export class CrmService {
       throw new ApiError("יש לבחור או לשמור שם תבנית WhatsApp לפני שליחת בדיקה", 400);
     }
 
-    const params = defaultMetaTemplateSamples();
     const cachedBody = this.templateBodyCache.get(`${templateName}:${templateLanguage}`);
-    const previewText = renderMetaTemplatePreview(
-      cachedBody || RECOMMENDED_META_TEMPLATES[input.slot].recommendedBody,
-      params,
-    );
+    let effectiveVars = slotCfg.vars;
+    if (cachedBody) {
+      const expectedCount = extractMetaPlaceholderIndices(cachedBody).length;
+      if (effectiveVars.length !== expectedCount) {
+        effectiveVars = [
+          ...effectiveVars,
+          ...WHATSAPP_TEMPLATE_VAR_KEYS.filter((k) => !effectiveVars.includes(k)),
+        ].slice(0, expectedCount);
+      }
+    }
+
+    const params = defaultMetaTemplateSamples(effectiveVars);
+    const previewText = cachedBody
+      ? renderMetaTemplatePreview(cachedBody, params)
+      : renderMetaTemplatePreview(
+          RECOMMENDED_META_TEMPLATES[input.slot].recommendedBody,
+          defaultMetaTemplateSamples(),
+        );
     const externalId = `crm:test:${input.slot}:${Date.now()}`;
     try {
       const res = await this.ycloud.sendTemplateMessage({

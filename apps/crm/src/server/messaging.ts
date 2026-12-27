@@ -9,11 +9,13 @@ import type {
   WhatsappDeliveryStatus,
   WhatsappMode,
   WhatsappTemplateSlot,
+  WhatsappTemplateVarKey,
 } from "../shared/types.js";
 import {
   DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
   DEFAULT_WHATSAPP_SEND_END,
   DEFAULT_WHATSAPP_SEND_START,
+  normalizeWhatsappTemplateVars,
   RECOMMENDED_META_TEMPLATES,
   renderMetaTemplatePreview,
 } from "../shared/whatsappTemplates.js";
@@ -159,22 +161,25 @@ export function renderPaymentTemplate(
 export function resolveWhatsappTemplateSlotConfig(
   settings: BusinessSettings,
   slot: WhatsappTemplateSlot,
-): { name: string; language: string } {
+): { name: string; language: string; vars: WhatsappTemplateVarKey[] } {
   switch (slot) {
     case "payment_link":
       return {
         name: (settings.whatsapp_template_payment_link_name ?? "").trim(),
         language: (settings.whatsapp_template_payment_link_lang ?? "he").trim() || "he",
+        vars: normalizeWhatsappTemplateVars(settings.whatsapp_template_payment_link_vars),
       };
     case "payment_reminder_before":
       return {
         name: (settings.whatsapp_template_before_name ?? "").trim(),
         language: (settings.whatsapp_template_before_lang ?? "he").trim() || "he",
+        vars: normalizeWhatsappTemplateVars(settings.whatsapp_template_before_vars),
       };
     case "payment_reminder_after":
       return {
         name: (settings.whatsapp_template_after_name ?? "").trim(),
         language: (settings.whatsapp_template_after_lang ?? "he").trim() || "he",
+        vars: normalizeWhatsappTemplateVars(settings.whatsapp_template_after_vars),
       };
   }
 }
@@ -195,9 +200,9 @@ export interface EvaluatedWhatsappApiTemplate {
 }
 
 /**
- * Evaluates a performance against the 5-variable Meta Utility template contract:
- * {{1}} first_name, {{2}} event_title, {{3}} date + optional time, {{4}} price, {{5}} payment_link.
- * Meta rejects empty parameters, so missing required fields are returned explicitly in `missingFields`.
+ * Evaluates a performance against the slot's configured Meta Utility template variable mapping
+ * (any subset/order of first_name, event_title, date, price, payment_link — 0 to 5 variables).
+ * Meta rejects empty parameters, so missing required fields are only flagged when actually used.
  */
 export function evaluateWhatsappApiTemplate(
   performance: Pick<
@@ -233,27 +238,37 @@ export function evaluateWhatsappApiTemplate(
       ? `₪${Math.round(performance.price_ils * 100) / 100}`
       : "";
 
-  const { name: templateName, language: templateLanguage } = resolveWhatsappTemplateSlotConfig(
-    cfg.settings,
-    slot,
-  );
+  const {
+    name: templateName,
+    language: templateLanguage,
+    vars,
+  } = resolveWhatsappTemplateSlotConfig(cfg.settings, slot);
 
   const missingFields: string[] = [];
   if (!recipientE164) missingFields.push("מספר טלפון תקין");
-  if (!templateName) missingFields.push("תבנית YCloud מאושרת בהגדרות");
-  if (!priceStr) missingFields.push("מחיר לשיעור/הופעה");
-  if (!paymentLink) missingFields.push("קישור תשלום");
+  if (!templateName) missingFields.push("תבנית WhatsApp מאושרת בהגדרות");
+  if (vars.includes("price") && !priceStr) missingFields.push("מחיר לשיעור/הופעה");
+  if (vars.includes("payment_link") && !paymentLink) missingFields.push("קישור תשלום");
 
-  const params = [
-    sanitizeMetaParam(firstName(recipientName)),
-    sanitizeMetaParam(eventTitle),
-    sanitizeMetaParam(dateTimeStr),
-    sanitizeMetaParam(priceStr || "—"),
-    sanitizeMetaParam(paymentLink || "—"),
-  ];
+  const valuesByVar: Record<WhatsappTemplateVarKey, string> = {
+    first_name: sanitizeMetaParam(firstName(recipientName)),
+    event_title: sanitizeMetaParam(eventTitle),
+    date: sanitizeMetaParam(dateTimeStr),
+    price: sanitizeMetaParam(priceStr || "—"),
+    payment_link: sanitizeMetaParam(paymentLink || "—"),
+  };
 
-  const previewBody = customBodyText?.trim() || RECOMMENDED_META_TEMPLATES[slot].recommendedBody;
-  const previewText = renderMetaTemplatePreview(previewBody, params);
+  const params = vars.map((k) => valuesByVar[k]);
+
+  const previewText = customBodyText?.trim()
+    ? renderMetaTemplatePreview(customBodyText.trim(), params)
+    : renderMetaTemplatePreview(RECOMMENDED_META_TEMPLATES[slot].recommendedBody, [
+        valuesByVar.first_name,
+        valuesByVar.event_title,
+        valuesByVar.date,
+        valuesByVar.price,
+        valuesByVar.payment_link,
+      ]);
 
   return {
     slot,

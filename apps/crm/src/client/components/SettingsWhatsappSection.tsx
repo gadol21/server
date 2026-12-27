@@ -12,21 +12,26 @@ import type {
   WhatsappApiSendResult,
   WhatsappMode,
   WhatsappTemplateSlot,
+  WhatsappTemplateVarKey,
   YCloudTemplateRecord,
   YCloudTemplatesListResponse,
 } from "../../shared/types.js";
 import {
+  compileWhatsappTemplateBody,
   DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
   DEFAULT_WHATSAPP_SEND_END,
   DEFAULT_WHATSAPP_SEND_START,
-  defaultMetaTemplateSamples,
+  metaBodyToEditorBody,
+  normalizeWhatsappTemplateVars,
   RECOMMENDED_META_TEMPLATES,
   renderMetaTemplatePreview,
-  validateMetaTemplateBody,
+  WHATSAPP_TEMPLATE_VAR_BY_KEY,
+  WHATSAPP_TEMPLATE_VAR_KEYS,
   WHATSAPP_TEMPLATE_VARIABLES,
 } from "../../shared/whatsappTemplates.js";
 import { api, getErrorMessage } from "../api.js";
 import { Icon } from "./Icon.js";
+import { insertTokenAtSelection } from "./settingsTemplates.js";
 import { useToast } from "./Toast.js";
 
 export interface SettingsWhatsappSectionProps {
@@ -34,7 +39,6 @@ export interface SettingsWhatsappSectionProps {
   baseline: BusinessSettings;
   whatsappMode: WhatsappMode;
   whatsappFrom: string;
-  whatsappWebhookConfigured: boolean;
   saving: boolean;
   isDirty: boolean;
   onChange: (updater: (prev: BusinessSettings) => BusinessSettings) => void;
@@ -63,38 +67,58 @@ function build24hTimeOptions(startHour: number, endHour: number, currentValue: s
   return Array.from(set).sort();
 }
 
-/** Renders Meta template body text with isolated LTR placeholder badges so RTL parentheses never flip. */
-function renderTemplateBodyWithVars(bodyText: string) {
-  return bodyText.split(/(\{\{\d+\}\})/g).map((part, i) =>
-    /^\{\{\d+\}\}$/.test(part) ? (
-      <code key={i} dir="ltr" className="wa-inline-var">
-        {part}
-      </code>
-    ) : (
-      part
-    ),
-  );
+/** Renders a Meta template body replacing {{k}} placeholders with readable Hebrew variable badges. */
+function renderTemplateBodyWithVars(
+  bodyText: string,
+  vars: readonly WhatsappTemplateVarKey[],
+) {
+  return bodyText.split(/(\{\{\d+\}\})/g).map((part, i) => {
+    const m = /^\{\{(\d+)\}\}$/.exec(part);
+    if (!m) return part;
+    const idx = Number.parseInt(m[1]!, 10) - 1;
+    const varKey = idx >= 0 && idx < vars.length ? vars[idx] : undefined;
+    const label = varKey ? WHATSAPP_TEMPLATE_VAR_BY_KEY[varKey].label : part;
+    return (
+      <span key={i} className="wa-inline-var" title={part}>
+        {label}
+      </span>
+    );
+  });
+}
+
+function resizeVarsToCount(
+  currentVars: readonly WhatsappTemplateVarKey[],
+  count: number,
+): WhatsappTemplateVarKey[] {
+  const clamped = Math.max(0, Math.min(WHATSAPP_TEMPLATE_VAR_KEYS.length, count));
+  if (currentVars.length === clamped) return [...currentVars];
+  if (currentVars.length > clamped) return currentVars.slice(0, clamped);
+  const missing = WHATSAPP_TEMPLATE_VAR_KEYS.filter((k) => !currentVars.includes(k));
+  return [...currentVars, ...missing].slice(0, clamped);
 }
 
 function getSlotFields(
   settings: BusinessSettings,
   slot: WhatsappTemplateSlot,
-): { name: string; language: string } {
+): { name: string; language: string; vars: WhatsappTemplateVarKey[] } {
   if (slot === "payment_link") {
     return {
       name: settings.whatsapp_template_payment_link_name ?? "",
       language: settings.whatsapp_template_payment_link_lang ?? "he",
+      vars: normalizeWhatsappTemplateVars(settings.whatsapp_template_payment_link_vars),
     };
   }
   if (slot === "payment_reminder_before") {
     return {
       name: settings.whatsapp_template_before_name ?? "",
       language: settings.whatsapp_template_before_lang ?? "he",
+      vars: normalizeWhatsappTemplateVars(settings.whatsapp_template_before_vars),
     };
   }
   return {
     name: settings.whatsapp_template_after_name ?? "",
     language: settings.whatsapp_template_after_lang ?? "he",
+    vars: normalizeWhatsappTemplateVars(settings.whatsapp_template_after_vars),
   };
 }
 
@@ -103,12 +127,14 @@ function setSlotFields(
   slot: WhatsappTemplateSlot,
   name: string,
   language: string,
+  vars?: readonly WhatsappTemplateVarKey[],
 ): BusinessSettings {
   if (slot === "payment_link") {
     return {
       ...prev,
       whatsapp_template_payment_link_name: name,
       whatsapp_template_payment_link_lang: language,
+      ...(vars !== undefined ? { whatsapp_template_payment_link_vars: [...vars] } : {}),
     };
   }
   if (slot === "payment_reminder_before") {
@@ -116,18 +142,20 @@ function setSlotFields(
       ...prev,
       whatsapp_template_before_name: name,
       whatsapp_template_before_lang: language,
+      ...(vars !== undefined ? { whatsapp_template_before_vars: [...vars] } : {}),
     };
   }
   return {
     ...prev,
     whatsapp_template_after_name: name,
     whatsapp_template_after_lang: language,
+    ...(vars !== undefined ? { whatsapp_template_after_vars: [...vars] } : {}),
   };
 }
 
 function templateStatusLabel(status: string): { label: string; tone: "ok" | "warn" | "err" } {
   const s = status.toUpperCase();
-  if (s === "APPROVED") return { label: "מאושרת (Meta)", tone: "ok" };
+  if (s === "APPROVED") return { label: "מאושרת", tone: "ok" };
   if (s === "PENDING" || s === "IN_APPEAL") return { label: "ממתינה לאישור Meta", tone: "warn" };
   if (s === "REJECTED") return { label: "נדחתה", tone: "err" };
   if (s === "PAUSED" || s === "DISABLED" || s === "ARCHIVED" || s === "PENDING_DELETION") {
@@ -155,7 +183,6 @@ export function SettingsWhatsappSection({
   general,
   whatsappMode,
   whatsappFrom,
-  whatsappWebhookConfigured,
   saving,
   isDirty,
   onChange,
@@ -166,9 +193,9 @@ export function SettingsWhatsappSection({
   const baseId = useId();
   const toast = useToast();
   const editorCardRef = useRef<HTMLFormElement>(null);
+  const editorBodyRef = useRef<HTMLTextAreaElement>(null);
 
   const [templates, setTemplates] = useState<YCloudTemplateRecord[]>([]);
-  const [wabaId, setWabaId] = useState("");
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [templatesLoadedOnce, setTemplatesLoadedOnce] = useState(false);
@@ -181,11 +208,6 @@ export function SettingsWhatsappSection({
   const [testSlot, setTestSlot] = useState<WhatsappTemplateSlot>("payment_reminder_before");
   const [sendingTest, setSendingTest] = useState(false);
 
-  const webhookUrl = useMemo(() => {
-    if (typeof window === "undefined") return "/api/webhooks/ycloud";
-    return `${window.location.origin}/api/webhooks/ycloud`;
-  }, []);
-
   const fetchTemplates = useCallback(
     async (silent = false) => {
       setLoadingTemplates(true);
@@ -193,10 +215,9 @@ export function SettingsWhatsappSection({
       try {
         const res = await api<YCloudTemplatesListResponse>("GET", "/api/settings/whatsapp/templates");
         setTemplates(res.templates ?? []);
-        setWabaId(res.waba_id ?? "");
         setTemplatesLoadedOnce(true);
         if (!silent) {
-          toast(`נטענו ${res.templates.length} תבניות מ-YCloud`, "success");
+          toast(`נטענו ${res.templates.length} תבניות WhatsApp`, "success");
         }
       } catch (err) {
         const msg = getErrorMessage(err);
@@ -220,15 +241,6 @@ export function SettingsWhatsappSection({
       });
     }
   }, [editor?.slot, editor !== null]);
-
-  const handleCopyWebhook = async () => {
-    try {
-      await navigator.clipboard.writeText(webhookUrl);
-      toast("כתובת ה-Webhook הועתקה ללוח", "success");
-    } catch {
-      toast("לא ניתן להעתיק אוטומטית — סמן והעתק את הכתובת ידנית");
-    }
-  };
 
   const handleRunRemindersNow = async () => {
     if (runningSweep) return;
@@ -275,27 +287,43 @@ export function SettingsWhatsappSection({
     );
     const recommended = RECOMMENDED_META_TEMPLATES[slot];
     const canEditMatched = Boolean(matched && !isTemplatePendingReview(matched.status));
+    const effectiveVars = matched
+      ? resizeVarsToCount(current.vars, matched.placeholder_count)
+      : current.vars;
+    const initialBody = matched?.body_text
+      ? metaBodyToEditorBody(matched.body_text, effectiveVars)
+      : recommended.recommendedEditorBody;
+
     setEditor({
       slot,
       mode: canEditMatched ? "edit" : "create",
       name: current.name || recommended.defaultName,
       language: current.language || recommended.defaultLanguage,
-      bodyText: matched?.body_text || recommended.recommendedBody,
+      bodyText: initialBody,
       assignToSlot: true,
       existingStatus: matched?.status,
     });
   };
 
-  const editorValidationError = useMemo(() => {
+  const compiledEditor = useMemo(() => {
     if (!editor) return null;
-    const res = validateMetaTemplateBody(editor.bodyText, 5);
-    return res.ok ? null : res.error;
+    return compileWhatsappTemplateBody(editor.bodyText);
   }, [editor]);
+
+  const editorValidationError = compiledEditor && !compiledEditor.ok ? compiledEditor.error : null;
 
   const editorPreview = useMemo(() => {
     if (!editor) return "";
-    return renderMetaTemplatePreview(editor.bodyText, defaultMetaTemplateSamples());
-  }, [editor]);
+    if (compiledEditor && compiledEditor.ok) {
+      return renderMetaTemplatePreview(compiledEditor.metaBody, compiledEditor.samples);
+    }
+    return editor.bodyText;
+  }, [editor, compiledEditor]);
+
+  const editorUsedVars = useMemo(() => {
+    if (!compiledEditor || !compiledEditor.ok) return new Set<WhatsappTemplateVarKey>();
+    return new Set(compiledEditor.variables);
+  }, [compiledEditor]);
 
   const editorEditBlockedByPending = Boolean(
     editor && editor.mode === "edit" && isTemplatePendingReview(editor.existingStatus),
@@ -304,8 +332,9 @@ export function SettingsWhatsappSection({
   const handleSubmitTemplate = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editor || submittingTemplate || editorEditBlockedByPending) return;
-    if (editorValidationError) {
-      toast(editorValidationError, "error");
+    const compiled = compileWhatsappTemplateBody(editor.bodyText);
+    if (!compiled.ok) {
+      toast(compiled.error, "error");
       return;
     }
     setSubmittingTemplate(true);
@@ -313,18 +342,26 @@ export function SettingsWhatsappSection({
       const res = await api<{
         template: YCloudTemplateRecord;
         assigned_slot: WhatsappTemplateSlot | null;
+        variables: WhatsappTemplateVarKey[];
       }>("POST", "/api/settings/whatsapp/templates", {
         mode: editor.mode,
         slot: editor.slot,
         name: editor.name.trim(),
         language: editor.language.trim() || "he",
-        body_text: editor.bodyText.trim(),
-        sample_values: defaultMetaTemplateSamples(),
+        body_text: compiled.metaBody,
+        variables: compiled.variables,
+        sample_values: compiled.samples,
         assign_to_slot: editor.assignToSlot,
       });
       if (res.assigned_slot) {
         onChange((prev) =>
-          setSlotFields(prev, res.assigned_slot!, res.template.name, res.template.language),
+          setSlotFields(
+            prev,
+            res.assigned_slot!,
+            res.template.name,
+            res.template.language,
+            res.variables ?? compiled.variables,
+          ),
         );
       }
       toast(
@@ -386,29 +423,27 @@ export function SettingsWhatsappSection({
       <div className="settings-section-header">
         <div>
           <h2 id={`${baseId}-heading`}>
-            <bdi dir="ltr">WhatsApp</bdi> אוטומטי (<bdi dir="ltr">YCloud</bdi>)
+            <bdi dir="ltr">WhatsApp</bdi> אוטומטי
           </h2>
           <p className="settings-section-sub">
             שליחת קישורי תשלום ותזכורות תשלום ישירות ממספר ה-
-            <bdi dir="ltr">WhatsApp Business</bdi> העסקי, ניהול שעות שליחה, וניהול תבניות{" "}
-            <bdi dir="ltr">Meta</bdi> ישירות מהמערכת.
+            <bdi dir="ltr">WhatsApp Business</bdi> העסקי, ניהול שעות שליחה, וניהול תבניות הודעה
+            ישירות מהמערכת.
           </p>
         </div>
       </div>
 
-      {/* Card 1: Connection Status & Webhook */}
+      {/* Card 1: Connection Status */}
       <section className="settings-card" aria-labelledby={`${baseId}-status-title`}>
         <div className="smtp-title-row">
           <h3 id={`${baseId}-status-title`} className="settings-card-title">
-            חיבור <bdi dir="ltr">YCloud</bdi> ו-<bdi dir="ltr">WhatsApp Business</bdi>
+            חיבור <bdi dir="ltr">WhatsApp Business</bdi>
           </h3>
           <span
             id="settingsWhatsappMode"
             className={whatsappMode === "real" ? "pill real" : "pill"}
           >
-            {whatsappMode === "real"
-              ? "YCloud: מחובר"
-              : "מצב תרגול (לא הוגדר מפתח YCloud)"}
+            {whatsappMode === "real" ? "מחובר" : "מצב תרגול"}
           </span>
         </div>
 
@@ -422,55 +457,12 @@ export function SettingsWhatsappSection({
             </div>
           ) : (
             <p className="settings-card-desc">
-              כדי לשלוח הודעות אמיתיות יש להגדיר בשרת את{" "}
-              <code dir="ltr">YCLOUD_API_KEY</code> ו-<code dir="ltr">YCLOUD_WHATSAPP_FROM</code>.
-              עד אז המערכת פועלת במצב תרגול בטוח.
+              חיבור השליחה האוטומטית עדיין לא הוגדר בשרת. עד אז המערכת פועלת במצב תרגול בטוח בלי
+              לשלוח הודעות אמיתיות.
             </p>
           )}
-          {wabaId && (
-            <div className="wa-meta-row">
-              <span className="muted">
-                מזהה חשבון (<bdi dir="ltr">WABA</bdi>):
-              </span>
-              <code dir="ltr">{wabaId}</code>
-            </div>
-          )}
-        </div>
-
-        <div className="wa-webhook-box">
-          <div className="wa-webhook-head">
-            <label htmlFor={`${baseId}-webhook-url`}>
-              כתובת <bdi dir="ltr">Webhook</bdi> להגדרת <bdi dir="ltr">YCloud</bdi>
-            </label>
-            <span
-              className={
-                whatsappWebhookConfigured ? "wa-status-pill tone-ok" : "wa-status-pill tone-warn"
-              }
-            >
-              {whatsappWebhookConfigured
-                ? "חתימת Webhook מוגדרת"
-                : "חסר YCLOUD_WEBHOOK_SECRET"}
-            </span>
-          </div>
-          <div className="urlrow">
-            <input
-              id={`${baseId}-webhook-url`}
-              type="text"
-              readOnly
-              dir="ltr"
-              value={webhookUrl}
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <button type="button" className="ghost" onClick={() => void handleCopyWebhook()}>
-              <Icon name="copy" size={14} />
-              <span>העתק כתובת</span>
-            </button>
-          </div>
           <small className="field-hint">
-            ב-<bdi dir="ltr">Cloudflare Zero Trust</bdi> יש לוודא כלל{" "}
-            <bdi dir="ltr">Bypass</bdi> עבור הנתיב <code dir="ltr">/api/webhooks/ycloud</code> בלבד
-            (האימות מתבצע באמצעות חתימת <code dir="ltr">YCloud-Signature</code>). הודעות ממספרים
-            שאינם שמורים ב-<bdi dir="ltr">CRM</bdi> נזרקות מיד ואינן נשמרות.
+            הודעות ממספרים שאינם שמורים ב-<bdi dir="ltr">CRM</bdi> אינן נשמרות במערכת.
           </small>
         </div>
       </section>
@@ -507,7 +499,7 @@ export function SettingsWhatsappSection({
               />
               <span className="wa-switch-copy">
                 <strong>
-                  שלח תזכורות תשלום אוטומטית דרך <bdi dir="ltr">WhatsApp (YCloud)</bdi>
+                  שלח תזכורות תשלום אוטומטית ב-<bdi dir="ltr">WhatsApp</bdi>
                 </strong>
                 <small className="field-hint">
                   {enabledAtDate
@@ -621,17 +613,16 @@ export function SettingsWhatsappSection({
           </div>
         </div>
 
-        {/* Card 3: Meta Templates Per Slot */}
+        {/* Card 3: WhatsApp Templates Per Slot */}
         <div className="settings-card">
           <div className="wa-templates-head">
             <div>
               <h3 className="settings-card-title">
-                תבניות <bdi dir="ltr">Meta</bdi> ב-<bdi dir="ltr">YCloud</bdi> (3 תרחישים)
+                תבניות <bdi dir="ltr">WhatsApp</bdi> (3 תרחישים)
               </h3>
               <p className="settings-card-desc">
-                ניתן לבחור תבנית קיימת מ-<bdi dir="ltr">YCloud</bdi> או ליצור/לערוך תבנית ולשלוח אותה לאישור{" "}
-                <bdi dir="ltr">Meta</bdi> ישירות מכאן — בלי צורך להיכנס לפאנל של{" "}
-                <bdi dir="ltr">YCloud</bdi>.
+                ניתן לבחור תבנית מאושרת קיימת או ליצור ולערוך תבנית ולשלוח אותה לאישור{" "}
+                <bdi dir="ltr">Meta</bdi> ישירות מכאן. ניתן להשתמש בכל המשתנים או רק בחלקם.
               </p>
             </div>
             <button
@@ -641,14 +632,14 @@ export function SettingsWhatsappSection({
               onClick={() => void fetchTemplates(false)}
             >
               <Icon name="refresh-cw" size={14} />
-              <span>{loadingTemplates ? "טוען…" : "רענן תבניות מ-YCloud"}</span>
+              <span>{loadingTemplates ? "טוען…" : "רענן תבניות"}</span>
             </button>
           </div>
 
           {templatesError && (
             <div className="payment-wa-alert payment-wa-alert-warn" role="status">
               <Icon name="alert-triangle" size={15} />
-              <span>לא ניתן לטעון כרגע את רשימת התבניות מ-YCloud: {templatesError}</span>
+              <span>לא ניתן לטעון כרגע את רשימת התבניות: {templatesError}</span>
             </div>
           )}
 
@@ -662,7 +653,10 @@ export function SettingsWhatsappSection({
               const statusInfo = matched ? templateStatusLabel(matched.status) : null;
               const recategorizedWarning =
                 matched && matched.category && matched.category !== "UTILITY";
-              const placeholderMismatch = matched && matched.placeholder_count !== 5;
+              const expectedPlaceholderCount = matched?.placeholder_count;
+              const placeholderMismatch =
+                expectedPlaceholderCount !== undefined &&
+                expectedPlaceholderCount !== current.vars.length;
               const isEditorOpen = editor?.slot === slot;
               const isPending = Boolean(matched && isTemplatePendingReview(matched.status));
 
@@ -693,7 +687,7 @@ export function SettingsWhatsappSection({
                       )}
                       {placeholderMismatch && (
                         <span className="wa-status-pill tone-err">
-                          {matched.placeholder_count}/5 משתנים
+                          {current.vars.length}/{expectedPlaceholderCount} משתנים מוגדרים
                         </span>
                       )}
                     </div>
@@ -701,9 +695,7 @@ export function SettingsWhatsappSection({
 
                   {templates.length > 0 && (
                     <div className="wa-slot-select-row">
-                      <label htmlFor={`${baseId}-${slot}-select`}>
-                        בחר תבנית קיימת מ-<bdi dir="ltr">YCloud</bdi>
-                      </label>
+                      <label htmlFor={`${baseId}-${slot}-select`}>בחר תבנית קיימת</label>
                       <select
                         id={`${baseId}-${slot}-select`}
                         dir="ltr"
@@ -715,12 +707,18 @@ export function SettingsWhatsappSection({
                             return;
                           }
                           const [name, lang] = val.split("::");
+                          const picked = templates.find(
+                            (t) => t.name === name && t.language === (lang || "he"),
+                          );
+                          const resizedVars = picked
+                            ? resizeVarsToCount(current.vars, picked.placeholder_count)
+                            : undefined;
                           onChange((prev) =>
-                            setSlotFields(prev, slot, name ?? "", lang || "he"),
+                            setSlotFields(prev, slot, name ?? "", lang || "he", resizedVars),
                           );
                         }}
                       >
-                        <option value="">— Select template (or type name below) —</option>
+                        <option value="">— בחרי תבנית קיימת (או הקלידי שם למטה) —</option>
                         {templates.map((t) => (
                           <option
                             key={`${t.name}::${t.language}`}
@@ -735,9 +733,7 @@ export function SettingsWhatsappSection({
 
                   <div className="wa-slot-controls">
                     <div className="wa-slot-field">
-                      <label htmlFor={`${baseId}-${slot}-name`}>
-                        שם תבנית ב-<bdi dir="ltr">YCloud</bdi>
-                      </label>
+                      <label htmlFor={`${baseId}-${slot}-name`}>שם תבנית</label>
                       <input
                         id={`${baseId}-${slot}-name`}
                         name={`whatsapp_template_${slot}_name`}
@@ -794,15 +790,61 @@ export function SettingsWhatsappSection({
                         {isEditorOpen
                           ? "סגור עורך"
                           : matched && !isPending
-                            ? "ערוך ושלח לאישור Meta"
-                            : "צור תבנית ושלח ל-Meta"}
+                            ? "ערוך תבנית"
+                            : "צור תבנית חדשה"}
                       </span>
                     </button>
                   </div>
 
+                  {matched && matched.placeholder_count > 0 && !isEditorOpen && (
+                    <div className="wa-slot-vars-row">
+                      <span className="wa-slot-vars-title">
+                        מיפוי משתני התבנית ({matched.placeholder_count}):
+                      </span>
+                      <div className="wa-slot-vars-grid">
+                        {Array.from({ length: matched.placeholder_count }, (_, idx) => {
+                          const assignedVar =
+                            current.vars[idx] ?? WHATSAPP_TEMPLATE_VAR_KEYS[idx] ?? "first_name";
+                          return (
+                            <label key={idx} className="wa-slot-var-item">
+                              <code dir="ltr">{`{{${idx + 1}}}`}</code>
+                              <select
+                                aria-label={`משתנה ${idx + 1} עבור ${meta.title}`}
+                                value={assignedVar}
+                                onChange={(e) => {
+                                  const nextKey = e.target.value as WhatsappTemplateVarKey;
+                                  const nextVars = resizeVarsToCount(
+                                    current.vars,
+                                    matched.placeholder_count,
+                                  );
+                                  nextVars[idx] = nextKey;
+                                  onChange((prev) =>
+                                    setSlotFields(
+                                      prev,
+                                      slot,
+                                      current.name,
+                                      current.language || "he",
+                                      nextVars,
+                                    ),
+                                  );
+                                }}
+                              >
+                                {WHATSAPP_TEMPLATE_VARIABLES.map((v) => (
+                                  <option key={v.key} value={v.key}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {matched?.body_text && !isEditorOpen && (
                     <div className="wa-slot-preview" dir="rtl">
-                      {renderTemplateBodyWithVars(matched.body_text)}
+                      {renderTemplateBodyWithVars(matched.body_text, current.vars)}
                     </div>
                   )}
                 </div>
@@ -810,7 +852,7 @@ export function SettingsWhatsappSection({
             })}
           </div>
           {!templatesLoadedOnce && loadingTemplates && (
-            <small className="field-hint">טוען רשימת תבניות מ-YCloud…</small>
+            <small className="field-hint">טוען רשימת תבניות…</small>
           )}
         </div>
 
@@ -842,11 +884,11 @@ export function SettingsWhatsappSection({
         </div>
       </form>
 
-      {/* Inline Create / Edit Meta Template Card (never nested inside settings form!) */}
+      {/* Inline Create / Edit Template Card (never nested inside settings form!) */}
       {editor && (
         <form
           ref={editorCardRef}
-          id="ycloudTemplateEditorForm"
+          id="whatsappTemplateEditorForm"
           className="settings-card wa-tpl-editor"
           aria-labelledby={`${baseId}-editor-title`}
           onSubmit={(e) => void handleSubmitTemplate(e)}
@@ -854,13 +896,13 @@ export function SettingsWhatsappSection({
           <div className="wa-templates-head">
             <div>
               <h3 id={`${baseId}-editor-title`} className="settings-card-title">
-                {editor.mode === "edit" ? "עריכת תבנית Meta" : "יצירת תבנית Meta חדשה"} —{" "}
+                {editor.mode === "edit" ? "עריכת תבנית WhatsApp" : "יצירת תבנית WhatsApp חדשה"} —{" "}
                 {RECOMMENDED_META_TEMPLATES[editor.slot].title}
               </h3>
               <p className="settings-card-desc">
                 {editor.mode === "edit"
                   ? "Meta מאפשרת לערוך תבנית מאושרת פעם ב-24 שעות (ללא שינוי שם או שפה). לעריכה בשם חדש עברו ל״יצירת תבנית חדשה״."
-                  : "התבנית נשלחת ל-Meta בקטגוריית UTILITY עם ערכי דוגמה בעברית אוטומטית. אישור Meta לוקח לרוב דקות ספורות."}
+                  : "התבנית נשלחת לאישור Meta עם ערכי דוגמה בעברית אוטומטית. אישור לוקח לרוב דקות ספורות."}
               </p>
             </div>
             <button
@@ -871,7 +913,7 @@ export function SettingsWhatsappSection({
                   prev
                     ? {
                         ...prev,
-                        bodyText: RECOMMENDED_META_TEMPLATES[prev.slot].recommendedBody,
+                        bodyText: RECOMMENDED_META_TEMPLATES[prev.slot].recommendedEditorBody,
                       }
                     : null,
                 )
@@ -953,28 +995,41 @@ export function SettingsWhatsappSection({
           </div>
 
           <div className="wa-var-chips" role="group" aria-label="הוסף משתנה לתבנית">
-            <span className="muted">משתנים נדרשים (1–5):</span>
-            {WHATSAPP_TEMPLATE_VARIABLES.map((v) => (
-              <button
-                key={v.index}
-                type="button"
-                className="wa-var-chip"
-                title={`דוגמה: ${v.sample}`}
-                onClick={() =>
-                  setEditor((prev) =>
-                    prev ? { ...prev, bodyText: `${prev.bodyText} ${v.token}` } : null,
-                  )
-                }
-              >
-                <code dir="ltr">{v.token}</code>
-                <span>{v.label}</span>
-              </button>
-            ))}
+            <span className="muted">משתנים זמינים (אפשר להשתמש בכולם, בחלקם או באף אחד):</span>
+            {WHATSAPP_TEMPLATE_VARIABLES.map((v) => {
+              const isUsed = editorUsedVars.has(v.key);
+              return (
+                <button
+                  key={v.key}
+                  type="button"
+                  className={isUsed ? "wa-var-chip is-used" : "wa-var-chip"}
+                  title={`דוגמה: ${v.sample}`}
+                  onClick={() =>
+                    setEditor((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            bodyText: insertTokenAtSelection(
+                              editorBodyRef.current,
+                              prev.bodyText,
+                              v.namedToken,
+                            ),
+                          }
+                        : null,
+                    )
+                  }
+                >
+                  <span>{v.label}</span>
+                  <code dir="ltr">{v.namedToken}</code>
+                </button>
+              );
+            })}
           </div>
 
           <div className="wa-slot-field">
             <label htmlFor={`${baseId}-ed-body`}>נוסח התבנית (גוף ההודעה)</label>
             <textarea
+              ref={editorBodyRef}
               id={`${baseId}-ed-body`}
               rows={5}
               dir="rtl"
@@ -998,6 +1053,13 @@ export function SettingsWhatsappSection({
           <div className="wa-api-preview-card">
             <div className="wa-api-preview-head">
               <span>תצוגה מקדימה עם נתונים לדוגמה</span>
+              {compiledEditor && compiledEditor.ok && (
+                <span className="muted">
+                  {compiledEditor.placeholderCount === 0
+                    ? "ללא משתנים"
+                    : `${compiledEditor.placeholderCount} משתנים`}
+                </span>
+              )}
             </div>
             <div className="wa-api-preview-bubble" dir="rtl">
               {editorPreview.split(/(https?:\/\/\S+)/g).map((part, idx) =>
@@ -1045,7 +1107,7 @@ export function SettingsWhatsappSection({
               }
             >
               <Icon name="send" size={14} />
-              <span>{submittingTemplate ? "שולח ל-Meta…" : "שלח לאישור Meta"}</span>
+              <span>{submittingTemplate ? "שולח לאישור…" : "שלח לאישור Meta"}</span>
             </button>
           </div>
         </form>

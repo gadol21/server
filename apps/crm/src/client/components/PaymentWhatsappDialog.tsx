@@ -299,7 +299,7 @@ export function PaymentWhatsappDialog({
                     onClick={() => setChannelMode("ycloud")}
                   >
                     <Icon name="send" size={14} />
-                    <span>שליחה ישירה (YCloud)</span>
+                    <span>שליחה ישירה</span>
                   </button>
                   <button
                     type="button"
@@ -309,7 +309,7 @@ export function PaymentWhatsappDialog({
                     onClick={() => setChannelMode("manual")}
                   >
                     <Icon name="whatsapp" size={14} />
-                    <span>ערוך ופתח ב-WhatsApp ידנית (wa.me)</span>
+                    <span>עריכה ושליחה ידנית</span>
                   </button>
                 </div>
               )}
@@ -329,7 +329,7 @@ export function PaymentWhatsappDialog({
                 )}
                 {isYCloudMode ? (
                   <small className="field-hint">
-                    ההודעה תישלח ישירות ממספר ה-WhatsApp Business באמצעות תבנית Meta מאושרת (
+                    ההודעה תישלח ישירות ממספר ה-WhatsApp Business באמצעות תבנית מאושרת (
                     <code dir="ltr">{preview.apiTemplateName}</code>) ותופיע גם בשיחה בטלפון.
                   </small>
                 ) : (
@@ -343,7 +343,7 @@ export function PaymentWhatsappDialog({
                 <div className="payment-wa-alert payment-wa-alert-warn" role="status">
                   <Icon name="alert-triangle" size={16} />
                   <span>
-                    מצב תרגול: חיבור YCloud אינו מוגדר בשרת, ולכן הלחיצה תרשום שליחת הדגמה בלבד בלי לשלוח הודעה אמיתית.
+                    מצב תרגול: חיבור WhatsApp אוטומטי אינו מוגדר בשרת, ולכן הלחיצה תרשום שליחת הדגמה בלבד בלי לשלוח הודעה אמיתית.
                   </span>
                 </div>
               )}
@@ -352,7 +352,7 @@ export function PaymentWhatsappDialog({
                 <div className="payment-wa-alert payment-wa-alert-warn" role="status">
                   <Icon name="alert-triangle" size={16} />
                   <span>
-                    שליחה ישירה דרך YCloud אינה זמינה כרגע (חסרים: {preview.apiMissingFields.join(", ")}) — ניתן לשלוח ידנית דרך wa.me למטה.
+                    שליחה ישירה אינה זמינה כרגע (חסרים: {preview.apiMissingFields.join(", ")}) — ניתן לשלוח ידנית למטה.
                   </span>
                 </div>
               )}
@@ -378,7 +378,7 @@ export function PaymentWhatsappDialog({
               {isYCloudMode ? (
                 <div className="wa-api-preview-card">
                   <div className="wa-api-preview-head">
-                    <span>תצוגה מקדימה לתבנית Meta</span>
+                    <span>תצוגה מקדימה להודעה</span>
                     <span className="wa-tpl-code-badge" dir="ltr">
                       {preview.apiTemplateName} ({preview.apiTemplateLanguage})
                     </span>
@@ -439,7 +439,7 @@ export function PaymentWhatsappDialog({
                     ? "שולח…"
                     : "פותח…"
                   : isYCloudMode
-                    ? "שלח ב-WhatsApp (YCloud)"
+                    ? "שלח עכשיו ב-WhatsApp"
                     : "פתח ב-WhatsApp"}
               </span>
             </button>

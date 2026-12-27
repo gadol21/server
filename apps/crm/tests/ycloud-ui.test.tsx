@@ -6,7 +6,9 @@ import { CustomerActivityTimeline } from "../src/client/components/CustomerActiv
 import { ConfirmProvider } from "../src/client/components/ConfirmDialog.js";
 import { PaymentRemindersStrip } from "../src/client/components/PaymentRemindersStrip.js";
 import { PaymentWhatsappDialog } from "../src/client/components/PaymentWhatsappDialog.js";
+import { SettingsWhatsappSection } from "../src/client/components/SettingsWhatsappSection.js";
 import { ToastProvider } from "../src/client/components/Toast.js";
+import { DEFAULT_SETTINGS } from "../src/server/defaults.js";
 import type { CustomerTimelineItem, PaymentReminderItem } from "../src/shared/types.js";
 
 function makeReminder(overrides: Partial<PaymentReminderItem> = {}): PaymentReminderItem {
@@ -40,8 +42,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("YCloud WhatsApp UI components", () => {
-  it("defaults PaymentWhatsappDialog to YCloud direct send and allows switching to manual wa.me", async () => {
+describe("WhatsApp UI components", () => {
+  it("defaults PaymentWhatsappDialog to direct send without exposing YCloud and allows switching to manual send", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
@@ -67,26 +69,29 @@ describe("YCloud WhatsApp UI components", () => {
       </ToastProvider>,
     );
 
-    // Defaults to YCloud tab with rendered Meta template preview and direct send CTA
+    // No YCloud branding visible to the user
+    expect(document.body.textContent).not.toMatch(/ycloud/i);
+
+    // Defaults to direct send tab with rendered template preview and direct send CTA
     expect(
       screen.getByRole("tab", { name: /שליחה ישירה/ }).getAttribute("aria-selected"),
     ).toBe("true");
     expect(screen.getByText(/היי דנה, תזכורת לשיעור פיתוח קול הקרוב/)).toBeTruthy();
     const sendBtn = screen.getByRole("button", {
-      name: /שלח ב-WhatsApp \(YCloud\)/,
+      name: /שלח עכשיו ב-WhatsApp/,
     }) as HTMLButtonElement;
     expect(sendBtn.disabled).toBe(false);
 
-    // Switching to manual wa.me tab reveals editable textarea and wa.me button
-    await user.click(screen.getByRole("tab", { name: /wa\.me/ }));
+    // Switching to manual tab reveals editable textarea and open-in-WhatsApp button
+    await user.click(screen.getByRole("tab", { name: /עריכה ושליחה ידנית/ }));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
       "היי דנה, תזכורת ידנית",
     );
     expect(screen.getByRole("button", { name: "פתח ב-WhatsApp" })).toBeTruthy();
 
-    // Switching back to YCloud and submitting calls POST /api/payment-reminders/42/send
+    // Switching back to direct send and submitting calls POST /api/payment-reminders/42/send
     await user.click(screen.getByRole("tab", { name: /שליחה ישירה/ }));
-    await user.click(screen.getByRole("button", { name: /שלח ב-WhatsApp \(YCloud\)/ }));
+    await user.click(screen.getByRole("button", { name: /שלח עכשיו ב-WhatsApp/ }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -95,6 +100,85 @@ describe("YCloud WhatsApp UI components", () => {
       );
     });
     expect(onSent).toHaveBeenCalledWith(7);
+  });
+
+  it("hides YCloud branding and webhook URL in SettingsWhatsappSection and allows subset-variable templates", async () => {
+    const user = userEvent.setup();
+    const postedPayloads: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/settings/whatsapp/templates" && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({ whatsapp_mode: "real", waba_id: "waba_1", templates: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "/api/settings/whatsapp/templates" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        postedPayloads.push(body);
+        return new Response(
+          JSON.stringify({
+            template: {
+              waba_id: "waba_1",
+              name: body.name,
+              language: body.language,
+              category: "UTILITY",
+              status: "PENDING",
+              body_text: body.body_text,
+              placeholder_count: 2,
+            },
+            assigned_slot: body.slot,
+            variables: body.variables,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <ToastProvider>
+        <SettingsWhatsappSection
+          general={DEFAULT_SETTINGS}
+          baseline={DEFAULT_SETTINGS}
+          whatsappMode="real"
+          whatsappFrom="+972501112233"
+          saving={false}
+          isDirty={false}
+          onChange={() => {}}
+          onReset={() => {}}
+          onSubmit={(e) => e.preventDefault()}
+          onTemplatesAssigned={async () => {}}
+        />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+
+    // Neither "YCloud" nor any webhook URL input appears on the page
+    expect(document.body.textContent).not.toMatch(/ycloud/i);
+    expect(document.body.textContent).not.toMatch(/webhook/i);
+    expect(screen.queryByDisplayValue(/\/api\/webhooks/)).toBeNull();
+
+    // Open template editor for first slot and submit a 2-variable template (only first_name & payment_link)
+    const createButtons = screen.getAllByRole("button", { name: /צור תבנית חדשה/ });
+    await user.click(createButtons[0]!);
+
+    const bodyInput = screen.getByLabelText("נוסח התבנית (גוף ההודעה)") as HTMLTextAreaElement;
+    await user.clear(bodyInput);
+    await user.click(bodyInput);
+    await user.paste("היי {first_name}, קישור לתשלום: {payment_link}.");
+
+    expect(screen.getByText("2 משתנים")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /שלח לאישור Meta/ }));
+
+    await waitFor(() => expect(postedPayloads).toHaveLength(1));
+    expect(postedPayloads[0]).toMatchObject({
+      body_text: "היי {{1}}, קישור לתשלום: {{2}}.",
+      variables: ["first_name", "payment_link"],
+      sample_values: ["דנה", "https://app.sumit.co.il/pay/example"],
+    });
   });
 
   it("renders a Failed badge and retry button copy in PaymentRemindersStrip when last_delivery_status is failed", () => {

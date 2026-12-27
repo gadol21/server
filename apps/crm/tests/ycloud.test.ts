@@ -48,7 +48,9 @@ import type {
   YCloudTemplateRecord,
 } from "../src/shared/types.js";
 import {
+  compileWhatsappTemplateBody,
   extractMetaPlaceholderIndices,
+  metaBodyToEditorBody,
   RECOMMENDED_META_TEMPLATES,
   renderMetaTemplatePreview,
   validateMetaTemplateBody,
@@ -609,7 +611,38 @@ describe("Meta template structural validation & rendering", () => {
     expect(validateMetaTemplateBody("שלום {{1}} {{2}} בתאריך {{3}} סכום {{4}} קישור {{5}}!").ok).toBe(
       false,
     );
-    expect(validateMetaTemplateBody("שלום {{1}} על {{2}} בתאריך {{3}} סכום {{4}}!").ok).toBe(false);
+    // Subset (0..4) templates are allowed as long as placeholders are sequential with no gaps
+    expect(validateMetaTemplateBody("שלום {{1}} על {{2}} בתאריך {{3}} סכום {{4}}!")).toEqual({
+      ok: true,
+      placeholderCount: 4,
+    });
+    expect(validateMetaTemplateBody("תזכורת קצרה להסדיר תשלום עבור השיעור, תודה!")).toEqual({
+      ok: true,
+      placeholderCount: 0,
+    });
+    // Gaps (skipping {{2}}) and >5 variables are still rejected
+    expect(validateMetaTemplateBody("שלום {{1}} והקישור {{3}}!").ok).toBe(false);
+    expect(
+      validateMetaTemplateBody("א {{1}} ב {{2}} ג {{3}} ד {{4}} ה {{5}} ו {{6}}!").ok,
+    ).toBe(false);
+
+    // Named-token compilation produces consecutive {{1}}..{{N}} and ordered variables
+    const compiledSubset = compileWhatsappTemplateBody(
+      "היי {first_name}, קישור להסדרת תשלום: {payment_link}. תודה!",
+    );
+    expect(compiledSubset).toEqual({
+      ok: true,
+      metaBody: "היי {{1}}, קישור להסדרת תשלום: {{2}}. תודה!",
+      variables: ["first_name", "payment_link"],
+      samples: ["דנה", "https://app.sumit.co.il/pay/example"],
+      placeholderCount: 2,
+    });
+    expect(
+      metaBodyToEditorBody("היי {{1}}, קישור להסדרת תשלום: {{2}}. תודה!", [
+        "first_name",
+        "payment_link",
+      ]),
+    ).toBe("היי {first_name}, קישור להסדרת תשלום: {payment_link}. תודה!");
 
     const rendered = renderMetaTemplatePreview("היי {{1}}, {{2}} ב-{{3}} ({{4}}): {{5}}.", [
       "דנה",
@@ -1166,6 +1199,83 @@ describe("CrmService + Hono API + Webhook + MCP end-to-end YCloud flows", () => 
     } finally {
       await client.close();
     }
+  });
+
+  it("supports creating and sending templates that use only a subset of variables (or zero variables)", async () => {
+    const { store, app, ycloud } = setup();
+    // Performance without price_ils — should succeed when template does not use {price}
+    store.performances.push(
+      makePerformance({ id: 31, event_date: "2026-05-14", price_ils: null }),
+    );
+
+    // Create a 2-variable template using named placeholders ({first_name} and {payment_link} only)
+    const createRes = await app.request("/api/settings/whatsapp/templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "create",
+        slot: "payment_reminder_before",
+        name: "crm_short_reminder",
+        language: "he",
+        body_text: "היי {first_name}, מזכירה להסדיר תשלום כאן: {payment_link}. תודה!",
+        assign_to_slot: true,
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const createdJson = (await createRes.json()) as {
+      template: { body_text: string; placeholder_count: number };
+      variables: string[];
+    };
+    expect(createdJson.template.body_text).toBe(
+      "היי {{1}}, מזכירה להסדיר תשלום כאן: {{2}}. תודה!",
+    );
+    expect(createdJson.template.placeholder_count).toBe(2);
+    expect(createdJson.variables).toEqual(["first_name", "payment_link"]);
+    expect(store.settings.whatsapp_template_before_vars).toEqual(["first_name", "payment_link"]);
+
+    // Sending reminder for performance with price_ils=null succeeds with exactly 2 params
+    const sendRes = await app.request("/api/payment-reminders/31/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phase: "before" }),
+    });
+    expect(sendRes.status).toBe(200);
+    expect(ycloud.sent).toHaveLength(1);
+    expect(ycloud.sent[0]?.bodyParams).toEqual(["דנה", "https://pay.example.com/vocal"]);
+
+    // 0-variable template creates without example.body_text and sends without body components
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      if (init?.body) capturedBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({
+          wabaId: "waba_1",
+          name: "crm_no_vars",
+          language: "he",
+          category: "UTILITY",
+          status: "PENDING",
+          components: [{ type: "BODY", text: "תזכורת קצרה להסדרת תשלום, תודה!" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const httpClient = new HttpYCloudClient(
+      {
+        apiKey: "k",
+        whatsappFrom: "+972501112233",
+        webhookSecret: "s",
+        wabaId: "waba_1",
+        baseUrl: "https://api.ycloud.com/v2",
+      },
+      mockFetch,
+    );
+    await httpClient.createTemplate({
+      name: "crm_no_vars",
+      language: "he",
+      bodyText: "תזכורת קצרה להסדרת תשלום, תודה!",
+    });
+    const createdBody = capturedBodies[0] as { components: Array<Record<string, unknown>> };
+    expect(createdBody.components[0]?.example).toBeUndefined();
   });
 
   it("works in simulated mode when YCloud credentials are unset", async () => {

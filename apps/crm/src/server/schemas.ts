@@ -244,10 +244,22 @@ export const settingsSchema = z.object({
     .describe("Friday cutoff hour (HH:MM) after which Shabbat pause begins."),
   whatsapp_template_payment_link_name: trimmedString.max(512).optional(),
   whatsapp_template_payment_link_lang: trimmedString.max(32).optional(),
+  whatsapp_template_payment_link_vars: z
+    .array(z.enum(["first_name", "event_title", "date", "price", "payment_link"]))
+    .max(5)
+    .optional(),
   whatsapp_template_before_name: trimmedString.max(512).optional(),
   whatsapp_template_before_lang: trimmedString.max(32).optional(),
+  whatsapp_template_before_vars: z
+    .array(z.enum(["first_name", "event_title", "date", "price", "payment_link"]))
+    .max(5)
+    .optional(),
   whatsapp_template_after_name: trimmedString.max(512).optional(),
   whatsapp_template_after_lang: trimmedString.max(32).optional(),
+  whatsapp_template_after_vars: z
+    .array(z.enum(["first_name", "event_title", "date", "price", "payment_link"]))
+    .max(5)
+    .optional(),
 });
 
 export const statusSchema = z.object({
@@ -709,6 +721,10 @@ export const upsertYCloudTemplateSchema = z.object({
     ),
   language: trimmedString.min(2).max(32).default("he"),
   body_text: z.string().trim().min(1, "תוכן התבנית לא יכול להיות ריק").max(1024),
+  variables: z
+    .array(z.enum(["first_name", "event_title", "date", "price", "payment_link"]))
+    .max(5)
+    .optional(),
   sample_values: z.array(trimmedString.min(1)).max(10).optional(),
   assign_to_slot: z.boolean().optional(),
 });

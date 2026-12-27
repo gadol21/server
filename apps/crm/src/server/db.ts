@@ -33,11 +33,13 @@ import {
   type SumitReceiptRecord,
   type SumitReceiptStatus,
   type WhatsappDeliveryStatus,
+  type WhatsappTemplateVarKey,
 } from "../shared/types.js";
 import {
   DEFAULT_WHATSAPP_FRIDAY_CUTOFF,
   DEFAULT_WHATSAPP_SEND_END,
   DEFAULT_WHATSAPP_SEND_START,
+  normalizeWhatsappTemplateVars,
 } from "../shared/whatsappTemplates.js";
 import {
   DEFAULT_PAYMENT_LINK_TEMPLATE,
@@ -162,10 +164,13 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     whatsapp_friday_cutoff_time VARCHAR(10) NOT NULL DEFAULT '14:00',
     whatsapp_template_payment_link_name VARCHAR(512) NOT NULL DEFAULT '',
     whatsapp_template_payment_link_lang VARCHAR(32) NOT NULL DEFAULT 'he',
+    whatsapp_template_payment_link_vars VARCHAR(255) NULL DEFAULT NULL,
     whatsapp_template_before_name VARCHAR(512) NOT NULL DEFAULT '',
     whatsapp_template_before_lang VARCHAR(32) NOT NULL DEFAULT 'he',
+    whatsapp_template_before_vars VARCHAR(255) NULL DEFAULT NULL,
     whatsapp_template_after_name VARCHAR(512) NOT NULL DEFAULT '',
-    whatsapp_template_after_lang VARCHAR(32) NOT NULL DEFAULT 'he'
+    whatsapp_template_after_lang VARCHAR(32) NOT NULL DEFAULT 'he',
+    whatsapp_template_after_vars VARCHAR(255) NULL DEFAULT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS products (
     product_key VARCHAR(64) PRIMARY KEY,
@@ -426,10 +431,24 @@ interface SettingsRow extends RowDataPacket {
   whatsapp_friday_cutoff_time?: string | null;
   whatsapp_template_payment_link_name?: string | null;
   whatsapp_template_payment_link_lang?: string | null;
+  whatsapp_template_payment_link_vars?: string | null;
   whatsapp_template_before_name?: string | null;
   whatsapp_template_before_lang?: string | null;
+  whatsapp_template_before_vars?: string | null;
   whatsapp_template_after_name?: string | null;
   whatsapp_template_after_lang?: string | null;
+  whatsapp_template_after_vars?: string | null;
+}
+
+function parseTemplateVarsJson(raw: string | null | undefined): WhatsappTemplateVarKey[] {
+  if (raw === null || raw === undefined) return normalizeWhatsappTemplateVars(null);
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) return normalizeWhatsappTemplateVars(parsed);
+  } catch {
+    // Fall back to default all-5 variables on corrupt legacy data.
+  }
+  return normalizeWhatsappTemplateVars(null);
 }
 
 interface ProductRow extends RowDataPacket {
@@ -1285,10 +1304,13 @@ export class CrmStore {
       ["whatsapp_friday_cutoff_time", "ALTER TABLE app_settings ADD COLUMN whatsapp_friday_cutoff_time VARCHAR(10) NOT NULL DEFAULT '14:00'"],
       ["whatsapp_template_payment_link_name", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_payment_link_name VARCHAR(512) NOT NULL DEFAULT ''"],
       ["whatsapp_template_payment_link_lang", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_payment_link_lang VARCHAR(32) NOT NULL DEFAULT 'he'"],
+      ["whatsapp_template_payment_link_vars", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_payment_link_vars VARCHAR(255) NULL DEFAULT NULL"],
       ["whatsapp_template_before_name", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_before_name VARCHAR(512) NOT NULL DEFAULT ''"],
       ["whatsapp_template_before_lang", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_before_lang VARCHAR(32) NOT NULL DEFAULT 'he'"],
+      ["whatsapp_template_before_vars", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_before_vars VARCHAR(255) NULL DEFAULT NULL"],
       ["whatsapp_template_after_name", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_after_name VARCHAR(512) NOT NULL DEFAULT ''"],
       ["whatsapp_template_after_lang", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_after_lang VARCHAR(32) NOT NULL DEFAULT 'he'"],
+      ["whatsapp_template_after_vars", "ALTER TABLE app_settings ADD COLUMN whatsapp_template_after_vars VARCHAR(255) NULL DEFAULT NULL"],
     ]);
   }
 
@@ -1633,9 +1655,9 @@ export class CrmStore {
               whatsapp_auto_reminders_enabled, whatsapp_auto_reminders_enabled_at,
               whatsapp_send_start_time, whatsapp_send_end_time,
               whatsapp_skip_shabbat, whatsapp_friday_cutoff_time,
-              whatsapp_template_payment_link_name, whatsapp_template_payment_link_lang,
-              whatsapp_template_before_name, whatsapp_template_before_lang,
-              whatsapp_template_after_name, whatsapp_template_after_lang
+              whatsapp_template_payment_link_name, whatsapp_template_payment_link_lang, whatsapp_template_payment_link_vars,
+              whatsapp_template_before_name, whatsapp_template_before_lang, whatsapp_template_before_vars,
+              whatsapp_template_after_name, whatsapp_template_after_lang, whatsapp_template_after_vars
        FROM app_settings WHERE id = 1`,
     );
     const sRow = settingsRows[0];
@@ -1666,10 +1688,15 @@ export class CrmStore {
           whatsapp_template_payment_link_name: sRow.whatsapp_template_payment_link_name ?? "",
           whatsapp_template_payment_link_lang:
             sRow.whatsapp_template_payment_link_lang?.trim() || "he",
+          whatsapp_template_payment_link_vars: parseTemplateVarsJson(
+            sRow.whatsapp_template_payment_link_vars,
+          ),
           whatsapp_template_before_name: sRow.whatsapp_template_before_name ?? "",
           whatsapp_template_before_lang: sRow.whatsapp_template_before_lang?.trim() || "he",
+          whatsapp_template_before_vars: parseTemplateVarsJson(sRow.whatsapp_template_before_vars),
           whatsapp_template_after_name: sRow.whatsapp_template_after_name ?? "",
           whatsapp_template_after_lang: sRow.whatsapp_template_after_lang?.trim() || "he",
+          whatsapp_template_after_vars: parseTemplateVarsJson(sRow.whatsapp_template_after_vars),
         }
       : { ...DEFAULT_SETTINGS };
 
@@ -1750,6 +1777,11 @@ export class CrmStore {
       settings.whatsapp_template_payment_link_lang?.trim() ||
       existing.whatsapp_template_payment_link_lang ||
       "he";
+    const tplLinkVars = normalizeWhatsappTemplateVars(
+      settings.whatsapp_template_payment_link_vars !== undefined
+        ? settings.whatsapp_template_payment_link_vars
+        : existing.whatsapp_template_payment_link_vars,
+    );
     const tplBeforeName =
       settings.whatsapp_template_before_name !== undefined
         ? settings.whatsapp_template_before_name.trim()
@@ -1758,6 +1790,11 @@ export class CrmStore {
       settings.whatsapp_template_before_lang?.trim() ||
       existing.whatsapp_template_before_lang ||
       "he";
+    const tplBeforeVars = normalizeWhatsappTemplateVars(
+      settings.whatsapp_template_before_vars !== undefined
+        ? settings.whatsapp_template_before_vars
+        : existing.whatsapp_template_before_vars,
+    );
     const tplAfterName =
       settings.whatsapp_template_after_name !== undefined
         ? settings.whatsapp_template_after_name.trim()
@@ -1766,6 +1803,11 @@ export class CrmStore {
       settings.whatsapp_template_after_lang?.trim() ||
       existing.whatsapp_template_after_lang ||
       "he";
+    const tplAfterVars = normalizeWhatsappTemplateVars(
+      settings.whatsapp_template_after_vars !== undefined
+        ? settings.whatsapp_template_after_vars
+        : existing.whatsapp_template_after_vars,
+    );
 
     await this.pool.execute(
       `UPDATE app_settings
@@ -1782,10 +1824,13 @@ export class CrmStore {
            whatsapp_friday_cutoff_time = ?,
            whatsapp_template_payment_link_name = ?,
            whatsapp_template_payment_link_lang = ?,
+           whatsapp_template_payment_link_vars = ?,
            whatsapp_template_before_name = ?,
            whatsapp_template_before_lang = ?,
+           whatsapp_template_before_vars = ?,
            whatsapp_template_after_name = ?,
-           whatsapp_template_after_lang = ?
+           whatsapp_template_after_lang = ?,
+           whatsapp_template_after_vars = ?
        WHERE id = 1`,
       [
         settings.business_name,
@@ -1805,10 +1850,13 @@ export class CrmStore {
         fridayCutoff,
         tplLinkName,
         tplLinkLang,
+        JSON.stringify(tplLinkVars),
         tplBeforeName,
         tplBeforeLang,
+        JSON.stringify(tplBeforeVars),
         tplAfterName,
         tplAfterLang,
+        JSON.stringify(tplAfterVars),
       ],
     );
     return {
@@ -1824,10 +1872,13 @@ export class CrmStore {
       whatsapp_friday_cutoff_time: fridayCutoff,
       whatsapp_template_payment_link_name: tplLinkName,
       whatsapp_template_payment_link_lang: tplLinkLang,
+      whatsapp_template_payment_link_vars: tplLinkVars,
       whatsapp_template_before_name: tplBeforeName,
       whatsapp_template_before_lang: tplBeforeLang,
+      whatsapp_template_before_vars: tplBeforeVars,
       whatsapp_template_after_name: tplAfterName,
       whatsapp_template_after_lang: tplAfterLang,
+      whatsapp_template_after_vars: tplAfterVars,
     };
   }
 

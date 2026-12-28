@@ -439,6 +439,7 @@ export interface AppConfigSummary {
   google_calendar_configured?: boolean;
   google_calendar_target?: string;
   gemini_configured?: boolean;
+  push_enabled?: boolean;
 }
 
 export interface AppStateResponse {
@@ -550,3 +551,58 @@ export interface ImportCommitResponse {
   warnings: number;
   by_product: Record<string, number>;
 }
+
+export const PUSH_NOTIFICATION_CATEGORIES = [
+  "morning_digest",
+  "upcoming_event",
+  "payment_reminders",
+  "sumit_receipts",
+  "calendar_and_followups",
+] as const;
+export type PushNotificationCategory = (typeof PUSH_NOTIFICATION_CATEGORIES)[number];
+
+export interface PushNotificationPreferences {
+  morning_digest_enabled: boolean;
+  /** Israel local time in HH:MM format (e.g. "08:30"). */
+  morning_digest_time: string;
+  upcoming_event_enabled: boolean;
+  /** Minutes before a scheduled performance or lesson to send the reminder (15..240). */
+  upcoming_event_lead_minutes: number;
+  payment_reminders_enabled: boolean;
+  /** Israel local time in HH:MM format (e.g. "18:00"). */
+  payment_reminders_time: string;
+  sumit_receipts_enabled: boolean;
+  calendar_and_followups_enabled: boolean;
+}
+
+export interface PushSubscriptionSummary {
+  id: string;
+  device_label: string;
+  created_at: string;
+  last_seen_at: string;
+  last_sent_at: string | null;
+}
+
+export interface PushConfigResponse {
+  enabled: boolean;
+  public_key: string | null;
+  preferences: PushNotificationPreferences;
+  subscriptions: PushSubscriptionSummary[];
+  subscriber_count: number;
+}
+
+export interface PushNotificationPayload {
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+  renotify?: boolean;
+  category: PushNotificationCategory | "test";
+}
+
+export interface PushTestResponse {
+  sent: number;
+  failed: number;
+  removed: number;
+}
+

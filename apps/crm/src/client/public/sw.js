@@ -236,3 +236,74 @@ self.addEventListener("fetch", (event) => {
     }),
   );
 });
+
+// ---- Web Push notifications ----
+function resolveSafePushUrl(rawUrl) {
+  try {
+    const parsed = new URL(typeof rawUrl === "string" && rawUrl ? rawUrl : "/", self.location.origin);
+    if (parsed.origin !== self.location.origin) return "/";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/";
+  }
+}
+
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : "" };
+  }
+  const title = typeof data.title === "string" && data.title.trim() ? data.title.trim() : "התראה מ-CRM";
+  const body = typeof data.body === "string" ? data.body : "";
+  const tag = typeof data.tag === "string" && data.tag ? data.tag : "crm-notification";
+  const url = resolveSafePushUrl(data.url);
+
+  // iOS Safari requires every push event to display a visible notification.
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: "/icon-192.png",
+      badge: "/favicon-32.png",
+      lang: "he",
+      dir: "rtl",
+      tag,
+      renotify: Boolean(data.renotify),
+      data: { url },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetPath = resolveSafePushUrl(event.notification.data?.url);
+  const targetFullUrl = new URL(targetPath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (all) => {
+      const existing = all.find((c) => {
+        try {
+          return new URL(c.url).origin === self.location.origin;
+        } catch {
+          return false;
+        }
+      });
+      if (existing) {
+        try {
+          existing.postMessage({ type: "push-navigate", url: targetPath });
+        } catch {
+          // ignore postMessage errors
+        }
+        if (typeof existing.focus === "function") {
+          return existing.focus();
+        }
+      }
+      if (typeof self.clients.openWindow === "function") {
+        return self.clients.openWindow(targetFullUrl);
+      }
+      return undefined;
+    }),
+  );
+});
+

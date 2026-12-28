@@ -705,3 +705,52 @@ export const approveCalendarLessonImportSchema = z.object({
   payment_reminder_before_enabled: z.boolean().optional(),
   payment_reminder_after_enabled: z.boolean().optional(),
 });
+
+export const pushSubscribeSchema = z.object({
+  endpoint: trimmedString.min(1, "כתובת התראה לא תקינה").max(2048, "כתובת התראה ארוכה מדי"),
+  keys: z.object({
+    p256dh: trimmedString.min(1, "מפתח הצפנה חסר").max(255),
+    auth: trimmedString.min(1, "מפתח אימות חסר").max(255),
+  }),
+});
+
+export const pushStatusSchema = z.object({
+  endpoint: trimmedString.min(1).max(2048),
+});
+
+export const pushUnsubscribeSchema = z
+  .object({
+    endpoint: trimmedString.min(1).max(2048).optional(),
+    id: trimmedString
+      .regex(/^[a-f0-9]{64}$/i, "מזהה מכשיר לא תקין")
+      .optional(),
+  })
+  .refine((data) => Boolean(data.endpoint || data.id), {
+    message: "יש לציין מכשיר להסרה",
+  });
+
+export const pushPreferencesSchema = z.object({
+  morning_digest_enabled: z.boolean(),
+  morning_digest_time: z
+    .string()
+    .trim()
+    .regex(TIME_24H_RE, "שעת תדריך הבוקר אינה תקינה (HH:MM)"),
+  upcoming_event_enabled: z.boolean(),
+  upcoming_event_lead_minutes: z.coerce
+    .number({ message: "זמן ההתראה לפני אירוע אינו תקין" })
+    .int()
+    .min(15, "זמן ההתראה חייב להיות לפחות 15 דקות")
+    .max(240, "זמן ההתראה יכול להיות עד 4 שעות"),
+  payment_reminders_enabled: z.boolean(),
+  payment_reminders_time: z
+    .string()
+    .trim()
+    .regex(TIME_24H_RE, "שעת תזכורות התשלום אינה תקינה (HH:MM)"),
+  sumit_receipts_enabled: z.boolean(),
+  calendar_and_followups_enabled: z.boolean(),
+});
+
+export const pushTestSchema = z.object({
+  endpoint: trimmedString.min(1).max(2048).optional(),
+});
+

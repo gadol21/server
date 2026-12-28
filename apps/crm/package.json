@@ -21,10 +21,12 @@
     "fflate": "^0.8.2",
     "hono": "^5.0.5",
     "iconv-lite": "^0.7.3",
+    "input-switch-polyfill": "^1.12.0",
     "mysql2": "^3.27.0",
     "nodemailer": "^11.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -35,6 +37,7 @@
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^6.4.0",
     "jsdom": "^31.3.0",
     "tsx": "^4.19.3",

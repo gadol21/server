@@ -37,6 +37,7 @@ import {
   type ProductFormState,
   type ProductSubTab,
 } from "./SettingsProductsSection.js";
+import { SettingsNotificationsSection } from "./SettingsNotificationsSection.js";
 import { SettingsTemplatesSection } from "./SettingsTemplatesSection.js";
 import { useToast } from "./Toast.js";
 
@@ -50,6 +51,7 @@ export interface SettingsViewProps {
   runningFollowups?: boolean;
   onSelectSection: (section: SettingsSection) => void;
   onRunFollowups?: () => void;
+  onOpenInstallPwa?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onBack: () => void;
   onChanged: () => Promise<void>;
@@ -80,6 +82,7 @@ export function SettingsView({
   runningFollowups = false,
   onSelectSection,
   onRunFollowups,
+  onOpenInstallPwa,
   onDirtyChange,
   onBack,
   onChanged,
@@ -144,6 +147,7 @@ export function SettingsView({
   const [savingProduct, setSavingProduct] = useState(false);
   const [deletingProduct, setDeletingProduct] = useState(false);
   const [durationLinksError, setDurationLinksError] = useState<string | null>(null);
+  const [isNotificationsDirty, setIsNotificationsDirty] = useState(false);
 
   const syncProductSelection = useCallback((list: ProductConfig[], preferredKey?: string) => {
     setDurationLinksError(null);
@@ -225,7 +229,11 @@ export function SettingsView({
   );
 
   const hasAnyDirty =
-    isGeneralProfileDirty || isTemplatesDirty || isFollowupDaysDirty || isProductDirty;
+    isGeneralProfileDirty ||
+    isTemplatesDirty ||
+    isFollowupDaysDirty ||
+    isNotificationsDirty ||
+    isProductDirty;
 
   useEffect(() => {
     onDirtyChange?.(hasAnyDirty);
@@ -238,6 +246,7 @@ export function SettingsView({
         (currentSection === "general" && isGeneralProfileDirty) ||
         (currentSection === "templates" && isTemplatesDirty) ||
         (currentSection === "email" && isFollowupDaysDirty) ||
+        (currentSection === "notifications" && isNotificationsDirty) ||
         (currentSection === "products" && isProductDirty);
       if (!dirty) return true;
 
@@ -269,6 +278,8 @@ export function SettingsView({
         }));
       } else if (currentSection === "email") {
         setFollowupDaysText(followupDaysBaselineText);
+      } else if (currentSection === "notifications") {
+        setIsNotificationsDirty(false);
       } else if (currentSection === "products") {
         setProductForm(productBaseline);
         setDurationLinksError(null);
@@ -281,6 +292,7 @@ export function SettingsView({
       generalBaseline,
       isFollowupDaysDirty,
       isGeneralProfileDirty,
+      isNotificationsDirty,
       isProductDirty,
       isTemplatesDirty,
       productBaseline,
@@ -744,7 +756,7 @@ export function SettingsView({
   const navItems: ReadonlyArray<{
     id: SettingsSection;
     label: string;
-    icon: "sliders" | "whatsapp" | "mail" | "music" | "list";
+    icon: "sliders" | "whatsapp" | "mail" | "bell" | "music" | "list";
     badge?: string;
     badgeTone?: "muted" | "warn";
     dirty?: boolean;
@@ -769,6 +781,12 @@ export function SettingsView({
       badge: emailMode === "simulated" ? "תרגול" : undefined,
       badgeTone: "warn",
       dirty: isFollowupDaysDirty,
+    },
+    {
+      id: "notifications",
+      label: "התראות",
+      icon: "bell",
+      dirty: isNotificationsDirty,
     },
     {
       id: "products",
@@ -797,7 +815,7 @@ export function SettingsView({
             <span>הגדרות מערכת</span>
           </h2>
           <p className="settings-page-subtitle">
-            פרטי עסק, תבניות הודעות, אוטומציית מייל, מופעים ושיעורים, וסטטוסים.
+            פרטי עסק, תבניות הודעות, אוטומציית מייל, התראות לנייד, מופעים ושיעורים, וסטטוסים.
           </p>
         </div>
 
@@ -1118,7 +1136,15 @@ export function SettingsView({
                 </div>
               )}
 
-              {/* Section 4: Shows & Lessons */}
+              {/* Section 4: Push Notifications */}
+              {activeSection === "notifications" && (
+                <SettingsNotificationsSection
+                  onOpenInstallPwa={onOpenInstallPwa}
+                  onDirtyChange={setIsNotificationsDirty}
+                />
+              )}
+
+              {/* Section 5: Shows & Lessons */}
               {activeSection === "products" && (
                 <SettingsProductsSection
                   products={products}

@@ -1168,5 +1168,57 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
 
     await store.deleteCustomer(customer.id);
   });
+
+  it("persists Web Push VAPID config, device subscriptions, preferences, and atomic delivery deduplication in MySQL", async () => {
+    const ensured1 = await store.ensurePushConfig("pub_key_1", "priv_key_1", "mailto:crm@example.com");
+    expect(ensured1.vapid_public_key).toBe("pub_key_1");
+    expect(ensured1.vapid_private_key).toBe("priv_key_1");
+    expect(ensured1.preferences.morning_digest_enabled).toBe(true);
+
+    // Calling ensurePushConfig again with different keys must keep existing persisted keys
+    const ensured2 = await store.ensurePushConfig("pub_key_2", "priv_key_2", "mailto:other@example.com");
+    expect(ensured2.vapid_public_key).toBe("pub_key_1");
+
+    // Update preferences
+    const updatedPrefs = await store.updatePushPreferences({
+      ...ensured1.preferences,
+      morning_digest_time: "09:15",
+      upcoming_event_lead_minutes: 30,
+      sumit_receipts_enabled: false,
+    });
+    expect(updatedPrefs.morning_digest_time).toBe("09:15");
+    expect(updatedPrefs.upcoming_event_lead_minutes).toBe(30);
+    expect(updatedPrefs.sumit_receipts_enabled).toBe(false);
+    const reloaded = await store.getPushConfig();
+    expect(reloaded?.preferences.morning_digest_time).toBe("09:15");
+    expect(reloaded?.preferences.sumit_receipts_enabled).toBe(false);
+
+    // Subscriptions CRUD
+    const ep = "https://fcm.googleapis.com/fcm/send/mysql-test-device";
+    const subRes = await store.upsertPushSubscription({
+      endpoint: ep,
+      p256dh: "p256dh_val",
+      auth: "auth_val",
+      user_agent: "Mozilla/5.0 (iPhone)",
+      device_label: "iPhone · Safari",
+    });
+    expect(subRes.subscriber_count).toBe(1);
+    expect(await store.hasPushSubscription(ep)).toBe(subRes.id);
+
+    await store.touchPushSubscriptionsSent([subRes.id]);
+    const list = await store.listPushSubscriptions();
+    expect(list).toHaveLength(1);
+    expect(list[0]!.device_label).toBe("iPhone · Safari");
+    expect(list[0]!.last_sent_at).toBeTruthy();
+
+    // Atomic delivery key claim
+    expect(await store.claimPushDelivery("morning_digest:2099-01-01", "morning_digest")).toBe(true);
+    expect(await store.claimPushDelivery("morning_digest:2099-01-01", "morning_digest")).toBe(false);
+
+    // Unsubscribe
+    expect(await store.deletePushSubscriptionById(subRes.id)).toBe(true);
+    expect(await store.hasPushSubscription(ep)).toBeNull();
+  });
 });
+
 

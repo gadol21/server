@@ -55,6 +55,8 @@ export interface PerformancesViewProps {
   googleCalendarTarget?: string;
   syncingGoogleCalendar?: boolean;
   onSyncGoogleCalendar?: (options?: { force?: boolean }) => void | Promise<void>;
+  pendingCalendarLessonsCount?: number;
+  onOpenCalendarLessons?: () => void;
 }
 
 type PerfStatusFilter = "all" | PerformanceStatus;
@@ -137,6 +139,8 @@ export function PerformancesView({
   googleCalendarTarget = "",
   syncingGoogleCalendar = false,
   onSyncGoogleCalendar,
+  pendingCalendarLessonsCount = 0,
+  onOpenCalendarLessons,
 }: PerformancesViewProps) {
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
   const [kindFilter, setKindFilter] = useState<PerfKindFilter>("all");
@@ -597,6 +601,25 @@ export function PerformancesView({
 
   return (
     <section className="perf-workspace" aria-label="לוח הופעות ושיעורים">
+      {pendingCalendarLessonsCount > 0 && onOpenCalendarLessons && (
+        <div className="cal-import-banner" role="status">
+          <span className="cal-import-banner-icon">
+            <Icon name="alert-triangle" size={16} />
+          </span>
+          <span className="cal-import-banner-text">
+            {pendingCalendarLessonsCount === 1
+              ? "אירוע חדש אחד מיומן Google ממתין להשלמת פרטים לפני יצירת שיעור."
+              : `${pendingCalendarLessonsCount} אירועים חדשים מיומן Google ממתינים להשלמת פרטים לפני יצירת שיעור.`}
+          </span>
+          <button
+            type="button"
+            className="primary btn-sm"
+            onClick={onOpenCalendarLessons}
+          >
+            השלם וצור שיעור
+          </button>
+        </div>
+      )}
       <div className="workspace-head">
         <div className="workspace-greeting">
           <h2 id="perfHeading">לוח הופעות ושיעורים</h2>

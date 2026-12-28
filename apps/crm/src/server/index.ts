@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
+import { createCalendarLessonExtractor } from "./calendarLessonAgent.js";
 import { loadDotEnv, loadEnvConfig } from "./config.js";
 import { CrmStore } from "./db.js";
 import { createGoogleCalendarClient } from "./googleCalendar.js";
@@ -31,6 +32,7 @@ async function main(): Promise<void> {
   const incomeSheet = createIncomeSheetClient(env.incomeSheet);
   const googleCalendar = createGoogleCalendarClient(env.googleCalendar);
   const aiCorrelator = createReceiptAiCorrelator(env.gemini);
+  const calendarLessonExtractor = createCalendarLessonExtractor(env.gemini);
   const service = new CrmService({
     store,
     smtp: env.smtp,
@@ -38,6 +40,7 @@ async function main(): Promise<void> {
     incomeSheet,
     googleCalendar,
     aiCorrelator,
+    calendarLessonExtractor,
     sumitSync: env.sumitSync,
   });
   let lastSumitCachePullMs = 0;

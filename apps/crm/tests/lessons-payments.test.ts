@@ -27,12 +27,22 @@ import {
   resolvePaymentLink,
 } from "../src/server/messaging.js";
 import { FollowupScheduler } from "../src/server/scheduler.js";
-import { productSchema } from "../src/server/schemas.js";
+import {
+  createPerformanceSchema,
+  createRecurringSeriesSchema,
+  productSchema,
+} from "../src/server/schemas.js";
 import { CrmService } from "../src/server/service.js";
 import {
   normalizePaymentLinksByDuration,
   resolveProductPaymentLink,
 } from "../src/shared/paymentLinks.js";
+import {
+  assessPendingReceiptForLesson,
+  doesPendingReceiptMatchCustomer,
+  findPendingReceiptsForCustomer,
+  pickDefaultPendingReceiptDocId,
+} from "../src/shared/pendingReceipts.js";
 import {
   findDeterministicMatch,
   GeminiReceiptAiCorrelator,
@@ -2728,5 +2738,404 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     });
     expect(toggleTrustedRes.status).toBe(200);
     expect(((await toggleTrustedRes.json()) as Customer).trusted_student).toBe(true);
+  });
+
+  it("settles and correlates pending Sumit receipts when scheduling single lessons and recurring series", async () => {
+    const today = todayIso(TZ);
+    const tomorrow = shiftIsoDate(today, 1);
+    const nextWeek = shiftIsoDate(today, 7);
+
+    // Create vocal student with payer name
+    const studentRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "אורי מזרחי",
+        phone: "052-4445566",
+        payer_name: "דנה מזרחי",
+        payer_phone: "052-4445567",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 200,
+      }),
+    });
+    expect(studentRes.status).toBe(200);
+    const student = (await studentRes.json()) as Customer;
+
+    // 1. Ingest a single-lesson receipt BEFORE any lesson exists -> queued as pending_review
+    const ingest1 = await service.ingestSumitReceipts([
+      {
+        doc_id: 9901,
+        number: 4101,
+        date: today,
+        customer: "דנה מזרחי",
+        customer_phone: "052-4445567",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        description: "שיעור פיתוח קול",
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+      },
+    ]);
+    expect(ingest1.pending_review).toBe(1);
+    expect(sheet.rows).toHaveLength(0);
+
+    // 2. Schedule a lesson with explicit settle_sumit_doc_id -> settles receipt, marks lesson paid, writes paid Sheet row directly
+    const scheduleExplicit = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: tomorrow,
+        event_time: "17:00",
+        price_ils: 200,
+        settle_sumit_doc_id: 9901,
+      }),
+    });
+    expect(scheduleExplicit.status).toBe(201);
+    const explicitBody = (await scheduleExplicit.json()) as {
+      performance: Performance;
+      settled_receipt?: SumitReceiptRecord;
+    };
+    expect(explicitBody.performance.payment_status).toBe("paid");
+    expect(explicitBody.performance.payment_source).toBe("sumit");
+    expect(explicitBody.performance.paid_at).toBe(today);
+    expect(explicitBody.performance.sumit_doc_id).toBe(9901);
+    expect(explicitBody.performance.sumit_doc_number).toBe(4101);
+    expect(explicitBody.settled_receipt?.status).toBe("approved");
+    expect(explicitBody.settled_receipt?.matched_customer_id).toBe(student.id);
+    expect(explicitBody.settled_receipt?.matched_performance_ids).toEqual([
+      explicitBody.performance.id,
+    ]);
+    expect(explicitBody.settled_receipt?.sheet_synced_at).not.toBeNull();
+
+    // Only 1 paid row written directly to Income Sheet (never an unpaid "טרם" row)
+    expect(sheet.rows).toHaveLength(1);
+    expect(sheet.rows[0]!.dateA).toBe(formatSheetDate(today));
+    expect(sheet.rows[0]!.receiptG).toBe("כן");
+    expect(sheet.rows[0]!.grossD).toBe(200);
+
+    // Trying to settle the same already-approved receipt again returns 409
+    const dupRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: nextWeek,
+        price_ils: 200,
+        settle_sumit_doc_id: 9901,
+      }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    // 3. Explicit opt-out (settle_sumit_doc_id: null) keeps pending receipt pending_review
+    await service.ingestSumitReceipts([
+      {
+        doc_id: 9902,
+        number: 4102,
+        date: today,
+        customer: "דנה מזרחי",
+        customer_phone: "052-4445567",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+      },
+    ]);
+    const optOutRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: shiftIsoDate(today, 2),
+        price_ils: 200,
+        settle_sumit_doc_id: null,
+      }),
+    });
+    expect(optOutRes.status).toBe(201);
+    const optOutBody = (await optOutRes.json()) as {
+      performance: Performance;
+      settled_receipt?: SumitReceiptRecord;
+    };
+    expect(optOutBody.performance.payment_status).toBe("unpaid");
+    expect(optOutBody.settled_receipt).toBeUndefined();
+    expect((await store.getSumitReceipt(9902))?.status).toBe("pending_review");
+
+    // 4. Omitting settle_sumit_doc_id auto-settles a single unambiguous non-bundle pending receipt
+    const autoRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: shiftIsoDate(today, 3),
+        price_ils: 200,
+      }),
+    });
+    expect(autoRes.status).toBe(201);
+    const autoBody = (await autoRes.json()) as {
+      performance: Performance;
+      settled_receipt?: SumitReceiptRecord;
+    };
+    expect(autoBody.performance.payment_status).toBe("paid");
+    expect(autoBody.performance.payment_source).toBe("sumit");
+    expect(autoBody.performance.sumit_doc_id).toBe(9902);
+    expect(autoBody.settled_receipt?.status).toBe("auto_matched");
+    expect(autoBody.settled_receipt?.matched_performance_ids).toEqual([autoBody.performance.id]);
+
+    // 5. Bundle receipt is NEVER auto-settled when settle_sumit_doc_id is omitted
+    await service.ingestSumitReceipts([
+      {
+        doc_id: 9903,
+        number: 4103,
+        date: today,
+        customer: "דנה מזרחי",
+        customer_phone: "052-4445567",
+        total_agorot: 60000,
+        doc_type: 405,
+        is_credit: false,
+        description: "כרטיסייה 3 שיעורים",
+        items: [{ name: "כרטיסייה", quantity: 3, total: 60000 }],
+      },
+    ]);
+    const bundleSafeRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: shiftIsoDate(today, 4),
+        price_ils: 200,
+      }),
+    });
+    expect(bundleSafeRes.status).toBe(201);
+    const bundleSafeBody = (await bundleSafeRes.json()) as {
+      performance: Performance;
+      settled_receipt?: SumitReceiptRecord;
+    };
+    expect(bundleSafeBody.performance.payment_status).toBe("unpaid");
+    expect(bundleSafeBody.settled_receipt).toBeUndefined();
+    expect((await store.getSumitReceipt(9903))?.status).toBe("pending_review");
+
+    // 6. Recurring weekly series with settle_sumit_doc_id settles ONLY the first occurrence
+    await service.ingestSumitReceipts([
+      {
+        doc_id: 9904,
+        number: 4104,
+        date: today,
+        customer: "דנה מזרחי",
+        customer_phone: "052-4445567",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+      },
+    ]);
+    const seriesRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        start_date: shiftIsoDate(today, 5),
+        end_date: shiftIsoDate(today, 19),
+        event_time: "18:00",
+        price_ils: 200,
+        settle_sumit_doc_id: 9904,
+      }),
+    });
+    expect(seriesRes.status).toBe(201);
+    const seriesBody = (await seriesRes.json()) as {
+      performances: Performance[];
+      settled_receipt?: SumitReceiptRecord;
+    };
+    expect(seriesBody.performances.length).toBeGreaterThanOrEqual(2);
+    expect(seriesBody.performances[0]!.payment_status).toBe("paid");
+    expect(seriesBody.performances[0]!.payment_source).toBe("sumit");
+    expect(seriesBody.performances[0]!.sumit_doc_id).toBe(9904);
+    expect(seriesBody.performances[1]!.payment_status).toBe("unpaid");
+    expect(seriesBody.settled_receipt?.status).toBe("approved");
+    expect(seriesBody.settled_receipt?.matched_performance_ids).toEqual([
+      seriesBody.performances[0]!.id,
+    ]);
+
+    // 7. Credit/refund receipt cannot be settled onto a lesson (HTTP 400 or 409)
+    await service.ingestSumitReceipts([
+      {
+        doc_id: 9905,
+        number: 4105,
+        date: today,
+        customer: "דנה מזרחי",
+        total_agorot: -20000,
+        doc_type: 330,
+        is_credit: true,
+        items: [],
+      },
+    ]);
+    const creditRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: shiftIsoDate(today, 6),
+        price_ils: 200,
+        settle_sumit_doc_id: 9905,
+      }),
+    });
+    expect(creditRes.status).toBe(409);
+  });
+});
+
+describe("Pending Sumit receipt matching & lesson settlement schemas", () => {
+  const baseCustomer: Customer = {
+    id: 42,
+    full_name: "נועה לוי",
+    role: "",
+    id_number: "",
+    phone: "052-1234567",
+    email: "noa@example.com",
+    address: "",
+    city: "",
+    region: "",
+    organization: "",
+    status: "active",
+    products: ["vocal_lesson"],
+    next_contact_date: null,
+    notes: "",
+    followup_due_at: null,
+    followup_sent_at: null,
+    created_at: "2026-12-01T10:00:00",
+    tags: "",
+    source: "",
+    payer_name: "יעל לוי",
+    payer_phone: "054-7654321",
+    payer_email: "yael@example.com",
+    lesson_default_price_ils: 180,
+    prepaid_lesson_credits: 0,
+  };
+
+  function makeReceipt(overrides: Partial<SumitReceiptRecord>): SumitReceiptRecord {
+    return {
+      doc_id: 1001,
+      doc_number: 501,
+      doc_date: "2026-12-20",
+      customer_name: "נועה לוי",
+      customer_phone: null,
+      customer_email: null,
+      description: "שיעור פיתוח קול",
+      total_agorot: 18000,
+      doc_type: 405,
+      is_credit: false,
+      items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+      status: "pending_review",
+      matched_customer_id: null,
+      matched_performance_ids: [],
+      ai_suggestion: null,
+      resolution_note: "",
+      sheet_synced_at: null,
+      created_at: "2026-12-20T10:00:00",
+      resolved_at: null,
+      ...overrides,
+    };
+  }
+
+  it("matches pending receipts by matched_customer_id, ai_suggestion, or payer/student contact without cross-matching", () => {
+    expect(doesPendingReceiptMatchCustomer(makeReceipt({ matched_customer_id: 42 }), baseCustomer)).toBe(true);
+    expect(doesPendingReceiptMatchCustomer(makeReceipt({ matched_customer_id: 99 }), baseCustomer)).toBe(false);
+    expect(
+      doesPendingReceiptMatchCustomer(
+        makeReceipt({
+          customer_name: "אחר",
+          ai_suggestion: {
+            action: "match_events",
+            customer_id: 42,
+            performance_ids: [],
+            bundle_lesson_count: null,
+            confidence: "high",
+            reason: "התאמה",
+          },
+        }),
+        baseCustomer,
+      ),
+    ).toBe(true);
+    // Unlinked receipt matches via payer phone (+972 vs 054) or payer name
+    expect(
+      doesPendingReceiptMatchCustomer(
+        makeReceipt({ customer_name: "אחר", customer_phone: "+972-54-765-4321" }),
+        baseCustomer,
+      ),
+    ).toBe(true);
+    expect(
+      doesPendingReceiptMatchCustomer(makeReceipt({ customer_name: "יעל לוי" }), baseCustomer),
+    ).toBe(true);
+    // Ignores credit notes, zero totals, and already-approved receipts
+    expect(
+      doesPendingReceiptMatchCustomer(makeReceipt({ matched_customer_id: 42, is_credit: true }), baseCustomer),
+    ).toBe(false);
+    expect(
+      doesPendingReceiptMatchCustomer(makeReceipt({ matched_customer_id: 42, status: "approved" }), baseCustomer),
+    ).toBe(false);
+  });
+
+  it("orders matching pending receipts FIFO and picks safe defaults (skipping bundles and active credits)", () => {
+    const older = makeReceipt({ doc_id: 1002, doc_date: "2026-12-10", matched_customer_id: 42 });
+    const newer = makeReceipt({ doc_id: 1003, doc_date: "2026-12-18", matched_customer_id: 42 });
+    const bundle = makeReceipt({
+      doc_id: 1004,
+      doc_date: "2026-12-05",
+      matched_customer_id: 42,
+      total_agorot: 54000,
+      description: "כרטיסיית 3 שיעורים",
+      items: [{ name: "כרטיסייה", quantity: 3, total: 54000 }],
+    });
+
+    const sorted = findPendingReceiptsForCustomer([newer, older, bundle], baseCustomer);
+    expect(sorted.map((r) => r.doc_id)).toEqual([1004, 1002, 1003]);
+
+    expect(assessPendingReceiptForLesson(bundle, { lessonPriceIls: 180 }).isLikelyBundle).toBe(true);
+    expect(assessPendingReceiptForLesson(older, { lessonPriceIls: 180 }).isLikelyBundle).toBe(false);
+
+    // Default skips bundle even though bundle is older, picking oldest non-bundle (1002)
+    expect(
+      pickDefaultPendingReceiptDocId(sorted, { lessonPriceIls: 180, prepaidCredits: 0 }),
+    ).toBe(1002);
+    // When student has active prepaid credits, returns null so credits remain default
+    expect(
+      pickDefaultPendingReceiptDocId(sorted, { lessonPriceIls: 180, prepaidCredits: 2 }),
+    ).toBeNull();
+  });
+
+  it("parses settle_sumit_doc_id cleanly as positive int, explicit null, or omitted undefined", () => {
+    const basePerf = { customer_id: 1, event_date: "2026-12-28" };
+    expect(createPerformanceSchema.parse(basePerf).settle_sumit_doc_id).toBeUndefined();
+    expect(
+      createPerformanceSchema.parse({ ...basePerf, settle_sumit_doc_id: null }).settle_sumit_doc_id,
+    ).toBeNull();
+    expect(
+      createPerformanceSchema.parse({ ...basePerf, settle_sumit_doc_id: 9001 }).settle_sumit_doc_id,
+    ).toBe(9001);
+    expect(
+      createPerformanceSchema.safeParse({ ...basePerf, settle_sumit_doc_id: -5 }).success,
+    ).toBe(false);
+
+    const baseSeries = { customer_id: 1, start_date: "2026-12-28" };
+    expect(createRecurringSeriesSchema.parse(baseSeries).settle_sumit_doc_id).toBeUndefined();
+    expect(
+      createRecurringSeriesSchema.parse({ ...baseSeries, settle_sumit_doc_id: null })
+        .settle_sumit_doc_id,
+    ).toBeNull();
+    expect(
+      createRecurringSeriesSchema.parse({ ...baseSeries, settle_sumit_doc_id: 9001 })
+        .settle_sumit_doc_id,
+    ).toBe(9001);
   });
 });

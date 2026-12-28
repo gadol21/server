@@ -4,6 +4,7 @@ import type {
   Customer,
   Performance,
   StatusConfig,
+  SumitReceiptRecord,
 } from "../../shared/types.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, nextContactUrgency } from "../dateUtils.js";
 import { isStudentMissingNextLesson, isVocalStudent } from "../performanceLabels.js";
@@ -15,6 +16,7 @@ export interface CustomerTableProps {
   customers: readonly Customer[];
   performances?: readonly Performance[];
   unpaidLessonsByCustomerId?: ReadonlyMap<number, readonly Performance[]>;
+  pendingReceiptsByCustomerId?: ReadonlyMap<number, readonly SumitReceiptRecord[]>;
   totalCount: number;
   activeCount: number;
   workspaceTab: WorkspaceTab;
@@ -69,6 +71,7 @@ export function CustomerTable({
   customers,
   performances = [],
   unpaidLessonsByCustomerId,
+  pendingReceiptsByCustomerId,
   totalCount,
   activeCount,
   workspaceTab,
@@ -241,6 +244,7 @@ export function CustomerTable({
           const studentFlag = isVocalStudent(c, products);
           const missingNextLesson = isStudentMissingNextLesson(c, performances, products, todayIso);
           const credits = c.prepaid_lesson_credits ?? 0;
+          const pendingReceipts = pendingReceiptsByCustomerId?.get(c.id) ?? [];
           const contact = resolveCustomerContact(c);
 
           const dueBadgeText =
@@ -366,6 +370,23 @@ export function CustomerTable({
                   {credits > 0 && (
                     <span className="show-pill show-pill-credit tabular-nums">
                       כרטיסייה: {credits}
+                    </span>
+                  )}
+                  {pendingReceipts.length > 0 && (
+                    <span
+                      className="show-pill show-pill-pending-receipt tabular-nums"
+                      title={
+                        pendingReceipts.length === 1
+                          ? `קבלה ממתינה #${pendingReceipts[0]!.doc_number ?? pendingReceipts[0]!.doc_id} (${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)}) — תשויך אוטומטית בקביעת השיעור הבא`
+                          : `${pendingReceipts.length} קבלות ממתינות מ-Sumit — ניתנות לשיוך בקביעת השיעור הבא`
+                      }
+                    >
+                      <Icon name="receipt" size={12} />
+                      <span>
+                        {pendingReceipts.length === 1
+                          ? `קבלה ממתינה · ${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)}`
+                          : `${pendingReceipts.length} קבלות ממתינות`}
+                      </span>
                     </span>
                   )}
                   {c.trusted_student && (

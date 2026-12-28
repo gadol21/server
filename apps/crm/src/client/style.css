@@ -6775,9 +6775,55 @@ dialog.drawer-dialog::backdrop {
   color: var(--accent-soft-ink);
   border-color: var(--accent);
 }
+.cal-import-recurring-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.cal-import-recurring-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  min-height: 28px;
+}
+.cal-import-recurring-toggle input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.cal-import-recurring-details {
+  display: grid;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+.cal-import-recurring-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.cal-import-end-date-field {
+  max-width: 220px;
+}
 @media (max-width: 840px) {
   .cal-import-fields-grid {
     grid-template-columns: 1fr;
+  }
+  .cal-import-end-date-field {
+    max-width: none;
+  }
+  .cal-import-recurring-toggle {
+    min-height: 44px;
   }
   .cal-import-field input,
   .cal-import-field select,

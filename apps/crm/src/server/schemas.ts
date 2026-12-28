@@ -680,6 +680,8 @@ export const approveCalendarLessonImportSchema = z.object({
   price_ils: nullableAmountSchema.optional(),
   notes: trimmedString.max(5000, "ההערה ארוכה מדי").default(""),
   activate_customer: z.boolean().default(true),
+  create_recurring_weekly: z.boolean().default(false),
+  series_end_date: nullableIsoDateSchema.optional(),
   payment_reminder_before_enabled: z.boolean().optional(),
   payment_reminder_after_enabled: z.boolean().optional(),
 });

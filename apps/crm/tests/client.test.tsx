@@ -242,6 +242,8 @@ describe("React CRM client", () => {
           location?: string;
           price_ils?: number | null;
           notes?: string;
+          create_recurring_weekly?: boolean;
+          series_end_date?: string | null;
         };
         const customer = state.customers.find((c) => c.id === body.customer_id)!;
         const target = (state.pending_calendar_lessons ?? []).find((x) => x.id === importId)!;
@@ -290,6 +292,7 @@ describe("React CRM client", () => {
         return jsonResponse({
           import_record: updatedRecord,
           performance: createdPerf,
+          ...(body.create_recurring_weekly ? { performances_created: 4 } : {}),
           customer,
         });
       }
@@ -3146,5 +3149,100 @@ describe("React CRM client", () => {
     expect(state.pending_calendar_lessons).toHaveLength(0);
     expect(document.getElementById("headerCalendarLessonsBadgeBtn")).toBeNull();
   });
+
+  it("pre-checks weekly recurring series option for incomplete weekly calendar events and sends create_recurring_weekly + series_end_date", async () => {
+    const user = userEvent.setup();
+    state.config.google_calendar_configured = true;
+    state.config.gemini_configured = true;
+    state.config.products = {
+      ...state.config.products,
+      vocal_lesson: {
+        title: "שיעור פיתוח קול",
+        kind: "lesson",
+        default_duration_minutes: 45,
+        default_price_ils: null,
+        payment_link: "",
+      },
+    };
+    state.pending_calendar_lessons = [
+      {
+        id: 21,
+        google_event_id: "gcal_weekly_pending_1",
+        calendar_id: "owner@gmail.com",
+        remote_updated_at: "2026-12-28T09:00:00Z",
+        event_summary: "שיעור שבועי דנה",
+        event_description: "שיעור קבוע",
+        event_location: "סטודיו",
+        event_date: "2026-12-29",
+        event_time: "18:00",
+        duration_minutes: 45,
+        is_recurring: true,
+        recurrence_rule: "RRULE:FREQ=WEEKLY;UNTIL=20270331",
+        status: "pending_review",
+        extracted: {
+          classification: "lesson",
+          confidence: "high",
+          customer_id: 1,
+          student_name: "דנה כהן",
+          student_phone: null,
+          student_email: null,
+          product_key: "vocal_lesson",
+          event_date: "2026-12-29",
+          event_time: "18:00",
+          duration_minutes: 45,
+          price_ils: null,
+          location: "סטודיו",
+          notes: "שיעור קבוע",
+          reason: "חסר מחיר לשיעור",
+          is_recurring_weekly: true,
+          series_end_date: "2027-03-31",
+        },
+        missing_fields: ["price_ils"],
+        error_message: "",
+        created_performance_id: null,
+        matched_customer_id: 1,
+        notification_id: null,
+        created_at: "2026-12-28T09:00:00",
+        updated_at: "2026-12-28T09:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerCalendarLessonsBadgeBtn")!);
+    const dlg = document.getElementById("calendarLessonImportsDlg") as HTMLElement;
+    await within(dlg).findByText("שיעור שבועי דנה");
+
+    // Weekly recurring checkbox is pre-checked and end date is prefilled from UNTIL
+    const recCheck = within(dlg).getByRole("checkbox", {
+      name: "קבע כסדרת שיעורים שבועית קבועה",
+    }) as HTMLInputElement;
+    expect(recCheck.checked).toBe(true);
+    const endDateInput = within(dlg).getByLabelText("עד תאריך (אופציונלי)") as HTMLInputElement;
+    expect(endDateInput.value).toBe("2027-03-31");
+
+    // Fill missing price and submit as weekly series
+    const priceInput = within(dlg).getByLabelText(/מחיר/) as HTMLInputElement;
+    await user.type(priceInput, "200");
+    await user.click(within(dlg).getByRole("button", { name: "צור סדרה שבועית" }));
+
+    await waitFor(() => {
+      expect(state.pending_calendar_lessons).toHaveLength(0);
+    });
+    const approveCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        typeof url === "string" &&
+        url === "/api/calendar/lesson-imports/21/approve" &&
+        (init?.method ?? "GET").toUpperCase() === "POST",
+    );
+    expect(approveCall).toBeTruthy();
+    const sentPayload = JSON.parse(String(approveCall![1]?.body ?? "{}")) as Record<string, unknown>;
+    expect(sentPayload.create_recurring_weekly).toBe(true);
+    expect(sentPayload.series_end_date).toBe("2027-03-31");
+    expect(sentPayload.price_ils).toBe(200);
+  });
 });
+
 

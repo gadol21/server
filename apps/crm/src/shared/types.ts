@@ -311,6 +311,8 @@ export interface CalendarLessonExtraction {
   location: string;
   notes: string;
   reason: string;
+  is_recurring_weekly?: boolean;
+  series_end_date?: string | null;
 }
 
 export interface CalendarLessonImportRecord {

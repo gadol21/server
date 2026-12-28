@@ -37,6 +37,8 @@ interface ImportFormDraft {
   priceIls: string;
   location: string;
   notes: string;
+  isRecurringWeekly: boolean;
+  seriesEndDate: string;
 }
 
 interface QuickStudentDraft {
@@ -47,7 +49,12 @@ interface QuickStudentDraft {
   saving: boolean;
 }
 
-type FieldErrorMap = Partial<Record<"customer" | "eventDate" | "eventTime" | "durationMinutes" | "priceIls", string>>;
+type FieldErrorMap = Partial<
+  Record<
+    "customer" | "eventDate" | "eventTime" | "durationMinutes" | "priceIls" | "seriesEndDate",
+    string
+  >
+>;
 
 const MISSING_LABELS: Record<CalendarLessonMissingField, string> = {
   customer: "לא זוהה תלמיד/ה",
@@ -58,8 +65,8 @@ const MISSING_LABELS: Record<CalendarLessonMissingField, string> = {
   product_key: "חסר סוג שיעור",
   price_ils: "חסר מחיר",
   ambiguous_event: "נדרש אישור שהאירוע הוא שיעור",
-  recurring_event: "אירוע חוזר מהיומן",
-  duplicate_lesson: "כבר קיים שיעור במועד זה",
+  recurring_event: "תבנית חזרה לא שבועית מהיומן",
+  duplicate_lesson: "כבר קיים שיעור או סדרה במועד זה",
   ai_error: "חילוץ AI נכשל",
   create_failed: "יצירת השיעור נכשלה",
 };
@@ -116,6 +123,8 @@ function buildDraft(
     priceIls: priceVal !== null ? String(priceVal) : "",
     location: item.event_location || ex?.location || cust?.lesson_default_location || "",
     notes: ex?.notes ?? item.event_description ?? "",
+    isRecurringWeekly: Boolean(ex?.is_recurring_weekly),
+    seriesEndDate: ex?.series_end_date ?? "",
   };
 }
 
@@ -344,11 +353,17 @@ export function CalendarLessonImportsDialog({
       const res = await api<{
         outcome: "auto_created" | "pending_review" | "not_lesson";
         import_record: CalendarLessonImportRecord;
+        performances_created?: number;
       }>("POST", `/api/calendar/lesson-imports/${item.id}/retry`);
       setItems((prev) => prev.map((it) => (it.id === res.import_record.id ? res.import_record : it)));
       mergeDrafts([res.import_record], new Set([res.import_record.id]));
       if (res.outcome === "auto_created") {
-        toast("השיעור חולץ ונוצר אוטומטית בהצלחה ✓", "success");
+        toast(
+          res.performances_created && res.performances_created > 1
+            ? `נוצרה סדרת שיעורים שבועית אוטומטית (${res.performances_created} שיעורים) ✓`
+            : "השיעור חולץ ונוצר אוטומטית בהצלחה ✓",
+          "success",
+        );
       } else if (res.outcome === "not_lesson") {
         toast("האירוע זוהה כאירוע אישי והועבר להיסטוריה", "default");
       } else {
@@ -387,7 +402,8 @@ export function CalendarLessonImportsDialog({
     if (!draft.customerId) {
       errors.customer = "יש לבחור תלמיד/ה או ליצור תלמיד/ה חדש/ה";
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.eventDate.trim())) {
+    const eventDateTrim = draft.eventDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDateTrim)) {
       errors.eventDate = "יש להזין תאריך תקין";
     }
     const normalizedTime = normalizeTime24h(draft.eventTime);
@@ -408,6 +424,14 @@ export function CalendarLessonImportsDialog({
         priceIls = parsedPrice;
       }
     }
+    const seriesEndTrim = draft.isRecurringWeekly ? draft.seriesEndDate.trim() : "";
+    if (draft.isRecurringWeekly && seriesEndTrim) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(seriesEndTrim)) {
+        errors.seriesEndDate = "יש להזין תאריך סיום תקין";
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(eventDateTrim) && seriesEndTrim < eventDateTrim) {
+        errors.seriesEndDate = "תאריך הסיום חייב להיות אחרי תאריך ההתחלה";
+      }
+    }
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors((prev) => ({ ...prev, [item.id]: errors }));
@@ -416,7 +440,12 @@ export function CalendarLessonImportsDialog({
         ? document.getElementById(`${baseId}-cust-${item.id}`)
         : formEl.querySelector<HTMLElement>("[data-first-invalid='true']");
       if (firstInvalid) firstInvalid.focus();
-      toast("יש לתקן את השדות המסומנים לפני יצירת השיעור", "error");
+      toast(
+        draft.isRecurringWeekly
+          ? "יש לתקן את השדות המסומנים לפני יצירת הסדרה"
+          : "יש לתקן את השדות המסומנים לפני יצירת השיעור",
+        "error",
+      );
       return;
     }
 
@@ -425,22 +454,34 @@ export function CalendarLessonImportsDialog({
       const res = await api<{
         import_record: CalendarLessonImportRecord;
         performance: Performance;
+        performances_created?: number;
         sheet_warning?: string;
         calendar_warning?: string;
       }>("POST", `/api/calendar/lesson-imports/${item.id}/approve`, {
         customer_id: draft.customerId,
         product_key: draft.productKey || null,
-        event_date: draft.eventDate.trim(),
+        event_date: eventDateTrim,
         event_time: normalizedTime,
         duration_minutes: duration,
         location: draft.location.trim(),
         price_ils: priceIls,
         notes: draft.notes.trim(),
         activate_customer: true,
+        create_recurring_weekly: draft.isRecurringWeekly,
+        series_end_date: draft.isRecurringWeekly ? (seriesEndTrim || null) : null,
       });
       setItems((prev) => prev.map((it) => (it.id === res.import_record.id ? res.import_record : it)));
       const warnings = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
-      if (warnings) {
+      if (res.performances_created !== undefined) {
+        if (warnings) {
+          toast(`נוצרה סדרת שיעורים (${res.performances_created} שיעורים), אך ${warnings}`, "error");
+        } else {
+          toast(
+            `נוצרה סדרת שיעורים שבועית עבור ${res.performance.customer_name} (${res.performances_created} שיעורים נקבעו והאירוע המקורי הוחלף) ✓`,
+            "success",
+          );
+        }
+      } else if (warnings) {
         toast(`השיעור נוצר ב-CRM, אך ${warnings}`, "error");
       } else {
         toast(`השיעור עבור ${res.performance.customer_name} נוצר בהצלחה ✓`, "success");
@@ -531,9 +572,9 @@ export function CalendarLessonImportsDialog({
                   const errs = fieldErrors[item.id] ?? {};
                   const isBusy = busyId === item.id || retryingId === item.id;
                   const missingSet = new Set(item.missing_fields);
-                  const firstErrKey = (["customer", "eventDate", "eventTime", "durationMinutes", "priceIls"] as const).find(
-                    (k) => Boolean(errs[k]),
-                  );
+                  const firstErrKey = (
+                    ["customer", "eventDate", "eventTime", "durationMinutes", "priceIls", "seriesEndDate"] as const
+                  ).find((k) => Boolean(errs[k]));
 
                   return (
                     <article key={item.id} className="sumit-receipt-card cal-import-card">
@@ -590,7 +631,9 @@ export function CalendarLessonImportsDialog({
                         )}
                         {item.is_recurring && (
                           <p className="cal-import-hint">
-                            שים/י לב: אירוע זה סומן כחוזר ביומן Google. אישור כאן ייצור שיעור בודד לתאריך הנבחר (לסדרה שבועית קבועה ניתן להגדיר סדרה דרך כפתור &quot;הופעה / שיעור חדש&quot;).
+                            {draft.isRecurringWeekly
+                              ? "אישור כאן ייצור סדרה שבועית קבועה ב-CRM (ל-3 חודשים קדימה), יוסיף שיעורים נפרדים ליומן Google וימחק את האירוע החוזר המקורי."
+                              : 'אירוע זה סומן כחוזר ביומן Google. ניתן לסמן למטה "קבע כסדרת שיעורים שבועית קבועה" כדי להמיר אותו לסדרה ב-CRM, או לאשר כאן כשיעור בודד.'}
                           </p>
                         )}
                       </div>
@@ -881,6 +924,61 @@ export function CalendarLessonImportsDialog({
                           </div>
                         </div>
 
+                        <div className="cal-import-recurring-box">
+                          <label
+                            className="cal-import-recurring-toggle"
+                            htmlFor={`${baseId}-rec-${item.id}`}
+                          >
+                            <input
+                              id={`${baseId}-rec-${item.id}`}
+                              type="checkbox"
+                              disabled={isBusy}
+                              checked={draft.isRecurringWeekly}
+                              onChange={(e) => {
+                                clearError(item.id, "seriesEndDate");
+                                updateDraft(item, { isRecurringWeekly: e.target.checked });
+                              }}
+                            />
+                            <span>קבע כסדרת שיעורים שבועית קבועה</span>
+                          </label>
+                          {draft.isRecurringWeekly && (
+                            <div className="cal-import-recurring-details">
+                              <p className="cal-import-recurring-note">
+                                ה-CRM ייצור שיעורים שבועיים נפרדים (ל-3 חודשים קדימה) וימחק את האירוע המקורי מיומן Google כדי למנוע כפילות.
+                              </p>
+                              <div className="cal-import-field cal-import-end-date-field">
+                                <label htmlFor={`${baseId}-end-${item.id}`}>
+                                  עד תאריך (אופציונלי)
+                                </label>
+                                <input
+                                  id={`${baseId}-end-${item.id}`}
+                                  type="date"
+                                  dir="ltr"
+                                  disabled={isBusy}
+                                  min={draft.eventDate || undefined}
+                                  value={draft.seriesEndDate}
+                                  aria-invalid={errs.seriesEndDate ? "true" : "false"}
+                                  aria-describedby={
+                                    errs.seriesEndDate ? `${baseId}-end-err-${item.id}` : undefined
+                                  }
+                                  data-first-invalid={
+                                    firstErrKey === "seriesEndDate" ? "true" : undefined
+                                  }
+                                  onChange={(e) => {
+                                    clearError(item.id, "seriesEndDate");
+                                    updateDraft(item, { seriesEndDate: e.target.value });
+                                  }}
+                                />
+                                {errs.seriesEndDate && (
+                                  <span id={`${baseId}-end-err-${item.id}`} className="field-error">
+                                    {errs.seriesEndDate}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
                         <div className="cal-import-field">
                           <label htmlFor={`${baseId}-notes-${item.id}`}>הערות לשיעור</label>
                           <textarea
@@ -903,7 +1001,13 @@ export function CalendarLessonImportsDialog({
                           </button>
                           <div className="spacer" />
                           <button type="submit" className="primary btn-sm" disabled={isBusy}>
-                            {busyId === item.id ? "יוצר שיעור…" : "צור שיעור"}
+                            {busyId === item.id
+                              ? draft.isRecurringWeekly
+                                ? "יוצר סדרה…"
+                                : "יוצר שיעור…"
+                              : draft.isRecurringWeekly
+                                ? "צור סדרה שבועית"
+                                : "צור שיעור"}
                           </button>
                         </div>
                       </form>

@@ -3,10 +3,11 @@ import type {
   CalendarLessonMissingField,
   Customer,
   Performance,
+  RecurringLessonSeries,
   RuntimeConfig,
 } from "../shared/types.js";
 import type { GeminiConfig } from "./config.js";
-import type { PerformanceCreateData } from "./db.js";
+import type { PerformanceCreateData, RecurringSeriesCreateData } from "./db.js";
 import { callGeminiStructuredJson } from "./gemini.js";
 import type {
   GoogleCalendarRemoteEvent,
@@ -14,6 +15,7 @@ import type {
 } from "./googleCalendar.js";
 import * as ingest from "./ingest.js";
 import { isValidIsoDate, TIME_24H_RE } from "./schemas.js";
+import { formatLocalIso, isoWeekday, shiftIsoDate } from "./time.js";
 
 export interface CalendarLessonExtractionOutcome {
   extraction: CalendarLessonExtraction | null;
@@ -373,6 +375,165 @@ export function createCalendarLessonExtractor(
   return new GeminiCalendarLessonExtractor(cfg, fetchImpl);
 }
 
+export type ParsedWeeklyRecurrence =
+  | { kind: "none" }
+  | { kind: "weekly"; weekday: number; end_date: string | null }
+  | { kind: "unsupported"; reason: string };
+
+const RRULE_WEEKDAY_MAP: Record<string, number> = {
+  SU: 0,
+  MO: 1,
+  TU: 2,
+  WE: 3,
+  TH: 4,
+  FR: 5,
+  SA: 6,
+};
+
+const SUPPORTED_WEEKLY_RRULE_KEYS = new Set(["FREQ", "INTERVAL", "BYDAY", "UNTIL", "COUNT", "WKST"]);
+
+function parseRruleUntilDate(raw: string, timeZone: string): string | null {
+  const clean = raw.trim().toUpperCase();
+  const dateOnly = /^(\d{4})(\d{2})(\d{2})$/.exec(clean);
+  if (dateOnly) {
+    const iso = `${dateOnly[1]}-${dateOnly[2]}-${dateOnly[3]}`;
+    return isValidIsoDate(iso) ? iso : null;
+  }
+  const utcStamp = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(clean);
+  if (utcStamp) {
+    const dt = new Date(
+      Date.UTC(
+        Number(utcStamp[1]),
+        Number(utcStamp[2]) - 1,
+        Number(utcStamp[3]),
+        Number(utcStamp[4]),
+        Number(utcStamp[5]),
+        Number(utcStamp[6]),
+      ),
+    );
+    if (!Number.isFinite(dt.getTime())) return null;
+    return formatLocalIso(dt, timeZone).slice(0, 10);
+  }
+  const floatingStamp = /^(\d{4})(\d{2})(\d{2})T\d{6}$/.exec(clean);
+  if (floatingStamp) {
+    const iso = `${floatingStamp[1]}-${floatingStamp[2]}-${floatingStamp[3]}`;
+    return isValidIsoDate(iso) ? iso : null;
+  }
+  return null;
+}
+
+/**
+ * Classifies Google Calendar `recurrence` lines:
+ * - `"none"` for non-recurring events
+ * - `"weekly"` for trivial weekly rules (`FREQ=WEEKLY`, `INTERVAL=1`/omitted, single weekday matching
+ *   `startDate`, optional `UNTIL`/`COUNT`, and no `EXDATE`/`RDATE` overrides)
+ * - `"unsupported"` for non-trivial recurrence rules (biweekly, monthly, multi-day, EXDATE, etc.)
+ */
+export function parseWeeklyRecurrenceRule(
+  recurrence: readonly string[] | null | undefined,
+  startDate: string | null,
+  timeZone = "Asia/Jerusalem",
+): ParsedWeeklyRecurrence {
+  if (!recurrence || recurrence.length === 0) {
+    return { kind: "none" };
+  }
+  const trimmed = recurrence.map((line) => line.trim()).filter(Boolean);
+  if (trimmed.length === 0) return { kind: "none" };
+
+  if (trimmed.length > 1) {
+    return { kind: "unsupported", reason: "האירוע כולל יותר מכלל חזרה אחד או חריגות (EXDATE/RDATE)" };
+  }
+  const line = trimmed[0]!;
+  if (!/^RRULE:/i.test(line)) {
+    return { kind: "unsupported", reason: "כלל החזרה אינו בפורמט RRULE סטנדרטי" };
+  }
+
+  const parts = new Map<string, string>();
+  for (const segment of line.slice(6).split(";")) {
+    const trimmedSeg = segment.trim();
+    if (!trimmedSeg) continue;
+    const eq = trimmedSeg.indexOf("=");
+    if (eq <= 0) {
+      return { kind: "unsupported", reason: "כלל חזרה לא תקין" };
+    }
+    const key = trimmedSeg.slice(0, eq).trim().toUpperCase();
+    const value = trimmedSeg.slice(eq + 1).trim().toUpperCase();
+    if (!SUPPORTED_WEEKLY_RRULE_KEYS.has(key)) {
+      return { kind: "unsupported", reason: `כלל החזרה מכיל תנאי שאינו נתמך אוטומטית (${key})` };
+    }
+    parts.set(key, value);
+  }
+
+  if (parts.get("FREQ") !== "WEEKLY") {
+    return {
+      kind: "unsupported",
+      reason: `תדירות החזרה (${parts.get("FREQ") || "לא ידועה"}) אינה שבועית`,
+    };
+  }
+
+  const rawInterval = parts.get("INTERVAL");
+  if (rawInterval !== undefined && rawInterval !== "1") {
+    return {
+      kind: "unsupported",
+      reason: `מרווח חזרה של כל ${rawInterval} שבועות דורש אישור ידני`,
+    };
+  }
+
+  const startWeekday = startDate && isValidIsoDate(startDate) ? isoWeekday(startDate) : null;
+  let weekday = startWeekday;
+  const rawByDay = parts.get("BYDAY");
+  if (rawByDay !== undefined) {
+    const days = rawByDay.split(",").map((d) => d.trim()).filter(Boolean);
+    if (days.length !== 1 || !(days[0]! in RRULE_WEEKDAY_MAP)) {
+      return {
+        kind: "unsupported",
+        reason: "האירוע חוזר במספר ימים בשבוע או בתבנית מורכבת",
+      };
+    }
+    const parsedDay = RRULE_WEEKDAY_MAP[days[0]!]!;
+    if (startWeekday !== null && parsedDay !== startWeekday) {
+      return {
+        kind: "unsupported",
+        reason: "יום החזרה ב-RRULE אינו תואם ליום של תאריך ההתחלה",
+      };
+    }
+    weekday = parsedDay;
+  }
+
+  if (weekday === null) {
+    return { kind: "unsupported", reason: "לא ניתן לקבוע יום בשבוע ללא תאריך התחלה תקין" };
+  }
+
+  const rawUntil = parts.get("UNTIL");
+  const rawCount = parts.get("COUNT");
+  if (rawUntil !== undefined && rawCount !== undefined) {
+    return { kind: "unsupported", reason: "כלל חזרה מכיל גם UNTIL וגם COUNT" };
+  }
+
+  let endDate: string | null = null;
+  if (rawUntil !== undefined) {
+    const parsedUntil = parseRruleUntilDate(rawUntil, timeZone);
+    if (!parsedUntil) {
+      return { kind: "unsupported", reason: "תאריך סיום החזרה (UNTIL) לא פוענח" };
+    }
+    if (startDate && parsedUntil < startDate) {
+      return { kind: "unsupported", reason: "תאריך סיום החזרה מוקדם מתאריך ההתחלה" };
+    }
+    endDate = parsedUntil;
+  } else if (rawCount !== undefined) {
+    if (!/^\d+$/.test(rawCount)) {
+      return { kind: "unsupported", reason: "מספר המופעים (COUNT) אינו תקין" };
+    }
+    const count = Number.parseInt(rawCount, 10);
+    if (count < 2 || count > 500 || !startDate) {
+      return { kind: "unsupported", reason: `מספר המופעים (${count}) דורש בדיקה ידנית` };
+    }
+    endDate = shiftIsoDate(startDate, (count - 1) * 7);
+  }
+
+  return { kind: "weekly", weekday, end_date: endDate };
+}
+
 export type CalendarLessonEvaluation =
   | {
       decision: "not_lesson";
@@ -383,6 +544,11 @@ export type CalendarLessonEvaluation =
       decision: "ready";
       extracted: CalendarLessonExtraction;
       createData: PerformanceCreateData;
+    }
+  | {
+      decision: "ready_series";
+      extracted: CalendarLessonExtraction;
+      seriesData: RecurringSeriesCreateData;
     }
   | {
       decision: "needs_review";
@@ -408,8 +574,8 @@ function pickDefaultLessonProductKey(
 
 /**
  * Deterministically validates a Gemini extraction against CRM data and guardrails.
- * Auto-creates only when the event is clearly a single, non-duplicate lesson with all required
- * fields resolved; otherwise routes to `needs_review` with explicit missing/problematic fields.
+ * Auto-creates single lessons or trivial weekly recurring series when all required fields are
+ * resolved and non-duplicate; otherwise routes to `needs_review` with explicit missing/problematic fields.
  */
 export function evaluateCalendarLessonExtraction(params: {
   event: GoogleCalendarRemoteEvent;
@@ -417,9 +583,20 @@ export function evaluateCalendarLessonExtraction(params: {
   outcome: CalendarLessonExtractionOutcome;
   customers: readonly Customer[];
   existingPerformances: readonly Performance[];
+  existingSeries?: readonly RecurringLessonSeries[];
+  timeZone?: string;
   cfg: RuntimeConfig;
 }): CalendarLessonEvaluation {
-  const { event, schedule, outcome, customers, existingPerformances, cfg } = params;
+  const {
+    event,
+    schedule,
+    outcome,
+    customers,
+    existingPerformances,
+    existingSeries = [],
+    timeZone = "Asia/Jerusalem",
+    cfg,
+  } = params;
 
   if (outcome.error || !outcome.extraction) {
     return {
@@ -477,6 +654,8 @@ export function evaluateCalendarLessonExtraction(params: {
           ? productCfg.default_price_ils
           : null;
 
+  const parsedRecurrence = parseWeeklyRecurrenceRule(event.recurrence, resolvedDate, timeZone);
+
   const resolvedExtraction: CalendarLessonExtraction = {
     ...raw,
     customer_id: matchedCustomer ? matchedCustomer.id : null,
@@ -486,9 +665,12 @@ export function evaluateCalendarLessonExtraction(params: {
     duration_minutes: resolvedDuration,
     price_ils: resolvedPrice,
     location: resolvedLocation,
+    is_recurring_weekly: parsedRecurrence.kind === "weekly",
+    series_end_date: parsedRecurrence.kind === "weekly" ? parsedRecurrence.end_date : null,
   };
 
   const missing = new Set<CalendarLessonMissingField>();
+  let recurrenceWarning = "";
 
   if (raw.classification !== "lesson" || raw.confidence === "low") {
     missing.add("ambiguous_event");
@@ -511,13 +693,14 @@ export function evaluateCalendarLessonExtraction(params: {
   if (resolvedPrice === null) {
     missing.add("price_ils");
   }
-  if (event.recurrence && event.recurrence.length > 0) {
+  if (parsedRecurrence.kind === "unsupported") {
     missing.add("recurring_event");
+    recurrenceWarning = parsedRecurrence.reason;
   }
 
-  // Duplicate guard: avoid double-booking if an active lesson for the same student/date/time already exists.
+  // Duplicate guard: avoid double-booking if an active lesson or active weekly series already exists.
   if (matchedCustomer && resolvedDate && resolvedTime) {
-    const hasDuplicate = existingPerformances.some(
+    const hasDuplicatePerf = existingPerformances.some(
       (p) =>
         p.status !== "canceled" &&
         p.customer_id === matchedCustomer.id &&
@@ -525,7 +708,17 @@ export function evaluateCalendarLessonExtraction(params: {
         p.event_time === resolvedTime &&
         p.google_event_id !== event.id,
     );
-    if (hasDuplicate) {
+    const hasDuplicateSeries =
+      parsedRecurrence.kind === "weekly" &&
+      existingSeries.some(
+        (s) =>
+          s.active &&
+          s.customer_id === matchedCustomer.id &&
+          s.weekday === parsedRecurrence.weekday &&
+          s.event_time === resolvedTime &&
+          (!s.end_date || s.end_date >= resolvedDate),
+      );
+    if (hasDuplicatePerf || hasDuplicateSeries) {
       missing.add("duplicate_lesson");
     }
   }
@@ -535,7 +728,29 @@ export function evaluateCalendarLessonExtraction(params: {
       decision: "needs_review",
       extracted: resolvedExtraction,
       missingFields: Array.from(missing),
-      errorMessage: "",
+      errorMessage: recurrenceWarning,
+    };
+  }
+
+  const clampedDuration = Math.min(720, Math.max(15, Math.round(resolvedDuration)));
+
+  if (parsedRecurrence.kind === "weekly") {
+    return {
+      decision: "ready_series",
+      extracted: resolvedExtraction,
+      seriesData: {
+        customer_id: matchedCustomer!.id,
+        product_key: resolvedProductKey,
+        start_date: resolvedDate!,
+        end_date: parsedRecurrence.end_date,
+        weekday: parsedRecurrence.weekday,
+        event_time: resolvedTime!,
+        duration_minutes: clampedDuration,
+        location: resolvedLocation,
+        price_ils: resolvedPrice,
+        notes: resolvedExtraction.notes,
+        activate_customer: true,
+      },
     };
   }
 
@@ -548,7 +763,7 @@ export function evaluateCalendarLessonExtraction(params: {
       event_kind: "lesson",
       event_date: resolvedDate!,
       event_time: resolvedTime!,
-      duration_minutes: Math.min(720, Math.max(15, Math.round(resolvedDuration))),
+      duration_minutes: clampedDuration,
       location: resolvedLocation,
       price_ils: resolvedPrice,
       status: "scheduled",
@@ -567,8 +782,8 @@ export const MISSING_FIELD_LABELS_HE: Record<CalendarLessonMissingField, string>
   product_key: "חסר סוג שיעור",
   price_ils: "חסר מחיר לשיעור",
   ambiguous_event: "נדרש אישור שהאירוע הוא שיעור",
-  recurring_event: "אירוע חוזר מיומן Google",
-  duplicate_lesson: "כבר קיים שיעור לתלמיד/ה במועד זה",
+  recurring_event: "תבנית חזרה לא שבועית מהיומן",
+  duplicate_lesson: "כבר קיים שיעור או סדרה לתלמיד/ה במועד זה",
   ai_error: "חילוץ הנתונים באמצעות AI נכשל",
   create_failed: "יצירת השיעור ב-CRM נכשלה",
 };

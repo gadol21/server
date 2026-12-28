@@ -49,6 +49,7 @@ export interface GoogleCalendarRemoteEvent {
   location: string;
   colorId?: string | null;
   recurrence?: string[] | null;
+  recurringEventId?: string | null;
   attendees?: GoogleCalendarRemoteAttendee[];
   start: { date?: string; dateTime?: string; timeZone?: string } | null;
   end: { date?: string; dateTime?: string; timeZone?: string } | null;
@@ -508,6 +509,7 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
           location?: string;
           colorId?: string;
           recurrence?: string[];
+          recurringEventId?: string;
           attendees?: Array<{ email?: string; displayName?: string; self?: boolean }>;
           start?: { date?: string; dateTime?: string; timeZone?: string };
           end?: { date?: string; dateTime?: string; timeZone?: string };
@@ -540,6 +542,7 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
           location: (raw.location ?? "").trim().slice(0, 255),
           colorId: raw.colorId ?? null,
           recurrence: Array.isArray(raw.recurrence) && raw.recurrence.length > 0 ? raw.recurrence : null,
+          recurringEventId: raw.recurringEventId ? raw.recurringEventId.trim() : null,
           ...(attendees && attendees.length > 0 ? { attendees } : {}),
           start: raw.start ?? null,
           end: raw.end ?? null,

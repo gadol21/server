@@ -8,6 +8,10 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "handle_links": "preferred",
+  "launch_handler": {
+    "client_mode": ["focus-existing", "auto"]
+  },
   "background_color": "#F6F8FB",
   "theme_color": "#2643A8",
   "categories": ["business", "productivity"],

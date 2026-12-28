@@ -61,8 +61,10 @@ import {
   isVocalStudent,
 } from "./performanceLabels.js";
 import {
+  parseSameOriginUrl,
   parseStartupParams,
   reauthenticate,
+  registerLaunchQueueConsumer,
   registerServiceWorker,
   useOnlineStatus,
   usePwaInstall,
@@ -98,6 +100,11 @@ function CrmWorkspace() {
   const confirm = useConfirm();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const perfSearchInputRef = useRef<HTMLInputElement>(null);
+
+  const initialHrefRef = useRef<string | null>(null);
+  if (initialHrefRef.current === null) {
+    initialHrefRef.current = typeof window !== "undefined" ? window.location.href : "";
+  }
 
   const initialStartupRef = useRef<ReturnType<typeof parseStartupParams> | null>(null);
   if (initialStartupRef.current === null) {
@@ -289,6 +296,34 @@ function CrmWorkspace() {
     [load],
   );
 
+  const handleLaunchUrl = useCallback(
+    (rawUrl: string) => {
+      const parsed = parseSameOriginUrl(rawUrl);
+      if (!parsed || !parsed.search) return;
+
+      const startup = parseStartupParams(parsed.search);
+      if (startup.action === "new-customer") {
+        setSection("customers");
+        setDrawerCustomerId(null);
+        setSumitDialogOpen(false);
+        setCalendarLessonsDialogOpen(false);
+        setCreateInitialDraft(startup.customerDraft ? { ...startup.customerDraft } : null);
+        setCreateDialogOpen(true);
+        void load().catch(() => {});
+        return;
+      }
+      if (startup.action === "new-performance") {
+        setPerformanceDialog({ open: true, performance: null, initialDate: localTodayIso() });
+        void load().catch(() => {});
+        return;
+      }
+      if (startup.cleanedSearch) {
+        handlePushNavigate(`${parsed.pathname}${startup.cleanedSearch}${parsed.hash}`);
+      }
+    },
+    [handlePushNavigate, load],
+  );
+
   // Register PWA service worker for app-shell caching, push navigation, and update/reauth notifications
   useEffect(() => {
     return registerServiceWorker({
@@ -297,6 +332,11 @@ function CrmWorkspace() {
       onPushNavigate: handlePushNavigate,
     });
   }, [handlePushNavigate]);
+
+  // Handle link capturing & shortcuts in an existing PWA window (Launch Handler API)
+  useEffect(() => {
+    return registerLaunchQueueConsumer(handleLaunchUrl, initialHrefRef.current ?? undefined);
+  }, [handleLaunchUrl]);
 
   // Automatically refresh data once connectivity returns after being offline
   useEffect(() => {

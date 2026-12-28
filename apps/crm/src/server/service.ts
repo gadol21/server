@@ -14,6 +14,9 @@ import type {
   AppConfigProductSummary,
   AppStateResponse,
   BusinessSettings,
+  CalendarLessonImportRecord,
+  CalendarLessonImportStatus,
+  CalendarLessonMissingField,
   Customer,
   CustomerActivity,
   CustomerTimelineItem,
@@ -22,6 +25,7 @@ import type {
   GoogleCalendarSyncResult,
   MessageLogEntry,
   NotificationItem,
+  NotificationKind,
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
   PaymentSource,
@@ -38,6 +42,12 @@ import type {
   SumitReceiptStatus,
   WhatsappPreviewResponse,
 } from "../shared/types.js";
+import {
+  evaluateCalendarLessonExtraction,
+  MISSING_FIELD_LABELS_HE,
+  NoopCalendarLessonExtractor,
+  type CalendarLessonExtractor,
+} from "./calendarLessonAgent.js";
 import type { SmtpConfig, SumitSyncConfig } from "./config.js";
 import {
   ApiError,
@@ -147,6 +157,12 @@ export type CrmStorePort = Pick<
   | "saveGoogleCalendarSyncToken"
   | "getGoogleCalendarWatchChannel"
   | "saveGoogleCalendarWatchChannel"
+  | "getCalendarLessonImport"
+  | "getCalendarLessonImportByGoogleEventId"
+  | "listCalendarLessonImports"
+  | "listPendingCalendarLessonImports"
+  | "upsertCalendarLessonImport"
+  | "updateCalendarLessonImportResolution"
   | "getSumitReceipt"
   | "getSumitReceiptForUpdate"
   | "listSumitReceipts"
@@ -158,6 +174,7 @@ export type CrmStorePort = Pick<
   | "logMessage"
   | "getMessageLog"
   | "notify"
+  | "notifyWithId"
   | "notifyOnceIfUnread"
   | "markNotificationRead"
 >;
@@ -166,6 +183,7 @@ const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
 const REPEATING_SHEET_ROLLING_DAYS = 7;
 const SHEET_SWEEP_BACKOFF_MS = 5 * 60_000;
 const CALENDAR_SWEEP_BACKOFF_MS = 5 * 60_000;
+const MAX_NEW_CALENDAR_EVENTS_PER_PULL = 15;
 const CALENDAR_WATCH_TTL_MS = 7 * 24 * 60 * 60_000;
 const CALENDAR_WATCH_RENEW_BEFORE_MS = 24 * 60 * 60_000;
 const CALENDAR_WATCH_BACKOFF_MS = 15 * 60_000;
@@ -190,6 +208,41 @@ export interface GoogleCalendarWebhookHeaders {
 export interface GoogleCalendarWebhookOutcome {
   status: 204 | 401 | 404;
   action: "disabled" | "rejected" | "sync" | "scheduled" | "ignored";
+}
+
+/**
+ * Structured payload emitted whenever the CRM requires user attention (e.g. incomplete calendar
+ * lesson import). Designed as a clean integration seam for future Web Push notifications.
+ */
+export interface ActionRequiredNotificationEvent {
+  notificationId: number;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  customerId: number | null;
+  actionUrl: string;
+  tag: string;
+  missingFields?: CalendarLessonMissingField[];
+}
+
+export type ActionRequiredNotificationSink = (
+  event: ActionRequiredNotificationEvent,
+) => void | Promise<void>;
+
+export interface ApproveCalendarLessonImportData {
+  customer_id: number;
+  product_key?: string | null;
+  event_date: string;
+  event_time: string;
+  duration_minutes?: number;
+  location?: string;
+  price_ils?: number | null;
+  notes?: string;
+  activate_customer?: boolean;
+  payment_reminder_before_enabled?: boolean;
+  payment_reminder_after_enabled?: boolean;
+  create_recurring_weekly?: boolean;
+  series_end_date?: string | null;
 }
 
 export function computeLastContactAt(
@@ -221,6 +274,8 @@ export interface CrmServiceDeps {
   incomeSheet?: IncomeSheetClient;
   googleCalendar?: GoogleCalendarClient;
   aiCorrelator?: ReceiptAiCorrelator;
+  calendarLessonExtractor?: CalendarLessonExtractor;
+  notificationSink?: ActionRequiredNotificationSink;
   sumitSync?: SumitSyncConfig;
   paymentSender?: PaymentMessageSender;
   nowMs?: () => number;
@@ -266,14 +321,17 @@ export class CrmService {
   readonly incomeSheet: IncomeSheetClient;
   readonly googleCalendar: GoogleCalendarClient;
   readonly aiCorrelator: ReceiptAiCorrelator;
+  readonly calendarLessonExtractor: CalendarLessonExtractor;
   readonly sumitSync: SumitSyncConfig;
   readonly paymentSender: PaymentMessageSender;
+  private readonly notificationSink: ActionRequiredNotificationSink | null;
   private readonly nowMs: () => number;
   private readonly calendarSafetyPullIntervalMs: number;
   private readonly calendarWebhookDebounceMs: number;
   private readonly sheetSyncInFlight = new Set<number>();
   private readonly calendarSyncInFlight = new Set<number>();
   private readonly resolvingReceiptIds = new Set<number>();
+  private readonly resolvingCalendarImportIds = new Set<number>();
   private sumitIngestQueue: Promise<unknown> = Promise.resolve();
   private sheetSweepBackoffUntilMs = 0;
   private calendarSweepBackoffUntilMs = 0;
@@ -289,6 +347,8 @@ export class CrmService {
     pulledUpdated: number;
     pulledCanceled: number;
     pulledBlocked: number;
+    pulledCreated: number;
+    pulledPendingReview: number;
     warning?: string;
   }> | null = null;
 
@@ -299,6 +359,8 @@ export class CrmService {
     incomeSheet,
     googleCalendar,
     aiCorrelator,
+    calendarLessonExtractor,
+    notificationSink,
     sumitSync,
     paymentSender,
     nowMs,
@@ -311,6 +373,8 @@ export class CrmService {
     this.incomeSheet = incomeSheet ?? new NoopIncomeSheetClient();
     this.googleCalendar = googleCalendar ?? new NoopGoogleCalendarClient();
     this.aiCorrelator = aiCorrelator ?? new NoopReceiptAiCorrelator();
+    this.calendarLessonExtractor = calendarLessonExtractor ?? new NoopCalendarLessonExtractor();
+    this.notificationSink = notificationSink ?? null;
     this.sumitSync = sumitSync ?? { budgetInternalUrl: "", internalSecret: "" };
     this.paymentSender = paymentSender ?? defaultPaymentSender;
     this.nowMs = nowMs ?? (() => Date.now());
@@ -330,15 +394,23 @@ export class CrmService {
 
   async getState(): Promise<AppStateResponse> {
     await this.store.ensureSeriesHorizon();
-    const [cfg, customers, performances, recurringSeries, pendingSumitReceipts, notifications] =
-      await Promise.all([
-        this.store.loadRuntimeConfig(),
-        this.store.listCustomers(),
-        this.store.listPerformances(),
-        this.store.listRecurringSeries(),
-        this.store.listPendingSumitReceipts(),
-        this.store.listUnreadNotifications(),
-      ]);
+    const [
+      cfg,
+      customers,
+      performances,
+      recurringSeries,
+      pendingSumitReceipts,
+      pendingCalendarLessons,
+      notifications,
+    ] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.listCustomers(),
+      this.store.listPerformances(),
+      this.store.listRecurringSeries(),
+      this.store.listPendingSumitReceipts(),
+      this.store.listPendingCalendarLessonImports(),
+      this.store.listUnreadNotifications(),
+    ]);
     const productsSummary: Record<string, AppConfigProductSummary> = {};
     for (const key of cfg.productOrder) {
       const p = cfg.products[key];
@@ -365,6 +437,7 @@ export class CrmService {
       recurring_series: recurringSeries,
       payment_reminders: paymentReminders,
       pending_sumit_receipts: pendingSumitReceipts,
+      pending_calendar_lessons: pendingCalendarLessons,
       notifications,
       config: {
         statuses: cfg.statusOrder.map((k) => cfg.statuses[k]!),
@@ -376,6 +449,7 @@ export class CrmService {
         sumit_sync_configured: Boolean(this.sumitSync.budgetInternalUrl),
         google_calendar_configured: this.googleCalendar.enabled,
         google_calendar_target: this.googleCalendar.enabled ? this.googleCalendar.calendarId : "",
+        gemini_configured: this.calendarLessonExtractor.enabled,
       },
     };
   }
@@ -1065,6 +1139,444 @@ export class CrmService {
     return crmMs >= remoteMs;
   }
 
+  private async emitActionRequiredNotification(params: {
+    customerId: number | null;
+    kind: NotificationKind;
+    title: string;
+    body: string;
+    actionUrl: string;
+    tag: string;
+    missingFields?: CalendarLessonMissingField[];
+  }): Promise<number> {
+    const notificationId = await this.store.notifyWithId(
+      params.customerId,
+      params.kind,
+      params.body,
+    );
+    if (this.notificationSink) {
+      try {
+        await this.notificationSink({
+          notificationId,
+          kind: params.kind,
+          title: params.title,
+          body: params.body,
+          customerId: params.customerId,
+          actionUrl: params.actionUrl,
+          tag: params.tag,
+          ...(params.missingFields ? { missingFields: params.missingFields } : {}),
+        });
+      } catch (err) {
+        console.warn(
+          "[crm] notificationSink failed:",
+          err instanceof Error ? err.message : err,
+        );
+      }
+    }
+    return notificationId;
+  }
+
+  private formatCalendarLessonReviewMessage(
+    summary: string,
+    eventDate: string | null,
+    missingFields: readonly CalendarLessonMissingField[],
+    errorMessage: string,
+  ): string {
+    const label = summary.trim() ? `"${summary.trim()}"` : "אירוע ללא כותרת";
+    const datePart = eventDate ? `, ${formatHebrewDate(eventDate)}` : "";
+    const reasonParts: string[] = [];
+    for (const field of missingFields) {
+      if (field === "ai_error" || field === "create_failed") continue;
+      const text = MISSING_FIELD_LABELS_HE[field];
+      if (text && !reasonParts.includes(text)) reasonParts.push(text);
+    }
+    if (errorMessage.trim()) {
+      reasonParts.push(errorMessage.trim());
+    } else if (reasonParts.length === 0) {
+      for (const field of missingFields) {
+        const text = MISSING_FIELD_LABELS_HE[field];
+        if (text && !reasonParts.includes(text)) reasonParts.push(text);
+      }
+    }
+    const detail = reasonParts.length > 0 ? `: ${reasonParts.slice(0, 3).join(" · ")}` : "";
+    return `אירוע חדש מיומן Google (${label}${datePart}) דורש בדיקה והשלמה לפני יצירת שיעור${detail}`;
+  }
+
+  private async createLessonLinkedToCalendarEvent(
+    data: PerformanceCreateData,
+    googleEventId: string,
+    cfg: RuntimeConfig,
+  ): Promise<{
+    performance: Performance;
+    customer: Customer;
+    sheet_warning?: string;
+    calendar_warning?: string;
+  }> {
+    const result = await this.store.createPerformance(
+      { ...data, event_kind: "lesson" },
+      cfg,
+    );
+    await this.store.updatePerformanceGoogleSync(result.performance.id, {
+      google_event_id: googleEventId,
+      google_synced_at: null,
+    });
+    let sheetWarning: string | undefined;
+    if (
+      result.performance.status !== "canceled" &&
+      (result.performance.payment_status ?? "unpaid") === "unpaid"
+    ) {
+      sheetWarning = await this.syncNewUnpaidEventToSheet(result.performance, cfg);
+    } else if (
+      result.performance.status !== "canceled" &&
+      result.performance.payment_status === "paid" &&
+      result.performance.payment_source !== "bundle"
+    ) {
+      const source: PaymentSource =
+        result.performance.payment_source && result.performance.payment_source !== "none"
+          ? result.performance.payment_source
+          : "manual";
+      const res = await this.syncPaidEventToSheet(result.performance, cfg, {
+        paidDateIso: result.performance.paid_at || todayIso(this.store.tz),
+        source,
+      });
+      sheetWarning = res.warning;
+    }
+    const linked = await this.store.getPerformance(result.performance.id);
+    const calRes = await this.syncPerformanceToGoogleCalendar(linked, cfg);
+    return {
+      performance: await this.store.getPerformance(result.performance.id),
+      customer: result.customer,
+      ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calRes.warning ? { calendar_warning: calRes.warning } : {}),
+    };
+  }
+
+  private async createRecurringSeriesFromCalendarImport(
+    seriesData: RecurringSeriesCreateData,
+    originalGoogleEventId: string,
+  ): Promise<{
+    series: RecurringLessonSeries;
+    performances: Performance[];
+    customer: Customer;
+    sheet_warning?: string;
+    calendar_warning?: string;
+  }> {
+    const created = await this.createRecurringSeries(seriesData);
+    let calendarWarning = created.calendar_warning;
+    if (this.googleCalendar.enabled && originalGoogleEventId) {
+      const deleteWarning = await this.deleteCalendarEventById(
+        originalGoogleEventId,
+        seriesData.customer_id,
+        `החלפת אירוע חוזר מקורי בשיעורי סדרה (${created.customer.full_name})`,
+      );
+      if (deleteWarning) {
+        calendarWarning = calendarWarning
+          ? `${calendarWarning}; ${deleteWarning}`
+          : deleteWarning;
+      }
+    }
+    return {
+      series: created.series,
+      performances: created.performances,
+      customer: created.customer,
+      ...(created.sheet_warning ? { sheet_warning: created.sheet_warning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
+    };
+  }
+
+  private isAncientCalendarEvent(
+    remote: GoogleCalendarRemoteEvent,
+    eventDate: string | null,
+    today: string,
+  ): boolean {
+    if (remote.created) {
+      const createdMs = Date.parse(remote.created);
+      const thirtyDaysAgoMs = Date.now() - 30 * 86_400_000;
+      if (Number.isFinite(createdMs) && createdMs < thirtyDaysAgoMs) {
+        if (!eventDate || eventDate < shiftIsoDate(today, -14)) {
+          return true;
+        }
+      }
+    }
+    if (eventDate && eventDate < shiftIsoDate(today, -90)) {
+      return true;
+    }
+    return false;
+  }
+
+  private async processInboundCalendarEvent(
+    remote: GoogleCalendarRemoteEvent,
+    existingImport: CalendarLessonImportRecord | null,
+    cfg: RuntimeConfig,
+    customers: readonly Customer[],
+    existingPerformances: Performance[],
+    existingSeries: RecurringLessonSeries[],
+  ): Promise<{
+    outcome: "auto_created" | "pending_review" | "not_lesson";
+    record: CalendarLessonImportRecord;
+    createdPerformance?: Performance;
+    createdSeries?: RecurringLessonSeries;
+    performancesCreated?: number;
+    sheetWarning?: string;
+    calendarWarning?: string;
+  }> {
+    const schedule = parseGoogleCalendarSchedule(remote, this.store.tz, 45);
+    const summary = (remote.summary ?? "").trim();
+    const description = (remote.description ?? "").trim();
+    const location = (remote.location ?? "").trim();
+    const isRecurring = Boolean(remote.recurrence && remote.recurrence.length > 0);
+    const recurrenceRule = isRecurring
+      ? remote.recurrence!.map((r) => r.trim()).filter(Boolean).join("\n").slice(0, 255) || null
+      : null;
+
+    const aiOutcome = await this.calendarLessonExtractor.extract(
+      remote,
+      schedule,
+      customers,
+      cfg,
+    );
+    const evaluation = evaluateCalendarLessonExtraction({
+      event: remote,
+      schedule,
+      outcome: aiOutcome,
+      customers,
+      existingPerformances,
+      existingSeries,
+      timeZone: this.store.tz,
+      cfg,
+    });
+
+    const baseUpsert = {
+      google_event_id: remote.id,
+      calendar_id: this.googleCalendar.calendarId,
+      remote_updated_at: remote.updated ?? null,
+      event_summary: summary,
+      event_description: description,
+      event_location: location,
+      event_date: schedule?.event_date ?? null,
+      event_time: schedule?.event_time ?? null,
+      duration_minutes: schedule?.event_time !== null ? (schedule?.duration_minutes ?? null) : null,
+      is_recurring: isRecurring,
+      recurrence_rule: recurrenceRule,
+    };
+
+    if (evaluation.decision === "not_lesson") {
+      if (existingImport?.notification_id) {
+        await this.store.markNotificationRead(existingImport.notification_id).catch(() => {});
+      }
+      const saved = await this.store.upsertCalendarLessonImport({
+        ...baseUpsert,
+        status: "not_lesson",
+        extracted: evaluation.extracted,
+        missing_fields: [],
+        error_message: "",
+        created_performance_id: null,
+        matched_customer_id: null,
+        notification_id: null,
+        resolved_at: nowIso(this.store.tz),
+      });
+      return { outcome: "not_lesson", record: saved };
+    }
+
+    if (evaluation.decision === "ready_series") {
+      try {
+        const created = await this.createRecurringSeriesFromCalendarImport(
+          evaluation.seriesData,
+          remote.id,
+        );
+        existingSeries.push(created.series);
+        existingPerformances.push(...created.performances);
+        if (existingImport?.notification_id) {
+          await this.store.markNotificationRead(existingImport.notification_id).catch(() => {});
+        }
+        const firstPerf = created.performances[0] ?? null;
+        const saved = await this.store.upsertCalendarLessonImport({
+          ...baseUpsert,
+          status: "auto_created",
+          extracted: evaluation.extracted,
+          missing_fields: [],
+          error_message: "",
+          created_performance_id: firstPerf?.id ?? null,
+          matched_customer_id: created.customer.id,
+          notification_id: null,
+          resolved_at: nowIso(this.store.tz),
+        });
+        const title = firstPerf
+          ? resolveEventTitle(firstPerf, cfg)
+          : cfg.products[created.series.product_key ?? ""]?.title ?? "שיעור";
+        const endSuffix = created.series.end_date
+          ? ` עד ${formatHebrewDate(created.series.end_date)}`
+          : "";
+        await this.store.notify(
+          created.customer.id,
+          "calendar_sync",
+          `נוצרה סדרת שיעורים שבועית חדשה מיומן Google: ${title} של ${created.customer.full_name} (${this.formatEventSlotHebrew(created.series.start_date, created.series.event_time)}${endSuffix}, ${created.performances.length} שיעורים נקבעו והאירוע החוזר המקורי הוחלף)`,
+        );
+        return {
+          outcome: "auto_created",
+          record: saved,
+          ...(firstPerf ? { createdPerformance: firstPerf } : {}),
+          createdSeries: created.series,
+          performancesCreated: created.performances.length,
+          ...(created.sheet_warning ? { sheetWarning: created.sheet_warning } : {}),
+          ...(created.calendar_warning ? { calendarWarning: created.calendar_warning } : {}),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[calendar-ai] auto-create weekly series failed for event=${remote.id}:`, msg);
+        const missingFields: CalendarLessonMissingField[] = ["create_failed"];
+        const saved = await this.store.upsertCalendarLessonImport({
+          ...baseUpsert,
+          status: "pending_review",
+          extracted: evaluation.extracted,
+          missing_fields: missingFields,
+          error_message: msg,
+          created_performance_id: null,
+          matched_customer_id: evaluation.extracted.customer_id,
+          notification_id: existingImport?.notification_id ?? null,
+          resolved_at: null,
+        });
+        if (existingImport?.notification_id) {
+          await this.store.markNotificationRead(existingImport.notification_id).catch(() => {});
+        }
+        const notifBody = this.formatCalendarLessonReviewMessage(
+          summary,
+          schedule?.event_date ?? null,
+          missingFields,
+          msg,
+        );
+        const notifId = await this.emitActionRequiredNotification({
+          customerId: evaluation.extracted.customer_id,
+          kind: "calendar_lesson_review",
+          title: "נדרשת השלמת פרטי שיעור מיומן Google",
+          body: notifBody,
+          actionUrl: `/?section=performances&calendarReview=${saved.id}`,
+          tag: `calendar-lesson-import:${saved.id}`,
+          missingFields,
+        });
+        const finalRecord = await this.store.updateCalendarLessonImportResolution(saved.id, {
+          status: "pending_review",
+          notification_id: notifId,
+          resolved_at: null,
+        });
+        return { outcome: "pending_review", record: finalRecord };
+      }
+    }
+
+    if (evaluation.decision === "ready") {
+      try {
+        const created = await this.createLessonLinkedToCalendarEvent(
+          evaluation.createData,
+          remote.id,
+          cfg,
+        );
+        existingPerformances.push(created.performance);
+        if (existingImport?.notification_id) {
+          await this.store.markNotificationRead(existingImport.notification_id).catch(() => {});
+        }
+        const saved = await this.store.upsertCalendarLessonImport({
+          ...baseUpsert,
+          status: "auto_created",
+          extracted: evaluation.extracted,
+          missing_fields: [],
+          error_message: "",
+          created_performance_id: created.performance.id,
+          matched_customer_id: created.performance.customer_id,
+          notification_id: null,
+          resolved_at: nowIso(this.store.tz),
+        });
+        const title = resolveEventTitle(created.performance, cfg);
+        await this.store.notify(
+          created.performance.customer_id,
+          "calendar_sync",
+          `נוצר שיעור חדש מיומן Google: ${title} של ${created.performance.customer_name} (${this.formatEventSlotHebrew(created.performance.event_date, created.performance.event_time)})`,
+        );
+        return {
+          outcome: "auto_created",
+          record: saved,
+          createdPerformance: created.performance,
+          ...(created.sheet_warning ? { sheetWarning: created.sheet_warning } : {}),
+          ...(created.calendar_warning ? { calendarWarning: created.calendar_warning } : {}),
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[calendar-ai] auto-create lesson failed for event=${remote.id}:`, msg);
+        const missingFields: CalendarLessonMissingField[] = ["create_failed"];
+        const saved = await this.store.upsertCalendarLessonImport({
+          ...baseUpsert,
+          status: "pending_review",
+          extracted: evaluation.extracted,
+          missing_fields: missingFields,
+          error_message: msg,
+          created_performance_id: null,
+          matched_customer_id: evaluation.extracted.customer_id,
+          notification_id: existingImport?.notification_id ?? null,
+          resolved_at: null,
+        });
+        if (existingImport?.notification_id) {
+          await this.store.markNotificationRead(existingImport.notification_id).catch(() => {});
+        }
+        const notifBody = this.formatCalendarLessonReviewMessage(
+          summary,
+          schedule?.event_date ?? null,
+          missingFields,
+          msg,
+        );
+        const notifId = await this.emitActionRequiredNotification({
+          customerId: evaluation.extracted.customer_id,
+          kind: "calendar_lesson_review",
+          title: "נדרשת השלמת פרטי שיעור מיומן Google",
+          body: notifBody,
+          actionUrl: `/?section=performances&calendarReview=${saved.id}`,
+          tag: `calendar-lesson-import:${saved.id}`,
+          missingFields,
+        });
+        const finalRecord = await this.store.updateCalendarLessonImportResolution(saved.id, {
+          status: "pending_review",
+          notification_id: notifId,
+          resolved_at: null,
+        });
+        return { outcome: "pending_review", record: finalRecord };
+      }
+    }
+
+    // decision === "needs_review"
+    const saved = await this.store.upsertCalendarLessonImport({
+      ...baseUpsert,
+      status: "pending_review",
+      extracted: evaluation.extracted,
+      missing_fields: evaluation.missingFields,
+      error_message: evaluation.errorMessage,
+      created_performance_id: null,
+      matched_customer_id: evaluation.extracted?.customer_id ?? null,
+      notification_id: existingImport?.notification_id ?? null,
+      resolved_at: null,
+    });
+    if (existingImport?.notification_id) {
+      await this.store.markNotificationRead(existingImport.notification_id).catch(() => {});
+    }
+    const notifBody = this.formatCalendarLessonReviewMessage(
+      summary,
+      schedule?.event_date ?? null,
+      evaluation.missingFields,
+      evaluation.errorMessage,
+    );
+    const notifId = await this.emitActionRequiredNotification({
+      customerId: evaluation.extracted?.customer_id ?? null,
+      kind: "calendar_lesson_review",
+      title: "נדרשת השלמת פרטי שיעור מיומן Google",
+      body: notifBody,
+      actionUrl: `/?section=performances&calendarReview=${saved.id}`,
+      tag: `calendar-lesson-import:${saved.id}`,
+      missingFields: evaluation.missingFields,
+    });
+    const finalRecord = await this.store.updateCalendarLessonImportResolution(saved.id, {
+      status: "pending_review",
+      notification_id: notifId,
+      resolved_at: null,
+    });
+    return { outcome: "pending_review", record: finalRecord };
+  }
+
   private async pullChangesFromGoogleCalendar(
     cfg: RuntimeConfig,
     fromBackground: boolean,
@@ -1072,10 +1584,18 @@ export class CrmService {
     pulledUpdated: number;
     pulledCanceled: number;
     pulledBlocked: number;
+    pulledCreated: number;
+    pulledPendingReview: number;
     warning?: string;
   }> {
     if (!this.googleCalendar.enabled) {
-      return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0 };
+      return {
+        pulledUpdated: 0,
+        pulledCanceled: 0,
+        pulledBlocked: 0,
+        pulledCreated: 0,
+        pulledPendingReview: 0,
+      };
     }
     if (this.calendarPullInFlight) {
       return this.calendarPullInFlight;
@@ -1279,9 +1799,12 @@ export class CrmService {
     pulledUpdated: number;
     pulledCanceled: number;
     pulledBlocked: number;
+    pulledCreated: number;
+    pulledPendingReview: number;
     warning?: string;
   }> {
     let syncToken = await this.store.getGoogleCalendarSyncToken(this.googleCalendar.calendarId);
+    let hadSyncToken = Boolean(syncToken);
     let listed;
     try {
       listed = await this.googleCalendar.listChanges(syncToken);
@@ -1290,6 +1813,7 @@ export class CrmService {
         console.warn("[calendar] syncToken expired (HTTP 410), clearing token and re-running full pull");
         await this.store.saveGoogleCalendarSyncToken(this.googleCalendar.calendarId, null);
         syncToken = null;
+        hadSyncToken = false;
         try {
           listed = await this.googleCalendar.listChanges(null);
         } catch (retryErr) {
@@ -1297,26 +1821,143 @@ export class CrmService {
           if (fromBackground) {
             this.calendarSweepBackoffUntilMs = this.nowMs() + CALENDAR_SWEEP_BACKOFF_MS;
           }
-          return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0, warning };
+          return {
+            pulledUpdated: 0,
+            pulledCanceled: 0,
+            pulledBlocked: 0,
+            pulledCreated: 0,
+            pulledPendingReview: 0,
+            warning,
+          };
         }
       } else {
         const warning = await this.recordCalendarWarning(null, "משיכת שינויים מיומן Google", err);
         if (fromBackground) {
           this.calendarSweepBackoffUntilMs = this.nowMs() + CALENDAR_SWEEP_BACKOFF_MS;
         }
-        return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0, warning };
+        return {
+          pulledUpdated: 0,
+          pulledCanceled: 0,
+          pulledBlocked: 0,
+          pulledCreated: 0,
+          pulledPendingReview: 0,
+          warning,
+        };
       }
     }
 
     let pulledUpdated = 0;
     let pulledCanceled = 0;
     let pulledBlocked = 0;
+    let pulledCreated = 0;
+    let pulledPendingReview = 0;
+    let newEventsAnalyzed = 0;
     let firstWarning: string | undefined;
     const today = todayIso(this.store.tz);
+    let cachedCustomers: Customer[] | null = null;
+    let cachedPerformances: Performance[] | null = null;
+    let cachedSeries: RecurringLessonSeries[] | null = null;
 
     for (const remote of listed.items) {
       const perf = await this.matchPerformanceForRemoteEvent(remote);
-      if (!perf) continue;
+      if (!perf) {
+        // Unlinked event: ignore CRM-owned events whose performance was already deleted.
+        if (remote.crmPerformanceId !== null) continue;
+
+        const existingImport = await this.store.getCalendarLessonImportByGoogleEventId(
+          this.googleCalendar.calendarId,
+          remote.id,
+        );
+
+        if (remote.status === "cancelled") {
+          if (existingImport && existingImport.status === "pending_review") {
+            await this.store.updateCalendarLessonImportResolution(existingImport.id, {
+              status: "dismissed",
+              error_message: "האירוע נמחק מיומן Google",
+            });
+            if (existingImport.notification_id) {
+              await this.store.markNotificationRead(existingImport.notification_id).catch(() => {});
+            }
+          }
+          continue;
+        }
+
+        // Ignore child exception instances of a recurring event whose master is already tracked.
+        if (remote.recurringEventId) {
+          const masterImport = await this.store.getCalendarLessonImportByGoogleEventId(
+            this.googleCalendar.calendarId,
+            remote.recurringEventId,
+          );
+          if (masterImport) {
+            continue;
+          }
+        }
+
+        // Only run AI new-lesson extraction on incremental pulls (never on initial full-calendar baseline).
+        if (!hadSyncToken || !this.calendarLessonExtractor.enabled) continue;
+        if (newEventsAnalyzed >= MAX_NEW_CALENDAR_EVENTS_PER_PULL) {
+          console.warn(
+            `[calendar-ai] reached per-pull cap (${MAX_NEW_CALENDAR_EVENTS_PER_PULL}); deferring remaining unlinked events`,
+          );
+          continue;
+        }
+
+        const nextSummary = (remote.summary ?? "").trim();
+        const nextDescription = (remote.description ?? "").trim();
+        if (!nextSummary && !nextDescription) continue;
+
+        if (existingImport) {
+          if (
+            existingImport.status === "auto_created" ||
+            existingImport.status === "approved_created" ||
+            existingImport.status === "dismissed"
+          ) {
+            continue;
+          }
+          if (
+            existingImport.status === "not_lesson" &&
+            existingImport.event_summary === nextSummary
+          ) {
+            continue;
+          }
+          if (
+            existingImport.status === "pending_review" &&
+            existingImport.remote_updated_at !== null &&
+            remote.updated === existingImport.remote_updated_at
+          ) {
+            continue;
+          }
+        } else {
+          const schedulePreview = parseGoogleCalendarSchedule(remote, this.store.tz, 45);
+          if (this.isAncientCalendarEvent(remote, schedulePreview?.event_date ?? null, today)) {
+            continue;
+          }
+        }
+
+        if (!cachedCustomers || !cachedPerformances || !cachedSeries) {
+          [cachedCustomers, cachedPerformances, cachedSeries] = await Promise.all([
+            this.store.listCustomers(),
+            this.store.listPerformances(),
+            this.store.listRecurringSeries(),
+          ]);
+        }
+
+        newEventsAnalyzed += 1;
+        const inboundRes = await this.processInboundCalendarEvent(
+          remote,
+          existingImport,
+          cfg,
+          cachedCustomers,
+          cachedPerformances,
+          cachedSeries,
+        );
+        if (inboundRes.outcome === "auto_created") {
+          pulledCreated += 1;
+        } else if (inboundRes.outcome === "pending_review") {
+          pulledPendingReview += 1;
+        }
+        continue;
+      }
       if (this.calendarSyncInFlight.has(perf.id)) continue;
 
       const title = resolveEventTitle(perf, cfg);
@@ -1485,15 +2126,17 @@ export class CrmService {
 
     this.calendarSweepBackoffUntilMs = 0;
     this.lastCalendarPullAtMs = this.nowMs();
-    if (pulledUpdated + pulledCanceled + pulledBlocked > 0) {
+    if (pulledUpdated + pulledCanceled + pulledBlocked + pulledCreated + pulledPendingReview > 0) {
       console.log(
-        `[calendar] pulled changes: updated=${pulledUpdated} canceled=${pulledCanceled} blocked=${pulledBlocked}`,
+        `[calendar] pulled changes: updated=${pulledUpdated} canceled=${pulledCanceled} blocked=${pulledBlocked} created=${pulledCreated} pending_review=${pulledPendingReview}`,
       );
     }
     return {
       pulledUpdated,
       pulledCanceled,
       pulledBlocked,
+      pulledCreated,
+      pulledPendingReview,
       ...(firstWarning ? { warning: firstWarning } : {}),
     };
   }
@@ -1521,13 +2164,21 @@ export class CrmService {
       pulledUpdated: number;
       pulledCanceled: number;
       pulledBlocked: number;
+      pulledCreated: number;
+      pulledPendingReview: number;
       warning?: string;
-    } = { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0 };
+    } = {
+      pulledUpdated: 0,
+      pulledCanceled: 0,
+      pulledBlocked: 0,
+      pulledCreated: 0,
+      pulledPendingReview: 0,
+    };
     if (shouldPull) {
       cfg = await this.store.loadRuntimeConfig();
       pullRes = await this.pullChangesFromGoogleCalendar(cfg, fromBackground);
       if (pullRes.warning && fromBackground && this.nowMs() < this.calendarSweepBackoffUntilMs) {
-        return pullRes.pulledUpdated + pullRes.pulledCanceled;
+        return pullRes.pulledUpdated + pullRes.pulledCanceled + pullRes.pulledCreated;
       }
     }
 
@@ -1548,11 +2199,264 @@ export class CrmService {
         }
       }
     }
-    const totalProcessed = pushed + pullRes.pulledUpdated + pullRes.pulledCanceled;
+    const totalProcessed =
+      pushed + pullRes.pulledUpdated + pullRes.pulledCanceled + pullRes.pulledCreated;
     if (pushed > 0) {
       console.log(`[calendar] background sweep pushed ${pushed} event(s)`);
     }
     return totalProcessed;
+  }
+
+  // ----------------------------------------------- calendar lesson imports
+  async listCalendarLessonImports(
+    status?: CalendarLessonImportStatus,
+  ): Promise<CalendarLessonImportRecord[]> {
+    return this.store.listCalendarLessonImports(status);
+  }
+
+  async approveCalendarLessonImport(
+    id: number,
+    data: ApproveCalendarLessonImportData,
+  ): Promise<{
+    import_record: CalendarLessonImportRecord;
+    performance: Performance;
+    series?: RecurringLessonSeries;
+    performances_created?: number;
+    customer: Customer;
+    sheet_warning?: string;
+    calendar_warning?: string;
+  }> {
+    if (this.resolvingCalendarImportIds.has(id)) {
+      throw new ApiError("אירוע זה נמצא כרגע בעיבוד", 409);
+    }
+    this.resolvingCalendarImportIds.add(id);
+    try {
+      const existing = await this.store.getCalendarLessonImport(id);
+      if (!existing) throw new ApiError("אירוע היומן הממתין לא נמצא", 404);
+      if (existing.status !== "pending_review") {
+        throw new ApiError("אירוע זה כבר טופל", 409);
+      }
+
+      const cfg = await this.store.loadRuntimeConfig();
+      const customer = await this.store.getCustomer(data.customer_id);
+      const productKey =
+        data.product_key !== undefined
+          ? data.product_key
+          : customer.products.find((k) => cfg.products[k]?.kind === "lesson") ??
+            (cfg.products.vocal_lesson?.kind === "lesson" ? "vocal_lesson" : null);
+
+      if (data.create_recurring_weekly) {
+        const seriesEndDate = data.series_end_date ?? null;
+        if (seriesEndDate && seriesEndDate < data.event_date) {
+          throw new ApiError("תאריך סיום הסדרה חייב להיות אחרי תאריך ההתחלה", 400);
+        }
+        const createdSeries = await this.createRecurringSeriesFromCalendarImport(
+          {
+            customer_id: data.customer_id,
+            product_key: productKey,
+            start_date: data.event_date,
+            end_date: seriesEndDate,
+            event_time: data.event_time,
+            duration_minutes: data.duration_minutes ?? 45,
+            location: data.location ?? "",
+            price_ils: data.price_ils ?? null,
+            notes: data.notes ?? "",
+            activate_customer: data.activate_customer ?? true,
+            ...(data.payment_reminder_before_enabled !== undefined
+              ? { payment_reminder_before_enabled: data.payment_reminder_before_enabled }
+              : {}),
+            ...(data.payment_reminder_after_enabled !== undefined
+              ? { payment_reminder_after_enabled: data.payment_reminder_after_enabled }
+              : {}),
+          },
+          existing.google_event_id,
+        );
+
+        if (existing.notification_id) {
+          await this.store.markNotificationRead(existing.notification_id).catch(() => {});
+        }
+
+        const firstPerf = createdSeries.performances[0]!;
+        const updated = await this.store.updateCalendarLessonImportResolution(id, {
+          status: "approved_created",
+          missing_fields: [],
+          error_message: "",
+          created_performance_id: firstPerf?.id ?? null,
+          matched_customer_id: createdSeries.customer.id,
+        });
+
+        return {
+          import_record: updated,
+          performance: firstPerf,
+          series: createdSeries.series,
+          performances_created: createdSeries.performances.length,
+          customer: createdSeries.customer,
+          ...(createdSeries.sheet_warning ? { sheet_warning: createdSeries.sheet_warning } : {}),
+          ...(createdSeries.calendar_warning ? { calendar_warning: createdSeries.calendar_warning } : {}),
+        };
+      }
+
+      const created = await this.createLessonLinkedToCalendarEvent(
+        {
+          customer_id: data.customer_id,
+          product_key: productKey,
+          event_kind: "lesson",
+          event_date: data.event_date,
+          event_time: data.event_time,
+          duration_minutes: data.duration_minutes ?? 45,
+          location: data.location ?? "",
+          price_ils: data.price_ils ?? null,
+          status: "scheduled",
+          notes: data.notes ?? "",
+          activate_customer: data.activate_customer ?? true,
+          ...(data.payment_reminder_before_enabled !== undefined
+            ? { payment_reminder_before_enabled: data.payment_reminder_before_enabled }
+            : {}),
+          ...(data.payment_reminder_after_enabled !== undefined
+            ? { payment_reminder_after_enabled: data.payment_reminder_after_enabled }
+            : {}),
+        },
+        existing.google_event_id,
+        cfg,
+      );
+
+      if (existing.notification_id) {
+        await this.store.markNotificationRead(existing.notification_id).catch(() => {});
+      }
+
+      const updated = await this.store.updateCalendarLessonImportResolution(id, {
+        status: "approved_created",
+        missing_fields: [],
+        error_message: "",
+        created_performance_id: created.performance.id,
+        matched_customer_id: created.performance.customer_id,
+      });
+
+      return {
+        import_record: updated,
+        performance: created.performance,
+        customer: created.customer,
+        ...(created.sheet_warning ? { sheet_warning: created.sheet_warning } : {}),
+        ...(created.calendar_warning ? { calendar_warning: created.calendar_warning } : {}),
+      };
+    } finally {
+      this.resolvingCalendarImportIds.delete(id);
+    }
+  }
+
+  async dismissCalendarLessonImport(id: number): Promise<CalendarLessonImportRecord> {
+    if (this.resolvingCalendarImportIds.has(id)) {
+      throw new ApiError("אירוע זה נמצא כרגע בעיבוד", 409);
+    }
+    this.resolvingCalendarImportIds.add(id);
+    try {
+      const existing = await this.store.getCalendarLessonImport(id);
+      if (!existing) throw new ApiError("אירוע היומן הממתין לא נמצא", 404);
+      if (existing.status !== "pending_review") {
+        throw new ApiError("אירוע זה כבר טופל", 409);
+      }
+      if (existing.notification_id) {
+        await this.store.markNotificationRead(existing.notification_id).catch(() => {});
+      }
+      return this.store.updateCalendarLessonImportResolution(id, {
+        status: "dismissed",
+      });
+    } finally {
+      this.resolvingCalendarImportIds.delete(id);
+    }
+  }
+
+  async retryCalendarLessonImport(id: number): Promise<{
+    outcome: "auto_created" | "pending_review" | "not_lesson";
+    import_record: CalendarLessonImportRecord;
+    performance?: Performance;
+    series?: RecurringLessonSeries;
+    performances_created?: number;
+    sheet_warning?: string;
+    calendar_warning?: string;
+  }> {
+    if (!this.calendarLessonExtractor.enabled) {
+      throw new ApiError("שירות Gemini AI אינו מוגדר בשרת (חסר GEMINI_API_KEY)", 400);
+    }
+    if (this.resolvingCalendarImportIds.has(id)) {
+      throw new ApiError("אירוע זה נמצא כרגע בעיבוד", 409);
+    }
+    this.resolvingCalendarImportIds.add(id);
+    try {
+      const existing = await this.store.getCalendarLessonImport(id);
+      if (!existing) throw new ApiError("אירוע היומן הממתין לא נמצא", 404);
+      if (existing.status !== "pending_review") {
+        throw new ApiError("אירוע זה כבר טופל", 409);
+      }
+      const [cfg, customers, performances, recurringSeries] = await Promise.all([
+        this.store.loadRuntimeConfig(),
+        this.store.listCustomers(),
+        this.store.listPerformances(),
+        this.store.listRecurringSeries(),
+      ]);
+
+      // Reconstruct the GoogleCalendarRemoteEvent from the persisted record for AI re-extraction.
+      let start: GoogleCalendarRemoteEvent["start"] = null;
+      let end: GoogleCalendarRemoteEvent["end"] = null;
+      if (existing.event_date && existing.event_time) {
+        const startMs = localIsoToUtcMs(
+          `${existing.event_date}T${existing.event_time}:00`,
+          this.store.tz,
+        );
+        const durMin = existing.duration_minutes ?? 45;
+        if (Number.isFinite(startMs)) {
+          start = { dateTime: new Date(startMs).toISOString(), timeZone: this.store.tz };
+          end = {
+            dateTime: new Date(startMs + durMin * 60_000).toISOString(),
+            timeZone: this.store.tz,
+          };
+        }
+      } else if (existing.event_date) {
+        start = { date: existing.event_date };
+        end = { date: shiftIsoDate(existing.event_date, 1) };
+      }
+
+      const persistedRecurrence = existing.is_recurring
+        ? existing.recurrence_rule
+          ? existing.recurrence_rule.split("\n").map((s) => s.trim()).filter(Boolean)
+          : ["RRULE:FREQ=WEEKLY"]
+        : null;
+
+      const syntheticEvent: GoogleCalendarRemoteEvent = {
+        id: existing.google_event_id,
+        status: "confirmed",
+        updated: existing.remote_updated_at,
+        summary: existing.event_summary,
+        description: existing.event_description,
+        location: existing.event_location,
+        recurrence: persistedRecurrence && persistedRecurrence.length > 0 ? persistedRecurrence : null,
+        start,
+        end,
+        crmPerformanceId: null,
+      };
+
+      const res = await this.processInboundCalendarEvent(
+        syntheticEvent,
+        existing,
+        cfg,
+        customers,
+        performances,
+        recurringSeries,
+      );
+      return {
+        outcome: res.outcome,
+        import_record: res.record,
+        ...(res.createdPerformance ? { performance: res.createdPerformance } : {}),
+        ...(res.createdSeries ? { series: res.createdSeries } : {}),
+        ...(res.performancesCreated !== undefined
+          ? { performances_created: res.performancesCreated }
+          : {}),
+        ...(res.sheetWarning ? { sheet_warning: res.sheetWarning } : {}),
+        ...(res.calendarWarning ? { calendar_warning: res.calendarWarning } : {}),
+      };
+    } finally {
+      this.resolvingCalendarImportIds.delete(id);
+    }
   }
 
   /**
@@ -1658,7 +2562,7 @@ export class CrmService {
     ).length;
 
     console.log(
-      `[calendar] manual sync (force=${force}, include_past=${includePast}): pulled_updated=${pullRes.pulledUpdated} pulled_canceled=${pullRes.pulledCanceled} pulled_blocked=${pullRes.pulledBlocked} created=${created} updated=${updated} deleted=${deleted} failed=${failed} synced=${syncedTotal}/${active.length}`,
+      `[calendar] manual sync (force=${force}, include_past=${includePast}): pulled_updated=${pullRes.pulledUpdated} pulled_canceled=${pullRes.pulledCanceled} pulled_blocked=${pullRes.pulledBlocked} pulled_created=${pullRes.pulledCreated} pulled_pending_review=${pullRes.pulledPendingReview} created=${created} updated=${updated} deleted=${deleted} failed=${failed} synced=${syncedTotal}/${active.length}`,
     );
 
     return {
@@ -1671,6 +2575,8 @@ export class CrmService {
       pulled_updated: pullRes.pulledUpdated,
       pulled_canceled: pullRes.pulledCanceled,
       pulled_blocked: pullRes.pulledBlocked,
+      pulled_created: pullRes.pulledCreated,
+      pulled_pending_review: pullRes.pulledPendingReview,
       ...(firstWarning ? { warning: firstWarning } : {}),
     };
   }

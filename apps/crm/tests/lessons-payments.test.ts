@@ -1229,9 +1229,52 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     };
     expect(findDeterministicMatch(bundleReceipt, customers, [unpaidPerf]).matched).toBe(false);
 
-    // Two unpaid events with same price -> ambiguous -> defer to AI / user approval
-    const secondUnpaid: Performance = { ...unpaidPerf, id: 51, event_date: "2026-05-19" };
-    expect(findDeterministicMatch(exactReceipt, customers, [unpaidPerf, secondUnpaid]).matched).toBe(false);
+    // Weekly/multiple unpaid lessons with same price within ±14 days -> auto-matches the chronologically first one in window
+    const lastWeekUnpaid: Performance = { ...unpaidPerf, id: 49, event_date: "2026-05-05" }; // -7 days (earliest in window)
+    const nextWeekUnpaid: Performance = { ...unpaidPerf, id: 51, event_date: "2026-05-19" }; // +7 days
+    const weeklyMatch = findDeterministicMatch(exactReceipt, customers, [
+      nextWeekUnpaid,
+      unpaidPerf,
+      lastWeekUnpaid,
+    ]);
+    expect(weeklyMatch.matched).toBe(true);
+    expect(weeklyMatch.performance?.id).toBe(49);
+    expect(weeklyMatch.reason).toBe("earliest_unpaid_lesson_in_window");
+
+    // When last week is already paid, auto-matches today's lesson (May 12) instead of next week (May 19)
+    const todayWeeklyMatch = findDeterministicMatch(exactReceipt, customers, [nextWeekUnpaid, unpaidPerf]);
+    expect(todayWeeklyMatch.matched).toBe(true);
+    expect(todayWeeklyMatch.performance?.id).toBe(50);
+    expect(todayWeeklyMatch.reason).toBe("earliest_unpaid_lesson_in_window");
+
+    // If the student has any unpaid lesson > 14 days in the past, require manual approval (single or weekly)
+    const overdueUnpaidLesson: Performance = { ...unpaidPerf, id: 48, event_date: "2026-04-27" }; // -15 days
+    const overdueSingle = findDeterministicMatch(exactReceipt, customers, [overdueUnpaidLesson, unpaidPerf]);
+    expect(overdueSingle.matched).toBe(false);
+    expect(overdueSingle.customer_id).toBe(1);
+    expect(overdueSingle.reason).toBe("overdue_unpaid_lesson_requires_approval");
+
+    const overdueWeekly = findDeterministicMatch(exactReceipt, customers, [
+      overdueUnpaidLesson,
+      lastWeekUnpaid,
+      unpaidPerf,
+      nextWeekUnpaid,
+    ]);
+    expect(overdueWeekly.matched).toBe(false);
+    expect(overdueWeekly.customer_id).toBe(1);
+    expect(overdueWeekly.reason).toBe("overdue_unpaid_lesson_requires_approval");
+
+    // An unpaid lesson exactly 14 days in the past is still within the ±14 day window -> auto-matches it
+    const boundaryUnpaidLesson: Performance = { ...unpaidPerf, id: 47, event_date: "2026-04-28" }; // -14 days
+    const boundaryMatch = findDeterministicMatch(exactReceipt, customers, [boundaryUnpaidLesson, unpaidPerf]);
+    expect(boundaryMatch.matched).toBe(true);
+    expect(boundaryMatch.performance?.id).toBe(47);
+
+    // Two unpaid performances (non-lessons) with same price -> still ambiguous -> defer to AI / user approval
+    const secondPerfEvent: Performance = { ...perfEvent, id: 53, event_date: "2026-05-20" };
+    const multiPerf = findDeterministicMatch(perfReceipt, customers, [perfEvent, secondPerfEvent]);
+    expect(multiPerf.matched).toBe(false);
+    expect(multiPerf.reason).toBe("multiple_matching_events");
 
     // Sheet row descriptor uses payer_name if set and formats date as D.M.YY
     const desc = buildSheetRowDescriptor(unpaidPerf, cfg);
@@ -2925,24 +2968,39 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect((await store.getSumitReceipt(9903))?.status).toBe("pending_review");
 
     // 6. Recurring weekly series with settle_sumit_doc_id settles ONLY the first occurrence
-    await service.ingestSumitReceipts([
+    const seriesStudentRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "רוני סדרה",
+        phone: "052-8889900",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 200,
+      }),
+    });
+    expect(seriesStudentRes.status).toBe(200);
+    const seriesStudent = (await seriesStudentRes.json()) as Customer;
+
+    const ingest4 = await service.ingestSumitReceipts([
       {
         doc_id: 9904,
         number: 4104,
         date: today,
-        customer: "דנה מזרחי",
-        customer_phone: "052-4445567",
+        customer: "רוני סדרה",
+        customer_phone: "052-8889900",
         total_agorot: 20000,
         doc_type: 405,
         is_credit: false,
         items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
       },
     ]);
+    expect(ingest4.pending_review).toBe(1);
+
     const seriesRes = await app.request("/api/recurring-series", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        customer_id: student.id,
+        customer_id: seriesStudent.id,
         product_key: "vocal_lesson",
         start_date: shiftIsoDate(today, 5),
         end_date: shiftIsoDate(today, 19),

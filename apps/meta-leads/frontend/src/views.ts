@@ -1,4 +1,4 @@
-import { bidi, esc, fmtDate, linkify, platformBadge, relTime } from "./format";
+import { bidi, esc, fmtDate, linkify, platformBadge, platformInfo, relTime } from "./format";
 import { ALL_TAB } from "./seen";
 import { t } from "./strings";
 import type { AppConfig, CapiSyncState, Lead, LeadSummary, PageInfo, Stage, StageColor } from "./types";
@@ -18,6 +18,9 @@ const trashIcon = (): string =>
 
 const externalLinkIcon = (): string =>
   '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5h5v5M10 14L19 5M19 14v5H5V5h5"/></svg>';
+
+const userPlusIcon = (): string =>
+  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>';
 
 export function arrowUpIcon(): string {
   return '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>';
@@ -53,6 +56,100 @@ export function leadsCenterUrl(pageId?: string | null): string {
     return `${base}?asset_id=${encodeURIComponent(pageId.trim())}`;
   }
   return base;
+}
+
+const FALLBACK_LEAD_TITLE = "ליד חדש";
+const MAX_CRM_NOTES_CHARS = 1500;
+
+/**
+ * Builds a CRM "new customer" launch URL prefilled with the lead's details and marked as a vocal
+ * lesson student. Returns `null` if `crmBaseUrl` is missing or not a valid http(s) URL.
+ */
+export function crmNewCustomerUrl(crmBaseUrl: string | null | undefined, lead: Lead): string | null {
+  const rawBase = crmBaseUrl?.trim();
+  if (!rawBase) return null;
+  let url: URL;
+  try {
+    url = new URL(rawBase);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+
+  const consumed = new Set<number>();
+  const takeField = (matcher: (lowerName: string) => boolean): string => {
+    for (let i = 0; i < lead.fields.length; i += 1) {
+      if (consumed.has(i)) continue;
+      const f = lead.fields[i]!;
+      const value = f.value.trim();
+      if (!value) continue;
+      if (matcher(f.name.trim().toLowerCase())) {
+        consumed.add(i);
+        return value;
+      }
+    }
+    return "";
+  };
+
+  const fullNameField = takeField((n) => n === "full_name" || n === "name");
+  let fullName = fullNameField;
+  if (!fullName) {
+    const first = takeField((n) => n === "first_name");
+    const last = takeField((n) => n === "last_name");
+    fullName = [first, last].filter(Boolean).join(" ");
+  }
+
+  const phone =
+    takeField((n) => n === "phone_number" || n === "phone" || n === "work_phone_number") ||
+    takeField((n) => /phone/.test(n));
+  const email =
+    takeField((n) => n === "email" || n === "work_email") ||
+    takeField((n) => /email/.test(n));
+  const city = takeField((n) => n === "city");
+  const address = takeField((n) => n === "street_address" || n === "address");
+
+  if (!fullName) {
+    const title = lead.title.trim();
+    if (title && title !== FALLBACK_LEAD_TITLE && title !== email && title !== phone) {
+      fullName = title;
+    }
+  }
+
+  const noteLines: string[] = [];
+  const platformLabel = platformInfo(lead.platform)?.label;
+  const sourceParts = [
+    t.lead.crmLeadSource(platformLabel),
+    lead.form_name?.trim(),
+    lead.campaign_name?.trim() && lead.campaign_name.trim() !== lead.form_name?.trim()
+      ? lead.campaign_name.trim()
+      : undefined,
+  ].filter(Boolean);
+  if (sourceParts.length > 0) {
+    noteLines.push(sourceParts.join(" · "));
+  }
+  for (let i = 0; i < lead.fields.length; i += 1) {
+    if (consumed.has(i)) continue;
+    const f = lead.fields[i]!;
+    const value = f.value.trim();
+    if (!value) continue;
+    const label = f.label.trim() || f.name.trim();
+    noteLines.push(label ? `${label}: ${value}` : value);
+  }
+  const notes = noteLines.join("\n").slice(0, MAX_CRM_NOTES_CHARS).trim();
+
+  const params = new URLSearchParams();
+  params.set("action", "new-customer");
+  params.set("vocal_student", "1");
+  if (fullName) params.set("full_name", fullName);
+  if (phone) params.set("phone", phone);
+  if (email) params.set("email", email);
+  if (city) params.set("city", city);
+  if (address) params.set("address", address);
+  if (notes) params.set("notes", notes);
+
+  url.search = params.toString();
+  url.hash = "";
+  return url.toString();
 }
 
 function stageDot(color: string): string {
@@ -206,6 +303,7 @@ export function leadView(
   stages: Stage[] = [],
   capiEnabled = false,
   capiDelaySecs = 10,
+  crmUrl?: string | null,
 ): string {
   const multiPage = pages.length > 1;
   const pName = multiPage ? pageNameFor(lead.page_id, pages) : undefined;
@@ -255,6 +353,10 @@ export function leadView(
   ];
   const disclaimers = (lead.disclaimers ?? []).map((d) => [d.key, d.checked ? t.lead.checked : t.lead.notChecked] as const);
   const lcUrl = leadsCenterUrl(lead.page_id ?? pages[0]?.id);
+  const crmHref = crmNewCustomerUrl(crmUrl, lead);
+  const crmAction = crmHref
+    ? `<div class="lead-card-actions"><a href="${esc(crmHref)}" target="_blank" rel="noopener noreferrer" id="add-to-crm-btn" class="btn primary action-link">${userPlusIcon()}<span>${t.lead.addToCrm}</span></a></div>`
+    : "";
   return `
     ${backLink(backHref)}
     <section class="card">
@@ -266,6 +368,7 @@ export function leadView(
           .join("")}
         ${disclaimers.map(([k, v]) => `<dt>${bidi(k)}</dt><dd>${bidi(v ?? "")}</dd>`).join("")}
       </dl>
+      ${crmAction}
     </section>
     ${stageSection}
     <section class="card">

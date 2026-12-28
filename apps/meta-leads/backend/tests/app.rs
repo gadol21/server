@@ -121,6 +121,7 @@ async fn harness_with(
         ..Default::default()
     }];
     config.data_file = String::new();
+    config.crm_url = None;
     if let Some((public, private)) = vapid {
         config.vapid_public_key = public;
         config.vapid_private_key = private;
@@ -1474,6 +1475,7 @@ async fn moving_lead_stage_persists_survives_sync_and_fires_capi_event() {
             capi_dataset_id: Some("ds-55".into()),
             capi_access_token: Some("capi-tok".into()),
             capi_test_event_code: Some("TEST42".into()),
+            ..Default::default()
         }];
         c.capi_delay = Duration::from_millis(50);
     })
@@ -1572,6 +1574,7 @@ async fn undoing_stage_move_within_delay_cancels_capi_event() {
             capi_dataset_id: Some("ds-55".into()),
             capi_access_token: Some("capi-tok".into()),
             capi_test_event_code: None,
+            ..Default::default()
         }];
         c.capi_delay = Duration::from_millis(200);
     })
@@ -1738,4 +1741,38 @@ async fn deleting_lead_tombstones_against_sync_and_handles_meta_delete_outcomes(
         .unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert!(!h.state.store.has_lead("DEL_REFUSED").await);
+}
+
+#[tokio::test]
+async fn config_exposes_global_and_per_page_crm_url() {
+    let h = harness_with("http://127.0.0.1:1", None, |c| {
+        c.crm_url = Some("https://crm.example.com/".into());
+        c.pages = vec![
+            PageConfig {
+                id: "111".into(),
+                name: Some("Vocal".into()),
+                access_token: "tok1".into(),
+                crm_url: Some("https://vocal-crm.example.com/".into()),
+                ..Default::default()
+            },
+            PageConfig {
+                id: "222".into(),
+                name: Some("General".into()),
+                access_token: "tok2".into(),
+                ..Default::default()
+            },
+        ];
+    })
+    .await;
+
+    let res = h
+        .app
+        .oneshot(Request::get("/api/config").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_of(res).await;
+    assert_eq!(body["crmUrl"], "https://crm.example.com");
+    assert_eq!(body["pages"][0]["crmUrl"], "https://vocal-crm.example.com");
+    assert_eq!(body["pages"][1]["crmUrl"], "https://crm.example.com");
 }

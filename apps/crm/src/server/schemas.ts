@@ -364,6 +364,12 @@ const requiredIsoDateSchema = trimmedString.refine(
   "תאריך האירוע חייב להיות בפורמט YYYY-MM-DD",
 );
 
+const nullableSumitDocIdSchema = z.preprocess((val) => {
+  if (val === "" || val === null) return null;
+  if (val === undefined) return undefined;
+  return val;
+}, z.coerce.number({ message: "מזהה קבלת Sumit לא תקין" }).int("מזהה קבלת Sumit לא תקין").positive("מזהה קבלת Sumit לא תקין").nullable());
+
 export const performanceStatusSchema = z.enum(PERFORMANCE_STATUSES);
 
 export const createPerformanceSchema = z.object({
@@ -426,6 +432,11 @@ export const createPerformanceSchema = z.object({
   payment_status: paymentStatusSchema.optional().describe("Optional initial payment status ('unpaid', 'paid', 'waived')."),
   payment_source: paymentSourceSchema.optional().describe("Optional payment source ('none', 'sumit', 'manual', 'manual_cash', 'bundle')."),
   paid_at: nullableIsoDateSchema.optional().describe("Optional paid date (YYYY-MM-DD)."),
+  settle_sumit_doc_id: nullableSumitDocIdSchema
+    .optional()
+    .describe(
+      "Optional pending Sumit receipt doc_id to settle and correlate with this newly scheduled lesson. Pass null to explicitly skip settling any pending receipt; omit to auto-settle only when a single unambiguous pending receipt matches.",
+    ),
 });
 
 export const updatePerformanceSchema = z
@@ -549,6 +560,11 @@ export const createRecurringSeriesSchema = z.object({
     .optional()
     .describe("Enable day-after unpaid payment reminder (defaults to true)."),
   activate_customer: z.boolean().default(true).describe("Mark student as active."),
+  settle_sumit_doc_id: nullableSumitDocIdSchema
+    .optional()
+    .describe(
+      "Optional pending Sumit receipt doc_id to settle and correlate with the first scheduled lesson in this recurring series. Pass null to skip settling any pending receipt.",
+    ),
 });
 
 export const updateRecurringSeriesFromDateSchema = z.object({
@@ -656,6 +672,10 @@ export const resolveSumitReceiptSchema = z.object({
     .nullable()
     .optional(),
   sheet_title: trimmedString.max(255, "תיאור השורה ארוך מדי (עד 255 תווים)").optional(),
+  note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
+});
+
+export const unassignSumitReceiptSchema = z.object({
   note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
 });
 

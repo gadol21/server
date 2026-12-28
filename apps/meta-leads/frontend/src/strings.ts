@@ -119,6 +119,8 @@ export const t = {
     notChecked: "לא סומן",
     retry: "ניסיון חוזר",
     whatsapp: "וואטסאפ",
+    addToCrm: "הוספה ל-CRM",
+    crmLeadSource: (platform?: string): string => (platform ? `ליד מ-${platform}` : "ליד מ-Meta"),
     openLeadsCenter: "פתיחה ב-Leads Center",
     gone: "הליד הזה לא קיים (ייתכן שהוסר ב-Meta).",
   },

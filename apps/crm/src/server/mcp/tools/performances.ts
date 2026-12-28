@@ -66,7 +66,7 @@ export const registerPerformanceTools: McpRegistrar = (server, service) => {
     {
       title: "Create Performance",
       description:
-        "Schedule a new performance linked to an existing CRM customer (date required; time, location, price_ils, product_key, duration_minutes, and notes optional). Optionally set activate_customer=true to mark the customer 'active' and cancel pending quote follow-ups.",
+        "Schedule a new performance or vocal lesson linked to an existing CRM customer (date required; time, location, price_ils, product_key, duration_minutes, and notes optional). Optionally set activate_customer=true to mark the customer 'active' and cancel pending quote follow-ups. For lessons, pass settle_sumit_doc_id to settle a specific pending Sumit receipt (or null to skip; omit to auto-settle a single unambiguous matching pending receipt).",
       inputSchema: createPerformanceSchema,
       annotations: {
         readOnlyHint: false,

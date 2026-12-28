@@ -320,7 +320,7 @@ class MiniCalendarStore implements CrmStorePort {
   async getPerformanceForUpdate(id: number): Promise<Performance> {
     return this.getPerformance(id);
   }
-  async createPerformance(data: PerformanceCreateData): Promise<{ performance: Performance; customer: Customer }> {
+  async createPerformance(data: PerformanceCreateData): Promise<{ performance: Performance; customer: Customer; settledReceipt: null }> {
     const c = await this.getCustomer(data.customer_id);
     const p: Performance = {
       id: this.nextPerfId++,
@@ -349,7 +349,7 @@ class MiniCalendarStore implements CrmStorePort {
       updated_at: null,
     };
     this.performances.push(p);
-    return { performance: this.hydrate(p), customer: c };
+    return { performance: this.hydrate(p), customer: c, settledReceipt: null };
   }
   async updatePerformance(id: number, data: PerformanceUpdateData): Promise<Performance> {
     const p = this.performances.find((x) => x.id === id);
@@ -405,7 +405,7 @@ class MiniCalendarStore implements CrmStorePort {
   }
   async createRecurringSeries(
     data: RecurringSeriesCreateData,
-  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer }> {
+  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer; settledReceipt: null }> {
     const c = await this.getCustomer(data.customer_id);
     const s: RecurringLessonSeries = {
       id: this.nextSeriesId++,
@@ -461,7 +461,7 @@ class MiniCalendarStore implements CrmStorePort {
       this.performances.push(p);
       created.push(this.hydrate(p));
     }
-    return { series: s, performances: created, customer: c };
+    return { series: s, performances: created, customer: c, settledReceipt: null };
   }
   async updateRecurringSeriesFromDate(
     seriesId: number,
@@ -719,10 +719,19 @@ class MiniCalendarStore implements CrmStorePort {
   async getMaxSumitDocId() {
     return 0;
   }
+  async listPerformancesBySumitDocId() {
+    return [];
+  }
   async insertSumitReceipt(): Promise<never> {
     throw new Error("not implemented");
   }
   async updateSumitReceiptResolution(): Promise<never> {
+    throw new Error("not implemented");
+  }
+  async updateSumitReceiptSheetSync() {
+    return null;
+  }
+  async resetSumitReceiptToPending(): Promise<never> {
     throw new Error("not implemented");
   }
   async logMessage() {}
@@ -1296,6 +1305,7 @@ describe("Two-way Google Calendar pull sync", () => {
       markRowPaid: vi.fn(async () => true),
       revertRowToUnpaid: vi.fn(async () => true),
       deleteMatchingRows: vi.fn(async () => 1),
+      deletePaidRow: vi.fn(async () => true),
     };
     const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
     const service = new CrmService({
@@ -1409,6 +1419,7 @@ describe("Two-way Google Calendar pull sync", () => {
         deletedSheetLocators.push(...locs);
         return locs.length;
       }),
+      deletePaidRow: vi.fn(async () => true),
     };
     const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
     const service = new CrmService({

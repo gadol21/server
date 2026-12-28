@@ -19,6 +19,7 @@ import type {
   ProductConfig,
   SettingsResponse,
   StatusConfig,
+  SumitReceiptRecord,
   WhatsappPreviewResponse,
 } from "../src/shared/types.js";
 
@@ -692,20 +693,118 @@ describe("React CRM client", () => {
       }
       if (method === "POST" && /^\/api\/sumit\/receipts\/\d+\/resolve$/.test(url)) {
         const docId = Number(url.split("/")[4]);
-        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          action?: string;
+          customer_id?: number | null;
+          performance_ids?: number[];
+        };
         const target = (state.pending_sumit_receipts ?? []).find((r) => r.doc_id === docId);
         if (!target) {
           return jsonResponse({ error: "not found" }, 404);
         }
+        const perfIds = body.performance_ids ?? [];
         const updated = {
           ...target,
-          status: body.action === "ignore" ? ("ignored" as const) : ("approved" as const),
+          status:
+            body.action === "ignore"
+              ? ("ignored" as const)
+              : body.action === "append_sheet"
+                ? ("appended_to_sheet" as const)
+                : ("approved" as const),
+          matched_customer_id: body.customer_id ?? target.matched_customer_id,
+          matched_performance_ids: perfIds,
+          resolution_action: (body.action as SumitReceiptRecord["resolution_action"]) ?? null,
         };
         state = {
           ...state,
           pending_sumit_receipts: (state.pending_sumit_receipts ?? []).map((r) =>
             r.doc_id === docId ? updated : r,
           ),
+          performances: (state.performances ?? []).map((p) =>
+            perfIds.includes(p.id)
+              ? { ...p, payment_status: "paid" as const, payment_source: "sumit" as const, sumit_doc_id: docId }
+              : p,
+          ),
+        };
+        return jsonResponse(updated);
+      }
+      if (method === "POST" && /^\/api\/sumit\/receipts\/\d+\/unassign$/.test(url)) {
+        const docId = Number(url.split("/")[4]);
+        const target = (state.pending_sumit_receipts ?? []).find((r) => r.doc_id === docId);
+        if (!target) {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        const updated = {
+          ...target,
+          status: target.is_credit ? ("refund_notice" as const) : ("pending_review" as const),
+          matched_customer_id: null,
+          matched_performance_ids: [],
+          resolution_action: null,
+          resolution_note: "הוחזרה להמתנה מהיסטוריית הקבלות",
+          resolved_at: null,
+        };
+        state = {
+          ...state,
+          pending_sumit_receipts: (state.pending_sumit_receipts ?? []).map((r) =>
+            r.doc_id === docId ? updated : r,
+          ),
+          performances: (state.performances ?? []).map((p) =>
+            p.sumit_doc_id === docId
+              ? { ...p, payment_status: "unpaid" as const, payment_source: "none" as const, sumit_doc_id: null }
+              : p,
+          ),
+        };
+        return jsonResponse(updated);
+      }
+      if (method === "POST" && /^\/api\/sumit\/receipts\/\d+\/reassign$/.test(url)) {
+        const docId = Number(url.split("/")[4]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          action?: string;
+          customer_id?: number | null;
+          performance_ids?: number[];
+        };
+        const target = (state.pending_sumit_receipts ?? []).find((r) => r.doc_id === docId);
+        if (!target) {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        const perfIds = body.performance_ids ?? [];
+        const updated = {
+          ...target,
+          status:
+            body.action === "ignore"
+              ? ("ignored" as const)
+              : body.action === "append_sheet"
+                ? ("appended_to_sheet" as const)
+                : ("approved" as const),
+          matched_customer_id: body.customer_id ?? target.matched_customer_id,
+          matched_performance_ids: perfIds,
+          resolution_action: (body.action as SumitReceiptRecord["resolution_action"]) ?? null,
+          resolution_note: "הותאם ואושר ידנית",
+        };
+        state = {
+          ...state,
+          pending_sumit_receipts: (state.pending_sumit_receipts ?? []).map((r) =>
+            r.doc_id === docId ? updated : r,
+          ),
+          performances: (state.performances ?? []).map((p) => {
+            if (perfIds.includes(p.id)) {
+              return {
+                ...p,
+                payment_status: "paid" as const,
+                payment_source: "sumit" as const,
+                sumit_doc_id: docId,
+              };
+            }
+            if (p.sumit_doc_id === docId) {
+              return {
+                ...p,
+                payment_status: "unpaid" as const,
+                payment_source: "none" as const,
+                sumit_doc_id: null,
+              };
+            }
+            return p;
+          }),
         };
         return jsonResponse(updated);
       }
@@ -725,6 +824,7 @@ describe("React CRM client", () => {
           payment_reminders_enabled?: boolean;
           payment_reminder_before_enabled?: boolean;
           payment_reminder_after_enabled?: boolean;
+          settle_sumit_doc_id?: number | null;
         };
         let targetCustomer = state.customers.find((c) => c.id === body.customer_id)!;
         if (body.activate_customer) {
@@ -739,6 +839,12 @@ describe("React CRM client", () => {
             customers: state.customers.map((c) => (c.id === targetCustomer.id ? targetCustomer : c)),
           };
         }
+        const pendingToSettle =
+          typeof body.settle_sumit_doc_id === "number"
+            ? (state.pending_sumit_receipts ?? []).find(
+                (r) => r.doc_id === body.settle_sumit_doc_id,
+              ) ?? null
+            : null;
         const createdPerf: Performance = {
           id: nextPerformanceId++,
           customer_id: targetCustomer.id,
@@ -759,17 +865,44 @@ describe("React CRM client", () => {
           reminder_sent_at: null,
           thank_you_sent_at: null,
           skip_automations: false,
+          payment_status: pendingToSettle ? "paid" : "unpaid",
+          payment_source: pendingToSettle ? "sumit" : "none",
+          paid_at: pendingToSettle ? pendingToSettle.doc_date : null,
+          sumit_doc_id: pendingToSettle ? pendingToSettle.doc_id : null,
+          sumit_doc_number: pendingToSettle ? pendingToSettle.doc_number : null,
           payment_reminders_enabled: body.payment_reminders_enabled,
           payment_reminder_before_enabled: body.payment_reminder_before_enabled,
           payment_reminder_after_enabled: body.payment_reminder_after_enabled,
           created_at: "2026-12-15T12:00:00",
           updated_at: null,
         };
+        const settledReceipt = pendingToSettle
+          ? {
+              ...pendingToSettle,
+              status: "approved" as const,
+              matched_customer_id: targetCustomer.id,
+              matched_performance_ids: [createdPerf.id],
+              resolution_note: "שויך ושולם בעת קביעת שיעור",
+              resolved_at: "2026-12-15T12:00:00",
+            }
+          : undefined;
         state = {
           ...state,
           performances: [...(state.performances ?? []), createdPerf],
+          pending_sumit_receipts: pendingToSettle
+            ? (state.pending_sumit_receipts ?? []).filter(
+                (r) => r.doc_id !== pendingToSettle.doc_id,
+              )
+            : state.pending_sumit_receipts,
         };
-        return jsonResponse({ performance: createdPerf, customer: targetCustomer }, 201);
+        return jsonResponse(
+          {
+            performance: createdPerf,
+            customer: targetCustomer,
+            ...(settledReceipt ? { settled_receipt: settledReceipt } : {}),
+          },
+          201,
+        );
       }
       if (method === "PUT" && /^\/api\/performances\/\d+$/.test(url)) {
         const perfId = Number(url.split("/").pop());
@@ -2242,6 +2375,146 @@ describe("React CRM client", () => {
     expect(within(dlg).getByRole("tab", { name: "היסטוריה (1)" })).toBeTruthy();
   });
 
+  it("allows reassigning a receipt to a different lesson or moving it back to unassigned from receipt history", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    const customer = state.customers[0]!;
+    state.performances = [
+      {
+        id: 501,
+        customer_id: customer.id,
+        customer_name: customer.full_name,
+        customer_organization: customer.organization,
+        customer_phone: customer.phone,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-20",
+        event_time: "16:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        payment_status: "paid",
+        payment_source: "sumit",
+        paid_at: "2026-12-21",
+        sumit_doc_id: 7201,
+        sumit_doc_number: 610,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        google_event_id: null,
+        google_synced_at: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 502,
+        customer_id: customer.id,
+        customer_name: customer.full_name,
+        customer_organization: customer.organization,
+        customer_phone: customer.phone,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-27",
+        event_time: "17:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        payment_status: "unpaid",
+        payment_source: "none",
+        paid_at: null,
+        sumit_doc_id: null,
+        sumit_doc_number: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        google_event_id: null,
+        google_synced_at: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7201,
+        doc_number: 610,
+        doc_date: "2026-12-21",
+        customer_name: customer.full_name,
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+        status: "approved",
+        matched_customer_id: customer.id,
+        matched_performance_ids: [501],
+        ai_suggestion: null,
+        resolution_note: "הותאם ואושר ידנית",
+        resolution_action: "match_events",
+        sheet_synced_at: "2026-12-21T10:00:00",
+        created_at: "2026-12-21T10:00:00",
+        resolved_at: "2026-12-21T10:00:00",
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerSumitBadgeBtn")!);
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+
+    // Switch to History tab
+    await user.click(within(dlg).getByRole("tab", { name: "היסטוריה (1)" }));
+    expect(within(dlg).getByText(/משויך ל:.*20\/12\/2026/)).toBeTruthy();
+
+    // Open inline Reassign editor for receipt #610
+    await user.click(within(dlg).getByRole("button", { name: /שנה שיוך לקבלה #610/ }));
+    expect(within(dlg).getByText("משויך כרגע")).toBeTruthy();
+
+    // Uncheck lesson 501 (20/12/2026) and check lesson 502 (27/12/2026)
+    const checkboxes = within(dlg).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]!.checked).toBe(true);
+    expect(checkboxes[1]!.checked).toBe(false);
+    await user.click(checkboxes[0]!);
+    await user.click(checkboxes[1]!);
+
+    await user.click(within(dlg).getByRole("button", { name: "שמור שיוך חדש" }));
+
+    await waitFor(() => {
+      expect(within(dlg).getByText(/משויך ל:.*27\/12\/2026/)).toBeTruthy();
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input) === "/api/sumit/receipts/7201/reassign" &&
+          String(init?.method).toUpperCase() === "POST",
+      ),
+    ).toBe(true);
+
+    // Move receipt back to unassigned via "החזר להמתנה" + confirmation dialog
+    await user.click(within(dlg).getByRole("button", { name: /החזר להמתנה קבלה #610/ }));
+    const confirmDlg = screen.getByRole("dialog", { name: /להחזיר קבלה ללא שיוך/ });
+    await user.click(within(confirmDlg).getByRole("button", { name: "כן, החזר להמתנה" }));
+
+    await waitFor(() => {
+      expect(within(dlg).getByRole("tab", { name: "ממתינות לאישור (1)" })).toBeTruthy();
+      expect(within(dlg).getByRole("tab", { name: "היסטוריה (0)" })).toBeTruthy();
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input) === "/api/sumit/receipts/7201/unassign" &&
+          String(init?.method).toUpperCase() === "POST",
+      ),
+    ).toBe(true);
+  });
+
   it("uses an explicit 24-hour time input with normalization and validation", async () => {
     expect(normalizeTime24h("")).toBe("");
     expect(normalizeTime24h("18:00")).toBe("18:00");
@@ -3242,6 +3515,284 @@ describe("React CRM client", () => {
     expect(sentPayload.create_recurring_weekly).toBe(true);
     expect(sentPayload.series_end_date).toBe("2027-03-31");
     expect(sentPayload.price_ils).toBe(200);
+  });
+
+  it("shows pending Sumit receipt indications on student row, drawer, and scheduling dialog, and settles on schedule (with opt-out and bundle safety)", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 1,
+        full_name: "נועה לוי",
+        phone: "052-1112233",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+      }),
+      makeCustomer({
+        id: 2,
+        full_name: "גיל כרטיסייה",
+        phone: "052-9998877",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+      }),
+      makeCustomer({
+        id: 3,
+        full_name: "מאיה כפולה",
+        phone: "052-5556677",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+      }),
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 6101,
+        doc_number: 801,
+        doc_date: "2026-12-25",
+        customer_name: "נועה לוי",
+        customer_phone: "052-1112233",
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 1,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 6102,
+        doc_number: 802,
+        doc_date: "2026-12-24",
+        customer_name: "גיל כרטיסייה",
+        customer_phone: "052-9998877",
+        customer_email: null,
+        description: "כרטיסייה 3 שיעורים",
+        total_agorot: 54000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "כרטיסייה", quantity: 3, total: 54000 }],
+        status: "pending_review",
+        matched_customer_id: 2,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-24T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 6103,
+        doc_number: 803,
+        doc_date: "2026-12-20",
+        customer_name: "מאיה כפולה",
+        customer_phone: "052-5556677",
+        customer_email: null,
+        description: "שיעור 1",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 3,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-20T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 6104,
+        doc_number: 804,
+        doc_date: "2026-12-26",
+        customer_name: "מאיה כפולה",
+        customer_phone: "052-5556677",
+        customer_email: null,
+        description: "שיעור 2",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 3,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-26T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. CustomerTable shows pending receipt pill for students with pending receipts
+    await user.click(document.getElementById("tab-all")!);
+    const noaRow = screen.getByRole("button", { name: "נועה לוי" }).closest("article") as HTMLElement;
+    expect(within(noaRow).getByText(/קבלה ממתינה · ₪180/)).toBeTruthy();
+    const mayaRow = screen.getByRole("button", { name: "מאיה כפולה" }).closest("article") as HTMLElement;
+    expect(within(mayaRow).getByText("2 קבלות ממתינות")).toBeTruthy();
+
+    // 2. CustomerDrawer also shows pending receipt summary
+    await user.click(within(noaRow).getByRole("button", { name: "נועה לוי" }));
+    const drawer = document.getElementById("customerDrawer") as HTMLElement;
+    expect(within(drawer).getByText("קבלות ממתינות (Sumit)")).toBeTruthy();
+    expect(within(drawer).getByText(/קבלה #801/)).toBeTruthy();
+
+    // 3. Schedule lesson for נועה לוי -> single pending receipt pre-checked, actionable button, settles on submit
+    await user.click(within(drawer).getByRole("button", { name: /קבע שיעור/ }));
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    const settleCheckbox = within(perfDlg).getByRole("checkbox", {
+      name: /סגור ושייך קבלה #801/,
+    }) as HTMLInputElement;
+    expect(settleCheckbox.checked).toBe(true);
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
+
+    // Unchecking switches button back to regular "קבע שיעור", re-checking restores it
+    await user.click(settleCheckbox);
+    expect(settleCheckbox.checked).toBe(false);
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור" })).toBeTruthy();
+    await user.click(settleCheckbox);
+    expect(settleCheckbox.checked).toBe(true);
+
+    const dateInput = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-12-29");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" }));
+
+    await waitFor(() => {
+      expect(state.performances).toHaveLength(1);
+    });
+    expect(state.performances![0]!.payment_status).toBe("paid");
+    expect(state.performances![0]!.payment_source).toBe("sumit");
+    expect(state.performances![0]!.sumit_doc_id).toBe(6101);
+    expect(state.pending_sumit_receipts!.some((r) => r.doc_id === 6101)).toBe(false);
+    // Should NOT prompt to send a payment link since lesson was settled by receipt
+    expect(screen.queryByRole("button", { name: "שלח קישור תשלום" })).toBeNull();
+
+    // 4. Bundle receipt for גיל כרטיסייה is NOT pre-checked and shows safety warning
+    await user.click(within(drawer).getByRole("button", { name: "סגור כרטיס לקוח" }));
+    const gilRow = screen.getByRole("button", { name: "גיל כרטיסייה" }).closest("article") as HTMLElement;
+    await user.click(within(gilRow).getByRole("button", { name: /קבע שיעור/ }));
+    const bundleCheck = within(perfDlg).getByRole("checkbox", {
+      name: /סגור ושייך קבלה #802/,
+    }) as HTMLInputElement;
+    expect(bundleCheck.checked).toBe(false);
+    expect(within(perfDlg).getByText(/ייתכן שזו כרטיסייה/)).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור" })).toBeTruthy();
+    await user.click(within(perfDlg).getByRole("button", { name: "ביטול" }));
+
+    // 5. Multiple pending receipts for מאיה כפולה show radio buttons (oldest #803 pre-selected) + opt-out
+    await user.click(within(mayaRow).getByRole("button", { name: /קבע שיעור/ }));
+    const radio803 = within(perfDlg).getByRole("radio", { name: /קבלה #803/ }) as HTMLInputElement;
+    const radio804 = within(perfDlg).getByRole("radio", { name: /קבלה #804/ }) as HTMLInputElement;
+    const radioSkip = within(perfDlg).getByRole("radio", {
+      name: /אל תשייך קבלה כעת/,
+    }) as HTMLInputElement;
+    expect(radio803.checked).toBe(true);
+    expect(radio804.checked).toBe(false);
+    expect(radioSkip.checked).toBe(false);
+
+    // Choose #804 explicitly and submit
+    await user.click(radio804);
+    expect(radio804.checked).toBe(true);
+    const dateInput2 = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    await user.clear(dateInput2);
+    await user.type(dateInput2, "2026-12-30");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" }));
+
+    await waitFor(() => {
+      expect(state.performances).toHaveLength(2);
+    });
+    expect(state.performances![1]!.sumit_doc_id).toBe(6104);
+    expect(state.pending_sumit_receipts!.some((r) => r.doc_id === 6104)).toBe(false);
+    expect(state.pending_sumit_receipts!.some((r) => r.doc_id === 6103)).toBe(true);
+  });
+
+  it("explicitly indicates when scheduling a lesson or recurring series will consume a prepaid כרטיסייה slot", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 1,
+        full_name: "דניאל כרטיסייה",
+        phone: "052-7778899",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+        prepaid_lesson_credits: 3,
+      }),
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 6201,
+        doc_number: 901,
+        doc_date: "2026-12-26",
+        customer_name: "דניאל כרטיסייה",
+        customer_phone: "052-7778899",
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 1,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-26T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("tab-all")!);
+    const row = screen.getByRole("button", { name: "דניאל כרטיסייה" }).closest("article") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: /קבע שיעור/ }));
+
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    // Defaults to consuming a prepaid credit (pending receipt unchecked when credits > 0)
+    expect(within(perfDlg).getByText(/כרטיסייה פעילה · נותרו 3 שיעורים/)).toBeTruthy();
+    expect(
+      within(perfDlg).getByText(/שיעור זה ינוצל אוטומטית מהכרטיסייה \(יישארו 2 שיעורים ביתרה\)/),
+    ).toBeTruthy();
+    expect(
+      within(perfDlg).getByRole("button", { name: "קבע שיעור (ניצול כרטיסייה)" }),
+    ).toBeTruthy();
+
+    // Toggling weekly recurring updates the bundle consumption message & submit button
+    const recurringCheck = within(perfDlg).getByRole("checkbox", {
+      name: /שיעור קבוע כל שבוע/,
+    }) as HTMLInputElement;
+    await user.click(recurringCheck);
+    expect(
+      within(perfDlg).getByText(/3 השיעורים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה/),
+    ).toBeTruthy();
+    expect(
+      within(perfDlg).getByRole("button", { name: "קבע סדרה (ניצול כרטיסייה)" }),
+    ).toBeTruthy();
+    await user.click(recurringCheck);
+
+    // Explicitly selecting the pending receipt switches credit hint to inactive ("לא תנוצל")
+    const settleCheck = within(perfDlg).getByRole("checkbox", {
+      name: /סגור ושייך קבלה #901/,
+    }) as HTMLInputElement;
+    expect(settleCheck.checked).toBe(false);
+    await user.click(settleCheck);
+    expect(within(perfDlg).getByText(/לא תנוצל כי נבחרה קבלה לשיוך/)).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
   });
 });
 

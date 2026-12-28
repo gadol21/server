@@ -45,6 +45,7 @@ struct PageRuntime {
     name: RwLock<Option<String>>,
     graph: Graph,
     capi: Option<CapiClient>,
+    crm_url: Option<String>,
 }
 
 impl PageRuntime {
@@ -92,6 +93,7 @@ impl AppState {
                 capi: config
                     .capi_for_page(Some(p))
                     .map(|creds| CapiClient::new(&config.graph_base, &creds, http.clone())),
+                crm_url: config.crm_url_for_page(Some(p)),
             })
             .collect();
         let default_capi = config
@@ -479,6 +481,8 @@ struct PageInfo {
     id: String,
     name: String,
     capi_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crm_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -489,6 +493,8 @@ struct ConfigResponse {
     meta_configured: bool,
     capi_enabled: bool,
     capi_delay_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crm_url: Option<String>,
     pages: Vec<PageInfo>,
     stages: Vec<Stage>,
 }
@@ -648,6 +654,7 @@ async fn api_config(State(st): State<Arc<AppState>>) -> Json<ConfigResponse> {
             id: page.id.clone(),
             name: page.display_name().await,
             capi_enabled: page.capi.is_some() || st.default_capi.is_some(),
+            crm_url: page.crm_url.clone(),
         });
     }
     let stages = st.store.list_stages().await;
@@ -657,6 +664,12 @@ async fn api_config(State(st): State<Arc<AppState>>) -> Json<ConfigResponse> {
         meta_configured: st.any_graph_configured(),
         capi_enabled: st.any_capi_configured(),
         capi_delay_secs: st.config.capi_delay.as_secs(),
+        crm_url: st.config.crm_url_for_page(None).or_else(|| {
+            st.pages
+                .first()
+                .filter(|p| p.id.is_empty())
+                .and_then(|p| p.crm_url.clone())
+        }),
         pages,
         stages,
     })

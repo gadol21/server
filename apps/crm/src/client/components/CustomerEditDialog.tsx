@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
+  AppConfigProductSummary,
   Customer,
   ProductConfig,
   StatusConfig,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
+import { isLessonProductKey } from "../performanceLabels.js";
+import type { NewCustomerDraft } from "../pwa.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import {
   buildCustomerLessonPayload,
@@ -23,9 +26,10 @@ import { useToast } from "./Toast.js";
 export interface CustomerEditDialogProps {
   open: boolean;
   customer?: Customer | null;
+  initialDraft?: NewCustomerDraft | null;
   existingCustomers?: readonly Customer[];
   statuses: readonly StatusConfig[];
-  products: Record<string, { title: string }>;
+  products: Record<string, AppConfigProductSummary>;
   onClose: () => void;
   onSaved: () => Promise<void>;
   onProductAdded: (product: ProductConfig) => void;
@@ -34,12 +38,44 @@ export interface CustomerEditDialogProps {
 }
 
 function normalizeDigits(phone: string): string {
-  return phone.replace(/\D/g, "");
+  const digits = phone.replace(/\D/g, "");
+  if (digits.startsWith("00972") && digits.length >= 13) return `0${digits.slice(5)}`;
+  if (digits.startsWith("972") && digits.length >= 11) return `0${digits.slice(3)}`;
+  return digits;
+}
+
+function resolveVocalLessonProductKey(
+  products: Record<string, AppConfigProductSummary>,
+): string | null {
+  if (products.vocal_lesson && isLessonProductKey("vocal_lesson", products)) {
+    return "vocal_lesson";
+  }
+  const lessonKey = Object.keys(products).find((k) => isLessonProductKey(k, products));
+  if (lessonKey) return lessonKey;
+  // Before /api/state finishes loading, optimistically pre-select the default vocal_lesson key.
+  return Object.keys(products).length === 0 ? "vocal_lesson" : null;
+}
+
+function resolveDraftWithProducts(
+  draft: NewCustomerDraft | null | undefined,
+  products: Record<string, AppConfigProductSummary>,
+): NewCustomerDraft | null {
+  if (!draft) return null;
+  const resolved = new Set(draft.products ?? []);
+  if (draft.vocal_student) {
+    const lessonKey = resolveVocalLessonProductKey(products);
+    if (lessonKey) resolved.add(lessonKey);
+  }
+  return {
+    ...draft,
+    products: Array.from(resolved),
+  };
 }
 
 export function CustomerEditDialog({
   open,
   customer = null,
+  initialDraft = null,
   existingCustomers = [],
   statuses,
   products,
@@ -55,8 +91,12 @@ export function CustomerEditDialog({
   const toast = useToast();
   const confirm = useConfirm();
   const fullNameRef = useRef<HTMLInputElement>(null);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
+  const productsTouchedRef = useRef(false);
 
-  const [form, setForm] = useState<CustomerFormState>(() => initialFormState(customer, statuses));
+  const [form, setForm] = useState<CustomerFormState>(() =>
+    initialFormState(customer, statuses, resolveDraftWithProducts(initialDraft, products)),
+  );
   const [baseline, setBaseline] = useState<CustomerFormState>(() =>
     initialFormState(customer, statuses),
   );
@@ -84,19 +124,28 @@ export function CustomerEditDialog({
 
   useEffect(() => {
     if (!open) return;
-    const initial = initialFormState(customer, statuses);
+    const resolvedDraft = customer ? null : resolveDraftWithProducts(initialDraft, products);
+    const initial = initialFormState(customer, statuses, resolvedDraft);
+    const cleanBaseline = initialFormState(customer, statuses);
+    productsTouchedRef.current = false;
     setForm(initial);
-    setBaseline(initial);
+    setBaseline(cleanBaseline);
     setNewProductTitle("");
     setSaving(false);
     setDeleting(false);
 
     if (!customer) {
-      queueMicrotask(() => fullNameRef.current?.focus());
+      queueMicrotask(() => {
+        if (resolvedDraft?.full_name) {
+          notesRef.current?.focus();
+        } else {
+          fullNameRef.current?.focus();
+        }
+      });
     }
-    // Intentionally re-initialize only when dialog opens or target customer changes
+    // Intentionally re-initialize only when dialog opens, target customer changes, or draft changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, customer?.id]);
+  }, [open, customer?.id, initialDraft]);
 
   // If statuses arrive/update while creating a new customer and status is empty, pick default.
   useEffect(() => {
@@ -106,6 +155,32 @@ export function CustomerEditDialog({
       setBaseline((prev) => (prev.status ? prev : { ...prev, status: def }));
     }
   }, [open, customer, form.status, statuses]);
+
+  // If products arrive asynchronously while creating a prefilled vocal student, resolve the configured lesson product key.
+  useEffect(() => {
+    if (
+      !open ||
+      customer ||
+      !initialDraft?.vocal_student ||
+      productsTouchedRef.current ||
+      Object.keys(products).length === 0
+    ) {
+      return;
+    }
+    const lessonKey = resolveVocalLessonProductKey(products);
+    setForm((prev) => {
+      if (lessonKey && prev.products.includes(lessonKey)) return prev;
+      const filtered = prev.products.filter((k) => k !== "vocal_lesson" || Boolean(products.vocal_lesson));
+      const next = lessonKey ? Array.from(new Set([...filtered, lessonKey])) : filtered;
+      if (
+        next.length === prev.products.length &&
+        next.every((k, i) => k === prev.products[i])
+      ) {
+        return prev;
+      }
+      return { ...prev, products: next };
+    });
+  }, [open, customer, initialDraft, products]);
 
   const requestClose = useCallback(async () => {
     if (saving || deleting) return;
@@ -131,6 +206,7 @@ export function CustomerEditDialog({
   };
 
   const toggleProduct = (key: string) => {
+    productsTouchedRef.current = true;
     setForm((prev) => {
       const exists = prev.products.includes(key);
       return {
@@ -293,6 +369,7 @@ export function CustomerEditDialog({
             notesLabel={isEditing ? "הערה נעוצה / סיכום" : "הערה קצרה / מה הלקוח מחפש"}
             notesPlaceholder="למשל: מחפשת מופע ליום האישה במתנ״ס, לחזור מחר בבוקר…"
             fullNameRef={fullNameRef}
+            notesRef={notesRef}
             newProductTitle={newProductTitle}
             addingProduct={addingProduct}
             onUpdateField={updateField}

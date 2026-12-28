@@ -64,6 +64,7 @@ export interface PageInfo {
   id: string;
   name: string;
   capiEnabled?: boolean;
+  crmUrl?: string | null;
 }
 
 export interface AppConfig {
@@ -72,6 +73,7 @@ export interface AppConfig {
   metaConfigured: boolean;
   capiEnabled?: boolean;
   capiDelaySecs?: number;
+  crmUrl?: string | null;
   pages: PageInfo[];
   stages?: Stage[];
 }

@@ -1,3 +1,4 @@
+import { looksLikeBundleReceiptContent } from "../shared/pendingReceipts.js";
 import type {
   Customer,
   Performance,
@@ -32,17 +33,8 @@ export interface DeterministicMatchResult {
   reason: string;
 }
 
-const BUNDLE_KEYWORDS = ["כרטיסי", "חביל", "מנוי", "שיעורים", "חודשי", "bundle", "package"];
-
 export function looksLikeBundleReceipt(receipt: IncomingSumitReceipt): boolean {
-  if (receipt.items.some((i) => i.quantity > 1.001)) return true;
-  const text = [
-    receipt.description ?? "",
-    ...receipt.items.map((i) => i.name),
-  ]
-    .join(" ")
-    .toLowerCase();
-  return BUNDLE_KEYWORDS.some((kw) => text.includes(kw));
+  return looksLikeBundleReceiptContent(receipt);
 }
 
 function normName(s: string | null | undefined): string {

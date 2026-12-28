@@ -401,14 +401,20 @@ body.has-tabs .ptr { top: calc(96px + env(safe-area-inset-top)); }
 }
 
 /* Lead detail action footer */
+.lead-card-actions {
+  display: flex; flex-wrap: wrap; gap: 10px;
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line);
+}
 .lead-actions {
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
   margin-bottom: 24px;
 }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px;
   background: var(--card); color: var(--text); text-decoration: none;
 }
+.btn.primary { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); font-weight: 600; }
 .btn.ghost { background: var(--card); color: var(--text); border-color: var(--line); }
 .btn.danger { background: var(--error); color: #fff; border-color: var(--error); }
 .btn.danger-outline { background: transparent; color: var(--error); border-color: var(--error); }

@@ -619,6 +619,33 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
         tags VARCHAR(500) NOT NULL DEFAULT '',
         source VARCHAR(255) NOT NULL DEFAULT ''
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+      await admin.query(`CREATE TABLE sumit_receipts (
+        doc_id BIGINT PRIMARY KEY,
+        doc_number BIGINT NULL,
+        doc_date VARCHAR(20) NOT NULL,
+        customer_name VARCHAR(255) NOT NULL DEFAULT '',
+        customer_phone VARCHAR(100) NULL,
+        customer_email VARCHAR(255) NULL,
+        description TEXT NOT NULL,
+        total_agorot BIGINT NOT NULL,
+        doc_type INT NOT NULL DEFAULT 2,
+        is_credit TINYINT(1) NOT NULL DEFAULT 0,
+        items_json TEXT NOT NULL,
+        status VARCHAR(32) NOT NULL,
+        matched_customer_id BIGINT NULL,
+        matched_performance_ids_json TEXT NOT NULL,
+        ai_suggestion_json TEXT NULL,
+        resolution_note TEXT NOT NULL,
+        sheet_synced_at VARCHAR(32) NULL,
+        created_at VARCHAR(32) NOT NULL,
+        resolved_at VARCHAR(32) NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+      await admin.query(
+        `INSERT INTO sumit_receipts
+          (doc_id, doc_number, doc_date, customer_name, description, total_agorot, doc_type, is_credit,
+           items_json, status, matched_customer_id, matched_performance_ids_json, resolution_note, created_at)
+         VALUES (777, 12, '2026-01-10', 'לקוח ותיק', 'שיעור', 20000, 405, 0, '[]', 'approved', NULL, '[]', 'הותאם', '2026-01-10T10:00:00')`,
+      );
     } finally {
       await admin.end();
     }
@@ -641,13 +668,22 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       expect(created.address).toBe("דיזנגוף 10");
       expect(created.next_contact_date).toBe("2026-12-25");
       expect(created.products).toEqual(["sing_along", "band", "duo"]);
+
+      const legacyReceipt = await upgradedStore.getSumitReceipt(777);
+      expect(legacyReceipt?.status).toBe("approved");
+      expect(legacyReceipt?.resolution_action).toBeNull();
+      const resetReceipt = await upgradedStore.resetSumitReceiptToPending(777, {
+        status: "pending_review",
+        resolution_note: "הוחזר להמתנה",
+      });
+      expect(resetReceipt.status).toBe("pending_review");
     } finally {
       await upgradedStore.close();
       const cleanup = await mysql.createConnection({ uri: baseUrl.toString() });
       await cleanup.query("DROP DATABASE IF EXISTS crm_legacy_upgrade_test");
       await cleanup.end();
     }
-  });
+  }, 15_000);
 
   it("idempotently splits legacy band_duo product into band and duo and migrates existing customers", async () => {
     const legacyUrl = new URL(MYSQL_URL!);

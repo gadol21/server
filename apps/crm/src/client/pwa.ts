@@ -9,6 +9,20 @@ export interface BeforeInstallPromptEvent extends Event {
 export type InstallGuideMode = "ios" | "desktop";
 export type StartupShortcutAction = "new-customer" | "new-performance" | null;
 
+export interface NewCustomerDraft {
+  full_name?: string;
+  phone?: string;
+  email?: string;
+  city?: string;
+  address?: string;
+  organization?: string;
+  role?: string;
+  notes?: string;
+  tags?: string;
+  products?: string[];
+  vocal_student?: boolean;
+}
+
 const INSTALL_DISMISSED_KEY = "crm-pwa-install-dismissed";
 
 export function isStandaloneMode(): boolean {
@@ -41,11 +55,35 @@ export function reauthenticate(): void {
   window.location.assign(reauthUrl(window.location.href));
 }
 
-/** Extract transient PWA launch params (?action=..., ?reauth=1) and return the cleaned query string. */
+function readDraftString(params: URLSearchParams, key: string, maxLen: number): string | undefined {
+  const raw = params.get(key);
+  if (raw === null) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+const DRAFT_QUERY_KEYS = [
+  "full_name",
+  "name",
+  "phone",
+  "email",
+  "city",
+  "address",
+  "organization",
+  "role",
+  "notes",
+  "tags",
+  "products",
+  "vocal_student",
+] as const;
+
+/** Extract transient PWA launch params (?action=..., ?reauth=1, and new-customer prefill params) and return the cleaned query string. */
 export function parseStartupParams(search: string): {
   action: StartupShortcutAction;
   cleanedSearch: string;
   hadTransientParam: boolean;
+  customerDraft?: NewCustomerDraft;
 } {
   const params = new URLSearchParams(search);
   const rawAction = params.get("action");
@@ -60,11 +98,64 @@ export function parseStartupParams(search: string): {
     params.delete("reauth");
     hadTransientParam = true;
   }
+
+  let customerDraft: NewCustomerDraft | undefined;
+  if (action === "new-customer") {
+    const draft: NewCustomerDraft = {};
+    const fullName =
+      readDraftString(params, "full_name", 200) ?? readDraftString(params, "name", 200);
+    const phone = readDraftString(params, "phone", 60);
+    const email = readDraftString(params, "email", 200);
+    const city = readDraftString(params, "city", 120);
+    const address = readDraftString(params, "address", 200);
+    const organization = readDraftString(params, "organization", 200);
+    const role = readDraftString(params, "role", 120);
+    const notes = readDraftString(params, "notes", 4000);
+    const tags = readDraftString(params, "tags", 200);
+    const rawProducts = params.get("products");
+    const products = rawProducts
+      ? Array.from(
+          new Set(
+            rawProducts
+              .split(",")
+              .map((k) => k.trim())
+              .filter((k) => k.length > 0 && k.length <= 64),
+          ),
+        )
+      : [];
+    const rawVocal = params.get("vocal_student")?.trim().toLowerCase();
+    const vocalStudent = rawVocal === "1" || rawVocal === "true";
+
+    if (fullName) draft.full_name = fullName;
+    if (phone) draft.phone = phone;
+    if (email) draft.email = email;
+    if (city) draft.city = city;
+    if (address) draft.address = address;
+    if (organization) draft.organization = organization;
+    if (role) draft.role = role;
+    if (notes) draft.notes = notes;
+    if (tags) draft.tags = tags;
+    if (products.length > 0) draft.products = products;
+    if (vocalStudent) draft.vocal_student = true;
+
+    for (const key of DRAFT_QUERY_KEYS) {
+      if (params.has(key)) {
+        params.delete(key);
+        hadTransientParam = true;
+      }
+    }
+
+    if (Object.keys(draft).length > 0) {
+      customerDraft = draft;
+    }
+  }
+
   const qs = params.toString();
   return {
     action,
     cleanedSearch: qs ? `?${qs}` : "",
     hadTransientParam,
+    ...(customerDraft ? { customerDraft } : {}),
   };
 }
 

@@ -824,6 +824,7 @@ describe("React CRM client", () => {
           payment_reminders_enabled?: boolean;
           payment_reminder_before_enabled?: boolean;
           payment_reminder_after_enabled?: boolean;
+          settle_sumit_doc_id?: number | null;
         };
         let targetCustomer = state.customers.find((c) => c.id === body.customer_id)!;
         if (body.activate_customer) {
@@ -838,6 +839,12 @@ describe("React CRM client", () => {
             customers: state.customers.map((c) => (c.id === targetCustomer.id ? targetCustomer : c)),
           };
         }
+        const pendingToSettle =
+          typeof body.settle_sumit_doc_id === "number"
+            ? (state.pending_sumit_receipts ?? []).find(
+                (r) => r.doc_id === body.settle_sumit_doc_id,
+              ) ?? null
+            : null;
         const createdPerf: Performance = {
           id: nextPerformanceId++,
           customer_id: targetCustomer.id,
@@ -858,17 +865,44 @@ describe("React CRM client", () => {
           reminder_sent_at: null,
           thank_you_sent_at: null,
           skip_automations: false,
+          payment_status: pendingToSettle ? "paid" : "unpaid",
+          payment_source: pendingToSettle ? "sumit" : "none",
+          paid_at: pendingToSettle ? pendingToSettle.doc_date : null,
+          sumit_doc_id: pendingToSettle ? pendingToSettle.doc_id : null,
+          sumit_doc_number: pendingToSettle ? pendingToSettle.doc_number : null,
           payment_reminders_enabled: body.payment_reminders_enabled,
           payment_reminder_before_enabled: body.payment_reminder_before_enabled,
           payment_reminder_after_enabled: body.payment_reminder_after_enabled,
           created_at: "2026-12-15T12:00:00",
           updated_at: null,
         };
+        const settledReceipt = pendingToSettle
+          ? {
+              ...pendingToSettle,
+              status: "approved" as const,
+              matched_customer_id: targetCustomer.id,
+              matched_performance_ids: [createdPerf.id],
+              resolution_note: "שויך ושולם בעת קביעת שיעור",
+              resolved_at: "2026-12-15T12:00:00",
+            }
+          : undefined;
         state = {
           ...state,
           performances: [...(state.performances ?? []), createdPerf],
+          pending_sumit_receipts: pendingToSettle
+            ? (state.pending_sumit_receipts ?? []).filter(
+                (r) => r.doc_id !== pendingToSettle.doc_id,
+              )
+            : state.pending_sumit_receipts,
         };
-        return jsonResponse({ performance: createdPerf, customer: targetCustomer }, 201);
+        return jsonResponse(
+          {
+            performance: createdPerf,
+            customer: targetCustomer,
+            ...(settledReceipt ? { settled_receipt: settledReceipt } : {}),
+          },
+          201,
+        );
       }
       if (method === "PUT" && /^\/api\/performances\/\d+$/.test(url)) {
         const perfId = Number(url.split("/").pop());
@@ -3481,6 +3515,284 @@ describe("React CRM client", () => {
     expect(sentPayload.create_recurring_weekly).toBe(true);
     expect(sentPayload.series_end_date).toBe("2027-03-31");
     expect(sentPayload.price_ils).toBe(200);
+  });
+
+  it("shows pending Sumit receipt indications on student row, drawer, and scheduling dialog, and settles on schedule (with opt-out and bundle safety)", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 1,
+        full_name: "נועה לוי",
+        phone: "052-1112233",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+      }),
+      makeCustomer({
+        id: 2,
+        full_name: "גיל כרטיסייה",
+        phone: "052-9998877",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+      }),
+      makeCustomer({
+        id: 3,
+        full_name: "מאיה כפולה",
+        phone: "052-5556677",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+      }),
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 6101,
+        doc_number: 801,
+        doc_date: "2026-12-25",
+        customer_name: "נועה לוי",
+        customer_phone: "052-1112233",
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 1,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 6102,
+        doc_number: 802,
+        doc_date: "2026-12-24",
+        customer_name: "גיל כרטיסייה",
+        customer_phone: "052-9998877",
+        customer_email: null,
+        description: "כרטיסייה 3 שיעורים",
+        total_agorot: 54000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "כרטיסייה", quantity: 3, total: 54000 }],
+        status: "pending_review",
+        matched_customer_id: 2,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-24T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 6103,
+        doc_number: 803,
+        doc_date: "2026-12-20",
+        customer_name: "מאיה כפולה",
+        customer_phone: "052-5556677",
+        customer_email: null,
+        description: "שיעור 1",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 3,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-20T10:00:00",
+        resolved_at: null,
+      },
+      {
+        doc_id: 6104,
+        doc_number: 804,
+        doc_date: "2026-12-26",
+        customer_name: "מאיה כפולה",
+        customer_phone: "052-5556677",
+        customer_email: null,
+        description: "שיעור 2",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 3,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-26T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. CustomerTable shows pending receipt pill for students with pending receipts
+    await user.click(document.getElementById("tab-all")!);
+    const noaRow = screen.getByRole("button", { name: "נועה לוי" }).closest("article") as HTMLElement;
+    expect(within(noaRow).getByText(/קבלה ממתינה · ₪180/)).toBeTruthy();
+    const mayaRow = screen.getByRole("button", { name: "מאיה כפולה" }).closest("article") as HTMLElement;
+    expect(within(mayaRow).getByText("2 קבלות ממתינות")).toBeTruthy();
+
+    // 2. CustomerDrawer also shows pending receipt summary
+    await user.click(within(noaRow).getByRole("button", { name: "נועה לוי" }));
+    const drawer = document.getElementById("customerDrawer") as HTMLElement;
+    expect(within(drawer).getByText("קבלות ממתינות (Sumit)")).toBeTruthy();
+    expect(within(drawer).getByText(/קבלה #801/)).toBeTruthy();
+
+    // 3. Schedule lesson for נועה לוי -> single pending receipt pre-checked, actionable button, settles on submit
+    await user.click(within(drawer).getByRole("button", { name: /קבע שיעור/ }));
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    const settleCheckbox = within(perfDlg).getByRole("checkbox", {
+      name: /סגור ושייך קבלה #801/,
+    }) as HTMLInputElement;
+    expect(settleCheckbox.checked).toBe(true);
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
+
+    // Unchecking switches button back to regular "קבע שיעור", re-checking restores it
+    await user.click(settleCheckbox);
+    expect(settleCheckbox.checked).toBe(false);
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור" })).toBeTruthy();
+    await user.click(settleCheckbox);
+    expect(settleCheckbox.checked).toBe(true);
+
+    const dateInput = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-12-29");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" }));
+
+    await waitFor(() => {
+      expect(state.performances).toHaveLength(1);
+    });
+    expect(state.performances![0]!.payment_status).toBe("paid");
+    expect(state.performances![0]!.payment_source).toBe("sumit");
+    expect(state.performances![0]!.sumit_doc_id).toBe(6101);
+    expect(state.pending_sumit_receipts!.some((r) => r.doc_id === 6101)).toBe(false);
+    // Should NOT prompt to send a payment link since lesson was settled by receipt
+    expect(screen.queryByRole("button", { name: "שלח קישור תשלום" })).toBeNull();
+
+    // 4. Bundle receipt for גיל כרטיסייה is NOT pre-checked and shows safety warning
+    await user.click(within(drawer).getByRole("button", { name: "סגור כרטיס לקוח" }));
+    const gilRow = screen.getByRole("button", { name: "גיל כרטיסייה" }).closest("article") as HTMLElement;
+    await user.click(within(gilRow).getByRole("button", { name: /קבע שיעור/ }));
+    const bundleCheck = within(perfDlg).getByRole("checkbox", {
+      name: /סגור ושייך קבלה #802/,
+    }) as HTMLInputElement;
+    expect(bundleCheck.checked).toBe(false);
+    expect(within(perfDlg).getByText(/ייתכן שזו כרטיסייה/)).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור" })).toBeTruthy();
+    await user.click(within(perfDlg).getByRole("button", { name: "ביטול" }));
+
+    // 5. Multiple pending receipts for מאיה כפולה show radio buttons (oldest #803 pre-selected) + opt-out
+    await user.click(within(mayaRow).getByRole("button", { name: /קבע שיעור/ }));
+    const radio803 = within(perfDlg).getByRole("radio", { name: /קבלה #803/ }) as HTMLInputElement;
+    const radio804 = within(perfDlg).getByRole("radio", { name: /קבלה #804/ }) as HTMLInputElement;
+    const radioSkip = within(perfDlg).getByRole("radio", {
+      name: /אל תשייך קבלה כעת/,
+    }) as HTMLInputElement;
+    expect(radio803.checked).toBe(true);
+    expect(radio804.checked).toBe(false);
+    expect(radioSkip.checked).toBe(false);
+
+    // Choose #804 explicitly and submit
+    await user.click(radio804);
+    expect(radio804.checked).toBe(true);
+    const dateInput2 = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    await user.clear(dateInput2);
+    await user.type(dateInput2, "2026-12-30");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" }));
+
+    await waitFor(() => {
+      expect(state.performances).toHaveLength(2);
+    });
+    expect(state.performances![1]!.sumit_doc_id).toBe(6104);
+    expect(state.pending_sumit_receipts!.some((r) => r.doc_id === 6104)).toBe(false);
+    expect(state.pending_sumit_receipts!.some((r) => r.doc_id === 6103)).toBe(true);
+  });
+
+  it("explicitly indicates when scheduling a lesson or recurring series will consume a prepaid כרטיסייה slot", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 1,
+        full_name: "דניאל כרטיסייה",
+        phone: "052-7778899",
+        status: "active",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+        prepaid_lesson_credits: 3,
+      }),
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 6201,
+        doc_number: 901,
+        doc_date: "2026-12-26",
+        customer_name: "דניאל כרטיסייה",
+        customer_phone: "052-7778899",
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 18000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 18000 }],
+        status: "pending_review",
+        matched_customer_id: 1,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-26T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("tab-all")!);
+    const row = screen.getByRole("button", { name: "דניאל כרטיסייה" }).closest("article") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: /קבע שיעור/ }));
+
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    // Defaults to consuming a prepaid credit (pending receipt unchecked when credits > 0)
+    expect(within(perfDlg).getByText(/כרטיסייה פעילה · נותרו 3 שיעורים/)).toBeTruthy();
+    expect(
+      within(perfDlg).getByText(/שיעור זה ינוצל אוטומטית מהכרטיסייה \(יישארו 2 שיעורים ביתרה\)/),
+    ).toBeTruthy();
+    expect(
+      within(perfDlg).getByRole("button", { name: "קבע שיעור (ניצול כרטיסייה)" }),
+    ).toBeTruthy();
+
+    // Toggling weekly recurring updates the bundle consumption message & submit button
+    const recurringCheck = within(perfDlg).getByRole("checkbox", {
+      name: /שיעור קבוע כל שבוע/,
+    }) as HTMLInputElement;
+    await user.click(recurringCheck);
+    expect(
+      within(perfDlg).getByText(/3 השיעורים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה/),
+    ).toBeTruthy();
+    expect(
+      within(perfDlg).getByRole("button", { name: "קבע סדרה (ניצול כרטיסייה)" }),
+    ).toBeTruthy();
+    await user.click(recurringCheck);
+
+    // Explicitly selecting the pending receipt switches credit hint to inactive ("לא תנוצל")
+    const settleCheck = within(perfDlg).getByRole("checkbox", {
+      name: /סגור ושייך קבלה #901/,
+    }) as HTMLInputElement;
+    expect(settleCheck.checked).toBe(false);
+    await user.click(settleCheck);
+    expect(within(perfDlg).getByText(/לא תנוצל כי נבחרה קבלה לשיוך/)).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
   });
 });
 

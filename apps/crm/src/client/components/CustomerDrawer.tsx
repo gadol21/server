@@ -19,6 +19,7 @@ import type {
   ProductConfig,
   RecurringLessonSeries,
   StatusConfig,
+  SumitReceiptRecord,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import {
@@ -56,6 +57,7 @@ export interface CustomerDrawerProps {
   customer: Customer | null;
   performances?: readonly Performance[];
   recurringSeries?: readonly RecurringLessonSeries[];
+  pendingReceipts?: readonly SumitReceiptRecord[];
   statuses: readonly StatusConfig[];
   products: Record<string, AppConfigProductSummary>;
   todayIso: string;
@@ -91,6 +93,7 @@ export function CustomerDrawer({
   customer,
   performances = [],
   recurringSeries = [],
+  pendingReceipts = [],
   statuses,
   products,
   todayIso,
@@ -907,7 +910,8 @@ export function CustomerDrawer({
                       customer.region ||
                       customer.id_number ||
                       customer.trusted_student ||
-                      (customer.prepaid_lesson_credits ?? 0) > 0) && (
+                      (customer.prepaid_lesson_credits ?? 0) > 0 ||
+                      pendingReceipts.length > 0) && (
                       <div className="read-row read-row-sep read-extra-grid">
                         {(customer.address || customer.city || customer.region) && (
                           <div className="read-row-val">
@@ -924,6 +928,21 @@ export function CustomerDrawer({
                             <span className="read-label">יתרת כרטיסייה</span>
                             <span className="read-value tabular-nums">
                               {customer.prepaid_lesson_credits} שיעורים
+                            </span>
+                          </div>
+                        )}
+                        {pendingReceipts.length > 0 && (
+                          <div className="read-row-val">
+                            <span className="read-label">קבלות ממתינות (Sumit)</span>
+                            <span className="read-value">
+                              <span className="show-pill show-pill-pending-receipt tabular-nums">
+                                <Icon name="receipt" size={12} />
+                                <span>
+                                  {pendingReceipts.length === 1
+                                    ? `קבלה #${pendingReceipts[0]!.doc_number ?? pendingReceipts[0]!.doc_id} (${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)}) — תשויך בקביעת שיעור`
+                                    : `${pendingReceipts.length} קבלות ממתינות — ניתנות לשיוך בקביעת שיעור`}
+                                </span>
+                              </span>
                             </span>
                           </div>
                         )}

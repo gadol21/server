@@ -10,6 +10,11 @@ import {
 import { resolveCustomerContact } from "../../shared/contact.js";
 import { resolveProductPaymentLink } from "../../shared/paymentLinks.js";
 import {
+  assessPendingReceiptForLesson,
+  findPendingReceiptsForCustomer,
+  pickDefaultPendingReceiptDocId,
+} from "../../shared/pendingReceipts.js";
+import {
   PERFORMANCE_STATUSES,
   type AppConfigProductSummary,
   type Customer,
@@ -20,9 +25,10 @@ import {
   type Performance,
   type PerformanceStatus,
   type RecurringLessonSeries,
+  type SumitReceiptRecord,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
-import { fmtDateWithWeekday } from "../dateUtils.js";
+import { fmtCurrencyIls, fmtDateFull, fmtDateWithWeekday } from "../dateUtils.js";
 import {
   isLessonProductKey,
   isVocalStudent,
@@ -45,6 +51,7 @@ export interface PerformanceDialogProps {
   initialEventKind?: EventKind | null;
   customers: readonly Customer[];
   products: Record<string, AppConfigProductSummary>;
+  pendingSumitReceipts?: readonly SumitReceiptRecord[];
   incomeSheetConfigured?: boolean;
   onClose: () => void;
   onSaved: (affectedCustomerId: number) => Promise<void>;
@@ -52,6 +59,7 @@ export interface PerformanceDialogProps {
   onOpenCustomerDrawer?: (customerId: number) => void;
   onScheduleNextLesson?: (customerId: number) => void;
   onOpenPaymentLinkPreview?: (performanceId: number) => void;
+  onOpenSumitReceipts?: () => void;
 }
 
 interface PerformanceFormState {
@@ -292,6 +300,7 @@ export function PerformanceDialog({
   initialEventKind = null,
   customers,
   products,
+  pendingSumitReceipts = [],
   incomeSheetConfigured = false,
   onClose,
   onSaved,
@@ -299,6 +308,7 @@ export function PerformanceDialog({
   onOpenCustomerDrawer,
   onScheduleNextLesson,
   onOpenPaymentLinkPreview,
+  onOpenSumitReceipts,
 }: PerformanceDialogProps) {
   const titleId = useId();
   const comboboxInputId = useId();
@@ -360,8 +370,10 @@ export function PerformanceDialog({
   const [paymentBusy, setPaymentBusy] = useState(false);
   const [paidAt, setPaidAt] = useState<string | null>(() => performance?.paid_at ?? null);
   const [sumitDocNumber, setSumitDocNumber] = useState<number | null>(
-    () => performance?.sumit_doc_number ?? null,
+    () => performance?.sumit_doc_number ?? performance?.sumit_doc_id ?? null,
   );
+  const [selectedReceiptDocId, setSelectedReceiptDocId] = useState<number | null>(null);
+  const [receiptChoiceTouched, setReceiptChoiceTouched] = useState(false);
 
   const isEditing = performance !== null;
   const isLesson = form.eventKind === "lesson";
@@ -395,7 +407,9 @@ export function PerformanceDialog({
     setDeleting(false);
     setPaymentBusy(false);
     setPaidAt(performance?.paid_at ?? null);
-    setSumitDocNumber(performance?.sumit_doc_number ?? null);
+    setSumitDocNumber(performance?.sumit_doc_number ?? performance?.sumit_doc_id ?? null);
+    setReceiptChoiceTouched(false);
+    setSelectedReceiptDocId(null);
 
     queueMicrotask(() => {
       if (!init.customerId) {
@@ -412,7 +426,7 @@ export function PerformanceDialog({
   useEffect(() => {
     if (!open || !performance) return;
     setPaidAt(performance.paid_at ?? null);
-    setSumitDocNumber(performance.sumit_doc_number ?? null);
+    setSumitDocNumber(performance.sumit_doc_number ?? performance.sumit_doc_id ?? null);
     setForm((prev) => ({
       ...prev,
       paymentStatus: performance.payment_status ?? prev.paymentStatus,
@@ -425,6 +439,83 @@ export function PerformanceDialog({
       form.customerId !== null ? customers.find((c) => c.id === form.customerId) ?? null : null,
     [customers, form.customerId],
   );
+
+  const parsedLessonPrice = useMemo<number | null>(() => {
+    const trimmed = form.priceIls.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [form.priceIls]);
+
+  const matchingPendingReceipts = useMemo<SumitReceiptRecord[]>(() => {
+    if (isEditing || !isLesson || !selectedCustomer || form.status === "canceled") return [];
+    return findPendingReceiptsForCustomer(pendingSumitReceipts, selectedCustomer);
+  }, [isEditing, isLesson, selectedCustomer, form.status, pendingSumitReceipts]);
+
+  // Reset manual pending-receipt override whenever the selected student changes
+  useEffect(() => {
+    setReceiptChoiceTouched(false);
+  }, [form.customerId]);
+
+  useEffect(() => {
+    if (isEditing || !isLesson || !selectedCustomer || form.status === "canceled") {
+      setSelectedReceiptDocId(null);
+      return;
+    }
+    if (matchingPendingReceipts.length === 0) {
+      setSelectedReceiptDocId(null);
+      return;
+    }
+    if (receiptChoiceTouched) {
+      if (
+        selectedReceiptDocId !== null &&
+        !matchingPendingReceipts.some((r) => r.doc_id === selectedReceiptDocId)
+      ) {
+        setSelectedReceiptDocId(null);
+      }
+      return;
+    }
+    const defaultDocId = pickDefaultPendingReceiptDocId(matchingPendingReceipts, {
+      lessonPriceIls: parsedLessonPrice,
+      customerDefaultPriceIls: selectedCustomer.lesson_default_price_ils,
+      prepaidCredits: selectedCustomer.prepaid_lesson_credits ?? 0,
+    });
+    setSelectedReceiptDocId(defaultDocId);
+  }, [
+    isEditing,
+    isLesson,
+    selectedCustomer,
+    form.status,
+    matchingPendingReceipts,
+    parsedLessonPrice,
+    receiptChoiceTouched,
+    selectedReceiptDocId,
+  ]);
+
+  const effectiveReceiptDocId =
+    !isEditing &&
+    isLesson &&
+    form.status !== "canceled" &&
+    selectedReceiptDocId !== null &&
+    matchingPendingReceipts.some((r) => r.doc_id === selectedReceiptDocId)
+      ? selectedReceiptDocId
+      : null;
+
+  const selectedPendingReceipt = useMemo(
+    () =>
+      effectiveReceiptDocId !== null
+        ? matchingPendingReceipts.find((r) => r.doc_id === effectiveReceiptDocId) ?? null
+        : null,
+    [effectiveReceiptDocId, matchingPendingReceipts],
+  );
+
+  const prepaidCredits = selectedCustomer?.prepaid_lesson_credits ?? 0;
+  const willConsumePrepaidCredit =
+    !isEditing &&
+    isLesson &&
+    form.status !== "canceled" &&
+    prepaidCredits > 0 &&
+    !selectedPendingReceipt;
 
   const productOptions = useMemo(
     () => Object.entries(products).filter(([key]) => key !== "general"),
@@ -879,6 +970,7 @@ export function PerformanceDialog({
           series: RecurringLessonSeries;
           performances: Performance[];
           customer: Customer;
+          settled_receipt?: SumitReceiptRecord;
           sheet_warning?: string;
           calendar_warning?: string;
         }>("POST", "/api/recurring-series", {
@@ -895,15 +987,24 @@ export function PerformanceDialog({
           payment_reminder_before_enabled: form.paymentReminderBefore,
           payment_reminder_after_enabled: form.paymentReminderAfter,
           activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
+          ...(matchingPendingReceipts.length > 0
+            ? { settle_sumit_doc_id: effectiveReceiptDocId }
+            : {}),
         });
+        const settled = res.settled_receipt;
         const firstUnpaid = res.performances.find(
           (p) => (p.payment_status ?? "unpaid") === "unpaid",
         );
-        createdPerfId = firstUnpaid?.id ?? null;
+        createdPerfId = settled ? null : firstUnpaid?.id ?? null;
         createdPerfPaidByBundle =
-          res.performances.length > 0 && res.performances[0]?.payment_source === "bundle";
+          !settled &&
+          res.performances.length > 0 &&
+          res.performances[0]?.payment_source === "bundle";
         sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
-        const msg = `נקבעה סדרת שיעורים שבועית (${res.performances.length} מפגשים קרובים)`;
+        const receiptNum = settled ? settled.doc_number ?? settled.doc_id : null;
+        const msg = settled
+          ? `נקבעה סדרת שיעורים שבועית (${res.performances.length} מפגשים) והשיעור הראשון שולם מקבלה #${receiptNum}`
+          : `נקבעה סדרת שיעורים שבועית (${res.performances.length} מפגשים קרובים)`;
         if (sheetWarning) {
           toast(`${msg}, אך ${sheetWarning}`, "error");
         } else {
@@ -913,6 +1014,7 @@ export function PerformanceDialog({
         const res = await api<{
           performance: Performance;
           customer: Customer;
+          settled_receipt?: SumitReceiptRecord;
           sheet_warning?: string;
           calendar_warning?: string;
         }>("POST", "/api/performances", {
@@ -930,17 +1032,27 @@ export function PerformanceDialog({
           payment_reminder_before_enabled: form.paymentReminderBefore,
           payment_reminder_after_enabled: form.paymentReminderAfter,
           activate_customer: Boolean(smartOptInLabel && form.activateCustomer),
+          ...(isLesson && matchingPendingReceipts.length > 0
+            ? { settle_sumit_doc_id: effectiveReceiptDocId }
+            : {}),
         });
+        const settled = res.settled_receipt;
         createdPerfPaidByBundle =
-          res.performance.payment_status === "paid" && res.performance.payment_source === "bundle";
+          !settled &&
+          res.performance.payment_status === "paid" &&
+          res.performance.payment_source === "bundle";
         createdPerfId =
-          (res.performance.payment_status ?? "unpaid") === "unpaid" ? res.performance.id : null;
+          !settled && (res.performance.payment_status ?? "unpaid") === "unpaid"
+            ? res.performance.id
+            : null;
         sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
-        const msg = createdPerfPaidByBundle
-          ? "השיעור נקבע ושולם אוטומטית מיתרת הכרטיסייה"
-          : isLesson
-            ? "השיעור נקבע בהצלחה"
-            : "ההופעה נקבעה בהצלחה";
+        const msg = settled
+          ? `השיעור נקבע ושולם מקבלה #${settled.doc_number ?? settled.doc_id} (${fmtCurrencyIls(Math.abs(settled.total_agorot) / 100)} · Sumit)`
+          : createdPerfPaidByBundle
+            ? "השיעור נקבע ושולם אוטומטית מיתרת הכרטיסייה"
+            : isLesson
+              ? "השיעור נקבע בהצלחה"
+              : "ההופעה נקבעה בהצלחה";
         if (sheetWarning) {
           toast(`${msg}, אך ${sheetWarning}`, "error");
         } else {
@@ -1066,6 +1178,20 @@ export function PerformanceDialog({
           <span>תזכורת יום אחרי {reminderSubjectLabel}</span>
         </label>
       </div>
+      {selectedPendingReceipt && !isEditing && (
+        <span className="field-hint tabular-nums">
+          {form.isRecurringWeekly
+            ? `השיעור הראשון בסדרה ישולם אוטומטית מקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} — תזכורות תשלום יחולו רק על השיעורים הבאים.`
+            : `השיעור ישולם אוטומטית מקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} — לא יישלחו תזכורות תשלום עבורו.`}
+        </span>
+      )}
+      {willConsumePrepaidCredit && (
+        <span className="field-hint tabular-nums">
+          {form.isRecurringWeekly
+            ? `${prepaidCredits === 1 ? "השיעור הראשון" : `${prepaidCredits} השיעורים הראשונים`} בסדרה ישולמו אוטומטית מהכרטיסייה — תזכורות תשלום יחולו רק על השיעורים הבאים.`
+            : "השיעור ישולם אוטומטית מיתרת הכרטיסייה — לא יישלחו תזכורות תשלום עבורו."}
+        </span>
+      )}
       {selectedCustomer?.trusted_student && isLesson && !form.paymentReminderBefore && (
         <span className="field-hint">
           תזכורת &quot;לפני השיעור&quot; כבויה כברירת מחדל (תלמיד/ה מהימן/ת) — ניתן להפעיל ידנית
@@ -1246,13 +1372,46 @@ export function PerformanceDialog({
                     }
                   />
 
-                  {selectedCustomer && (selectedCustomer.prepaid_lesson_credits ?? 0) > 0 && (
-                    <div className="perf-credits-hint tabular-nums">
-                      <Icon name="check-circle" size={14} />
-                      <span>
-                        לתלמיד/ה יתרת כרטיסייה פעילה: {selectedCustomer.prepaid_lesson_credits} שיעורים
-                      </span>
-                    </div>
+                  {selectedCustomer && prepaidCredits > 0 && (
+                    willConsumePrepaidCredit ? (
+                      <div className="perf-credits-hint is-consuming tabular-nums" role="status">
+                        <div className="perf-credits-hint-head">
+                          <Icon name="check-circle" size={15} />
+                          <span>
+                            כרטיסייה פעילה ·{" "}
+                            {prepaidCredits === 1
+                              ? "נותר שיעור 1"
+                              : `נותרו ${prepaidCredits} שיעורים`}
+                          </span>
+                        </div>
+                        <span className="perf-credits-hint-body">
+                          {form.isRecurringWeekly
+                            ? prepaidCredits === 1
+                              ? "השיעור הראשון בסדרה ינוצל אוטומטית מהכרטיסייה ויסומן כשולם (תזכורות תשלום יחולו רק מהשיעור הבא)."
+                              : `${prepaidCredits} השיעורים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה ויסומנו כשולמו (תזכורות תשלום יחולו רק על השיעורים שאחריהם).`
+                            : prepaidCredits === 1
+                              ? "שיעור זה ינוצל אוטומטית מהכרטיסייה (הכרטיסייה תסתיים) — יסומן כשולם ולא יישלחו תזכורות תשלום."
+                              : prepaidCredits === 2
+                                ? "שיעור זה ינוצל אוטומטית מהכרטיסייה (יישאר שיעור 1 ביתרה) — יסומן כשולם ולא יישלחו תזכורות תשלום."
+                                : `שיעור זה ינוצל אוטומטית מהכרטיסייה (יישארו ${prepaidCredits - 1} שיעורים ביתרה) — יסומן כשולם ולא יישלחו תזכורות תשלום.`}
+                        </span>
+                      </div>
+                    ) : (
+                      <div
+                        className={`perf-credits-hint tabular-nums${!isEditing && isLesson ? " is-inactive" : ""}`}
+                      >
+                        <Icon name="check-circle" size={14} />
+                        <span>
+                          לתלמיד/ה יתרת כרטיסייה פעילה:{" "}
+                          {prepaidCredits === 1 ? "שיעור 1" : `${prepaidCredits} שיעורים`}
+                          {!isEditing && isLesson && selectedPendingReceipt
+                            ? " (לא תנוצל כי נבחרה קבלה לשיוך)"
+                            : !isEditing && isLesson && form.status === "canceled"
+                              ? " (לא תנוצל בשיעור מבוטל)"
+                              : ""}
+                        </span>
+                      </div>
+                    )
                   )}
 
                   {selectedCustomer && isLesson && selectedCustomer.trusted_student && (
@@ -1262,6 +1421,219 @@ export function PerformanceDialog({
                         תלמיד/ה מהימן/ת — תזכורת לפני שיעור כבויה כברירת מחדל (תזכורת אחרי שיעור נשארת פעילה)
                       </span>
                     </div>
+                  )}
+
+                  {selectedCustomer && matchingPendingReceipts.length > 0 && (
+                    <fieldset
+                      className={`perf-pending-receipt-box${selectedPendingReceipt ? " is-active" : ""}`}
+                    >
+                      <legend className="perf-pending-receipt-legend">
+                        <Icon name="receipt" size={14} />
+                        <span>
+                          {matchingPendingReceipts.length === 1
+                            ? "קבלה ממתינה מ-Sumit לתלמיד/ה"
+                            : `${matchingPendingReceipts.length} קבלות ממתינות מ-Sumit`}
+                        </span>
+                      </legend>
+
+                      {matchingPendingReceipts.length === 1 ? (
+                        (() => {
+                          const r = matchingPendingReceipts[0]!;
+                          const assessment = assessPendingReceiptForLesson(r, {
+                            lessonPriceIls: parsedLessonPrice,
+                            customerDefaultPriceIls: selectedCustomer.lesson_default_price_ils,
+                          });
+                          const receiptLabel = `#${r.doc_number ?? r.doc_id}`;
+                          const itemsText = r.items
+                            .map((i) => i.name.trim())
+                            .filter(Boolean)
+                            .join(", ");
+                          const showPayerName =
+                            Boolean(r.customer_name.trim()) &&
+                            r.customer_name.trim() !== selectedCustomer.full_name.trim();
+                          const metaParts = [
+                            showPayerName ? `משלם: ${r.customer_name.trim()}` : "",
+                            itemsText || r.description.trim(),
+                          ].filter(Boolean);
+                          const isChecked = effectiveReceiptDocId === r.doc_id;
+                          return (
+                            <>
+                              <label className="perf-pending-receipt-option">
+                                <input
+                                  type="checkbox"
+                                  name="settle_sumit_doc_id"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    setReceiptChoiceTouched(true);
+                                    setSelectedReceiptDocId(e.target.checked ? r.doc_id : null);
+                                  }}
+                                />
+                                <span className="perf-pending-receipt-option-body">
+                                  <span className="perf-pending-receipt-main tabular-nums">
+                                    סגור ושייך קבלה {receiptLabel} ({fmtCurrencyIls(assessment.amountIls)} ·{" "}
+                                    {fmtDateFull(r.doc_date)}){" "}
+                                    {form.isRecurringWeekly ? "לשיעור הראשון בסדרה" : "לשיעור זה"}
+                                  </span>
+                                  {metaParts.length > 0 && (
+                                    <span className="perf-pending-receipt-meta">
+                                      {metaParts.join(" · ")}
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
+                              {assessment.isLikelyBundle && (
+                                <div className="perf-pending-receipt-warn">
+                                  <div className="perf-pending-receipt-warn-row">
+                                    <Icon name="alert-triangle" size={14} />
+                                    <span>
+                                      ייתכן שזו כרטיסייה או תשלום למספר שיעורים — לא סומנה אוטומטית כדי לא
+                                      לנצל אותה לשיעור אחד בלבד.
+                                    </span>
+                                  </div>
+                                  {onOpenSumitReceipts && (
+                                    <button
+                                      type="button"
+                                      className="ghost compact-btn"
+                                      onClick={() => onOpenSumitReceipts()}
+                                    >
+                                      פתח קבלות לאישור
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              {!assessment.isLikelyBundle &&
+                                assessment.priceMismatch &&
+                                parsedLessonPrice !== null && (
+                                  <div className="perf-pending-receipt-warn tabular-nums">
+                                    <div className="perf-pending-receipt-warn-row">
+                                      <Icon name="alert-triangle" size={14} />
+                                      <span>
+                                        שים לב: סכום הקבלה ({fmtCurrencyIls(assessment.amountIls)}) שונה
+                                        ממחיר השיעור המוזן ({fmtCurrencyIls(parsedLessonPrice)}).
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+                            </>
+                          );
+                        })()
+                      ) : (
+                        <div className="perf-pending-receipt-radios">
+                          {matchingPendingReceipts.map((r) => {
+                            const assessment = assessPendingReceiptForLesson(r, {
+                              lessonPriceIls: parsedLessonPrice,
+                              customerDefaultPriceIls: selectedCustomer.lesson_default_price_ils,
+                            });
+                            const receiptLabel = `#${r.doc_number ?? r.doc_id}`;
+                            const itemsText = r.items
+                              .map((i) => i.name.trim())
+                              .filter(Boolean)
+                              .join(", ");
+                            const showPayerName =
+                              Boolean(r.customer_name.trim()) &&
+                              r.customer_name.trim() !== selectedCustomer.full_name.trim();
+                            const metaParts = [
+                              showPayerName ? `משלם: ${r.customer_name.trim()}` : "",
+                              itemsText || r.description.trim(),
+                            ].filter(Boolean);
+                            return (
+                              <label key={r.doc_id} className="perf-pending-receipt-option">
+                                <input
+                                  type="radio"
+                                  name="settle_sumit_doc_id"
+                                  value={String(r.doc_id)}
+                                  checked={effectiveReceiptDocId === r.doc_id}
+                                  onChange={() => {
+                                    setReceiptChoiceTouched(true);
+                                    setSelectedReceiptDocId(r.doc_id);
+                                  }}
+                                />
+                                <span className="perf-pending-receipt-option-body">
+                                  <span className="perf-pending-receipt-main tabular-nums">
+                                    קבלה {receiptLabel} · {fmtCurrencyIls(assessment.amountIls)} ·{" "}
+                                    {fmtDateFull(r.doc_date)}
+                                    {assessment.isLikelyBundle && (
+                                      <span className="perf-receipt-inline-badge">ייתכן כרטיסייה</span>
+                                    )}
+                                    {!assessment.isLikelyBundle &&
+                                      assessment.priceMismatch &&
+                                      parsedLessonPrice !== null && (
+                                        <span className="perf-receipt-inline-badge">סכום שונה</span>
+                                      )}
+                                  </span>
+                                  {metaParts.length > 0 && (
+                                    <span className="perf-pending-receipt-meta">
+                                      {metaParts.join(" · ")}
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
+                            );
+                          })}
+                          <label className="perf-pending-receipt-option perf-pending-receipt-skip">
+                            <input
+                              type="radio"
+                              name="settle_sumit_doc_id"
+                              value=""
+                              checked={effectiveReceiptDocId === null}
+                              onChange={() => {
+                                setReceiptChoiceTouched(true);
+                                setSelectedReceiptDocId(null);
+                              }}
+                            />
+                            <span className="perf-pending-receipt-option-body">
+                              <span className="perf-pending-receipt-main">
+                                אל תשייך קבלה כעת (השאר ממתינות)
+                              </span>
+                            </span>
+                          </label>
+                          {onOpenSumitReceipts &&
+                            matchingPendingReceipts.some(
+                              (r) =>
+                                assessPendingReceiptForLesson(r, {
+                                  lessonPriceIls: parsedLessonPrice,
+                                  customerDefaultPriceIls: selectedCustomer.lesson_default_price_ils,
+                                }).isLikelyBundle,
+                            ) && (
+                              <div className="perf-pending-receipt-warn">
+                                <div className="perf-pending-receipt-warn-row">
+                                  <Icon name="alert-triangle" size={14} />
+                                  <span>לאישור כרטיסייה או התאמה למספר שיעורים ניתן לפתוח את מסך הקבלות.</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="ghost compact-btn"
+                                  onClick={() => onOpenSumitReceipts()}
+                                >
+                                  פתח קבלות לאישור
+                                </button>
+                              </div>
+                            )}
+                        </div>
+                      )}
+
+                      <div className="perf-pending-receipt-status" role="status">
+                        {selectedPendingReceipt ? (
+                          <>
+                            <Icon name="check-circle" size={14} />
+                            <span className="tabular-nums">
+                              {form.isRecurringWeekly
+                                ? `השיעור הראשון יסומן כשולם (Sumit) וקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר.`
+                                : `השיעור יסומן כשולם (Sumit), קבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר ולא יישלחו תזכורות תשלום.`}
+                              {(selectedCustomer.prepaid_lesson_credits ?? 0) > 0
+                                ? " יתרת הכרטיסייה לא תנוצל."
+                                : ""}
+                            </span>
+                          </>
+                        ) : (
+                          <span>
+                            {matchingPendingReceipts.length === 1
+                              ? "הקבלה תישאר ממתינה לאישור — השיעור ייקבע ללא שיוך קבלה."
+                              : "הקבלות יישארו ממתינות לאישור — השיעור ייקבע ללא שיוך קבלה."}
+                          </span>
+                        )}
+                      </div>
+                    </fieldset>
                   )}
 
                   {quickCreateOpen && !selectedCustomer && (
@@ -1771,8 +2143,16 @@ export function PerformanceDialog({
                 ? "שמור שינויים"
                 : isLesson
                   ? form.isRecurringWeekly
-                    ? "קבע סדרה שבועית"
-                    : "קבע שיעור"
+                    ? selectedPendingReceipt
+                      ? "קבע סדרה ושייך קבלה"
+                      : willConsumePrepaidCredit
+                        ? "קבע סדרה (ניצול כרטיסייה)"
+                        : "קבע סדרה שבועית"
+                    : selectedPendingReceipt
+                      ? "קבע שיעור ושייך קבלה"
+                      : willConsumePrepaidCredit
+                        ? "קבע שיעור (ניצול כרטיסייה)"
+                        : "קבע שיעור"
                   : "קבע הופעה"}
           </button>
         </div>

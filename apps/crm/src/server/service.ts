@@ -6,6 +6,10 @@ import {
   type SortDir,
   type SortKey,
 } from "../shared/filters.js";
+import {
+  assessPendingReceiptForLesson,
+  findPendingReceiptsForCustomer,
+} from "../shared/pendingReceipts.js";
 import type {
   AppConfigProductSummary,
   AppStateResponse,
@@ -47,6 +51,7 @@ import {
 import type { SmtpConfig, SumitSyncConfig } from "./config.js";
 import {
   ApiError,
+  inferEventKind,
   type ActivityCreateData,
   type ActivityUpdateData,
   type CrmStore,
@@ -91,9 +96,11 @@ import {
 } from "./sumitCorrelator.js";
 import {
   addDaysIso,
+  daysBetweenIso,
   extractSheetYear,
   formatHebrewDate,
   formatSheetDate,
+  isoWeekday,
   nowIso,
   shiftIsoDate,
   todayIso,
@@ -164,6 +171,7 @@ export type CrmStorePort = Pick<
   | "listPerformancesBySumitDocId"
   | "insertSumitReceipt"
   | "updateSumitReceiptResolution"
+  | "updateSumitReceiptSheetSync"
   | "resetSumitReceiptToPending"
   | "logMessage"
   | "getMessageLog"
@@ -2585,42 +2593,204 @@ export class CrmService {
     return this.store.getPerformance(id);
   }
 
+  private async withReceiptResolutionLock<T>(
+    docId: number | null,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (docId === null) return fn();
+    if (this.resolvingReceiptIds.has(docId)) {
+      throw new ApiError("הקבלה כבר נמצאת בעיבוד – אנא המתן רגע", 409);
+    }
+    this.resolvingReceiptIds.add(docId);
+    try {
+      return await fn();
+    } finally {
+      this.resolvingReceiptIds.delete(docId);
+    }
+  }
+
+  private async findAutoSettlePendingReceipt(
+    customerId: number,
+    eventDate: string,
+    priceIls: number | null,
+  ): Promise<SumitReceiptRecord | null> {
+    const [customer, pending] = await Promise.all([
+      this.store.getCustomer(customerId),
+      this.store.listSumitReceipts("pending_review"),
+    ]);
+    if ((customer.prepaid_lesson_credits ?? 0) > 0) return null;
+    const matching = findPendingReceiptsForCustomer(pending, customer).filter(
+      (r) => !this.resolvingReceiptIds.has(r.doc_id),
+    );
+    if (matching.length === 0) return null;
+    const effectivePrice =
+      priceIls !== null && priceIls > 0
+        ? priceIls
+        : customer.lesson_default_price_ils !== undefined &&
+            customer.lesson_default_price_ils !== null &&
+            customer.lesson_default_price_ils > 0
+          ? customer.lesson_default_price_ils
+          : null;
+    const eligible = matching.filter((r) => {
+      const assessment = assessPendingReceiptForLesson(r, {
+        lessonPriceIls: effectivePrice,
+        customerDefaultPriceIls: customer.lesson_default_price_ils,
+      });
+      if (assessment.isLikelyBundle) return false;
+      if (effectivePrice !== null && assessment.priceMismatch) return false;
+      if (Math.abs(daysBetweenIso(eventDate, r.doc_date)) > 31) return false;
+      return true;
+    });
+    return eligible.length === 1 ? eligible[0]! : null;
+  }
+
+  private async finalizeSettledReceiptAfterLessonCreation(
+    perf: Performance,
+    settledReceipt: SumitReceiptRecord,
+    mode: "approved" | "auto_matched",
+    cfg: RuntimeConfig,
+  ): Promise<{ receipt: SumitReceiptRecord; sheetWarning?: string }> {
+    const amountShekels = Math.abs(settledReceipt.total_agorot) / 100;
+    const receiptLabel = settledReceipt.doc_number
+      ? `#${settledReceipt.doc_number}`
+      : `#${settledReceipt.doc_id}`;
+    const desc = buildSheetRowDescriptor(perf, cfg);
+    const sheetCustomer =
+      settledReceipt.customer_name || perf.customer_payer_name || perf.customer_name;
+    const sheetTab = this.resolveYearTab(settledReceipt.doc_date);
+    const sheetRes = await this.syncPaidEventToSheet(perf, cfg, {
+      paidDateIso: settledReceipt.doc_date,
+      source: "sumit",
+      grossAmount: amountShekels,
+      customerOverride: sheetCustomer,
+    });
+    let updatedReceipt: SumitReceiptRecord = settledReceipt;
+    if (sheetRes.ok) {
+      const synced = await this.store.updateSumitReceiptSheetSync(settledReceipt.doc_id, {
+        sheet_synced_at: nowIso(this.store.tz),
+        sheet_row_tab: sheetTab,
+        sheet_row_customer: sheetCustomer,
+        sheet_row_date: desc.date,
+        sheet_row_title: desc.title,
+      });
+      if (synced) updatedReceipt = synced;
+    } else if (sheetRes.warning) {
+      const synced = await this.store.updateSumitReceiptSheetSync(settledReceipt.doc_id, {
+        resolution_note: `${settledReceipt.resolution_note} – אך עדכון האקסל נכשל: ${sheetRes.warning}`,
+      });
+      if (synced) updatedReceipt = synced;
+    }
+
+    console.log(
+      `[sumit] settled pending receipt doc_id=${settledReceipt.doc_id} (${mode}) with performance=${perf.id} customer=${perf.customer_id}`,
+    );
+
+    if (mode === "auto_matched") {
+      await this.store.notify(
+        perf.customer_id,
+        sheetRes.warning ? "error" : "sumit_matched",
+        sheetRes.warning
+          ? `קבלה ממתינה ${receiptLabel} מ-Sumit (₪${amountShekels}) שויכה אוטומטית לשיעור החדש, אך עדכון האקסל נכשל: ${sheetRes.warning}`
+          : `קבלה ממתינה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${settledReceipt.customer_name || perf.customer_name}) שויכה אוטומטית לשיעור החדש וסומנה כשולמה`,
+      );
+    }
+
+    return {
+      receipt: updatedReceipt,
+      ...(sheetRes.warning ? { sheetWarning: sheetRes.warning } : {}),
+    };
+  }
+
   async createPerformance(
     data: PerformanceCreateData,
   ): Promise<{
     performance: Performance;
     customer: Customer;
+    settled_receipt?: SumitReceiptRecord;
     sheet_warning?: string;
     calendar_warning?: string;
   }> {
     const cfg = await this.store.loadRuntimeConfig();
-    const result = await this.store.createPerformance(data, cfg);
-    let sheetWarning: string | undefined;
-    // Performances & ad-hoc lessons sync immediately to the Income Sheet as unpaid ("טרם").
-    if (
-      result.performance.status !== "canceled" &&
-      (result.performance.payment_status ?? "unpaid") === "unpaid"
-    ) {
-      sheetWarning = await this.syncNewUnpaidEventToSheet(result.performance, cfg);
+    const productKey = data.product_key ? data.product_key.trim() : null;
+    const eventKind = inferEventKind(productKey, data.event_kind, cfg);
+    const targetStatus = data.status ?? "scheduled";
+    const targetPaymentStatus = data.payment_status ?? "unpaid";
+
+    let targetReceiptDocId: number | null = null;
+    let settleMode: "approved" | "auto_matched" = "approved";
+    if (typeof data.settle_sumit_doc_id === "number") {
+      targetReceiptDocId = data.settle_sumit_doc_id;
+      settleMode = "approved";
     } else if (
-      result.performance.status !== "canceled" &&
-      result.performance.payment_status === "paid" &&
-      result.performance.payment_source !== "bundle"
+      data.settle_sumit_doc_id === undefined &&
+      eventKind === "lesson" &&
+      targetStatus !== "canceled" &&
+      targetPaymentStatus === "unpaid"
     ) {
-      const source: PaymentSource =
-        result.performance.payment_source && result.performance.payment_source !== "none"
-          ? result.performance.payment_source
-          : "manual";
-      const res = await this.syncPaidEventToSheet(result.performance, cfg, {
-        paidDateIso: result.performance.paid_at || todayIso(this.store.tz),
-        source,
-      });
-      sheetWarning = res.warning;
+      const autoCandidate = await this.findAutoSettlePendingReceipt(
+        data.customer_id,
+        data.event_date,
+        data.price_ils ?? null,
+      );
+      if (autoCandidate) {
+        targetReceiptDocId = autoCandidate.doc_id;
+        settleMode = "auto_matched";
+      }
     }
+
+    const { result, settledReceipt, sheetWarning } = await this.withReceiptResolutionLock(
+      targetReceiptDocId,
+      async () => {
+        const created = await this.store.createPerformance(
+          {
+            ...data,
+            settle_sumit_doc_id: targetReceiptDocId,
+            settle_sumit_mode: settleMode,
+          },
+          cfg,
+        );
+        let warning: string | undefined;
+        let finalReceipt: SumitReceiptRecord | undefined;
+
+        if (created.settledReceipt) {
+          const settled = await this.finalizeSettledReceiptAfterLessonCreation(
+            created.performance,
+            created.settledReceipt,
+            settleMode,
+            cfg,
+          );
+          finalReceipt = settled.receipt;
+          warning = settled.sheetWarning;
+        } else if (
+          created.performance.status !== "canceled" &&
+          (created.performance.payment_status ?? "unpaid") === "unpaid"
+        ) {
+          // Performances & ad-hoc lessons sync immediately to the Income Sheet as unpaid ("טרם").
+          warning = await this.syncNewUnpaidEventToSheet(created.performance, cfg);
+        } else if (
+          created.performance.status !== "canceled" &&
+          created.performance.payment_status === "paid" &&
+          created.performance.payment_source !== "bundle"
+        ) {
+          const source: PaymentSource =
+            created.performance.payment_source && created.performance.payment_source !== "none"
+              ? created.performance.payment_source
+              : "manual";
+          const res = await this.syncPaidEventToSheet(created.performance, cfg, {
+            paidDateIso: created.performance.paid_at || todayIso(this.store.tz),
+            source,
+          });
+          warning = res.warning;
+        }
+        return { result: created, settledReceipt: finalReceipt, sheetWarning: warning };
+      },
+    );
+
     const calRes = await this.syncPerformanceToGoogleCalendar(result.performance, cfg);
     return {
       performance: await this.store.getPerformance(result.performance.id),
       customer: result.customer,
+      ...(settledReceipt ? { settled_receipt: settledReceipt } : {}),
       ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
       ...(calRes.warning ? { calendar_warning: calRes.warning } : {}),
     };
@@ -2706,6 +2876,7 @@ export class CrmService {
     series: RecurringLessonSeries;
     performances: Performance[];
     customer: Customer;
+    settled_receipt?: SumitReceiptRecord;
     sheet_warning?: string;
     calendar_warning?: string;
   }> {
@@ -2715,23 +2886,69 @@ export class CrmService {
       (cfg.products.vocal_lesson
         ? "vocal_lesson"
         : cfg.productOrder.find((k) => cfg.products[k]?.kind === "lesson") ?? null);
-    const result = await this.store.createRecurringSeries(
-      { ...data, product_key: defaultLessonKey },
-      cfg,
-    );
-    let sheetWarning: string | undefined;
-    if (this.incomeSheet.enabled) {
-      const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
-      for (const p of result.performances) {
-        if (p.event_date <= rollingEnd && (p.payment_status ?? "unpaid") === "unpaid") {
-          const w = await this.syncNewUnpaidEventToSheet(p, cfg);
-          if (w && !sheetWarning) {
-            sheetWarning = w;
-            break;
-          }
-        }
+
+    let targetReceiptDocId: number | null = null;
+    let settleMode: "approved" | "auto_matched" = "approved";
+    if (typeof data.settle_sumit_doc_id === "number") {
+      targetReceiptDocId = data.settle_sumit_doc_id;
+      settleMode = "approved";
+    } else if (data.settle_sumit_doc_id === undefined) {
+      const weekday = data.weekday !== undefined ? data.weekday : isoWeekday(data.start_date);
+      const firstOffset = (weekday - isoWeekday(data.start_date) + 7) % 7;
+      const firstDate = shiftIsoDate(data.start_date, firstOffset);
+      const autoCandidate = await this.findAutoSettlePendingReceipt(
+        data.customer_id,
+        firstDate,
+        data.price_ils ?? null,
+      );
+      if (autoCandidate) {
+        targetReceiptDocId = autoCandidate.doc_id;
+        settleMode = "auto_matched";
       }
     }
+
+    const { result, settledReceipt, sheetWarning } = await this.withReceiptResolutionLock(
+      targetReceiptDocId,
+      async () => {
+        const created = await this.store.createRecurringSeries(
+          {
+            ...data,
+            product_key: defaultLessonKey,
+            settle_sumit_doc_id: targetReceiptDocId,
+            settle_sumit_mode: settleMode,
+          },
+          cfg,
+        );
+        let warning: string | undefined;
+        let finalReceipt: SumitReceiptRecord | undefined;
+
+        if (created.settledReceipt && created.performances.length > 0) {
+          const settled = await this.finalizeSettledReceiptAfterLessonCreation(
+            created.performances[0]!,
+            created.settledReceipt,
+            settleMode,
+            cfg,
+          );
+          finalReceipt = settled.receipt;
+          if (settled.sheetWarning) warning = settled.sheetWarning;
+        }
+
+        if (this.incomeSheet.enabled) {
+          const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
+          for (const p of created.performances) {
+            if (p.event_date <= rollingEnd && (p.payment_status ?? "unpaid") === "unpaid") {
+              const w = await this.syncNewUnpaidEventToSheet(p, cfg);
+              if (w && !warning) {
+                warning = w;
+                break;
+              }
+            }
+          }
+        }
+        return { result: created, settledReceipt: finalReceipt, sheetWarning: warning };
+      },
+    );
+
     let calendarWarning: string | undefined;
     if (this.googleCalendar.enabled) {
       for (const p of result.performances) {
@@ -2742,12 +2959,15 @@ export class CrmService {
         }
       }
     }
-    const freshPerformances = this.googleCalendar.enabled || this.incomeSheet.enabled
-      ? await Promise.all(result.performances.map((p) => this.store.getPerformance(p.id)))
-      : result.performances;
+    const freshPerformances =
+      this.googleCalendar.enabled || this.incomeSheet.enabled
+        ? await Promise.all(result.performances.map((p) => this.store.getPerformance(p.id)))
+        : result.performances;
     return {
-      ...result,
+      series: result.series,
       performances: freshPerformances,
+      customer: result.customer,
+      ...(settledReceipt ? { settled_receipt: settledReceipt } : {}),
       ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
       ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
     };

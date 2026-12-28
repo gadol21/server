@@ -320,7 +320,7 @@ class MiniCalendarStore implements CrmStorePort {
   async getPerformanceForUpdate(id: number): Promise<Performance> {
     return this.getPerformance(id);
   }
-  async createPerformance(data: PerformanceCreateData): Promise<{ performance: Performance; customer: Customer }> {
+  async createPerformance(data: PerformanceCreateData): Promise<{ performance: Performance; customer: Customer; settledReceipt: null }> {
     const c = await this.getCustomer(data.customer_id);
     const p: Performance = {
       id: this.nextPerfId++,
@@ -349,7 +349,7 @@ class MiniCalendarStore implements CrmStorePort {
       updated_at: null,
     };
     this.performances.push(p);
-    return { performance: this.hydrate(p), customer: c };
+    return { performance: this.hydrate(p), customer: c, settledReceipt: null };
   }
   async updatePerformance(id: number, data: PerformanceUpdateData): Promise<Performance> {
     const p = this.performances.find((x) => x.id === id);
@@ -405,7 +405,7 @@ class MiniCalendarStore implements CrmStorePort {
   }
   async createRecurringSeries(
     data: RecurringSeriesCreateData,
-  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer }> {
+  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer; settledReceipt: null }> {
     const c = await this.getCustomer(data.customer_id);
     const s: RecurringLessonSeries = {
       id: this.nextSeriesId++,
@@ -461,7 +461,7 @@ class MiniCalendarStore implements CrmStorePort {
       this.performances.push(p);
       created.push(this.hydrate(p));
     }
-    return { series: s, performances: created, customer: c };
+    return { series: s, performances: created, customer: c, settledReceipt: null };
   }
   async updateRecurringSeriesFromDate(
     seriesId: number,
@@ -727,6 +727,9 @@ class MiniCalendarStore implements CrmStorePort {
   }
   async updateSumitReceiptResolution(): Promise<never> {
     throw new Error("not implemented");
+  }
+  async updateSumitReceiptSheetSync() {
+    return null;
   }
   async resetSumitReceiptToPending(): Promise<never> {
     throw new Error("not implemented");

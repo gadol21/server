@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveCustomerContact } from "../shared/contact.js";
+import { findPendingReceiptsForCustomer } from "../shared/pendingReceipts.js";
 import type {
   AppConfigSummary,
   AppStateResponse,
@@ -408,6 +409,18 @@ function CrmWorkspace() {
         : [],
     [drawerCustomerId, recurringSeries],
   );
+
+  const pendingReceiptsByCustomerId = useMemo(() => {
+    const map = new Map<number, SumitReceiptRecord[]>();
+    if (pendingSumitReceipts.length === 0) return map;
+    for (const c of customers) {
+      const matches = findPendingReceiptsForCustomer(pendingSumitReceipts, c);
+      if (matches.length > 0) {
+        map.set(c.id, matches);
+      }
+    }
+    return map;
+  }, [customers, pendingSumitReceipts]);
 
   const unpaidLessonsByCustomerId = useMemo(
     () => groupUnpaidEndedVocalLessons(performances, config.products, nowDate, todayIso),
@@ -1238,6 +1251,7 @@ function CrmWorkspace() {
                     customers={visibleCustomers}
                     performances={performances}
                     unpaidLessonsByCustomerId={unpaidLessonsByCustomerId}
+                    pendingReceiptsByCustomerId={pendingReceiptsByCustomerId}
                     totalCount={customers.length}
                     activeCount={activeCustomers.length}
                     workspaceTab={workspaceTab}
@@ -1289,6 +1303,9 @@ function CrmWorkspace() {
         customer={drawerCustomer}
         performances={drawerPerformances}
         recurringSeries={drawerRecurringSeries}
+        pendingReceipts={
+          drawerCustomer ? pendingReceiptsByCustomerId.get(drawerCustomer.id) ?? [] : []
+        }
         statuses={config.statuses}
         products={config.products}
         todayIso={todayIso}
@@ -1335,6 +1352,7 @@ function CrmWorkspace() {
         initialEventKind={performanceDialog.initialEventKind}
         customers={customers}
         products={config.products}
+        pendingSumitReceipts={pendingSumitReceipts}
         incomeSheetConfigured={Boolean(config.income_sheet_configured)}
         onClose={() => setPerformanceDialog({ open: false, performance: null })}
         onSaved={handlePerformanceSaved}
@@ -1346,6 +1364,10 @@ function CrmWorkspace() {
         onOpenPaymentLinkPreview={(performanceId) =>
           setPaymentWhatsappTarget({ mode: "payment_link", performanceId })
         }
+        onOpenSumitReceipts={() => {
+          setPerformanceDialog({ open: false, performance: null });
+          setSumitDialogOpen(true);
+        }}
       />
 
       <SumitReceiptsDialog

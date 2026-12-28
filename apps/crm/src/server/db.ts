@@ -1057,6 +1057,8 @@ export interface PerformanceCreateData {
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
   paid_at?: string | null;
+  settle_sumit_doc_id?: number | null;
+  settle_sumit_mode?: "approved" | "auto_matched";
 }
 
 export interface PerformanceUpdateData {
@@ -1095,6 +1097,8 @@ export interface RecurringSeriesCreateData {
   payment_reminder_before_enabled?: boolean;
   payment_reminder_after_enabled?: boolean;
   activate_customer?: boolean;
+  settle_sumit_doc_id?: number | null;
+  settle_sumit_mode?: "approved" | "auto_matched";
 }
 
 export interface RecurringSeriesUpdateFromDateData {
@@ -1166,7 +1170,7 @@ function defaultStatusKey(cfg: RuntimeConfig): string {
   return cfg.statusOrder[0] ?? "";
 }
 
-function inferEventKind(productKey: string | null | undefined, explicit: EventKind | undefined, cfg: RuntimeConfig): EventKind {
+export function inferEventKind(productKey: string | null | undefined, explicit: EventKind | undefined, cfg: RuntimeConfig): EventKind {
   if (explicit === "lesson" || explicit === "performance") return explicit;
   if (productKey && cfg.products[productKey]?.kind === "lesson") return "lesson";
   return "performance";
@@ -2225,10 +2229,27 @@ export class CrmStore {
     }
   }
 
+  private async lockPendingReceiptForLessonSettlement(
+    docId: number,
+    conn: PoolConnection,
+  ): Promise<SumitReceiptRecord> {
+    const receipt = await this.getSumitReceiptForUpdate(docId, conn);
+    if (!receipt) {
+      throw new ApiError("הקבלה לא נמצאה", 404);
+    }
+    if (receipt.status !== "pending_review") {
+      throw new ApiError("הקבלה כבר טופלה בעבר – לא ניתן לשייך שוב", 409);
+    }
+    if (receipt.is_credit || receipt.total_agorot <= 0) {
+      throw new ApiError("לא ניתן לשייך זיכוי מ-Sumit לשיעור", 400);
+    }
+    return receipt;
+  }
+
   async createPerformance(
     data: PerformanceCreateData,
     cfg: RuntimeConfig,
-  ): Promise<{ performance: Performance; customer: Customer }> {
+  ): Promise<{ performance: Performance; customer: Customer; settledReceipt: SumitReceiptRecord | null }> {
     const productKey = data.product_key ? data.product_key.trim() : null;
     if (productKey !== null && !(productKey in cfg.products)) {
       throw new ApiError("מוצר לא קיים במערכת", 400);
@@ -2246,7 +2267,28 @@ export class CrmStore {
       let paymentStatus: PaymentStatus = data.payment_status ?? "unpaid";
       let paymentSource: PaymentSource = data.payment_source ?? "none";
       let paidAt: string | null = data.paid_at ?? null;
+      let sumitDocId: number | null = null;
+      let sumitDocNumber: number | null = null;
       let consolidatedByDocId: number | null = null;
+      let lockedReceipt: SumitReceiptRecord | null = null;
+
+      if (typeof data.settle_sumit_doc_id === "number") {
+        if ((data.status ?? "scheduled") === "canceled") {
+          throw new ApiError("לא ניתן לשייך קבלה לאירוע מבוטל", 400);
+        }
+        if (paymentStatus !== "unpaid") {
+          throw new ApiError("השיעור כבר מסומן כשולם או פטור – לא ניתן לשייך קבלה", 409);
+        }
+        lockedReceipt = await this.lockPendingReceiptForLessonSettlement(
+          data.settle_sumit_doc_id,
+          conn,
+        );
+        paymentStatus = "paid";
+        paymentSource = "sumit";
+        paidAt = lockedReceipt.doc_date;
+        sumitDocId = lockedReceipt.doc_id;
+        sumitDocNumber = lockedReceipt.doc_number;
+      }
 
       // Auto-consume a prepaid bundle credit atomically for newly scheduled vocal lessons when available.
       if (
@@ -2268,8 +2310,9 @@ export class CrmStore {
           (lead_id, product_key, event_kind, event_date, event_time, duration_minutes, location, price_ils,
            status, notes, skip_automations, payment_reminders_enabled,
            payment_reminder_before_enabled, payment_reminder_after_enabled,
-           payment_status, payment_source, paid_at, sheet_consolidated_by_doc_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           payment_status, payment_source, paid_at, sumit_doc_id, sumit_doc_number,
+           sheet_consolidated_by_doc_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         [
           data.customer_id,
           productKey,
@@ -2288,11 +2331,34 @@ export class CrmStore {
           paymentStatus,
           paymentSource,
           paidAt,
+          sumitDocId,
+          sumitDocNumber,
           consolidatedByDocId,
           createdAt,
         ],
       );
       const insertedId = Number(res.insertId);
+
+      let settledReceipt: SumitReceiptRecord | null = null;
+      if (lockedReceipt) {
+        const mode = data.settle_sumit_mode ?? "approved";
+        settledReceipt = await this.updateSumitReceiptResolution(
+          lockedReceipt.doc_id,
+          {
+            status: mode,
+            matched_customer_id: data.customer_id,
+            matched_performance_ids: [insertedId],
+            resolution_note:
+              mode === "auto_matched"
+                ? "הותאם אוטומטית בעת קביעת שיעור"
+                : "שויך ושולם בעת קביעת שיעור",
+            resolution_action: "match_events",
+            bundle_lesson_count: null,
+            sheet_synced_at: null,
+          },
+          conn,
+        );
+      }
 
       if (data.activate_customer) {
         await this.activateCustomerIfRequested(data.customer_id, previous, cfg, conn);
@@ -2302,7 +2368,7 @@ export class CrmStore {
         this.getPerformance(insertedId, conn),
         this.getCustomer(data.customer_id, conn),
       ]);
-      return { performance, customer };
+      return { performance, customer, settledReceipt };
     });
   }
 
@@ -2531,6 +2597,7 @@ export class CrmStore {
     horizonStartIso: string,
     horizonEndIso: string,
     conn: PoolConnection,
+    initialSumitReceipt?: SumitReceiptRecord | null,
   ): Promise<Performance[]> {
     // Lock the series row so concurrent getState()/scheduler calls can never insert duplicate occurrences.
     await conn.query("SELECT id FROM recurring_lesson_series WHERE id = ? FOR UPDATE", [series.id]);
@@ -2571,15 +2638,25 @@ export class CrmStore {
     const createdIds: number[] = [];
     const createdAt = nowIso(this.tz);
     const today = todayIso(this.tz);
+    let pendingReceiptForFirst = initialSumitReceipt ?? null;
 
     while (cursor <= effectiveEnd) {
       if (!existingDates.has(cursor)) {
         let paymentStatus: PaymentStatus = "unpaid";
         let paymentSource: PaymentSource = "none";
         let paidAt: string | null = null;
+        let sumitDocId: number | null = null;
+        let sumitDocNumber: number | null = null;
         let consolidatedByDocId: number | null = null;
 
-        if (await this.consumeOnePrepaidCredit(series.customer_id, conn)) {
+        if (pendingReceiptForFirst) {
+          paymentStatus = "paid";
+          paymentSource = "sumit";
+          paidAt = pendingReceiptForFirst.doc_date;
+          sumitDocId = pendingReceiptForFirst.doc_id;
+          sumitDocNumber = pendingReceiptForFirst.doc_number;
+          pendingReceiptForFirst = null;
+        } else if (await this.consumeOnePrepaidCredit(series.customer_id, conn)) {
           paymentStatus = "paid";
           paymentSource = "bundle";
           paidAt = today;
@@ -2601,9 +2678,9 @@ export class CrmStore {
             (lead_id, product_key, event_kind, event_date, event_time, duration_minutes, location, price_ils,
              status, notes, skip_automations, series_id, series_original_date, series_exception,
              payment_reminders_enabled, payment_reminder_before_enabled, payment_reminder_after_enabled,
-             payment_status, payment_source, paid_at,
+             payment_status, payment_source, paid_at, sumit_doc_id, sumit_doc_number,
              sheet_consolidated_by_doc_id, created_at, updated_at)
-           VALUES (?, ?, 'lesson', ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           VALUES (?, ?, 'lesson', ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           [
             series.customer_id,
             series.product_key,
@@ -2621,6 +2698,8 @@ export class CrmStore {
             paymentStatus,
             paymentSource,
             paidAt,
+            sumitDocId,
+            sumitDocNumber,
             consolidatedByDocId,
             createdAt,
           ],
@@ -2669,7 +2748,12 @@ export class CrmStore {
   async createRecurringSeries(
     data: RecurringSeriesCreateData,
     cfg: RuntimeConfig,
-  ): Promise<{ series: RecurringLessonSeries; performances: Performance[]; customer: Customer }> {
+  ): Promise<{
+    series: RecurringLessonSeries;
+    performances: Performance[];
+    customer: Customer;
+    settledReceipt: SumitReceiptRecord | null;
+  }> {
     const productKey = data.product_key ? data.product_key.trim() : null;
     if (productKey !== null && !(productKey in cfg.products)) {
       throw new ApiError("מוצר לא קיים במערכת", 400);
@@ -2689,6 +2773,13 @@ export class CrmStore {
 
     return this.withTransaction(async (conn) => {
       const previous = await this.getCustomer(data.customer_id, conn);
+      let lockedReceipt: SumitReceiptRecord | null = null;
+      if (typeof data.settle_sumit_doc_id === "number") {
+        lockedReceipt = await this.lockPendingReceiptForLessonSettlement(
+          data.settle_sumit_doc_id,
+          conn,
+        );
+      }
       const reminderFlags = resolveReminderFlags(data, {
         before: !previous.trusted_student,
         after: true,
@@ -2730,9 +2821,31 @@ export class CrmStore {
         series.start_date,
         effectiveHorizonEnd,
         conn,
+        lockedReceipt,
       );
+      let settledReceipt: SumitReceiptRecord | null = null;
+      if (lockedReceipt && performances.length > 0) {
+        const firstPerf = performances[0]!;
+        const mode = data.settle_sumit_mode ?? "approved";
+        settledReceipt = await this.updateSumitReceiptResolution(
+          lockedReceipt.doc_id,
+          {
+            status: mode,
+            matched_customer_id: data.customer_id,
+            matched_performance_ids: [firstPerf.id],
+            resolution_note:
+              mode === "auto_matched"
+                ? "הותאם אוטומטית בעת קביעת סדרת שיעורים"
+                : "שויך ושולם בעת קביעת סדרת שיעורים",
+            resolution_action: "match_events",
+            bundle_lesson_count: null,
+            sheet_synced_at: null,
+          },
+          conn,
+        );
+      }
       const customer = await this.getCustomer(data.customer_id, conn);
-      return { series, performances, customer };
+      return { series, performances, customer, settledReceipt };
     });
   }
 
@@ -3691,6 +3804,51 @@ export class CrmStore {
     const updated = await this.getSumitReceipt(docId, conn);
     if (!updated) throw new ApiError("הקבלה לא נמצאה", 404);
     return updated;
+  }
+
+  async updateSumitReceiptSheetSync(
+    docId: number,
+    data: {
+      sheet_synced_at?: string | null;
+      resolution_note?: string;
+      sheet_row_tab?: string | null;
+      sheet_row_customer?: string | null;
+      sheet_row_date?: string | null;
+      sheet_row_title?: string | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<SumitReceiptRecord | null> {
+    const q = conn ?? this.pool;
+    const updates: string[] = [];
+    const values: Array<string | number | null> = [];
+    if (data.sheet_synced_at !== undefined) {
+      updates.push("sheet_synced_at = ?");
+      values.push(data.sheet_synced_at);
+    }
+    if (data.resolution_note !== undefined) {
+      updates.push("resolution_note = ?");
+      values.push(data.resolution_note);
+    }
+    if (data.sheet_row_tab !== undefined) {
+      updates.push("sheet_row_tab = ?");
+      values.push(data.sheet_row_tab);
+    }
+    if (data.sheet_row_customer !== undefined) {
+      updates.push("sheet_row_customer = ?");
+      values.push(data.sheet_row_customer);
+    }
+    if (data.sheet_row_date !== undefined) {
+      updates.push("sheet_row_date = ?");
+      values.push(data.sheet_row_date);
+    }
+    if (data.sheet_row_title !== undefined) {
+      updates.push("sheet_row_title = ?");
+      values.push(data.sheet_row_title);
+    }
+    if (updates.length === 0) return this.getSumitReceipt(docId, conn);
+    values.push(docId);
+    await q.execute(`UPDATE sumit_receipts SET ${updates.join(", ")} WHERE doc_id = ?`, values);
+    return this.getSumitReceipt(docId, conn);
   }
 
   async resetSumitReceiptToPending(

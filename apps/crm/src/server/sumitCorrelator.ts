@@ -58,8 +58,9 @@ function nameTokens(s: string | null | undefined): string[] {
  * Finds a high-confidence 1:1 deterministic match between a Sumit receipt and an open unpaid
  * CRM event. When a student has multiple unpaid lessons at the same price within ±14 days of the
  * receipt (e.g. weekly recurring lessons), selects the chronologically earliest unpaid lesson in
- * that window. Multiple same-price performances, bundles, multi-lesson payments, or customer/name
- * ambiguity intentionally return `{ matched: false }` so Gemini AI + user approval handle them safely.
+ * that window—unless the student also has any unpaid lesson more than 14 days in the past, in
+ * which case approval is required. Multiple same-price performances, bundles, multi-lesson
+ * payments, or customer/name ambiguity also return `{ matched: false }` for Gemini AI + approval.
  */
 export function findDeterministicMatch(
   receipt: IncomingSumitReceipt,
@@ -135,6 +136,21 @@ export function findDeterministicMatch(
 
   if (canAutoPick) {
     const candidate = exactCandidates[0]!;
+    // If the student has any unpaid lesson > 14 days before the receipt date, defer to approval so
+    // an older debt isn't accidentally skipped in favor of a newer lesson.
+    const hasOverdueUnpaidLesson =
+      candidate.event_kind === "lesson" &&
+      customerOpen.some(
+        (p) => p.event_kind === "lesson" && daysBetweenIso(p.event_date, receipt.date) > 14,
+      );
+    if (hasOverdueUnpaidLesson) {
+      return {
+        matched: false,
+        customer_id: customer.id,
+        performance: null,
+        reason: "overdue_unpaid_lesson_requires_approval",
+      };
+    }
     // Safety check: if the customer also has >= 2 other open unpaid events whose prices sum to
     // the exact receipt amount (e.g. two 200 ILS lessons + one 400 ILS event), defer to AI approval.
     const others = customerOpen.filter(

@@ -353,6 +353,25 @@ describe("PWA client helpers and theme-color sync", () => {
     expect(isIosDevice("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", 0)).toBe(false);
   });
 
+  it("extracts and strips transient new-customer prefill params from startup search", () => {
+    const parsed = parseStartupParams(
+      "?action=new-customer&vocal_student=1&full_name=%D7%A0%D7%95%D7%A2%D7%94+%D7%9B%D7%94%D7%9F&phone=%2B972521234567&email=noa%40example.com&city=%D7%AA%D7%9C+%D7%90%D7%91%D7%99%D7%91&notes=%D7%9C%D7%99%D7%93+%D7%9E-Instagram&view=today",
+    );
+    expect(parsed).toEqual({
+      action: "new-customer",
+      cleanedSearch: "?view=today",
+      hadTransientParam: true,
+      customerDraft: {
+        full_name: "נועה כהן",
+        phone: "+972521234567",
+        email: "noa@example.com",
+        city: "תל אביב",
+        notes: "ליד מ-Instagram",
+        vocal_student: true,
+      },
+    });
+  });
+
   it("syncs light/dark/system theme-color meta tags when theme preference changes", () => {
     document.head.innerHTML = `
       <meta name="color-scheme" content="light dark">
@@ -494,6 +513,132 @@ describe("PWA React UI integration", () => {
     });
     expect(window.location.search).not.toContain("action=");
     expect(window.location.search).not.toContain("reauth=");
+  });
+
+  it("prefills new customer dialog as a vocal lesson student from Meta Leads URL and saves only after submit", async () => {
+    const user = userEvent.setup();
+    const stateWithVocal: AppStateResponse = {
+      ...makeState(),
+      config: {
+        ...makeState().config,
+        products: {
+          sing_along: { title: "שירה בציבור", kind: "performance" },
+          vocal_lesson: { title: "שיעור פיתוח קול", kind: "lesson" },
+        },
+      },
+    };
+    const postedPayloads: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/customers") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        postedPayloads.push(body);
+        return jsonResponse({ id: 99, ...body }, 201);
+      }
+      return jsonResponse(stateWithVocal);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    window.history.replaceState(
+      null,
+      "",
+      "/?action=new-customer&vocal_student=1&full_name=%D7%A0%D7%95%D7%A2%D7%94+%D7%9B%D7%94%D7%9F&phone=%2B972521234567&email=noa%40example.com&notes=%D7%9C%D7%99%D7%93+%D7%9E-Instagram",
+    );
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText("יצירת לקוח/ה")).toBeTruthy();
+      expect(screen.getByText("שיעור פיתוח קול")).toBeTruthy();
+    });
+
+    // Sensitive prefill params are cleaned from browser URL immediately
+    expect(window.location.search).not.toContain("action=");
+    expect(window.location.search).not.toContain("vocal_student=");
+    expect(window.location.search).not.toContain("full_name=");
+    expect(window.location.search).not.toContain("phone=");
+    expect(window.location.search).not.toContain("email=");
+    expect(window.location.search).not.toContain("notes=");
+
+    // Nothing has been saved yet
+    expect(postedPayloads).toHaveLength(0);
+
+    const nameInput = document.querySelector<HTMLInputElement>('input[name="full_name"]')!;
+    const phoneInput = document.querySelector<HTMLInputElement>('input[name="phone"]')!;
+    const notesArea = document.querySelector<HTMLTextAreaElement>('textarea[name="notes"]')!;
+    const vocalCheckbox = document.querySelector<HTMLInputElement>(
+      'input[name="products"][value="vocal_lesson"]',
+    )!;
+
+    expect(nameInput.value).toBe("נועה כהן");
+    expect(phoneInput.value).toBe("+972521234567");
+    expect(notesArea.value).toBe("ליד מ-Instagram");
+    expect(vocalCheckbox.checked).toBe(true);
+
+    // User can edit/append notes before saving
+    await user.type(notesArea, " — מעוניינת בשיעור ניסיון");
+    expect(postedPayloads).toHaveLength(0);
+
+    // Save commits the customer with vocal_lesson and edited notes
+    await user.click(screen.getByRole("button", { name: "שמור" }));
+    await waitFor(() => {
+      expect(postedPayloads).toHaveLength(1);
+    });
+    expect(postedPayloads[0]).toMatchObject({
+      full_name: "נועה כהן",
+      phone: "+972521234567",
+      email: "noa@example.com",
+      products: ["vocal_lesson"],
+      notes: "ליד מ-Instagram — מעוניינת בשיעור ניסיון",
+    });
+  });
+
+  it("detects existing Israeli phone duplicate when prefilled with +972 format", async () => {
+    const stateWithExisting: AppStateResponse = {
+      ...makeState(),
+      customers: [
+        {
+          id: 7,
+          full_name: "נועה קיימת",
+          role: "",
+          id_number: "",
+          phone: "052-1234567",
+          email: "",
+          address: "",
+          city: "",
+          region: "",
+          organization: "",
+          status: "active",
+          products: ["vocal_lesson"],
+          next_contact_date: null,
+          notes: "",
+          followup_due_at: null,
+          followup_sent_at: null,
+          created_at: "2026-12-01T10:00:00Z",
+          tags: "",
+          source: "manual",
+        },
+      ],
+      config: {
+        ...makeState().config,
+        products: {
+          vocal_lesson: { title: "שיעור פיתוח קול", kind: "lesson" },
+        },
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(stateWithExisting)),
+    );
+
+    window.history.replaceState(
+      null,
+      "",
+      "/?action=new-customer&vocal_student=1&full_name=%D7%A0%D7%95%D7%A2%D7%94&phone=%2B972521234567",
+    );
+    render(<App />);
+
+    expect(await screen.findByText("נועה קיימת")).toBeTruthy();
+    expect(screen.getByText(/נמצא לקוח קיים עם פרט זה/)).toBeTruthy();
   });
 
   it("shows offline strip when connectivity drops and hides it when online returns", async () => {

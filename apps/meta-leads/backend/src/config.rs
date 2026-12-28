@@ -17,6 +17,8 @@ pub struct PageConfig {
     pub capi_access_token: Option<String>,
     /// Optional per-Page CAPI test event code; falls back to `META_CAPI_TEST_EVENT_CODE`.
     pub capi_test_event_code: Option<String>,
+    /// Optional per-Page CRM base URL override; falls back to `CRM_URL`.
+    pub crm_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub struct Config {
     pub capi_test_event_code: Option<String>,
     pub capi_event_source: String,
     pub capi_delay: Duration,
+    /// Optional CRM web app base URL (e.g. `https://crm.example.com`) for one-click "Add to CRM".
+    pub crm_url: Option<String>,
     pub vapid_public_key: String,
     pub vapid_private_key: String,
     pub vapid_subject: String,
@@ -56,6 +60,19 @@ fn opt_var(name: &str) -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+/// Validates and normalizes an `http://` or `https://` base URL (trimming trailing slashes).
+pub fn parse_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    Some(url.as_str().trim_end_matches('/').to_string())
 }
 
 fn var_or(name: &str, default: &str) -> String {
@@ -88,6 +105,7 @@ where
     let mut legacy_capi_dataset_id: Option<String> = None;
     let mut legacy_capi_access_token: Option<String> = None;
     let mut legacy_capi_test_event_code: Option<String> = None;
+    let mut legacy_crm_url: Option<String> = None;
 
     #[derive(Default)]
     struct RawPage {
@@ -97,6 +115,7 @@ where
         capi_dataset_id: Option<String>,
         capi_access_token: Option<String>,
         capi_test_event_code: Option<String>,
+        crm_url: Option<String>,
     }
     let mut numbered: BTreeMap<usize, RawPage> = BTreeMap::new();
 
@@ -115,6 +134,9 @@ where
             }
             "META_PAGE_CAPI_TEST_EVENT_CODE" if !v.is_empty() => {
                 legacy_capi_test_event_code = Some(v.to_string());
+            }
+            "META_PAGE_CRM_URL" => {
+                legacy_crm_url = parse_http_url(v);
             }
             _ => {
                 let Some(rest) = k.strip_prefix("META_PAGE_") else {
@@ -140,6 +162,9 @@ where
                     "CAPI_TEST_EVENT_CODE" if !v.is_empty() => {
                         entry.capi_test_event_code = Some(v.to_string());
                     }
+                    "CRM_URL" => {
+                        entry.crm_url = parse_http_url(v);
+                    }
                     _ => {}
                 }
             }
@@ -160,6 +185,7 @@ where
             capi_dataset_id: legacy_capi_dataset_id,
             capi_access_token: legacy_capi_access_token,
             capi_test_event_code: legacy_capi_test_event_code,
+            crm_url: legacy_crm_url,
         });
     }
 
@@ -177,6 +203,7 @@ where
             capi_dataset_id: raw.capi_dataset_id,
             capi_access_token: raw.capi_access_token,
             capi_test_event_code: raw.capi_test_event_code,
+            crm_url: raw.crm_url,
         });
     }
 
@@ -203,10 +230,18 @@ impl Config {
             capi_test_event_code: opt_var("META_CAPI_TEST_EVENT_CODE"),
             capi_event_source: var_or("META_CAPI_EVENT_SOURCE", "meta-leads"),
             capi_delay: Duration::from_secs(delay_secs),
+            crm_url: opt_var("CRM_URL").and_then(|v| parse_http_url(&v)),
             vapid_public_key: var("VAPID_PUBLIC_KEY"),
             vapid_private_key: var("VAPID_PRIVATE_KEY"),
             vapid_subject: var_or("VAPID_SUBJECT", "mailto:admin@example.com"),
         }
+    }
+
+    /// Resolves the CRM base URL for a Page, falling back to global `CRM_URL`.
+    pub fn crm_url_for_page(&self, page: Option<&PageConfig>) -> Option<String> {
+        page.and_then(|p| p.crm_url.as_deref())
+            .or(self.crm_url.as_deref())
+            .and_then(parse_http_url)
     }
 
     /// Resolves Conversions API credentials for a Page, falling back to global `META_CAPI_*` vars.
@@ -333,6 +368,7 @@ mod tests {
             capi_test_event_code: None,
             capi_event_source: "meta-leads".into(),
             capi_delay: Duration::from_secs(10),
+            crm_url: None,
             vapid_public_key: String::new(),
             vapid_private_key: String::new(),
             vapid_subject: String::new(),
@@ -354,6 +390,59 @@ mod tests {
                 test_event_code: None,
                 event_source: "meta-leads".into(),
             })
+        );
+    }
+
+    #[test]
+    fn validates_and_resolves_crm_url_per_page_and_global() {
+        assert_eq!(
+            parse_http_url(" https://crm.example.com/// "),
+            Some("https://crm.example.com".into())
+        );
+        assert_eq!(
+            parse_http_url("http://localhost:3000/"),
+            Some("http://localhost:3000".into())
+        );
+        assert_eq!(parse_http_url("javascript:alert(1)"), None);
+        assert_eq!(parse_http_url("crm.example.com"), None);
+        assert_eq!(parse_http_url(""), None);
+
+        let pages = parse_pages([
+            ("META_PAGE_1_ID", "111"),
+            ("META_PAGE_1_ACCESS_TOKEN", "tok1"),
+            ("META_PAGE_1_CRM_URL", "https://crm-1.example.com/"),
+            ("META_PAGE_2_ID", "222"),
+            ("META_PAGE_2_ACCESS_TOKEN", "tok2"),
+            ("META_PAGE_2_CRM_URL", "javascript:bad"),
+        ]);
+        let cfg = Config {
+            bind_addr: String::new(),
+            data_file: String::new(),
+            app_secret: String::new(),
+            verify_token: String::new(),
+            pages,
+            graph_base: String::new(),
+            capi_dataset_id: None,
+            capi_access_token: None,
+            capi_test_event_code: None,
+            capi_event_source: "meta-leads".into(),
+            capi_delay: Duration::from_secs(10),
+            crm_url: Some("https://crm-global.example.com".into()),
+            vapid_public_key: String::new(),
+            vapid_private_key: String::new(),
+            vapid_subject: String::new(),
+        };
+        assert_eq!(
+            cfg.crm_url_for_page(Some(&cfg.pages[0])),
+            Some("https://crm-1.example.com".into())
+        );
+        assert_eq!(
+            cfg.crm_url_for_page(Some(&cfg.pages[1])),
+            Some("https://crm-global.example.com".into())
+        );
+        assert_eq!(
+            cfg.crm_url_for_page(None),
+            Some("https://crm-global.example.com".into())
         );
     }
 }

@@ -2,6 +2,7 @@ import { useId, type RefObject } from "react";
 import type { Customer, StatusConfig } from "../../shared/types.js";
 import { fmtDateWithWeekday } from "../dateUtils.js";
 import { applyDatePreset } from "../filters.js";
+import type { NewCustomerDraft } from "../pwa.js";
 import { Icon } from "./Icon.js";
 
 export interface CustomerFormState {
@@ -77,24 +78,25 @@ export function defaultStatusKey(statuses: readonly StatusConfig[]): string {
 export function initialFormState(
   customer: Customer | null,
   statuses: readonly StatusConfig[],
+  draft?: NewCustomerDraft | null,
 ): CustomerFormState {
   if (!customer) {
     return {
-      full_name: "",
-      role: "",
+      full_name: draft?.full_name ?? "",
+      role: draft?.role ?? "",
       id_number: "",
-      phone: "",
-      email: "",
-      address: "",
-      city: "",
+      phone: draft?.phone ?? "",
+      email: draft?.email ?? "",
+      address: draft?.address ?? "",
+      city: draft?.city ?? "",
       region: "",
-      organization: "",
+      organization: draft?.organization ?? "",
       status: defaultStatusKey(statuses),
       next_contact_date: "",
       followup_due_at: "",
-      tags: "",
-      notes: "",
-      products: [],
+      tags: draft?.tags ?? "",
+      notes: draft?.notes ?? "",
+      products: draft?.products ? [...draft.products] : [],
       payer_name: "",
       payer_phone: "",
       payer_email: "",
@@ -197,6 +199,7 @@ export interface CustomerFormFieldsProps {
   notesLabel?: string;
   notesPlaceholder?: string;
   fullNameRef?: RefObject<HTMLInputElement | null>;
+  notesRef?: RefObject<HTMLTextAreaElement | null>;
   newProductTitle: string;
   addingProduct: boolean;
   onUpdateField: <K extends keyof CustomerFormState>(key: K, value: CustomerFormState[K]) => void;
@@ -218,6 +221,7 @@ export function CustomerFormFields({
   notesLabel = "הערות",
   notesPlaceholder,
   fullNameRef,
+  notesRef,
   newProductTitle,
   addingProduct,
   onUpdateField,
@@ -519,6 +523,7 @@ export function CustomerFormFields({
             <label className="wide">
               <span>{notesLabel}</span>
               <textarea
+                ref={notesRef}
                 name="notes"
                 rows={3}
                 placeholder={notesPlaceholder}

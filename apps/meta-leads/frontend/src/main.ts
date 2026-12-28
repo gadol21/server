@@ -119,6 +119,14 @@ function capiEnabledForPage(pageId?: string | null): boolean {
   return Boolean(config.capiEnabled);
 }
 
+function crmUrlForPage(pageId?: string | null): string | null {
+  if (pageId) {
+    const match = (config.pages ?? []).find((p) => p.id === pageId);
+    if (match?.crmUrl) return match.crmUrl;
+  }
+  return config.crmUrl ?? null;
+}
+
 function filterLeadsByStage(leads: LeadSummary[], stageId: string): LeadSummary[] {
   const stages = stagesList();
   if (!stages.length || stageId === ALL_STAGE) return leads;
@@ -257,6 +265,7 @@ function scheduleCapiRefresh(leadId: string, delaySecs: number): void {
           stagesList(),
           capiEnabledForPage(fresh.page_id),
           config.capiDelaySecs ?? 10,
+          crmUrlForPage(fresh.page_id),
         );
       } else if (location.pathname === "/") {
         renderListFromCache();
@@ -295,6 +304,7 @@ async function moveLeadStage(
         stages,
         capiEnabledForPage(res.lead.page_id),
         config.capiDelaySecs ?? 10,
+        crmUrlForPage(res.lead.page_id),
       );
     } else if (location.pathname === "/") {
       renderListFromCache();
@@ -707,6 +717,7 @@ async function renderLead(id: string, quiet = false): Promise<void> {
       stages,
       capiEnabledForPage(lead.page_id),
       config.capiDelaySecs ?? 10,
+      crmUrlForPage(lead.page_id),
     );
   } catch (err) {
     currentLead = null;

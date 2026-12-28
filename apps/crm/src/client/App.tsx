@@ -65,6 +65,7 @@ import {
   registerServiceWorker,
   useOnlineStatus,
   usePwaInstall,
+  type NewCustomerDraft,
 } from "./pwa.js";
 import {
   buildWorkspaceUrlSearch,
@@ -174,6 +175,9 @@ function CrmWorkspace() {
   const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const [createDialogOpen, setCreateDialogOpen] = useState(
     () => initialStartup.action === "new-customer",
+  );
+  const [createInitialDraft, setCreateInitialDraft] = useState<NewCustomerDraft | null>(() =>
+    initialStartup.action === "new-customer" ? (initialStartup.customerDraft ?? null) : null,
   );
   const [performanceDialog, setPerformanceDialog] = useState<{
     open: boolean;
@@ -1373,10 +1377,14 @@ function CrmWorkspace() {
       <CustomerEditDialog
         open={createDialogOpen}
         customer={null}
+        initialDraft={createInitialDraft}
         existingCustomers={customers}
         statuses={config.statuses}
         products={config.products}
-        onClose={() => setCreateDialogOpen(false)}
+        onClose={() => {
+          setCreateDialogOpen(false);
+          setCreateInitialDraft(null);
+        }}
         onSaved={load}
         onProductAdded={handleProductAdded}
         onManageStatuses={() => openSettings("statuses")}

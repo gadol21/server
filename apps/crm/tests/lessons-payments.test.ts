@@ -1219,9 +1219,31 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     };
     expect(findDeterministicMatch(bundleReceipt, customers, [unpaidPerf]).matched).toBe(false);
 
-    // Two unpaid events with same price -> ambiguous -> defer to AI / user approval
-    const secondUnpaid: Performance = { ...unpaidPerf, id: 51, event_date: "2026-05-19" };
-    expect(findDeterministicMatch(exactReceipt, customers, [unpaidPerf, secondUnpaid]).matched).toBe(false);
+    // Weekly/multiple unpaid lessons with same price within ±14 days -> auto-matches the chronologically first one in window
+    const olderOutOfWindow: Performance = { ...unpaidPerf, id: 48, event_date: "2026-04-20" }; // -22 days (outside ±14)
+    const lastWeekUnpaid: Performance = { ...unpaidPerf, id: 49, event_date: "2026-05-05" }; // -7 days (earliest in window)
+    const nextWeekUnpaid: Performance = { ...unpaidPerf, id: 51, event_date: "2026-05-19" }; // +7 days
+    const weeklyMatch = findDeterministicMatch(exactReceipt, customers, [
+      nextWeekUnpaid,
+      unpaidPerf,
+      olderOutOfWindow,
+      lastWeekUnpaid,
+    ]);
+    expect(weeklyMatch.matched).toBe(true);
+    expect(weeklyMatch.performance?.id).toBe(49);
+    expect(weeklyMatch.reason).toBe("earliest_unpaid_lesson_in_window");
+
+    // When last week is already paid, auto-matches today's lesson (May 12) instead of next week (May 19)
+    const todayWeeklyMatch = findDeterministicMatch(exactReceipt, customers, [nextWeekUnpaid, unpaidPerf]);
+    expect(todayWeeklyMatch.matched).toBe(true);
+    expect(todayWeeklyMatch.performance?.id).toBe(50);
+    expect(todayWeeklyMatch.reason).toBe("earliest_unpaid_lesson_in_window");
+
+    // Two unpaid performances (non-lessons) with same price -> still ambiguous -> defer to AI / user approval
+    const secondPerfEvent: Performance = { ...perfEvent, id: 53, event_date: "2026-05-20" };
+    const multiPerf = findDeterministicMatch(perfReceipt, customers, [perfEvent, secondPerfEvent]);
+    expect(multiPerf.matched).toBe(false);
+    expect(multiPerf.reason).toBe("multiple_matching_events");
 
     // Sheet row descriptor uses payer_name if set and formats date as D.M.YY
     const desc = buildSheetRowDescriptor(unpaidPerf, cfg);

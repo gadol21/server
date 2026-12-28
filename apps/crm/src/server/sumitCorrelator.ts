@@ -55,9 +55,11 @@ function nameTokens(s: string | null | undefined): string[] {
 }
 
 /**
- * Finds a high-confidence 1:1 deterministic match between a Sumit receipt and a single open unpaid
- * CRM event. Any bundle, multi-lesson payment, parent/name ambiguity, or multiple open candidates
- * intentionally returns `{ matched: false }` so Gemini AI + user approval handle it safely.
+ * Finds a high-confidence 1:1 deterministic match between a Sumit receipt and an open unpaid
+ * CRM event. When a student has multiple unpaid lessons at the same price within ±14 days of the
+ * receipt (e.g. weekly recurring lessons), selects the chronologically earliest unpaid lesson in
+ * that window. Multiple same-price performances, bundles, multi-lesson payments, or customer/name
+ * ambiguity intentionally return `{ matched: false }` so Gemini AI + user approval handle them safely.
  */
 export function findDeterministicMatch(
   receipt: IncomingSumitReceipt,
@@ -112,14 +114,26 @@ export function findDeterministicMatch(
     (p) => p.customer_id === customer.id && p.status !== "canceled" && (p.payment_status ?? "unpaid") === "unpaid",
   );
 
-  const exactCandidates = customerOpen.filter((p) => {
-    if (p.price_ils === null) return false;
-    const priceDiff = Math.abs(p.price_ils - receiptShekels);
-    const dayDiff = Math.abs(daysBetweenIso(p.event_date, receipt.date));
-    return priceDiff <= 0.5 && dayDiff <= 14;
-  });
+  const exactCandidates = customerOpen
+    .filter((p) => {
+      if (p.price_ils === null) return false;
+      const priceDiff = Math.abs(p.price_ils - receiptShekels);
+      const dayDiff = Math.abs(daysBetweenIso(p.event_date, receipt.date));
+      return priceDiff <= 0.5 && dayDiff <= 14;
+    })
+    .sort((a, b) => {
+      const dateCmp = a.event_date.localeCompare(b.event_date);
+      if (dateCmp !== 0) return dateCmp;
+      const timeCmp = (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99");
+      if (timeCmp !== 0) return timeCmp;
+      return a.id - b.id;
+    });
 
-  if (exactCandidates.length === 1) {
+  const canAutoPick =
+    exactCandidates.length === 1 ||
+    (exactCandidates.length > 1 && exactCandidates.every((e) => e.event_kind === "lesson"));
+
+  if (canAutoPick) {
     const candidate = exactCandidates[0]!;
     // Safety check: if the customer also has >= 2 other open unpaid events whose prices sum to
     // the exact receipt amount (e.g. two 200 ILS lessons + one 400 ILS event), defer to AI approval.
@@ -145,7 +159,8 @@ export function findDeterministicMatch(
       matched: true,
       customer_id: customer.id,
       performance: candidate,
-      reason: "exact_customer_amount_date",
+      reason:
+        exactCandidates.length === 1 ? "exact_customer_amount_date" : "earliest_unpaid_lesson_in_window",
     };
   }
 

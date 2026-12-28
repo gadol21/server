@@ -138,6 +138,8 @@ export type CrmStorePort = Pick<
   | "resetPerformanceBeforePaymentReminder"
   | "getGoogleCalendarSyncToken"
   | "saveGoogleCalendarSyncToken"
+  | "getGoogleCalendarWatchChannel"
+  | "saveGoogleCalendarWatchChannel"
   | "getSumitReceipt"
   | "getSumitReceiptForUpdate"
   | "listSumitReceipts"
@@ -156,6 +158,31 @@ const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
 const REPEATING_SHEET_ROLLING_DAYS = 7;
 const SHEET_SWEEP_BACKOFF_MS = 5 * 60_000;
 const CALENDAR_SWEEP_BACKOFF_MS = 5 * 60_000;
+const CALENDAR_WATCH_TTL_MS = 7 * 24 * 60 * 60_000;
+const CALENDAR_WATCH_RENEW_BEFORE_MS = 24 * 60 * 60_000;
+const CALENDAR_WATCH_BACKOFF_MS = 15 * 60_000;
+export const CALENDAR_SAFETY_PULL_INTERVAL_MS = 60 * 60_000;
+const CALENDAR_WEBHOOK_DEBOUNCE_MS = 1_500;
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export interface GoogleCalendarWebhookHeaders {
+  channelId: string;
+  channelToken: string;
+  resourceId: string;
+  resourceState: string;
+  messageNumber: string;
+}
+
+export interface GoogleCalendarWebhookOutcome {
+  status: 204 | 401 | 404;
+  action: "disabled" | "rejected" | "sync" | "scheduled" | "ignored";
+}
 
 export function computeLastContactAt(
   activities: readonly CustomerActivity[],
@@ -188,6 +215,9 @@ export interface CrmServiceDeps {
   aiCorrelator?: ReceiptAiCorrelator;
   sumitSync?: SumitSyncConfig;
   paymentSender?: PaymentMessageSender;
+  nowMs?: () => number;
+  calendarSafetyPullIntervalMs?: number;
+  calendarWebhookDebounceMs?: number;
 }
 
 export interface ListCustomersOptions {
@@ -230,12 +260,22 @@ export class CrmService {
   readonly aiCorrelator: ReceiptAiCorrelator;
   readonly sumitSync: SumitSyncConfig;
   readonly paymentSender: PaymentMessageSender;
+  private readonly nowMs: () => number;
+  private readonly calendarSafetyPullIntervalMs: number;
+  private readonly calendarWebhookDebounceMs: number;
   private readonly sheetSyncInFlight = new Set<number>();
   private readonly calendarSyncInFlight = new Set<number>();
   private readonly resolvingReceiptIds = new Set<number>();
   private sumitIngestQueue: Promise<unknown> = Promise.resolve();
   private sheetSweepBackoffUntilMs = 0;
   private calendarSweepBackoffUntilMs = 0;
+  private calendarWatchBackoffUntilMs = 0;
+  private lastCalendarPullAtMs = 0;
+  private pendingWatchChannel: { channelId: string; token: string } | null = null;
+  private calendarWatchInFlight: Promise<boolean> | null = null;
+  private calendarWebhookTimer: NodeJS.Timeout | null = null;
+  private calendarWebhookRepullRequested = false;
+  private shuttingDown = false;
   private calendarBulkSyncInFlight: Promise<GoogleCalendarSyncResult> | null = null;
   private calendarPullInFlight: Promise<{
     pulledUpdated: number;
@@ -253,6 +293,9 @@ export class CrmService {
     aiCorrelator,
     sumitSync,
     paymentSender,
+    nowMs,
+    calendarSafetyPullIntervalMs,
+    calendarWebhookDebounceMs,
   }: CrmServiceDeps) {
     this.store = store;
     this.smtp = smtp;
@@ -262,6 +305,19 @@ export class CrmService {
     this.aiCorrelator = aiCorrelator ?? new NoopReceiptAiCorrelator();
     this.sumitSync = sumitSync ?? { budgetInternalUrl: "", internalSecret: "" };
     this.paymentSender = paymentSender ?? defaultPaymentSender;
+    this.nowMs = nowMs ?? (() => Date.now());
+    this.calendarSafetyPullIntervalMs =
+      calendarSafetyPullIntervalMs ?? CALENDAR_SAFETY_PULL_INTERVAL_MS;
+    this.calendarWebhookDebounceMs = calendarWebhookDebounceMs ?? CALENDAR_WEBHOOK_DEBOUNCE_MS;
+  }
+
+  close(): void {
+    this.shuttingDown = true;
+    if (this.calendarWebhookTimer) {
+      clearTimeout(this.calendarWebhookTimer);
+      this.calendarWebhookTimer = null;
+    }
+    this.calendarWebhookRepullRequested = false;
   }
 
   async getState(): Promise<AppStateResponse> {
@@ -1018,9 +1074,194 @@ export class CrmService {
     }
     const task = this.executeGoogleCalendarPull(cfg, fromBackground).finally(() => {
       this.calendarPullInFlight = null;
+      if (this.calendarWebhookRepullRequested && !this.shuttingDown) {
+        this.calendarWebhookRepullRequested = false;
+        this.scheduleWebhookCalendarPull();
+      }
     });
     this.calendarPullInFlight = task;
     return task;
+  }
+
+  /**
+   * Ensures a Google Calendar push notification channel (`events.watch`) is registered when
+   * `PUBLIC_URL` (https) is configured. Reuses persisted channels across restarts and renews
+   * proactively 24h before expiration (creating the replacement before stopping the old channel).
+   * Returns `true` if a live watch channel is active for the current webhook URL.
+   */
+  async ensureGoogleCalendarWatchChannel(): Promise<boolean> {
+    if (!this.googleCalendar.enabled || !this.googleCalendar.webhookUrl) {
+      return false;
+    }
+    if (this.calendarWatchInFlight) {
+      return this.calendarWatchInFlight;
+    }
+    const task = this.executeEnsureGoogleCalendarWatchChannel().finally(() => {
+      this.calendarWatchInFlight = null;
+    });
+    this.calendarWatchInFlight = task;
+    return task;
+  }
+
+  private async executeEnsureGoogleCalendarWatchChannel(): Promise<boolean> {
+    const webhookUrl = this.googleCalendar.webhookUrl;
+    if (!this.googleCalendar.enabled || !webhookUrl) return false;
+
+    const now = this.nowMs();
+    const existing = await this.store.getGoogleCalendarWatchChannel(this.googleCalendar.calendarId);
+    const existingStillUnexpired = Boolean(
+      existing && existing.webhookUrl === webhookUrl && existing.expirationMs > now,
+    );
+
+    // Healthy channel already registered for this webhook URL: reuse across restarts without API calls.
+    if (
+      existing &&
+      existing.webhookUrl === webhookUrl &&
+      existing.expirationMs - now > CALENDAR_WATCH_RENEW_BEFORE_MS
+    ) {
+      this.calendarWatchBackoffUntilMs = 0;
+      return true;
+    }
+
+    if (now < this.calendarWatchBackoffUntilMs) {
+      return existingStillUnexpired;
+    }
+
+    const channelId = crypto.randomUUID();
+    const token = crypto.randomBytes(32).toString("hex");
+    const requestedExpirationMs = now + CALENDAR_WATCH_TTL_MS;
+
+    // Track pending channel before calling watchEvents because Google may deliver the initial
+    // `sync` handshake POST before the HTTP response to `events.watch` completes.
+    this.pendingWatchChannel = { channelId, token };
+    try {
+      const created = await this.googleCalendar.watchEvents({
+        channelId,
+        address: webhookUrl,
+        token,
+        expirationMs: requestedExpirationMs,
+      });
+      const savedChannel = {
+        channelId: created.channelId,
+        resourceId: created.resourceId,
+        token,
+        webhookUrl,
+        expirationMs: created.expirationMs,
+      };
+      await this.store.saveGoogleCalendarWatchChannel(this.googleCalendar.calendarId, savedChannel);
+      this.calendarWatchBackoffUntilMs = 0;
+      console.log(
+        `[calendar] registered push watch channel id=${savedChannel.channelId} expires=${new Date(savedChannel.expirationMs).toISOString()}`,
+      );
+
+      if (existing && existing.channelId !== savedChannel.channelId) {
+        try {
+          await this.googleCalendar.stopChannel(existing.channelId, existing.resourceId);
+        } catch (stopErr) {
+          console.warn(
+            `[calendar] failed to stop previous watch channel id=${existing.channelId}:`,
+            stopErr instanceof Error ? stopErr.message : stopErr,
+          );
+        }
+      }
+      return true;
+    } catch (err) {
+      this.calendarWatchBackoffUntilMs = this.nowMs() + CALENDAR_WATCH_BACKOFF_MS;
+      console.warn(
+        "[calendar] failed to register push watch channel (falling back to polling):",
+        err instanceof Error ? err.message : err,
+      );
+      return existingStillUnexpired;
+    } finally {
+      this.pendingWatchChannel = null;
+    }
+  }
+
+  /**
+   * Validates and handles an incoming Google Calendar push notification webhook POST.
+   * Responds fast without awaiting the remote pull; coalesces bursts via a short debounce.
+   */
+  async handleGoogleCalendarWebhook(
+    headers: GoogleCalendarWebhookHeaders,
+  ): Promise<GoogleCalendarWebhookOutcome> {
+    if (!this.googleCalendar.enabled || !this.googleCalendar.webhookUrl) {
+      return { status: 404, action: "disabled" };
+    }
+
+    const channelId = headers.channelId.trim();
+    const channelToken = headers.channelToken.trim();
+    const resourceId = headers.resourceId.trim();
+    const resourceState = headers.resourceState.trim().toLowerCase();
+
+    if (!channelId || !channelToken) {
+      console.warn("[calendar] webhook rejected (missing channel id or token)");
+      return { status: 401, action: "rejected" };
+    }
+
+    const stored = await this.store.getGoogleCalendarWatchChannel(this.googleCalendar.calendarId);
+    const matchesStored = Boolean(
+      stored &&
+        stored.channelId === channelId &&
+        stored.resourceId === resourceId &&
+        timingSafeEqualStr(channelToken, stored.token),
+    );
+    const matchesPending = Boolean(
+      this.pendingWatchChannel &&
+        this.pendingWatchChannel.channelId === channelId &&
+        timingSafeEqualStr(channelToken, this.pendingWatchChannel.token),
+    );
+
+    if (!matchesStored && !matchesPending) {
+      console.warn(
+        `[calendar] webhook rejected (invalid channel or token) state=${resourceState || "unknown"}`,
+      );
+      return { status: 401, action: "rejected" };
+    }
+
+    if (resourceState === "sync") {
+      console.log(`[calendar] push watch channel sync verified id=${channelId}`);
+      return { status: 204, action: "sync" };
+    }
+
+    if (resourceState === "exists" || resourceState === "not_exists") {
+      this.scheduleWebhookCalendarPull();
+      return { status: 204, action: "scheduled" };
+    }
+
+    return { status: 204, action: "ignored" };
+  }
+
+  private scheduleWebhookCalendarPull(): void {
+    if (this.shuttingDown || !this.googleCalendar.enabled) return;
+    if (this.calendarPullInFlight) {
+      this.calendarWebhookRepullRequested = true;
+      return;
+    }
+    if (this.calendarWebhookTimer) {
+      return;
+    }
+
+    const runPull = (): void => {
+      this.calendarWebhookTimer = null;
+      if (this.shuttingDown || !this.googleCalendar.enabled) return;
+      void this.store
+        .loadRuntimeConfig()
+        .then((cfg) => this.pullChangesFromGoogleCalendar(cfg, true))
+        .catch((err) => {
+          console.warn(
+            "[calendar] webhook-triggered pull failed:",
+            err instanceof Error ? err.message : err,
+          );
+        });
+    };
+
+    if (this.calendarWebhookDebounceMs <= 0) {
+      runPull();
+      return;
+    }
+
+    this.calendarWebhookTimer = setTimeout(runPull, this.calendarWebhookDebounceMs);
+    this.calendarWebhookTimer.unref();
   }
 
   private async executeGoogleCalendarPull(
@@ -1046,14 +1287,14 @@ export class CrmService {
         } catch (retryErr) {
           const warning = await this.recordCalendarWarning(null, "משיכת שינויים מיומן Google", retryErr);
           if (fromBackground) {
-            this.calendarSweepBackoffUntilMs = Date.now() + CALENDAR_SWEEP_BACKOFF_MS;
+            this.calendarSweepBackoffUntilMs = this.nowMs() + CALENDAR_SWEEP_BACKOFF_MS;
           }
           return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0, warning };
         }
       } else {
         const warning = await this.recordCalendarWarning(null, "משיכת שינויים מיומן Google", err);
         if (fromBackground) {
-          this.calendarSweepBackoffUntilMs = Date.now() + CALENDAR_SWEEP_BACKOFF_MS;
+          this.calendarSweepBackoffUntilMs = this.nowMs() + CALENDAR_SWEEP_BACKOFF_MS;
         }
         return { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0, warning };
       }
@@ -1235,6 +1476,7 @@ export class CrmService {
     }
 
     this.calendarSweepBackoffUntilMs = 0;
+    this.lastCalendarPullAtMs = this.nowMs();
     if (pulledUpdated + pulledCanceled + pulledBlocked > 0) {
       console.log(
         `[calendar] pulled changes: updated=${pulledUpdated} canceled=${pulledCanceled} blocked=${pulledBlocked}`,
@@ -1249,31 +1491,53 @@ export class CrmService {
   }
 
   /**
-   * Two-way background sweep: pulls incremental Google Calendar changes first (via syncToken),
-   * then pushes any unsynced, modified, or canceled CRM performances & vocal lessons.
+   * Two-way background sweep: ensures any configured Google Calendar push watch channel is active,
+   * pulls incremental Google Calendar changes (hourly safety-net when push is active, or every sweep
+   * when falling back to polling), and pushes any unsynced, modified, or canceled CRM events.
    */
   async syncDueEventsToGoogleCalendar(fromBackground = false): Promise<number> {
     if (!this.googleCalendar.enabled) return 0;
-    if (fromBackground && Date.now() < this.calendarSweepBackoffUntilMs) return 0;
+    if (fromBackground && this.nowMs() < this.calendarSweepBackoffUntilMs) return 0;
 
-    const cfg = await this.store.loadRuntimeConfig();
-    const pullRes = await this.pullChangesFromGoogleCalendar(cfg, fromBackground);
-    if (pullRes.warning && fromBackground && Date.now() < this.calendarSweepBackoffUntilMs) {
-      return pullRes.pulledUpdated + pullRes.pulledCanceled;
+    let shouldPull = true;
+    if (fromBackground) {
+      const watchActive = await this.ensureGoogleCalendarWatchChannel();
+      if (watchActive) {
+        const elapsedMs = this.nowMs() - this.lastCalendarPullAtMs;
+        shouldPull = this.lastCalendarPullAtMs === 0 || elapsedMs >= this.calendarSafetyPullIntervalMs;
+      }
+    }
+
+    let cfg: RuntimeConfig | null = null;
+    let pullRes: {
+      pulledUpdated: number;
+      pulledCanceled: number;
+      pulledBlocked: number;
+      warning?: string;
+    } = { pulledUpdated: 0, pulledCanceled: 0, pulledBlocked: 0 };
+    if (shouldPull) {
+      cfg = await this.store.loadRuntimeConfig();
+      pullRes = await this.pullChangesFromGoogleCalendar(cfg, fromBackground);
+      if (pullRes.warning && fromBackground && this.nowMs() < this.calendarSweepBackoffUntilMs) {
+        return pullRes.pulledUpdated + pullRes.pulledCanceled;
+      }
     }
 
     const due = await this.store.listEventsDueForGoogleCalendarSync();
     let pushed = 0;
-    for (const p of due) {
-      const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
-      if (res.warning) {
-        if (fromBackground) {
-          this.calendarSweepBackoffUntilMs = Date.now() + CALENDAR_SWEEP_BACKOFF_MS;
+    if (due.length > 0) {
+      const runtimeCfg = cfg ?? (await this.store.loadRuntimeConfig());
+      for (const p of due) {
+        const res = await this.syncPerformanceToGoogleCalendar(p, runtimeCfg);
+        if (res.warning) {
+          if (fromBackground) {
+            this.calendarSweepBackoffUntilMs = this.nowMs() + CALENDAR_SWEEP_BACKOFF_MS;
+          }
+          break;
         }
-        break;
-      }
-      if (res.action !== "noop") {
-        pushed += 1;
+        if (res.action !== "noop") {
+          pushed += 1;
+        }
       }
     }
     const totalProcessed = pushed + pullRes.pulledUpdated + pullRes.pulledCanceled;

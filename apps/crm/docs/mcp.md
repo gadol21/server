@@ -13,8 +13,8 @@ When all five OAuth environment variables are unset, `/oauth-mcp` is disabled (`
 1. **Create a Google OAuth Web Client** in [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials):
    - Consent screen: **External** (Testing mode is fine; add your allowed Gmail addresses as test users).
    - Authorized redirect URI: `https://<your-crm-domain>/oauth/google/callback`.
-2. **Add the five variables to `CRM_ENV`** (or `.env` locally):
-   - `OAUTH_PUBLIC_URL=https://<your-crm-domain>` (no trailing slash, no `/oauth-mcp`)
+2. **Add the variables to `CRM_ENV`** (or `.env` locally):
+   - `PUBLIC_URL=https://<your-crm-domain>` (no trailing slash, no `/oauth-mcp`; shared with Google Calendar push notifications; legacy `OAUTH_PUBLIC_URL` still works as a fallback)
    - `OAUTH_ALLOWED_EMAILS=you@gmail.com,partner@gmail.com`
    - `GOOGLE_CLIENT_ID=...`
    - `GOOGLE_CLIENT_SECRET=...`

@@ -509,6 +509,14 @@ export function PerformanceDialog({
     [effectiveReceiptDocId, matchingPendingReceipts],
   );
 
+  const prepaidCredits = selectedCustomer?.prepaid_lesson_credits ?? 0;
+  const willConsumePrepaidCredit =
+    !isEditing &&
+    isLesson &&
+    form.status !== "canceled" &&
+    prepaidCredits > 0 &&
+    !selectedPendingReceipt;
+
   const productOptions = useMemo(
     () => Object.entries(products).filter(([key]) => key !== "general"),
     [products],
@@ -1177,6 +1185,13 @@ export function PerformanceDialog({
             : `השיעור ישולם אוטומטית מקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} — לא יישלחו תזכורות תשלום עבורו.`}
         </span>
       )}
+      {willConsumePrepaidCredit && (
+        <span className="field-hint tabular-nums">
+          {form.isRecurringWeekly
+            ? `${prepaidCredits === 1 ? "השיעור הראשון" : `${prepaidCredits} השיעורים הראשונים`} בסדרה ישולמו אוטומטית מהכרטיסייה — תזכורות תשלום יחולו רק על השיעורים הבאים.`
+            : "השיעור ישולם אוטומטית מיתרת הכרטיסייה — לא יישלחו תזכורות תשלום עבורו."}
+        </span>
+      )}
       {selectedCustomer?.trusted_student && isLesson && !form.paymentReminderBefore && (
         <span className="field-hint">
           תזכורת &quot;לפני השיעור&quot; כבויה כברירת מחדל (תלמיד/ה מהימן/ת) — ניתן להפעיל ידנית
@@ -1357,13 +1372,46 @@ export function PerformanceDialog({
                     }
                   />
 
-                  {selectedCustomer && (selectedCustomer.prepaid_lesson_credits ?? 0) > 0 && (
-                    <div className="perf-credits-hint tabular-nums">
-                      <Icon name="check-circle" size={14} />
-                      <span>
-                        לתלמיד/ה יתרת כרטיסייה פעילה: {selectedCustomer.prepaid_lesson_credits} שיעורים
-                      </span>
-                    </div>
+                  {selectedCustomer && prepaidCredits > 0 && (
+                    willConsumePrepaidCredit ? (
+                      <div className="perf-credits-hint is-consuming tabular-nums" role="status">
+                        <div className="perf-credits-hint-head">
+                          <Icon name="check-circle" size={15} />
+                          <span>
+                            כרטיסייה פעילה ·{" "}
+                            {prepaidCredits === 1
+                              ? "נותר שיעור 1"
+                              : `נותרו ${prepaidCredits} שיעורים`}
+                          </span>
+                        </div>
+                        <span className="perf-credits-hint-body">
+                          {form.isRecurringWeekly
+                            ? prepaidCredits === 1
+                              ? "השיעור הראשון בסדרה ינוצל אוטומטית מהכרטיסייה ויסומן כשולם (תזכורות תשלום יחולו רק מהשיעור הבא)."
+                              : `${prepaidCredits} השיעורים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה ויסומנו כשולמו (תזכורות תשלום יחולו רק על השיעורים שאחריהם).`
+                            : prepaidCredits === 1
+                              ? "שיעור זה ינוצל אוטומטית מהכרטיסייה (הכרטיסייה תסתיים) — יסומן כשולם ולא יישלחו תזכורות תשלום."
+                              : prepaidCredits === 2
+                                ? "שיעור זה ינוצל אוטומטית מהכרטיסייה (יישאר שיעור 1 ביתרה) — יסומן כשולם ולא יישלחו תזכורות תשלום."
+                                : `שיעור זה ינוצל אוטומטית מהכרטיסייה (יישארו ${prepaidCredits - 1} שיעורים ביתרה) — יסומן כשולם ולא יישלחו תזכורות תשלום.`}
+                        </span>
+                      </div>
+                    ) : (
+                      <div
+                        className={`perf-credits-hint tabular-nums${!isEditing && isLesson ? " is-inactive" : ""}`}
+                      >
+                        <Icon name="check-circle" size={14} />
+                        <span>
+                          לתלמיד/ה יתרת כרטיסייה פעילה:{" "}
+                          {prepaidCredits === 1 ? "שיעור 1" : `${prepaidCredits} שיעורים`}
+                          {!isEditing && isLesson && selectedPendingReceipt
+                            ? " (לא תנוצל כי נבחרה קבלה לשיוך)"
+                            : !isEditing && isLesson && form.status === "canceled"
+                              ? " (לא תנוצל בשיעור מבוטל)"
+                              : ""}
+                        </span>
+                      </div>
+                    )
                   )}
 
                   {selectedCustomer && isLesson && selectedCustomer.trusted_student && (
@@ -2097,10 +2145,14 @@ export function PerformanceDialog({
                   ? form.isRecurringWeekly
                     ? selectedPendingReceipt
                       ? "קבע סדרה ושייך קבלה"
-                      : "קבע סדרה שבועית"
+                      : willConsumePrepaidCredit
+                        ? "קבע סדרה (ניצול כרטיסייה)"
+                        : "קבע סדרה שבועית"
                     : selectedPendingReceipt
                       ? "קבע שיעור ושייך קבלה"
-                      : "קבע שיעור"
+                      : willConsumePrepaidCredit
+                        ? "קבע שיעור (ניצול כרטיסייה)"
+                        : "קבע שיעור"
                   : "קבע הופעה"}
           </button>
         </div>

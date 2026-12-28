@@ -4627,6 +4627,39 @@ dialog.drawer-dialog::backdrop {
   font-size: 12.5px;
   font-weight: 600;
 }
+.perf-credits-hint.is-consuming {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ok-bg) 52%, var(--card));
+  border: 1px solid var(--ok-border);
+  color: var(--ok-ink);
+}
+.perf-credits-hint-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ok-ink);
+}
+.perf-credits-hint-head svg {
+  flex-shrink: 0;
+}
+.perf-credits-hint-body {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.45;
+}
+.perf-credits-hint.is-inactive {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border-color: var(--line-soft);
+}
 .perf-trusted-hint {
   display: inline-flex;
   align-items: center;

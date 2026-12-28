@@ -228,6 +228,88 @@ describe("React CRM client", () => {
           synced_total: activeCount,
         });
       }
+      if (method === "GET" && url.startsWith("/api/calendar/lesson-imports")) {
+        return jsonResponse(state.pending_calendar_lessons ?? []);
+      }
+      if (method === "POST" && /^\/api\/calendar\/lesson-imports\/\d+\/approve$/.test(url)) {
+        const importId = Number(url.split("/")[4]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          customer_id: number;
+          product_key?: string | null;
+          event_date: string;
+          event_time: string;
+          duration_minutes?: number;
+          location?: string;
+          price_ils?: number | null;
+          notes?: string;
+        };
+        const customer = state.customers.find((c) => c.id === body.customer_id)!;
+        const target = (state.pending_calendar_lessons ?? []).find((x) => x.id === importId)!;
+        const createdPerf: Performance = {
+          id: 950 + importId,
+          customer_id: customer.id,
+          customer_name: customer.full_name,
+          customer_organization: customer.organization,
+          customer_phone: customer.phone,
+          product_key: body.product_key ?? "vocal_lesson",
+          event_kind: "lesson",
+          event_date: body.event_date,
+          event_time: body.event_time,
+          duration_minutes: body.duration_minutes ?? 45,
+          location: body.location ?? "",
+          price_ils: body.price_ils ?? null,
+          status: "scheduled",
+          notes: body.notes ?? "",
+          google_event_id: target.google_event_id,
+          google_synced_at: "2026-12-28T10:00:00",
+          reminder_sent_at: null,
+          thank_you_sent_at: null,
+          skip_automations: false,
+          payment_status: "unpaid",
+          payment_source: "none",
+          created_at: "2026-12-28T10:00:00",
+          updated_at: null,
+        };
+        const updatedRecord = {
+          ...target,
+          status: "approved_created" as const,
+          missing_fields: [],
+          error_message: "",
+          created_performance_id: createdPerf.id,
+          matched_customer_id: customer.id,
+          resolved_at: "2026-12-28T10:00:00",
+        };
+        state = {
+          ...state,
+          performances: [...(state.performances ?? []), createdPerf],
+          pending_calendar_lessons: (state.pending_calendar_lessons ?? []).filter(
+            (x) => x.id !== importId,
+          ),
+          notifications: state.notifications.filter((n) => n.id !== target.notification_id),
+        };
+        return jsonResponse({
+          import_record: updatedRecord,
+          performance: createdPerf,
+          customer,
+        });
+      }
+      if (method === "POST" && /^\/api\/calendar\/lesson-imports\/\d+\/dismiss$/.test(url)) {
+        const importId = Number(url.split("/")[4]);
+        const target = (state.pending_calendar_lessons ?? []).find((x) => x.id === importId)!;
+        const updatedRecord = {
+          ...target,
+          status: "dismissed" as const,
+          resolved_at: "2026-12-28T10:00:00",
+        };
+        state = {
+          ...state,
+          pending_calendar_lessons: (state.pending_calendar_lessons ?? []).filter(
+            (x) => x.id !== importId,
+          ),
+          notifications: state.notifications.filter((n) => n.id !== target.notification_id),
+        };
+        return jsonResponse(updatedRecord);
+      }
       if (method === "POST" && url === "/api/customers") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Partial<Customer>;
         const created = makeCustomer({
@@ -2959,4 +3041,110 @@ describe("React CRM client", () => {
       expect(state.performances![1]!.payment_reminder_before_enabled).toBe(true);
     });
   });
+
+  it("shows warning banner and header badge for incomplete Google Calendar lessons and lets user fix fields and create the lesson", async () => {
+    const user = userEvent.setup();
+    state.config.google_calendar_configured = true;
+    state.config.gemini_configured = true;
+    state.config.products = {
+      ...state.config.products,
+      vocal_lesson: {
+        title: "שיעור פיתוח קול",
+        kind: "lesson",
+        default_duration_minutes: 45,
+        default_price_ils: 180,
+        payment_link: "",
+      },
+    };
+    state.notifications = [
+      {
+        id: 77,
+        customer_id: null,
+        kind: "calendar_lesson_review",
+        text: 'אירוע חדש מיומן Google ("שיעור פיתוח קול שירה", 29/12/2026) דורש בדיקה והשלמה לפני יצירת שיעור: לא זוהה תלמיד/ה במערכת · חסרה שעת שיעור',
+        created_at: "2026-12-28T09:00:00",
+        read: false,
+      },
+    ];
+    state.pending_calendar_lessons = [
+      {
+        id: 12,
+        google_event_id: "gcal_evt_missing_1",
+        calendar_id: "owner@gmail.com",
+        remote_updated_at: "2026-12-28T09:00:00Z",
+        event_summary: "שיעור פיתוח קול שירה",
+        event_description: "שיעור ניסיון",
+        event_location: "סטודיו",
+        event_date: "2026-12-29",
+        event_time: null,
+        duration_minutes: 45,
+        is_recurring: false,
+        recurrence_rule: null,
+        status: "pending_review",
+        extracted: {
+          classification: "lesson",
+          confidence: "medium",
+          customer_id: null,
+          student_name: "שירה דוד",
+          student_phone: "052-7778899",
+          student_email: null,
+          product_key: "vocal_lesson",
+          event_date: "2026-12-29",
+          event_time: null,
+          duration_minutes: 45,
+          price_ils: 180,
+          location: "סטודיו",
+          notes: "שיעור ניסיון",
+          reason: "התלמידה שירה דוד לא נמצאה במערכת וחסרה שעה",
+        },
+        missing_fields: ["customer", "event_time"],
+        error_message: "",
+        created_performance_id: null,
+        matched_customer_id: null,
+        notification_id: 77,
+        created_at: "2026-12-28T09:00:00",
+        updated_at: "2026-12-28T09:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Header badge and actionable alert banner are visible immediately
+    expect(document.getElementById("headerCalendarLessonsBadgeBtn")?.textContent).toContain("1");
+    const fixAlertBtn = screen.getByRole("button", { name: "תקן וצור שיעור" });
+    await user.click(fixAlertBtn);
+
+    const dlg = document.getElementById("calendarLessonImportsDlg") as HTMLElement;
+    expect(dlg).toBeTruthy();
+    await within(dlg).findByText("שיעור פיתוח קול שירה");
+    expect(within(dlg).getByText("לא זוהה תלמיד/ה")).toBeTruthy();
+    expect(within(dlg).getByText("חסרה שעה")).toBeTruthy();
+
+    // Quick-create the new student inline (prefilled from Gemini extraction)
+    await user.click(within(dlg).getByRole("button", { name: /\+ תלמיד חדש/ }));
+    const quickNameInput = within(dlg).getByDisplayValue("שירה דוד") as HTMLInputElement;
+    expect(quickNameInput).toBeTruthy();
+    await user.click(within(dlg).getByRole("button", { name: "שמור תלמיד ובחר" }));
+
+    await waitFor(() => {
+      expect(state.customers.some((c) => c.full_name === "שירה דוד")).toBe(true);
+    });
+
+    // Fill the missing lesson start time and submit
+    const timeInput = within(dlg).getByLabelText(/שעה/) as HTMLInputElement;
+    await user.type(timeInput, "17:30");
+    await user.click(within(dlg).getByRole("button", { name: "צור שיעור" }));
+
+    await waitFor(() => {
+      expect(state.performances).toHaveLength(1);
+    });
+    expect(state.performances![0]!.customer_name).toBe("שירה דוד");
+    expect(state.performances![0]!.event_date).toBe("2026-12-29");
+    expect(state.performances![0]!.event_time).toBe("17:30");
+    expect(state.pending_calendar_lessons).toHaveLength(0);
+    expect(document.getElementById("headerCalendarLessonsBadgeBtn")).toBeNull();
+  });
 });
+

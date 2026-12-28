@@ -602,14 +602,24 @@ class InMemoryCrmStore implements CrmStorePort {
     kind: NotificationItem["kind"],
     text: string,
   ): Promise<void> {
+    await this.notifyWithId(customerId, kind, text);
+  }
+
+  async notifyWithId(
+    customerId: number | null,
+    kind: NotificationItem["kind"],
+    text: string,
+  ): Promise<number> {
+    const id = this.nextNotifId++;
     this.notifications.push({
-      id: this.nextNotifId++,
+      id,
       customer_id: customerId,
       kind,
       text,
       created_at: nowIso(this.tz),
       read: false,
     });
+    return id;
   }
 
   async notifyOnceIfUnread(
@@ -955,6 +965,30 @@ class InMemoryCrmStore implements CrmStorePort {
 
   async saveGoogleCalendarSyncToken(calendarId: string, syncToken: string | null): Promise<void> {
     this.calendarSyncTokens.set(calendarId, syncToken);
+  }
+
+  async getCalendarLessonImport() {
+    return null;
+  }
+
+  async getCalendarLessonImportByGoogleEventId() {
+    return null;
+  }
+
+  async listCalendarLessonImports() {
+    return [];
+  }
+
+  async listPendingCalendarLessonImports() {
+    return [];
+  }
+
+  async upsertCalendarLessonImport(): Promise<never> {
+    throw new Error("not implemented");
+  }
+
+  async updateCalendarLessonImportResolution(): Promise<never> {
+    throw new Error("not implemented");
   }
 
   async getSumitReceipt(docId: number): Promise<SumitReceiptRecord | null> {

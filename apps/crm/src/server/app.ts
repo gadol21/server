@@ -6,7 +6,9 @@ import { Hono, type Context } from "hono";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { ZodError } from "zod";
 import {
+  CALENDAR_LESSON_IMPORT_STATUSES,
   FIELD_LABELS,
+  type CalendarLessonImportStatus,
   type ImportField,
   type ImportStartResponse,
   type ImportTableDescription,
@@ -19,6 +21,7 @@ import { createCrmMcpHandler } from "./mcp/index.js";
 import { type OAuthServer, registerOAuthMcpRoutes } from "./oauth.js";
 import type { FollowupScheduler } from "./scheduler.js";
 import {
+  approveCalendarLessonImportSchema,
   cancelRecurringSeriesFromDateSchema,
   createActivitySchema,
   createCustomerSchema,
@@ -423,6 +426,34 @@ export function createApp({
         include_past: Boolean(body.include_past),
       }),
     );
+  });
+
+  app.get("/api/calendar/lesson-imports", async (c) => {
+    const rawStatus = c.req.query("status")?.trim();
+    const status =
+      rawStatus && (CALENDAR_LESSON_IMPORT_STATUSES as readonly string[]).includes(rawStatus)
+        ? (rawStatus as CalendarLessonImportStatus)
+        : undefined;
+    return c.json(await service.listCalendarLessonImports(status));
+  });
+
+  app.post("/api/calendar/lesson-imports/:id/approve", async (c) => {
+    const importId = parsePositiveId(c.req.param("id") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = approveCalendarLessonImportSchema.parse(body);
+    return c.json(await service.approveCalendarLessonImport(importId, parsed));
+  });
+
+  app.post("/api/calendar/lesson-imports/:id/dismiss", async (c) => {
+    const importId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.dismissCalendarLessonImport(importId));
+  });
+
+  app.post("/api/calendar/lesson-imports/:id/retry", async (c) => {
+    const importId = parsePositiveId(c.req.param("id") ?? "");
+    return c.json(await service.retryCalendarLessonImport(importId));
   });
 
   // ------------------------------------------------ recurring lesson series

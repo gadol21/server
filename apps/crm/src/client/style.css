@@ -6557,6 +6557,230 @@ dialog.drawer-dialog::backdrop {
   }
 }
 
+/* Calendar Lesson Imports (AI extraction warning banner & review/fix dialog) */
+.alert-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+#alerts .alert .alert-actions button {
+  margin-inline-start: 0;
+}
+#alerts .alert .alert-action-primary {
+  background: var(--warn-ink);
+  color: var(--card);
+  border-color: var(--warn-ink);
+  font-weight: 700;
+}
+#alerts .alert .alert-action-primary:hover {
+  filter: brightness(0.92);
+}
+
+.cal-import-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 12px 16px;
+  margin-block-end: 14px;
+  border-radius: 12px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.cal-import-banner-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.cal-import-banner-text {
+  flex: 1 1 220px;
+}
+.cal-import-card {
+  border-color: var(--warn-border);
+}
+.cal-import-status-pill {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+}
+.cal-import-desc {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.cal-import-warning-box {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.cal-import-warning-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cal-import-warning-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+.cal-import-missing-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cal-missing-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cal-import-reason,
+.cal-import-error-detail,
+.cal-import-hint {
+  margin: 0;
+  font-size: 12.5px;
+}
+.cal-import-error-detail {
+  color: var(--err-ink);
+  font-weight: 600;
+}
+.cal-import-form {
+  display: grid;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.cal-import-student-row {
+  display: grid;
+  gap: 10px;
+}
+.cal-import-student-pick {
+  display: grid;
+  gap: 4px;
+}
+.cal-import-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.cal-import-field-label,
+.cal-import-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.cal-field-needed-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+  font-size: 11px;
+  font-weight: 700;
+}
+.cal-quick-student-toggle {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.cal-quick-student-box {
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+}
+.cal-quick-student-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px 10px;
+}
+.cal-quick-student-grid label {
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cal-quick-student-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.cal-import-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 12px;
+  align-items: start;
+}
+.cal-import-field {
+  display: grid;
+  gap: 4px;
+}
+.cal-import-field input[aria-invalid="true"],
+.cal-import-field select[aria-invalid="true"],
+.cal-import-field textarea[aria-invalid="true"] {
+  border-color: var(--err-ink);
+}
+.cal-duration-presets {
+  margin-inline-start: auto;
+  display: inline-flex;
+  gap: 4px;
+}
+.cal-preset-btn {
+  min-height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+.cal-preset-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border-color: var(--accent);
+}
+@media (max-width: 840px) {
+  .cal-import-fields-grid {
+    grid-template-columns: 1fr;
+  }
+  .cal-import-field input,
+  .cal-import-field select,
+  .cal-import-field textarea {
+    font-size: max(1rem, 1em);
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -4,6 +4,10 @@ import {
   isManualActivityKind,
   type ActivityKind,
   type BusinessSettings,
+  type CalendarLessonExtraction,
+  type CalendarLessonImportRecord,
+  type CalendarLessonImportStatus,
+  type CalendarLessonMissingField,
   type Customer,
   type CustomerActivity,
   type CustomerStatus,
@@ -248,6 +252,32 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     sync_token TEXT NULL,
     updated_at VARCHAR(32) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS calendar_lesson_imports (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    google_event_id VARCHAR(255) NOT NULL,
+    calendar_id VARCHAR(255) NOT NULL DEFAULT '',
+    remote_updated_at VARCHAR(64) NULL,
+    event_summary VARCHAR(500) NOT NULL DEFAULT '',
+    event_description TEXT NOT NULL,
+    event_location VARCHAR(255) NOT NULL DEFAULT '',
+    event_date VARCHAR(20) NULL,
+    event_time VARCHAR(10) NULL,
+    duration_minutes INT NULL,
+    is_recurring TINYINT(1) NOT NULL DEFAULT 0,
+    recurrence_rule VARCHAR(255) NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending_review',
+    extracted_json TEXT NULL,
+    missing_fields_json TEXT NOT NULL,
+    error_message TEXT NOT NULL,
+    created_performance_id BIGINT NULL,
+    matched_customer_id BIGINT NULL,
+    notification_id BIGINT NULL,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NULL,
+    resolved_at VARCHAR(32) NULL,
+    UNIQUE KEY uq_calendar_lesson_imports_event (calendar_id, google_event_id),
+    INDEX idx_calendar_lesson_imports_status (status, event_date)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 interface CustomerRow extends RowDataPacket {
@@ -433,6 +463,31 @@ interface SumitReceiptRow extends RowDataPacket {
   resolution_note: string;
   sheet_synced_at: string | null;
   created_at: string;
+  resolved_at: string | null;
+}
+
+interface CalendarLessonImportRow extends RowDataPacket {
+  id: number;
+  google_event_id: string;
+  calendar_id: string;
+  remote_updated_at: string | null;
+  event_summary: string;
+  event_description: string;
+  event_location: string;
+  event_date: string | null;
+  event_time: string | null;
+  duration_minutes: number | null;
+  is_recurring: number;
+  recurrence_rule: string | null;
+  status: CalendarLessonImportStatus;
+  extracted_json: string | null;
+  missing_fields_json: string;
+  error_message: string;
+  created_performance_id: number | null;
+  matched_customer_id: number | null;
+  notification_id: number | null;
+  created_at: string;
+  updated_at: string | null;
   resolved_at: string | null;
 }
 
@@ -759,6 +814,64 @@ function rowToSumitReceipt(row: SumitReceiptRow): SumitReceiptRecord {
   };
 }
 
+function rowToCalendarLessonImport(row: CalendarLessonImportRow): CalendarLessonImportRecord {
+  let extracted: CalendarLessonExtraction | null = null;
+  if (row.extracted_json) {
+    try {
+      extracted = JSON.parse(row.extracted_json) as CalendarLessonExtraction;
+    } catch {
+      extracted = null;
+    }
+  }
+  let missingFields: CalendarLessonMissingField[] = [];
+  if (row.missing_fields_json) {
+    try {
+      const parsed = JSON.parse(row.missing_fields_json) as unknown;
+      if (Array.isArray(parsed)) {
+        missingFields = parsed.filter((v): v is CalendarLessonMissingField => typeof v === "string");
+      }
+    } catch {
+      missingFields = [];
+    }
+  }
+  return {
+    id: Number(row.id),
+    google_event_id: row.google_event_id,
+    calendar_id: row.calendar_id ?? "",
+    remote_updated_at: row.remote_updated_at ?? null,
+    event_summary: row.event_summary ?? "",
+    event_description: row.event_description ?? "",
+    event_location: row.event_location ?? "",
+    event_date: row.event_date ?? null,
+    event_time: row.event_time ?? null,
+    duration_minutes:
+      row.duration_minutes === null || row.duration_minutes === undefined
+        ? null
+        : Number(row.duration_minutes),
+    is_recurring: Boolean(row.is_recurring),
+    recurrence_rule: row.recurrence_rule ?? null,
+    status: row.status,
+    extracted,
+    missing_fields: missingFields,
+    error_message: row.error_message ?? "",
+    created_performance_id:
+      row.created_performance_id === null || row.created_performance_id === undefined
+        ? null
+        : Number(row.created_performance_id),
+    matched_customer_id:
+      row.matched_customer_id === null || row.matched_customer_id === undefined
+        ? null
+        : Number(row.matched_customer_id),
+    notification_id:
+      row.notification_id === null || row.notification_id === undefined
+        ? null
+        : Number(row.notification_id),
+    created_at: row.created_at,
+    updated_at: row.updated_at ?? null,
+    resolved_at: row.resolved_at ?? null,
+  };
+}
+
 function splitTags(text: string): string[] {
   return (text || "")
     .split(",")
@@ -975,6 +1088,28 @@ export interface SumitReceiptInsertData {
   ai_suggestion: SumitAiSuggestion | null;
   resolution_note: string;
   sheet_synced_at: string | null;
+  resolved_at: string | null;
+}
+
+export interface CalendarLessonImportUpsertData {
+  google_event_id: string;
+  calendar_id: string;
+  remote_updated_at: string | null;
+  event_summary: string;
+  event_description: string;
+  event_location: string;
+  event_date: string | null;
+  event_time: string | null;
+  duration_minutes: number | null;
+  is_recurring: boolean;
+  recurrence_rule: string | null;
+  status: CalendarLessonImportStatus;
+  extracted: CalendarLessonExtraction | null;
+  missing_fields: CalendarLessonMissingField[];
+  error_message: string;
+  created_performance_id: number | null;
+  matched_customer_id: number | null;
+  notification_id: number | null;
   resolved_at: string | null;
 }
 
@@ -3068,6 +3203,176 @@ export class CrmStore {
     );
   }
 
+  // ----------------------------------------------- calendar lesson imports
+  async getCalendarLessonImport(
+    id: number,
+    conn?: PoolConnection,
+  ): Promise<CalendarLessonImportRecord | null> {
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<CalendarLessonImportRow[]>(
+      "SELECT * FROM calendar_lesson_imports WHERE id = ?",
+      [id],
+    );
+    const row = rows[0];
+    return row ? rowToCalendarLessonImport(row) : null;
+  }
+
+  async getCalendarLessonImportByGoogleEventId(
+    calendarId: string,
+    googleEventId: string,
+    conn?: PoolConnection,
+  ): Promise<CalendarLessonImportRecord | null> {
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<CalendarLessonImportRow[]>(
+      "SELECT * FROM calendar_lesson_imports WHERE calendar_id = ? AND google_event_id = ? LIMIT 1",
+      [calendarId.trim(), googleEventId.trim()],
+    );
+    const row = rows[0];
+    return row ? rowToCalendarLessonImport(row) : null;
+  }
+
+  async listCalendarLessonImports(
+    status?: CalendarLessonImportStatus,
+  ): Promise<CalendarLessonImportRecord[]> {
+    const whereSql = status ? "WHERE status = ?" : "";
+    const params = status ? [status] : [];
+    const [rows] = await this.pool.query<CalendarLessonImportRow[]>(
+      `SELECT * FROM calendar_lesson_imports ${whereSql} ORDER BY id DESC LIMIT 200`,
+      params,
+    );
+    return rows.map(rowToCalendarLessonImport);
+  }
+
+  async listPendingCalendarLessonImports(): Promise<CalendarLessonImportRecord[]> {
+    const [rows] = await this.pool.query<CalendarLessonImportRow[]>(
+      `SELECT * FROM calendar_lesson_imports
+       WHERE status = 'pending_review'
+       ORDER BY COALESCE(event_date, '9999-99-99') ASC, id DESC
+       LIMIT 200`,
+    );
+    return rows.map(rowToCalendarLessonImport);
+  }
+
+  async upsertCalendarLessonImport(
+    data: CalendarLessonImportUpsertData,
+    conn?: PoolConnection,
+  ): Promise<CalendarLessonImportRecord> {
+    const q = conn ?? this.pool;
+    const nowStamp = nowIso(this.tz);
+    await q.execute(
+      `INSERT INTO calendar_lesson_imports
+        (google_event_id, calendar_id, remote_updated_at, event_summary, event_description,
+         event_location, event_date, event_time, duration_minutes, is_recurring, recurrence_rule,
+         status, extracted_json, missing_fields_json, error_message, created_performance_id,
+         matched_customer_id, notification_id, created_at, updated_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         remote_updated_at = VALUES(remote_updated_at),
+         event_summary = VALUES(event_summary),
+         event_description = VALUES(event_description),
+         event_location = VALUES(event_location),
+         event_date = VALUES(event_date),
+         event_time = VALUES(event_time),
+         duration_minutes = VALUES(duration_minutes),
+         is_recurring = VALUES(is_recurring),
+         recurrence_rule = VALUES(recurrence_rule),
+         status = VALUES(status),
+         extracted_json = VALUES(extracted_json),
+         missing_fields_json = VALUES(missing_fields_json),
+         error_message = VALUES(error_message),
+         created_performance_id = VALUES(created_performance_id),
+         matched_customer_id = VALUES(matched_customer_id),
+         notification_id = COALESCE(VALUES(notification_id), notification_id),
+         updated_at = VALUES(updated_at),
+         resolved_at = VALUES(resolved_at)`,
+      [
+        data.google_event_id.trim(),
+        data.calendar_id.trim(),
+        data.remote_updated_at,
+        data.event_summary.slice(0, 500),
+        data.event_description.slice(0, 5000),
+        data.event_location.slice(0, 255),
+        data.event_date,
+        data.event_time,
+        data.duration_minutes,
+        data.is_recurring ? 1 : 0,
+        data.recurrence_rule ? data.recurrence_rule.slice(0, 255) : null,
+        data.status,
+        data.extracted ? JSON.stringify(data.extracted) : null,
+        JSON.stringify(data.missing_fields),
+        data.error_message.slice(0, 2000),
+        data.created_performance_id,
+        data.matched_customer_id,
+        data.notification_id,
+        nowStamp,
+        nowStamp,
+        data.resolved_at,
+      ],
+    );
+    const saved = await this.getCalendarLessonImportByGoogleEventId(
+      data.calendar_id,
+      data.google_event_id,
+      conn,
+    );
+    if (!saved) throw new ApiError("שמירת רשומת הייבוא מהיומן נכשלה", 500);
+    return saved;
+  }
+
+  async updateCalendarLessonImportResolution(
+    id: number,
+    data: {
+      status: CalendarLessonImportStatus;
+      extracted?: CalendarLessonExtraction | null;
+      missing_fields?: CalendarLessonMissingField[];
+      error_message?: string;
+      created_performance_id?: number | null;
+      matched_customer_id?: number | null;
+      notification_id?: number | null;
+      resolved_at?: string | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<CalendarLessonImportRecord> {
+    const q = conn ?? this.pool;
+    const nowStamp = nowIso(this.tz);
+    const resolvedAt =
+      data.resolved_at !== undefined
+        ? data.resolved_at
+        : data.status === "pending_review"
+          ? null
+          : nowStamp;
+    const sets: string[] = ["status = ?", "updated_at = ?", "resolved_at = ?"];
+    const params: Array<string | number | null> = [data.status, nowStamp, resolvedAt];
+    if (data.extracted !== undefined) {
+      sets.push("extracted_json = ?");
+      params.push(data.extracted ? JSON.stringify(data.extracted) : null);
+    }
+    if (data.missing_fields !== undefined) {
+      sets.push("missing_fields_json = ?");
+      params.push(JSON.stringify(data.missing_fields));
+    }
+    if (data.error_message !== undefined) {
+      sets.push("error_message = ?");
+      params.push(data.error_message.slice(0, 2000));
+    }
+    if (data.created_performance_id !== undefined) {
+      sets.push("created_performance_id = ?");
+      params.push(data.created_performance_id);
+    }
+    if (data.matched_customer_id !== undefined) {
+      sets.push("matched_customer_id = ?");
+      params.push(data.matched_customer_id);
+    }
+    if (data.notification_id !== undefined) {
+      sets.push("notification_id = ?");
+      params.push(data.notification_id);
+    }
+    params.push(id);
+    await q.execute(`UPDATE calendar_lesson_imports SET ${sets.join(", ")} WHERE id = ?`, params);
+    const updated = await this.getCalendarLessonImport(id, conn);
+    if (!updated) throw new ApiError("אירוע היומן הממתין לא נמצא", 404);
+    return updated;
+  }
+
   // --------------------------------------------------------- sumit receipts
   async getSumitReceipt(docId: number, conn?: PoolConnection): Promise<SumitReceiptRecord | null> {
     const q = conn ?? this.pool;
@@ -3325,11 +3630,21 @@ export class CrmStore {
     text: string,
     conn?: PoolConnection,
   ): Promise<void> {
+    await this.notifyWithId(customerId, kind, text, conn);
+  }
+
+  async notifyWithId(
+    customerId: number | null,
+    kind: NotificationKind,
+    text: string,
+    conn?: PoolConnection,
+  ): Promise<number> {
     const q = conn ?? this.pool;
-    await q.execute(
+    const [res] = await q.execute<ResultSetHeader>(
       "INSERT INTO notifications (lead_id, kind, text, created_at, is_read) VALUES (?, ?, ?, ?, 0)",
       [customerId, kind, text, nowIso(this.tz)],
     );
+    return Number(res.insertId);
   }
 
   /** Inserts an unread notification only if an identical unread alert does not already exist. */

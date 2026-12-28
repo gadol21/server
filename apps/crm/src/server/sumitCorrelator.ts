@@ -6,6 +6,7 @@ import type {
   SumitReceiptItem,
 } from "../shared/types.js";
 import type { GeminiConfig } from "./config.js";
+import { callGeminiStructuredJson } from "./gemini.js";
 import * as ingest from "./ingest.js";
 import { resolveEventTitle } from "./messaging.js";
 import { daysBetweenIso } from "./time.js";
@@ -261,46 +262,6 @@ function scoreCustomerRelevance(
   return score;
 }
 
-interface GeminiInteractionStep {
-  type?: string;
-  content?: Array<{ type?: string; text?: string }>;
-  error?: { message?: string };
-}
-
-interface GeminiInteractionResponse {
-  status?: string;
-  error?: { message?: string };
-  steps?: GeminiInteractionStep[];
-}
-
-function extractInteractionOutputText(data: GeminiInteractionResponse): string | null {
-  const steps = Array.isArray(data.steps) ? data.steps : [];
-  let lastModelIdx = -1;
-  for (let i = steps.length - 1; i >= 0; i--) {
-    if (steps[i]?.type === "model_output") {
-      lastModelIdx = i;
-      break;
-    }
-  }
-  if (lastModelIdx === -1) return null;
-  let firstModelIdx = lastModelIdx;
-  while (firstModelIdx > 0 && steps[firstModelIdx - 1]?.type === "model_output") {
-    firstModelIdx--;
-  }
-  const chunks: string[] = [];
-  for (let i = firstModelIdx; i <= lastModelIdx; i++) {
-    const content = steps[i]?.content;
-    if (!Array.isArray(content)) continue;
-    for (const part of content) {
-      if (part?.type === "text" && typeof part.text === "string") {
-        chunks.push(part.text);
-      }
-    }
-  }
-  const combined = chunks.join("");
-  return combined.length > 0 ? combined : null;
-}
-
 export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
   private readonly cfg: GeminiConfig;
   private readonly fetchImpl: typeof fetch;
@@ -411,63 +372,21 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
       required: ["action", "performance_ids", "confidence", "reason"],
     };
 
-    const model = this.cfg.model.trim().replace(/^models\//, "");
-    const url = "https://generativelanguage.googleapis.com/v1/interactions";
+    const { text, error } = await callGeminiStructuredJson({
+      cfg: this.cfg,
+      systemInstruction: systemPrompt,
+      input: JSON.stringify(userPayload),
+      responseSchema,
+      thinkingLevel: "medium",
+      timeoutMs: 45_000,
+      logPrefix: "[sumit-ai]",
+      fetchImpl: this.fetchImpl,
+    });
+    if (error || !text) {
+      return { suggestion: null, error: error ?? "Gemini החזיר תגובה ריקה" };
+    }
 
     try {
-      const resp = await this.fetchImpl(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": this.cfg.apiKey,
-          "Api-Revision": "2026-05-20",
-        },
-        body: JSON.stringify({
-          model,
-          // Single-turn correlation contains customer PII; opt out of server-side interaction storage.
-          store: false,
-          system_instruction: systemPrompt,
-          input: JSON.stringify(userPayload),
-          generation_config: {
-            thinking_level: "medium",
-          },
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: responseSchema,
-          },
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => "");
-        let detail = "";
-        try {
-          const errJson = JSON.parse(body) as { error?: { message?: string } };
-          detail = errJson.error?.message?.trim() ?? "";
-        } catch {
-          detail = body.trim().slice(0, 140);
-        }
-        const errorMsg =
-          resp.status === 401 || resp.status === 403
-            ? `מפתח GEMINI_API_KEY לא תקין או ללא הרשאה (HTTP ${resp.status})`
-            : resp.status === 429
-              ? "חריגה זמנית ממכסת Gemini AI (HTTP 429)"
-              : `שגיאת Gemini AI (HTTP ${resp.status}${detail ? `: ${detail}` : ""})`;
-        console.warn(`[sumit-ai] ${errorMsg}`);
-        return { suggestion: null, error: errorMsg };
-      }
-      const data = (await resp.json()) as GeminiInteractionResponse;
-      if (data.status === "failed" || data.error?.message) {
-        const detail = data.error?.message?.trim() || "interaction failed";
-        const errorMsg = `שגיאת Gemini AI (${detail})`;
-        console.warn(`[sumit-ai] ${errorMsg}`);
-        return { suggestion: null, error: errorMsg };
-      }
-      const text = extractInteractionOutputText(data);
-      if (!text) {
-        return { suggestion: null, error: "Gemini החזיר תגובה ריקה" };
-      }
       const parsed = JSON.parse(text) as Partial<SumitAiSuggestion>;
 
       const validCustomerIds = new Set(customers.map((c) => c.id));

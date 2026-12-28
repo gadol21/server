@@ -4,7 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadEnvConfig, type SmtpConfig } from "../src/server/config.js";
 import {
+  evaluateCalendarLessonExtraction,
+  GeminiCalendarLessonExtractor,
+  type CalendarLessonExtractionOutcome,
+  type CalendarLessonExtractor,
+} from "../src/server/calendarLessonAgent.js";
+import {
   ApiError,
+  type CalendarLessonImportUpsertData,
   type CrmStore,
   type CustomerCreateData,
   type CustomerUpdateData,
@@ -31,9 +38,15 @@ import {
 } from "../src/server/googleCalendar.js";
 import type { IncomeSheetClient } from "../src/server/incomeSheet.js";
 import type { FollowupScheduler } from "../src/server/scheduler.js";
-import { CrmService, type CrmStorePort } from "../src/server/service.js";
+import {
+  CrmService,
+  type ActionRequiredNotificationEvent,
+  type CrmStorePort,
+} from "../src/server/service.js";
 import { isoWeekday, nowIso, shiftIsoDate } from "../src/server/time.js";
 import type {
+  CalendarLessonImportRecord,
+  CalendarLessonImportStatus,
   Customer,
   NotificationItem,
   PaymentSource,
@@ -549,6 +562,96 @@ class MiniCalendarStore implements CrmStorePort {
   async saveGoogleCalendarSyncToken(calendarId: string, syncToken: string | null): Promise<void> {
     this.calendarSyncTokens.set(calendarId, syncToken);
   }
+  calendarLessonImports: CalendarLessonImportRecord[] = [];
+  private nextCalendarImportId = 1;
+
+  async getCalendarLessonImport(id: number): Promise<CalendarLessonImportRecord | null> {
+    const found = this.calendarLessonImports.find((r) => r.id === id);
+    return found ? { ...found, missing_fields: [...found.missing_fields] } : null;
+  }
+  async getCalendarLessonImportByGoogleEventId(
+    calendarId: string,
+    googleEventId: string,
+  ): Promise<CalendarLessonImportRecord | null> {
+    const found = this.calendarLessonImports.find(
+      (r) => r.calendar_id === calendarId.trim() && r.google_event_id === googleEventId.trim(),
+    );
+    return found ? { ...found, missing_fields: [...found.missing_fields] } : null;
+  }
+  async listCalendarLessonImports(
+    status?: CalendarLessonImportStatus,
+  ): Promise<CalendarLessonImportRecord[]> {
+    return this.calendarLessonImports
+      .filter((r) => (status ? r.status === status : true))
+      .sort((a, b) => b.id - a.id)
+      .map((r) => ({ ...r, missing_fields: [...r.missing_fields] }));
+  }
+  async listPendingCalendarLessonImports(): Promise<CalendarLessonImportRecord[]> {
+    return this.listCalendarLessonImports("pending_review");
+  }
+  async upsertCalendarLessonImport(
+    data: CalendarLessonImportUpsertData,
+  ): Promise<CalendarLessonImportRecord> {
+    const now = nowIso(this.tz);
+    const existing = this.calendarLessonImports.find(
+      (r) =>
+        r.calendar_id === data.calendar_id.trim() &&
+        r.google_event_id === data.google_event_id.trim(),
+    );
+    if (existing) {
+      Object.assign(existing, {
+        ...data,
+        missing_fields: [...data.missing_fields],
+        notification_id: data.notification_id ?? existing.notification_id,
+        updated_at: now,
+      });
+      return { ...existing, missing_fields: [...existing.missing_fields] };
+    }
+    const created: CalendarLessonImportRecord = {
+      id: this.nextCalendarImportId++,
+      ...data,
+      missing_fields: [...data.missing_fields],
+      created_at: now,
+      updated_at: now,
+    };
+    this.calendarLessonImports.push(created);
+    return { ...created, missing_fields: [...created.missing_fields] };
+  }
+  async updateCalendarLessonImportResolution(
+    id: number,
+    data: {
+      status: CalendarLessonImportStatus;
+      extracted?: CalendarLessonImportRecord["extracted"];
+      missing_fields?: CalendarLessonImportRecord["missing_fields"];
+      error_message?: string;
+      created_performance_id?: number | null;
+      matched_customer_id?: number | null;
+      notification_id?: number | null;
+      resolved_at?: string | null;
+    },
+  ): Promise<CalendarLessonImportRecord> {
+    const found = this.calendarLessonImports.find((r) => r.id === id);
+    if (!found) throw new ApiError("אירוע היומן הממתין לא נמצא", 404);
+    const now = nowIso(this.tz);
+    found.status = data.status;
+    found.updated_at = now;
+    found.resolved_at =
+      data.resolved_at !== undefined
+        ? data.resolved_at
+        : data.status === "pending_review"
+          ? null
+          : now;
+    if (data.extracted !== undefined) found.extracted = data.extracted;
+    if (data.missing_fields !== undefined) found.missing_fields = [...data.missing_fields];
+    if (data.error_message !== undefined) found.error_message = data.error_message;
+    if (data.created_performance_id !== undefined) {
+      found.created_performance_id = data.created_performance_id;
+    }
+    if (data.matched_customer_id !== undefined) found.matched_customer_id = data.matched_customer_id;
+    if (data.notification_id !== undefined) found.notification_id = data.notification_id;
+    return { ...found, missing_fields: [...found.missing_fields] };
+  }
+
   async getSumitReceipt() {
     return null;
   }
@@ -575,21 +678,34 @@ class MiniCalendarStore implements CrmStorePort {
     return [];
   }
   async notify(customerId: number | null, kind: NotificationItem["kind"], text: string) {
+    await this.notifyWithId(customerId, kind, text);
+  }
+  async notifyWithId(
+    customerId: number | null,
+    kind: NotificationItem["kind"],
+    text: string,
+  ): Promise<number> {
+    const id = this.nextNotifId++;
     this.notifications.push({
-      id: this.nextNotifId++,
+      id,
       customer_id: customerId,
       kind,
       text,
       created_at: nowIso(this.tz),
       read: false,
     });
+    return id;
   }
   async notifyOnceIfUnread(customerId: number | null, kind: NotificationItem["kind"], text: string) {
     if (!this.notifications.some((n) => !n.read && n.text === text)) {
       await this.notify(customerId, kind, text);
     }
   }
-  async markNotificationRead() {}
+  async markNotificationRead(id?: number) {
+    for (const n of this.notifications) {
+      if (id === undefined || n.id === id) n.read = true;
+    }
+  }
 }
 
 describe("Google Calendar event formatting & timezone math", () => {
@@ -925,6 +1041,8 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
       pulled_updated: 0,
       pulled_canceled: 0,
       pulled_blocked: 0,
+      pulled_created: 0,
+      pulled_pending_review: 0,
     });
     expect((await store.getPerformance(past.performance.id)).google_event_id).toBeTruthy();
     expect((await store.getPerformance(future.performance.id)).google_event_id).toBeTruthy();
@@ -1445,3 +1563,532 @@ describe("Two-way Google Calendar pull sync", () => {
     expect(calendar.events.get(p1.google_event_id!)?.location).toBe("ירושלים (Calendar חדש)");
   });
 });
+
+class FakeCalendarLessonExtractor implements CalendarLessonExtractor {
+  readonly enabled = true;
+  calls: GoogleCalendarRemoteEvent[] = [];
+  private readonly handler: (
+    event: GoogleCalendarRemoteEvent,
+    customers: readonly Customer[],
+  ) => Promise<CalendarLessonExtractionOutcome> | CalendarLessonExtractionOutcome;
+
+  constructor(
+    handler: (
+      event: GoogleCalendarRemoteEvent,
+      customers: readonly Customer[],
+    ) => Promise<CalendarLessonExtractionOutcome> | CalendarLessonExtractionOutcome,
+  ) {
+    this.handler = handler;
+  }
+
+  async extract(
+    event: GoogleCalendarRemoteEvent,
+    _schedule: ReturnType<typeof parseGoogleCalendarSchedule>,
+    customers: readonly Customer[],
+  ): Promise<CalendarLessonExtractionOutcome> {
+    this.calls.push(event);
+    return this.handler(event, customers);
+  }
+}
+
+describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", () => {
+  it("calls Gemini Interactions API (v1/interactions, store=false) with structured schema and handles errors", async () => {
+    let capturedUrl = "";
+    let capturedBody: Record<string, unknown> = {};
+    const cfg = makeRuntimeConfig();
+    const student: Customer = {
+      id: 7,
+      full_name: "נועה לוי",
+      role: "",
+      id_number: "",
+      phone: "050-1112233",
+      email: "noa@example.com",
+      address: "",
+      city: "",
+      region: "",
+      organization: "",
+      status: "active",
+      products: ["vocal_lesson"],
+      next_contact_date: null,
+      notes: "",
+      followup_due_at: null,
+      followup_sent_at: null,
+      created_at: "2026-01-01T10:00:00",
+      tags: "",
+      source: "manual",
+      lesson_default_duration: 45,
+      lesson_default_price_ils: 180,
+      lesson_default_location: "סטודיו",
+    };
+
+    const extractor = new GeminiCalendarLessonExtractor(
+      { apiKey: "test-key", model: "gemini-3.5-flash-lite" },
+      async (url, init) => {
+        capturedUrl = String(url);
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            status: "completed",
+            steps: [
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      classification: "lesson",
+                      confidence: "high",
+                      customer_id: 7,
+                      student_name: "נועה לוי",
+                      student_phone: null,
+                      student_email: null,
+                      product_key: "vocal_lesson",
+                      event_time: null,
+                      duration_minutes: null,
+                      price_ils: 200,
+                      location: "זום",
+                      notes: "הכנה לאודישן",
+                      missing_fields: [],
+                      reason: "זוהה שיעור פיתוח קול עבור נועה לוי",
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    );
+
+    const remote: GoogleCalendarRemoteEvent = {
+      id: "gcal_new_1",
+      status: "confirmed",
+      updated: "2026-12-28T08:00:00Z",
+      summary: "שיעור פיתוח קול נועה לוי",
+      description: '200 ש"ח, זום, הכנה לאודישן',
+      location: "",
+      start: { dateTime: "2099-05-10T17:00:00+03:00" },
+      end: { dateTime: "2099-05-10T17:45:00+03:00" },
+      crmPerformanceId: null,
+    };
+    const schedule = parseGoogleCalendarSchedule(remote, "Asia/Jerusalem", 45);
+    const out = await extractor.extract(remote, schedule, [student], cfg);
+
+    expect(capturedUrl).toBe("https://generativelanguage.googleapis.com/v1/interactions");
+    expect(capturedBody.store).toBe(false);
+    expect(capturedBody.model).toBe("gemini-3.5-flash-lite");
+    expect(out.error).toBeNull();
+    expect(out.extraction?.classification).toBe("lesson");
+    expect(out.extraction?.customer_id).toBe(7);
+    expect(out.extraction?.price_ils).toBe(200);
+    expect(out.extraction?.location).toBe("זום");
+
+    const evaluated = evaluateCalendarLessonExtraction({
+      event: remote,
+      schedule,
+      outcome: out,
+      customers: [student],
+      existingPerformances: [],
+      cfg,
+    });
+    expect(evaluated.decision).toBe("ready");
+    if (evaluated.decision === "ready") {
+      expect(evaluated.createData.customer_id).toBe(7);
+      expect(evaluated.createData.event_date).toBe("2099-05-10");
+      expect(evaluated.createData.event_time).toBe("17:00");
+      expect(evaluated.createData.duration_minutes).toBe(45);
+      expect(evaluated.createData.price_ils).toBe(200);
+      expect(evaluated.createData.location).toBe("זום");
+    }
+
+    // Verify 429 error produces clean ai_error outcome
+    const failingExtractor = new GeminiCalendarLessonExtractor(
+      { apiKey: "test-key", model: "gemini-3.5-flash-lite" },
+      async () => new Response(JSON.stringify({ error: { message: "quota" } }), { status: 429 }),
+    );
+    const failOut = await failingExtractor.extract(remote, schedule, [student], cfg);
+    expect(failOut.extraction).toBeNull();
+    expect(failOut.aiMissingFields).toContain("ai_error");
+    expect(failOut.error).toContain("429");
+  });
+
+  it("skips historical unlinked events on baseline pull, auto-creates complete new lessons on incremental pull, and ignores personal events", async () => {
+    const store = new MiniCalendarStore();
+    const calendar = new FakeGoogleCalendarClient("teacher@gmail.com");
+    const student = await store.createCustomer({
+      full_name: "נועה לוי",
+      products: ["vocal_lesson"],
+      status: "active",
+    });
+
+    const extractor = new FakeCalendarLessonExtractor((event) => {
+      if ((event.summary ?? "").includes("רופא שיניים")) {
+        return {
+          extraction: {
+            classification: "not_lesson",
+            confidence: "high",
+            customer_id: null,
+            student_name: null,
+            student_phone: null,
+            student_email: null,
+            product_key: null,
+            event_date: null,
+            event_time: null,
+            duration_minutes: null,
+            price_ils: null,
+            location: "",
+            notes: "",
+            reason: "תור רפואי אישי",
+          },
+          aiMissingFields: [],
+          error: null,
+        };
+      }
+      return {
+        extraction: {
+          classification: "lesson",
+          confidence: "high",
+          customer_id: student.id,
+          student_name: student.full_name,
+          student_phone: null,
+          student_email: null,
+          product_key: "vocal_lesson",
+          event_date: "2099-05-12",
+          event_time: null,
+          duration_minutes: null,
+          price_ils: null,
+          location: "סטודיו",
+          notes: "שיעור מהיומן",
+          reason: "שיעור פיתוח קול עבור נועה לוי",
+        },
+        aiMissingFields: [],
+        error: null,
+      };
+    });
+
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler: { runNow: async () => {} },
+      googleCalendar: calendar,
+      calendarLessonExtractor: extractor,
+    });
+
+    // 1. Baseline pull (syncToken === null): unlinked events must NOT invoke Gemini
+    calendar.pendingRemoteChanges.push({
+      id: "old_personal_evt",
+      status: "confirmed",
+      updated: "2026-12-01T10:00:00Z",
+      summary: "שיעור ישן לפני ההפעלה",
+      description: "",
+      location: "",
+      start: { dateTime: "2099-05-01T10:00:00+03:00" },
+      end: { dateTime: "2099-05-01T10:45:00+03:00" },
+      crmPerformanceId: null,
+    });
+    const baseline = await service.syncGoogleCalendarNow();
+    expect(baseline.pulled_created).toBe(0);
+    expect(baseline.pulled_pending_review).toBe(0);
+    expect(extractor.calls).toHaveLength(0);
+
+    // 2. Incremental pull (syncToken now exists): personal event ignored, lesson auto-created & linked in-place!
+    calendar.pendingRemoteChanges.push(
+      {
+        id: "personal_dentist",
+        status: "confirmed",
+        updated: "2026-12-28T09:00:00Z",
+        summary: "רופא שיניים",
+        description: "",
+        location: "מרפאה",
+        start: { dateTime: "2099-05-11T10:00:00+03:00" },
+        end: { dateTime: "2099-05-11T11:00:00+03:00" },
+        crmPerformanceId: null,
+      },
+      {
+        id: "new_lesson_noa",
+        status: "confirmed",
+        updated: "2026-12-28T09:05:00Z",
+        summary: "שיעור פיתוח קול נועה לוי",
+        description: "עבודה על שיר חדש",
+        location: "",
+        start: { dateTime: "2099-05-12T18:00:00+03:00" },
+        end: { dateTime: "2099-05-12T18:45:00+03:00" },
+        crmPerformanceId: null,
+      },
+    );
+
+    const incRes = await service.syncGoogleCalendarNow();
+    expect(incRes.pulled_created).toBe(1);
+    expect(incRes.pulled_pending_review).toBe(0);
+    expect(extractor.calls).toHaveLength(2);
+
+    expect(store.performances).toHaveLength(1);
+    const createdLesson = store.performances[0]!;
+    expect(createdLesson.customer_id).toBe(student.id);
+    expect(createdLesson.event_kind).toBe("lesson");
+    expect(createdLesson.event_date).toBe("2099-05-12");
+    expect(createdLesson.event_time).toBe("18:00");
+    expect(createdLesson.duration_minutes).toBe(45);
+    expect(createdLesson.price_ils).toBe(180); // Default vocal_lesson product price
+    expect(createdLesson.google_event_id).toBe("new_lesson_noa");
+    // Updated in-place (never duplicated!)
+    expect(calendar.upsertCalls).toHaveLength(1);
+    expect(calendar.upsertCalls[0]!.existingEventId).toBe("new_lesson_noa");
+    expect(calendar.upsertCalls[0]!.input.performanceId).toBe(createdLesson.id);
+    // Calendar sync notification created, no review warning
+    expect(store.notifications.some((n) => n.kind === "calendar_sync")).toBe(true);
+    expect(store.notifications.some((n) => n.kind === "calendar_lesson_review")).toBe(false);
+
+    // 3. Personal event edit without summary change does NOT re-call Gemini
+    calendar.pendingRemoteChanges.push({
+      id: "personal_dentist",
+      status: "confirmed",
+      updated: "2026-12-28T09:10:00Z",
+      summary: "רופא שיניים",
+      description: "",
+      location: "מרפאה",
+      start: { dateTime: "2099-05-11T11:00:00+03:00" },
+      end: { dateTime: "2099-05-11T12:00:00+03:00" },
+      crmPerformanceId: null,
+    });
+    await service.syncGoogleCalendarNow();
+    expect(extractor.calls).toHaveLength(2);
+  });
+
+  it("creates warning + future-push hook event when data is missing or AI fails, and lets user fix via HTTP API or retry/dismiss", async () => {
+    const store = new MiniCalendarStore();
+    const calendar = new FakeGoogleCalendarClient("teacher@gmail.com");
+    await store.saveGoogleCalendarSyncToken("teacher@gmail.com", "sync_tok_existing");
+
+    const student = await store.createCustomer({
+      full_name: "תמר אברהם",
+      products: ["vocal_lesson"],
+      status: "active",
+    });
+
+    const emittedPushEvents: ActionRequiredNotificationEvent[] = [];
+    let aiMode: "missing_student_and_time" | "ai_failure" | "complete_for_tamar" =
+      "missing_student_and_time";
+
+    const extractor = new FakeCalendarLessonExtractor(() => {
+      if (aiMode === "ai_failure") {
+        return {
+          extraction: null,
+          aiMissingFields: ["ai_error"],
+          error: "חריגה זמנית ממכסת Gemini AI (HTTP 429)",
+        };
+      }
+      if (aiMode === "complete_for_tamar") {
+        return {
+          extraction: {
+            classification: "lesson",
+            confidence: "high",
+            customer_id: student.id,
+            student_name: student.full_name,
+            student_phone: null,
+            student_email: null,
+            product_key: "vocal_lesson",
+            event_date: "2099-05-20",
+            event_time: null,
+            duration_minutes: null,
+            price_ils: 190,
+            location: "זום",
+            notes: "שוחזר בניסיון חוזר",
+            reason: "הותאם לתמר אברהם",
+          },
+          aiMissingFields: [],
+          error: null,
+        };
+      }
+      return {
+        extraction: {
+          classification: "lesson",
+          confidence: "medium",
+          customer_id: null,
+          student_name: "שירה החדשה",
+          student_phone: "052-1234567",
+          student_email: null,
+          product_key: "vocal_lesson",
+          event_date: "2099-05-18",
+          event_time: null,
+          duration_minutes: 45,
+          price_ils: null,
+          location: "",
+          notes: "",
+          reason: "התלמידה שירה החדשה אינה קיימת ב-CRM וחסרה שעת שיעור",
+        },
+        aiMissingFields: ["customer"],
+        error: null,
+      };
+    });
+
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler: { runNow: async () => {} },
+      googleCalendar: calendar,
+      calendarLessonExtractor: extractor,
+      notificationSink: (ev) => {
+        emittedPushEvents.push(ev);
+      },
+    });
+    const app = createApp({
+      store: store as unknown as CrmStore,
+      smtp: SIMULATED_SMTP,
+      scheduler: { runNow: async () => {} } as unknown as FollowupScheduler,
+      service,
+    });
+
+    // Pull 1: All-day lesson for unknown student -> pending_review + warning + notificationSink hook
+    calendar.pendingRemoteChanges.push({
+      id: "gcal_incomplete_1",
+      status: "confirmed",
+      updated: "2026-12-28T10:00:00Z",
+      summary: "שיעור פיתוח קול שירה החדשה",
+      description: "טלפון 052-1234567",
+      location: "",
+      start: { date: "2099-05-18" },
+      end: { date: "2099-05-19" },
+      crmPerformanceId: null,
+    });
+    const pull1 = await service.syncGoogleCalendarNow();
+    expect(pull1.pulled_created).toBe(0);
+    expect(pull1.pulled_pending_review).toBe(1);
+    expect(store.performances).toHaveLength(0);
+
+    expect(emittedPushEvents).toHaveLength(1);
+    expect(emittedPushEvents[0]!.kind).toBe("calendar_lesson_review");
+    expect(emittedPushEvents[0]!.missingFields).toContain("customer");
+    expect(emittedPushEvents[0]!.missingFields).toContain("event_time");
+    expect(emittedPushEvents[0]!.actionUrl).toContain("calendarReview=");
+
+    // GET /api/state exposes pending_calendar_lessons
+    const stateResp = await app.request("/api/state");
+    expect(stateResp.status).toBe(200);
+    const stateBody = (await stateResp.json()) as {
+      pending_calendar_lessons: CalendarLessonImportRecord[];
+      notifications: NotificationItem[];
+    };
+    expect(stateBody.pending_calendar_lessons).toHaveLength(1);
+    const pendingItem = stateBody.pending_calendar_lessons[0]!;
+    expect(pendingItem.missing_fields).toEqual(expect.arrayContaining(["customer", "event_time"]));
+    expect(stateBody.notifications.some((n) => n.kind === "calendar_lesson_review")).toBe(true);
+
+    // Fix & approve via POST /api/calendar/lesson-imports/:id/approve
+    const approveResp = await app.request(`/api/calendar/lesson-imports/${pendingItem.id}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        event_date: "2099-05-18",
+        event_time: "16:30",
+        duration_minutes: 60,
+        price_ils: 220,
+        location: "סטודיו",
+        notes: "תוקן ידנית",
+      }),
+    });
+    expect(approveResp.status).toBe(200);
+    const approvedBody = (await approveResp.json()) as {
+      import_record: CalendarLessonImportRecord;
+      performance: Performance;
+    };
+    expect(approvedBody.import_record.status).toBe("approved_created");
+    expect(approvedBody.performance.customer_id).toBe(student.id);
+    expect(approvedBody.performance.event_time).toBe("16:30");
+    expect(approvedBody.performance.duration_minutes).toBe(60);
+    expect(approvedBody.performance.price_ils).toBe(220);
+    expect(approvedBody.performance.google_event_id).toBe("gcal_incomplete_1");
+    // Warning notification automatically marked read upon resolution!
+    expect(store.notifications.filter((n) => !n.read && n.kind === "calendar_lesson_review")).toHaveLength(0);
+
+    // Pull 2: Gemini fails with 429 -> pending_review with ai_error, then retry succeeds & auto-creates!
+    aiMode = "ai_failure";
+    calendar.pendingRemoteChanges.push({
+      id: "gcal_retry_2",
+      status: "confirmed",
+      updated: "2026-12-28T10:15:00Z",
+      summary: "שיעור פיתוח קול תמר אברהם",
+      description: "",
+      location: "זום",
+      start: { dateTime: "2099-05-20T17:00:00+03:00" },
+      end: { dateTime: "2099-05-20T17:45:00+03:00" },
+      crmPerformanceId: null,
+    });
+    const pull2 = await service.syncGoogleCalendarNow();
+    expect(pull2.pulled_pending_review).toBe(1);
+    const failedImport = (await store.listPendingCalendarLessonImports())[0]!;
+    expect(failedImport.missing_fields).toContain("ai_error");
+    expect(failedImport.error_message).toContain("429");
+
+    // Retry once Gemini recovers -> auto-creates!
+    aiMode = "complete_for_tamar";
+    const retryResp = await app.request(`/api/calendar/lesson-imports/${failedImport.id}/retry`, {
+      method: "POST",
+    });
+    expect(retryResp.status).toBe(200);
+    const retryBody = (await retryResp.json()) as {
+      outcome: string;
+      import_record: CalendarLessonImportRecord;
+      performance?: Performance;
+    };
+    expect(retryBody.outcome).toBe("auto_created");
+    expect(retryBody.import_record.status).toBe("auto_created");
+    expect(retryBody.performance?.customer_id).toBe(student.id);
+    expect(retryBody.performance?.google_event_id).toBe("gcal_retry_2");
+
+    // Pull 3: Pending item dismissed via HTTP API + another pending item auto-dismissed when deleted in Calendar
+    aiMode = "missing_student_and_time";
+    calendar.pendingRemoteChanges.push(
+      {
+        id: "gcal_dismiss_3",
+        status: "confirmed",
+        updated: "2026-12-28T10:20:00Z",
+        summary: "אולי שיעור",
+        description: "",
+        location: "",
+        start: { date: "2099-05-22" },
+        end: { date: "2099-05-23" },
+        crmPerformanceId: null,
+      },
+      {
+        id: "gcal_deleted_4",
+        status: "confirmed",
+        updated: "2026-12-28T10:21:00Z",
+        summary: "שיעור שבוטל ביומן",
+        description: "",
+        location: "",
+        start: { date: "2099-05-23" },
+        end: { date: "2099-05-24" },
+        crmPerformanceId: null,
+      },
+    );
+    await service.syncGoogleCalendarNow();
+    const pendingTwo = await store.listPendingCalendarLessonImports();
+    expect(pendingTwo).toHaveLength(2);
+
+    const dismissTarget = pendingTwo.find((p) => p.google_event_id === "gcal_dismiss_3")!;
+    const dismissResp = await app.request(`/api/calendar/lesson-imports/${dismissTarget.id}/dismiss`, {
+      method: "POST",
+    });
+    expect(dismissResp.status).toBe(200);
+    expect(((await dismissResp.json()) as CalendarLessonImportRecord).status).toBe("dismissed");
+
+    // Deleting gcal_deleted_4 in Google Calendar auto-dismisses it and marks its warning read
+    calendar.pendingRemoteChanges.push({
+      id: "gcal_deleted_4",
+      status: "cancelled",
+      updated: "2026-12-28T10:25:00Z",
+      location: "",
+      start: null,
+      end: null,
+      crmPerformanceId: null,
+    });
+    await service.syncGoogleCalendarNow();
+    expect(await store.listPendingCalendarLessonImports()).toHaveLength(0);
+    expect(store.notifications.filter((n) => !n.read && n.kind === "calendar_lesson_review")).toHaveLength(0);
+  });
+});
+

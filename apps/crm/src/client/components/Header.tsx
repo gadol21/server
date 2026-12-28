@@ -10,12 +10,15 @@ export interface HeaderProps {
   section: AppSection;
   upcomingPerformancesCount: number;
   pendingSumitCount?: number;
+  pendingCalendarLessonsCount?: number;
+  googleCalendarConfigured?: boolean;
   selectedPerformanceDate?: string | null;
   onSelectSection: (section: AppSection) => void;
   onGoHome: () => void;
   onNewCustomer: () => void;
   onNewPerformance: () => void;
   onOpenSumitReceipts?: () => void;
+  onOpenCalendarLessons?: () => void;
   onOpenImport: () => void;
   onOpenSettings: () => void;
   onOpenHelp: () => void;
@@ -29,12 +32,15 @@ export function Header({
   section,
   upcomingPerformancesCount,
   pendingSumitCount = 0,
+  pendingCalendarLessonsCount = 0,
+  googleCalendarConfigured = false,
   selectedPerformanceDate = null,
   onSelectSection,
   onGoHome,
   onNewCustomer,
   onNewPerformance,
   onOpenSumitReceipts,
+  onOpenCalendarLessons,
   onOpenImport,
   onOpenSettings,
   onOpenHelp,
@@ -151,6 +157,23 @@ export function Header({
           </div>
 
           <div className="top-actions" ref={menuWrapRef}>
+            {onOpenCalendarLessons && pendingCalendarLessonsCount > 0 && (
+              <button
+                id="headerCalendarLessonsBadgeBtn"
+                type="button"
+                className="sumit-header-pill"
+                title="אירועים חדשים מיומן Google הדורשים השלמה לפני יצירת שיעור"
+                onClick={onOpenCalendarLessons}
+              >
+                <Icon name="alert-triangle" size={14} />
+                <span className="sumit-pill-label-full">שיעורים להשלמה</span>
+                <span className="sumit-pill-label-short">יומן</span>
+                <span className="sumit-pill-count tabular-nums">
+                  {pendingCalendarLessonsCount}
+                </span>
+              </button>
+            )}
+
             {onOpenSumitReceipts && pendingSumitCount > 0 && (
               <button
                 id="headerSumitBadgeBtn"
@@ -223,6 +246,24 @@ export function Header({
                     <span>מצב תרגול (מייל לא נשלח)</span>
                   </button>
                 )}
+                {onOpenCalendarLessons &&
+                  (googleCalendarConfigured || pendingCalendarLessonsCount > 0) && (
+                    <button
+                      id="calendarLessonImportsMenuBtn"
+                      type="button"
+                      role="menuitem"
+                      className="header-menu-item"
+                      onClick={() => handleMenuAction(onOpenCalendarLessons)}
+                    >
+                      <Icon name="calendar" size={16} />
+                      <span>שיעורים מיומן Google</span>
+                      {pendingCalendarLessonsCount > 0 && (
+                        <span className="menu-count-badge tabular-nums">
+                          {pendingCalendarLessonsCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
                 {onOpenSumitReceipts && (
                   <button
                     id="sumitReceiptsBtn"

@@ -19,6 +19,7 @@ import { ApiError, type CrmStore } from "./db.js";
 import * as ingest from "./ingest.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
 import { type OAuthServer, registerOAuthMcpRoutes } from "./oauth.js";
+import type { PushManager } from "./push.js";
 import type { FollowupScheduler } from "./scheduler.js";
 import {
   approveCalendarLessonImportSchema,
@@ -31,6 +32,11 @@ import {
   listPerformancesQuerySchema,
   parsePositiveId,
   productSchema,
+  pushPreferencesSchema,
+  pushStatusSchema,
+  pushSubscribeSchema,
+  pushTestSchema,
+  pushUnsubscribeSchema,
   quickProductSchema,
   resolveSumitReceiptSchema,
   sendOfferEmailSchema,
@@ -84,6 +90,7 @@ export interface CreateAppOptions {
   mcpHandler?: McpHttpHandler;
   internalSumitSecret?: string;
   oauth?: OAuthServer | null;
+  pushManager?: PushManager | null;
 }
 
 export function createApp({
@@ -95,6 +102,7 @@ export function createApp({
   mcpHandler: providedMcpHandler,
   internalSumitSecret = "",
   oauth = null,
+  pushManager = null,
 }: CreateAppOptions): Hono {
   const app = new Hono();
   const service = providedService ?? new CrmService({ store, smtp, scheduler });
@@ -587,6 +595,92 @@ export function createApp({
   app.post("/api/run-followups", async (c) => {
     await service.runFollowupsNow();
     return c.json({ ok: true });
+  });
+
+  // ------------------------------------------------------- push notifications
+  const requirePushManager = (): PushManager => {
+    if (!pushManager) {
+      throw new ApiError("שירות התראות Push אינו זמין כרגע", 503);
+    }
+    return pushManager;
+  };
+
+  app.get("/api/push/config", async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!pushManager) {
+      return c.json({
+        enabled: false,
+        public_key: null,
+        preferences: {
+          morning_digest_enabled: true,
+          morning_digest_time: "08:30",
+          upcoming_event_enabled: true,
+          upcoming_event_lead_minutes: 60,
+          payment_reminders_enabled: true,
+          payment_reminders_time: "18:00",
+          sumit_receipts_enabled: true,
+          calendar_and_followups_enabled: true,
+        },
+        subscriptions: [],
+        subscriber_count: 0,
+      });
+    }
+    return c.json(await pushManager.getConfig());
+  });
+
+  app.post("/api/push/subscribe", async (c) => {
+    const pm = requirePushManager();
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = pushSubscribeSchema.parse(body);
+    const ua = c.req.header("user-agent") ?? "";
+    const result = await pm.subscribe(parsed, ua);
+    return c.json({ ok: true, ...result }, 201);
+  });
+
+  app.post("/api/push/status", async (c) => {
+    const pm = requirePushManager();
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = pushStatusSchema.parse(body);
+    return c.json(await pm.getSubscriptionStatus(parsed.endpoint));
+  });
+
+  app.post("/api/push/unsubscribe", async (c) => {
+    const pm = requirePushManager();
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = pushUnsubscribeSchema.parse(body);
+    const result = await pm.unsubscribe(parsed);
+    return c.json({ ok: true, ...result });
+  });
+
+  app.put("/api/push/preferences", async (c) => {
+    const pm = requirePushManager();
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = pushPreferencesSchema.parse(body);
+    return c.json(await pm.updatePreferences(parsed));
+  });
+
+  app.post("/api/push/test", async (c) => {
+    const pm = requirePushManager();
+    const rawText = await c.req.text();
+    let endpoint: string | undefined;
+    if (rawText.trim()) {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        throw new ApiError("JSON לא תקין");
+      }
+      endpoint = pushTestSchema.parse(parsedJson).endpoint;
+    }
+    return c.json(await pm.sendTestPush(endpoint));
   });
 
   // ---------------------------------------------------------------- settings

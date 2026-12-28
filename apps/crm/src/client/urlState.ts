@@ -4,7 +4,13 @@ import type { NextContactFilter, SortDir, SortKey, TableFilters } from "./filter
 export type WorkspaceTab = "today" | "all" | "archive";
 export type AppSection = "customers" | "performances" | "settings";
 export type PerformanceViewMode = "calendar" | "week" | "list";
-export type SettingsSection = "general" | "templates" | "email" | "products" | "statuses";
+export type SettingsSection =
+  | "general"
+  | "templates"
+  | "email"
+  | "notifications"
+  | "products"
+  | "statuses";
 
 export interface WorkspaceUrlState {
   filters: TableFilters;
@@ -25,6 +31,7 @@ const VALID_SETTINGS_TABS = new Set<SettingsSection>([
   "general",
   "templates",
   "email",
+  "notifications",
   "products",
   "statuses",
 ]);

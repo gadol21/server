@@ -49,6 +49,12 @@ export interface OAuthConfig {
   tokenSecret: string;
 }
 
+export interface PushEnvConfig {
+  vapidPublicKey: string;
+  vapidPrivateKey: string;
+  vapidSubject: string;
+}
+
 export interface EnvConfig {
   mysqlUrl: string;
   host: string;
@@ -61,6 +67,7 @@ export interface EnvConfig {
   gemini: GeminiConfig | null;
   sumitSync: SumitSyncConfig;
   oauth: OAuthConfig | null;
+  push: PushEnvConfig;
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -92,6 +99,9 @@ const envSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().default(""),
   GOOGLE_CLIENT_SECRET: z.string().default(""),
   OAUTH_TOKEN_SECRET: z.string().default(""),
+  VAPID_PUBLIC_KEY: z.string().default(""),
+  VAPID_PRIVATE_KEY: z.string().default(""),
+  VAPID_SUBJECT: z.string().default(""),
 });
 
 export function loadDotEnv(envPath = path.resolve(process.cwd(), ".env")): void {
@@ -245,6 +255,17 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
       ? `${publicUrl}${GOOGLE_CALENDAR_WEBHOOK_PATH}`
       : null;
 
+  const vapidPublicKey = parsed.VAPID_PUBLIC_KEY.trim();
+  const vapidPrivateKey = parsed.VAPID_PRIVATE_KEY.trim();
+  const rawVapidSubject = parsed.VAPID_SUBJECT.trim();
+  const smtpFrom = parsed.SMTP_FROM_EMAIL.trim();
+  const defaultVapidSubject =
+    publicUrl && parsedUrl && parsedUrl.protocol === "https:" && !isLoopbackHost(parsedUrl.hostname)
+      ? publicUrl
+      : smtpFrom
+        ? `mailto:${smtpFrom}`
+        : "mailto:crm@localhost";
+
   return {
     mysqlUrl: parsed.MYSQL_URL,
     host,
@@ -257,7 +278,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
       security: parsed.SMTP_SECURITY,
       user: parsed.SMTP_USER.trim(),
       password: parsed.SMTP_PASSWORD,
-      from_email: parsed.SMTP_FROM_EMAIL.trim(),
+      from_email: smtpFrom,
       reply_to: parsed.SMTP_REPLY_TO.trim(),
     },
     incomeSheet:
@@ -288,5 +309,10 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
       internalSecret: parsed.INTERNAL_SUMIT_SECRET.trim(),
     },
     oauth,
+    push: {
+      vapidPublicKey,
+      vapidPrivateKey,
+      vapidSubject: rawVapidSubject || defaultVapidSubject,
+    },
   };
 }

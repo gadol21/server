@@ -21,6 +21,7 @@ export interface HeaderProps {
   onOpenCalendarLessons?: () => void;
   onOpenImport: () => void;
   onOpenSettings: () => void;
+  onOpenNotifications?: () => void;
   onOpenHelp: () => void;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
@@ -43,6 +44,7 @@ export function Header({
   onOpenCalendarLessons,
   onOpenImport,
   onOpenSettings,
+  onOpenNotifications,
   onOpenHelp,
   canInstallPwa = false,
   onInstallPwa,
@@ -299,6 +301,18 @@ export function Header({
                   <Icon name="settings" size={16} />
                   <span>הגדרות עסק, מופעים, שיעורים ותבניות</span>
                 </button>
+                {onOpenNotifications && (
+                  <button
+                    id="notificationsMenuBtn"
+                    type="button"
+                    role="menuitem"
+                    className="header-menu-item"
+                    onClick={() => handleMenuAction(onOpenNotifications)}
+                  >
+                    <Icon name="bell" size={16} />
+                    <span>התראות לנייד ולמחשב</span>
+                  </button>
+                )}
                 {canInstallPwa && onInstallPwa && (
                   <button
                     id="installPwaMenuBtn"

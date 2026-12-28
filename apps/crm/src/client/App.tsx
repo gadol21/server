@@ -187,7 +187,10 @@ function CrmWorkspace() {
       ? { open: true, performance: null, initialDate: localTodayIso() }
       : { open: false, performance: null },
   );
-  const [sumitDialogOpen, setSumitDialogOpen] = useState(false);
+  const [sumitDialogOpen, setSumitDialogOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).has("sumitReview");
+  });
   const [calendarLessonsDialogOpen, setCalendarLessonsDialogOpen] = useState(() => {
     if (typeof window === "undefined") return false;
     return new URLSearchParams(window.location.search).has("calendarReview");
@@ -245,13 +248,50 @@ function CrmWorkspace() {
     void load(true);
   }, [load]);
 
-  // Register PWA service worker for app-shell caching and update/reauth notifications
+  const handlePushNavigate = useCallback(
+    (rawUrl: string) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        const params = new URLSearchParams(parsed.search);
+        const urlState = readWorkspaceUrlState(parsed.search);
+
+        if (urlState.section === "settings") {
+          setSection("settings");
+          setSettingsTab(urlState.settingsTab ?? "notifications");
+          setDrawerCustomerId(null);
+          setSumitDialogOpen(false);
+          setCalendarLessonsDialogOpen(false);
+        } else if (urlState.section === "performances") {
+          setSection("performances");
+          if (urlState.perfView) setPerfView(urlState.perfView);
+          if (urlState.month) setCalendarMonth(urlState.month);
+          if (urlState.week) setCalendarWeekStart(startOfWeekSundayIso(urlState.week));
+          setDrawerCustomerId(urlState.drawerCustomerId);
+          setSumitDialogOpen(false);
+          setCalendarLessonsDialogOpen(params.has("calendarReview"));
+        } else {
+          setSection("customers");
+          if (urlState.tab) setWorkspaceTab(urlState.tab);
+          setDrawerCustomerId(urlState.drawerCustomerId);
+          setSumitDialogOpen(params.has("sumitReview"));
+          setCalendarLessonsDialogOpen(params.has("calendarReview"));
+        }
+        void load().catch(() => {});
+      } catch {
+        // Ignore malformed navigation URL
+      }
+    },
+    [load],
+  );
+
+  // Register PWA service worker for app-shell caching, push navigation, and update/reauth notifications
   useEffect(() => {
     return registerServiceWorker({
       onUpdateAvailable: () => setUpdateAvailable(true),
       onAuthRequired: () => setAuthRequired(true),
+      onPushNavigate: handlePushNavigate,
     });
-  }, []);
+  }, [handlePushNavigate]);
 
   // Automatically refresh data once connectivity returns after being offline
   useEffect(() => {
@@ -1009,6 +1049,7 @@ function CrmWorkspace() {
         onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
         onOpenImport={() => setImportOpen(true)}
         onOpenSettings={() => openSettings("general")}
+        onOpenNotifications={() => openSettings("notifications")}
         onOpenHelp={() => setHelpOpen(true)}
         canInstallPwa={!pwa.isInstalled}
         onInstallPwa={() => void handleInstallPwa()}
@@ -1105,6 +1146,7 @@ function CrmWorkspace() {
             runningFollowups={runningFollowups}
             onSelectSection={setSettingsTab}
             onRunFollowups={() => void handleRunFollowups()}
+            onOpenInstallPwa={() => void handleInstallPwa()}
             onDirtyChange={(dirty) => {
               settingsDirtyRef.current = dirty;
             }}

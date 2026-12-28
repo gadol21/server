@@ -1,4 +1,20 @@
-import type { BusinessSettings, ProductConfig, StatusConfig } from "../shared/types.js";
+import type {
+  BusinessSettings,
+  ProductConfig,
+  PushNotificationPreferences,
+  StatusConfig,
+} from "../shared/types.js";
+
+export const DEFAULT_PUSH_PREFERENCES: PushNotificationPreferences = {
+  morning_digest_enabled: true,
+  morning_digest_time: "08:30",
+  upcoming_event_enabled: true,
+  upcoming_event_lead_minutes: 60,
+  payment_reminders_enabled: true,
+  payment_reminders_time: "18:00",
+  sumit_receipts_enabled: true,
+  calendar_and_followups_enabled: true,
+};
 
 export const DEFAULT_STATUSES: StatusConfig[] = [
   { key: "active", label: "לקוח פעיל", sort_order: 0 },

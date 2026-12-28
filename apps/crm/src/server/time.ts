@@ -41,6 +41,21 @@ export function todayStamp(timeZone = process.env.TZ || "Asia/Jerusalem"): strin
   return `${p.day}/${p.month}/${p.year}`;
 }
 
+export function localDateTimeParts(
+  date = new Date(),
+  timeZone = process.env.TZ || "Asia/Jerusalem",
+): { date: string; hour: number; minute: number; minutesOfDay: number } {
+  const p = partsInTz(date, timeZone);
+  const hour = Number.parseInt(p.hour!, 10);
+  const minute = Number.parseInt(p.minute!, 10);
+  return {
+    date: `${p.year}-${p.month}-${p.day}`,
+    hour,
+    minute,
+    minutesOfDay: hour * 60 + minute,
+  };
+}
+
 export function addDaysIso(days: number, from = new Date(), timeZone?: string): string {
   return formatLocalIso(new Date(from.getTime() + days * 86_400_000), timeZone);
 }

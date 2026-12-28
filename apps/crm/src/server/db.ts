@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
 import { normalizePaymentLinksByDuration } from "../shared/paymentLinks.js";
 import {
@@ -27,6 +28,8 @@ import {
   type PerformanceStatus,
   type ProductConfig,
   type ProductKind,
+  type PushNotificationPreferences,
+  type PushSubscriptionSummary,
   type RecurringLessonSeries,
   type RuntimeConfig,
   type StatusConfig,
@@ -40,6 +43,7 @@ import {
   DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE,
   DEFAULT_PAYMENT_REMINDER_BEFORE_TEMPLATE,
   DEFAULT_PRODUCTS,
+  DEFAULT_PUSH_PREFERENCES,
   DEFAULT_SETTINGS,
   DEFAULT_STATUSES,
   DEFAULT_VOCAL_LESSON_PRODUCT,
@@ -291,7 +295,116 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     UNIQUE KEY uq_calendar_lesson_imports_event (calendar_id, google_event_id),
     INDEX idx_calendar_lesson_imports_status (status, event_date)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS push_config (
+    id TINYINT PRIMARY KEY,
+    vapid_public_key VARCHAR(255) NOT NULL,
+    vapid_private_key VARCHAR(255) NOT NULL,
+    vapid_subject VARCHAR(255) NOT NULL DEFAULT '',
+    preferences_json TEXT NOT NULL,
+    updated_at VARCHAR(32) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint_hash CHAR(64) PRIMARY KEY,
+    endpoint VARCHAR(2048) NOT NULL,
+    p256dh VARCHAR(255) NOT NULL,
+    auth VARCHAR(255) NOT NULL,
+    user_agent VARCHAR(500) NOT NULL DEFAULT '',
+    device_label VARCHAR(120) NOT NULL DEFAULT '',
+    created_at VARCHAR(32) NOT NULL,
+    last_seen_at VARCHAR(32) NOT NULL,
+    last_sent_at VARCHAR(32) NULL,
+    INDEX idx_push_subscriptions_seen (last_seen_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS push_deliveries (
+    delivery_key VARCHAR(160) PRIMARY KEY,
+    category VARCHAR(40) NOT NULL,
+    sent_at VARCHAR(32) NOT NULL,
+    INDEX idx_push_deliveries_sent (sent_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
+
+export interface StoredPushConfig {
+  vapid_public_key: string;
+  vapid_private_key: string;
+  vapid_subject: string;
+  preferences: PushNotificationPreferences;
+}
+
+export interface StoredPushSubscription extends PushSubscriptionSummary {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string;
+}
+
+interface PushConfigRow extends RowDataPacket {
+  vapid_public_key: string;
+  vapid_private_key: string;
+  vapid_subject: string;
+  preferences_json: string;
+}
+
+interface PushSubscriptionRow extends RowDataPacket {
+  endpoint_hash: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string;
+  device_label: string;
+  created_at: string;
+  last_seen_at: string;
+  last_sent_at: string | null;
+}
+
+const MAX_PUSH_SUBSCRIPTIONS = 50;
+
+export function hashPushEndpoint(endpoint: string): string {
+  return crypto.createHash("sha256").update(endpoint).digest("hex");
+}
+
+export function normalizePushPreferences(raw: unknown): PushNotificationPreferences {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const timeRe = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const morningTime =
+    typeof obj.morning_digest_time === "string" && timeRe.test(obj.morning_digest_time)
+      ? obj.morning_digest_time
+      : DEFAULT_PUSH_PREFERENCES.morning_digest_time;
+  const paymentTime =
+    typeof obj.payment_reminders_time === "string" && timeRe.test(obj.payment_reminders_time)
+      ? obj.payment_reminders_time
+      : DEFAULT_PUSH_PREFERENCES.payment_reminders_time;
+  const rawLead = Number(obj.upcoming_event_lead_minutes);
+  const leadMinutes =
+    Number.isInteger(rawLead) && rawLead >= 15 && rawLead <= 240
+      ? rawLead
+      : DEFAULT_PUSH_PREFERENCES.upcoming_event_lead_minutes;
+
+  return {
+    morning_digest_enabled:
+      typeof obj.morning_digest_enabled === "boolean"
+        ? obj.morning_digest_enabled
+        : DEFAULT_PUSH_PREFERENCES.morning_digest_enabled,
+    morning_digest_time: morningTime,
+    upcoming_event_enabled:
+      typeof obj.upcoming_event_enabled === "boolean"
+        ? obj.upcoming_event_enabled
+        : DEFAULT_PUSH_PREFERENCES.upcoming_event_enabled,
+    upcoming_event_lead_minutes: leadMinutes,
+    payment_reminders_enabled:
+      typeof obj.payment_reminders_enabled === "boolean"
+        ? obj.payment_reminders_enabled
+        : DEFAULT_PUSH_PREFERENCES.payment_reminders_enabled,
+    payment_reminders_time: paymentTime,
+    sumit_receipts_enabled:
+      typeof obj.sumit_receipts_enabled === "boolean"
+        ? obj.sumit_receipts_enabled
+        : DEFAULT_PUSH_PREFERENCES.sumit_receipts_enabled,
+    calendar_and_followups_enabled:
+      typeof obj.calendar_and_followups_enabled === "boolean"
+        ? obj.calendar_and_followups_enabled
+        : DEFAULT_PUSH_PREFERENCES.calendar_and_followups_enabled,
+  };
+}
 
 interface CustomerRow extends RowDataPacket {
   id: number;
@@ -3905,4 +4018,188 @@ export class CrmStore {
       return result;
     });
   }
+
+  // ------------------------------------------------------- push notifications
+  async getPushConfig(): Promise<StoredPushConfig | null> {
+    const [rows] = await this.pool.query<PushConfigRow[]>(
+      "SELECT vapid_public_key, vapid_private_key, vapid_subject, preferences_json FROM push_config WHERE id = 1",
+    );
+    const row = rows[0];
+    if (!row) return null;
+    let parsedPrefs: unknown = null;
+    try {
+      parsedPrefs = JSON.parse(row.preferences_json);
+    } catch {
+      parsedPrefs = null;
+    }
+    return {
+      vapid_public_key: row.vapid_public_key,
+      vapid_private_key: row.vapid_private_key,
+      vapid_subject: row.vapid_subject,
+      preferences: normalizePushPreferences(parsedPrefs),
+    };
+  }
+
+  async ensurePushConfig(
+    vapidPublicKey: string,
+    vapidPrivateKey: string,
+    vapidSubject: string,
+  ): Promise<StoredPushConfig> {
+    const now = nowIso(this.tz);
+    await this.pool.execute(
+      `INSERT IGNORE INTO push_config
+        (id, vapid_public_key, vapid_private_key, vapid_subject, preferences_json, updated_at)
+       VALUES (1, ?, ?, ?, ?, ?)`,
+      [
+        vapidPublicKey,
+        vapidPrivateKey,
+        vapidSubject,
+        JSON.stringify(DEFAULT_PUSH_PREFERENCES),
+        now,
+      ],
+    );
+    const saved = await this.getPushConfig();
+    if (!saved) {
+      throw new ApiError("שגיאה באתחול הגדרות התראות Push", 500);
+    }
+    return saved;
+  }
+
+  async updatePushPreferences(
+    preferences: PushNotificationPreferences,
+  ): Promise<PushNotificationPreferences> {
+    const normalized = normalizePushPreferences(preferences);
+    await this.pool.execute(
+      "UPDATE push_config SET preferences_json = ?, updated_at = ? WHERE id = 1",
+      [JSON.stringify(normalized), nowIso(this.tz)],
+    );
+    return normalized;
+  }
+
+  async listPushSubscriptions(): Promise<StoredPushSubscription[]> {
+    const [rows] = await this.pool.query<PushSubscriptionRow[]>(
+      `SELECT endpoint_hash, endpoint, p256dh, auth, user_agent, device_label,
+              created_at, last_seen_at, last_sent_at
+       FROM push_subscriptions
+       ORDER BY last_seen_at DESC, created_at DESC`,
+    );
+    return rows.map((row) => ({
+      id: row.endpoint_hash,
+      endpoint: row.endpoint,
+      p256dh: row.p256dh,
+      auth: row.auth,
+      user_agent: row.user_agent,
+      device_label: row.device_label,
+      created_at: row.created_at,
+      last_seen_at: row.last_seen_at,
+      last_sent_at: row.last_sent_at ?? null,
+    }));
+  }
+
+  async hasPushSubscription(endpoint: string): Promise<string | null> {
+    const id = hashPushEndpoint(endpoint);
+    const [rows] = await this.pool.query<Array<RowDataPacket & { endpoint_hash: string }>>(
+      "SELECT endpoint_hash FROM push_subscriptions WHERE endpoint_hash = ? LIMIT 1",
+      [id],
+    );
+    return rows[0]?.endpoint_hash ?? null;
+  }
+
+  async upsertPushSubscription(input: {
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    user_agent: string;
+    device_label: string;
+  }): Promise<{ id: string; subscriber_count: number }> {
+    const id = hashPushEndpoint(input.endpoint);
+    const now = nowIso(this.tz);
+    return this.withTransaction(async (conn) => {
+      const [existing] = await conn.query<Array<RowDataPacket & { endpoint_hash: string }>>(
+        "SELECT endpoint_hash FROM push_subscriptions WHERE endpoint_hash = ? FOR UPDATE",
+        [id],
+      );
+      if (existing.length === 0) {
+        const [countRows] = await conn.query<Array<RowDataPacket & { cnt: number }>>(
+          "SELECT COUNT(*) AS cnt FROM push_subscriptions",
+        );
+        if (Number(countRows[0]?.cnt ?? 0) >= MAX_PUSH_SUBSCRIPTIONS) {
+          throw new ApiError("הגעת למספר המכשירים המרבי להתראות. הסירי מכשיר ישן ונסו שוב.", 409);
+        }
+        await conn.execute(
+          `INSERT INTO push_subscriptions
+            (endpoint_hash, endpoint, p256dh, auth, user_agent, device_label, created_at, last_seen_at, last_sent_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          [
+            id,
+            input.endpoint,
+            input.p256dh,
+            input.auth,
+            input.user_agent.slice(0, 500),
+            input.device_label.slice(0, 120),
+            now,
+            now,
+          ],
+        );
+      } else {
+        await conn.execute(
+          `UPDATE push_subscriptions
+           SET endpoint = ?, p256dh = ?, auth = ?, user_agent = ?, device_label = ?, last_seen_at = ?
+           WHERE endpoint_hash = ?`,
+          [
+            input.endpoint,
+            input.p256dh,
+            input.auth,
+            input.user_agent.slice(0, 500),
+            input.device_label.slice(0, 120),
+            now,
+            id,
+          ],
+        );
+      }
+      const [afterCount] = await conn.query<Array<RowDataPacket & { cnt: number }>>(
+        "SELECT COUNT(*) AS cnt FROM push_subscriptions",
+      );
+      return { id, subscriber_count: Number(afterCount[0]?.cnt ?? 0) };
+    });
+  }
+
+  async deletePushSubscriptionByEndpoint(endpoint: string): Promise<boolean> {
+    return this.deletePushSubscriptionById(hashPushEndpoint(endpoint));
+  }
+
+  async deletePushSubscriptionById(id: string): Promise<boolean> {
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "DELETE FROM push_subscriptions WHERE endpoint_hash = ?",
+      [id],
+    );
+    return res.affectedRows > 0;
+  }
+
+  async touchPushSubscriptionsSent(ids: readonly string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const placeholders = ids.map(() => "?").join(", ");
+    await this.pool.execute(
+      `UPDATE push_subscriptions SET last_sent_at = ? WHERE endpoint_hash IN (${placeholders})`,
+      [nowIso(this.tz), ...ids],
+    );
+  }
+
+  /** Atomically claims a push delivery key so restarts/concurrent ticks never double-send. */
+  async claimPushDelivery(deliveryKey: string, category: string): Promise<boolean> {
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "INSERT IGNORE INTO push_deliveries (delivery_key, category, sent_at) VALUES (?, ?, ?)",
+      [deliveryKey.slice(0, 160), category.slice(0, 40), nowIso(this.tz)],
+    );
+    return res.affectedRows > 0;
+  }
+
+  async pruneOldPushDeliveries(cutoffIso: string): Promise<number> {
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "DELETE FROM push_deliveries WHERE sent_at < ?",
+      [cutoffIso],
+    );
+    return res.affectedRows;
+  }
 }
+

@@ -10,6 +10,7 @@ import { createGoogleCalendarClient } from "./googleCalendar.js";
 import { createIncomeSheetClient } from "./incomeSheet.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
 import { OAuthServer } from "./oauth.js";
+import { PushManager } from "./push.js";
 import { FollowupScheduler } from "./scheduler.js";
 import { CrmService } from "./service.js";
 import { createReceiptAiCorrelator } from "./sumitCorrelator.js";
@@ -28,7 +29,18 @@ async function main(): Promise<void> {
   process.env.TZ = env.tz;
 
   const store = await CrmStore.connect(env.mysqlUrl, env.tz);
+  const pushManager = new PushManager({ store, env: env.push });
+  try {
+    await pushManager.init();
+  } catch (err) {
+    console.error("[push] initialization failed (continuing with push disabled):", err);
+  }
   const scheduler = new FollowupScheduler(store, env.smtp);
+  scheduler.setNotificationHook(async (event) => {
+    if (pushManager.enabled) {
+      await pushManager.handleRealtimeEvent(event);
+    }
+  });
   const incomeSheet = createIncomeSheetClient(env.incomeSheet);
   const googleCalendar = createGoogleCalendarClient(env.googleCalendar);
   const aiCorrelator = createReceiptAiCorrelator(env.gemini);
@@ -42,6 +54,19 @@ async function main(): Promise<void> {
     aiCorrelator,
     calendarLessonExtractor,
     sumitSync: env.sumitSync,
+    pushEnabled: pushManager.enabled,
+    notificationSink: async (event) => {
+      if (pushManager.enabled) {
+        await pushManager.handleRealtimeEvent({
+          kind: event.kind,
+          title: event.title,
+          body: event.body,
+          actionUrl: event.actionUrl,
+          tag: event.tag,
+          dedupeKey: event.dedupeKey,
+        });
+      }
+    },
   });
   let lastSumitCachePullMs = 0;
   const SUMIT_CACHE_PULL_INTERVAL_MS = 5 * 60_000;
@@ -60,10 +85,22 @@ async function main(): Promise<void> {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("HTTP 401")) {
           await store.notifyOnceIfUnread(null, "error", msg).catch(() => {});
+          if (pushManager.enabled) {
+            await pushManager.handleRealtimeEvent({
+              kind: "error",
+              title: "שגיאת חיבור ל-Sumit",
+              body: msg,
+              actionUrl: "/?sumitReview=1",
+              tag: "crm-sumit-auth-error",
+            });
+          }
         } else {
           console.warn(`[sumit] background cache pull skipped: ${msg}`);
         }
       }
+    }
+    if (pushManager.enabled) {
+      await pushManager.runScheduledChecks();
     }
   });
   const mcpHandler = createCrmMcpHandler(service);
@@ -78,6 +115,7 @@ async function main(): Promise<void> {
     mcpHandler,
     internalSumitSecret: env.sumitSync.internalSecret,
     oauth,
+    pushManager: pushManager.enabled ? pushManager : null,
   });
 
   scheduler.start(60_000);
@@ -105,7 +143,7 @@ async function main(): Promise<void> {
       : "on (poll)"
     : "off";
   console.log(
-    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | oauth-mcp=${oauthMode} | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${calendarMode} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
+    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | oauth-mcp=${oauthMode} | email=${mode} | push=${pushManager.enabled ? "on" : "off"} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${calendarMode} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
   );
 
   let shuttingDown = false;

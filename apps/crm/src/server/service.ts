@@ -214,6 +214,7 @@ export interface ActionRequiredNotificationEvent {
   customerId: number | null;
   actionUrl: string;
   tag: string;
+  dedupeKey?: string;
   missingFields?: CalendarLessonMissingField[];
 }
 
@@ -268,6 +269,7 @@ export interface CrmServiceDeps {
   aiCorrelator?: ReceiptAiCorrelator;
   calendarLessonExtractor?: CalendarLessonExtractor;
   notificationSink?: ActionRequiredNotificationSink;
+  pushEnabled?: boolean;
   sumitSync?: SumitSyncConfig;
   paymentSender?: PaymentMessageSender;
   nowMs?: () => number;
@@ -317,6 +319,7 @@ export class CrmService {
   readonly sumitSync: SumitSyncConfig;
   readonly paymentSender: PaymentMessageSender;
   private readonly notificationSink: ActionRequiredNotificationSink | null;
+  private readonly pushEnabled: boolean;
   private readonly nowMs: () => number;
   private readonly calendarSafetyPullIntervalMs: number;
   private readonly calendarWebhookDebounceMs: number;
@@ -353,6 +356,7 @@ export class CrmService {
     aiCorrelator,
     calendarLessonExtractor,
     notificationSink,
+    pushEnabled,
     sumitSync,
     paymentSender,
     nowMs,
@@ -367,6 +371,7 @@ export class CrmService {
     this.aiCorrelator = aiCorrelator ?? new NoopReceiptAiCorrelator();
     this.calendarLessonExtractor = calendarLessonExtractor ?? new NoopCalendarLessonExtractor();
     this.notificationSink = notificationSink ?? null;
+    this.pushEnabled = Boolean(pushEnabled);
     this.sumitSync = sumitSync ?? { budgetInternalUrl: "", internalSecret: "" };
     this.paymentSender = paymentSender ?? defaultPaymentSender;
     this.nowMs = nowMs ?? (() => Date.now());
@@ -382,6 +387,18 @@ export class CrmService {
       this.calendarWebhookTimer = null;
     }
     this.calendarWebhookRepullRequested = false;
+  }
+
+  private async dispatchNotificationSink(event: ActionRequiredNotificationEvent): Promise<void> {
+    if (!this.notificationSink) return;
+    try {
+      await this.notificationSink(event);
+    } catch (err) {
+      console.warn(
+        "[crm] notificationSink failed:",
+        err instanceof Error ? err.message : err,
+      );
+    }
   }
 
   async getState(): Promise<AppStateResponse> {
@@ -442,6 +459,7 @@ export class CrmService {
         google_calendar_configured: this.googleCalendar.enabled,
         google_calendar_target: this.googleCalendar.enabled ? this.googleCalendar.calendarId : "",
         gemini_configured: this.calendarLessonExtractor.enabled,
+        push_enabled: this.pushEnabled,
       },
     };
   }
@@ -685,6 +703,15 @@ export class CrmService {
     const warning = `סנכרון אקסל ההכנסות (${actionDesc}) נכשל: ${raw}`;
     console.warn(`[sheets] ${warning}`);
     await this.store.notifyOnceIfUnread(customerId, "error", warning).catch(() => {});
+    await this.dispatchNotificationSink({
+      notificationId: 0,
+      kind: "error",
+      title: "שגיאה בסנכרון אקסל ההכנסות",
+      body: warning,
+      customerId,
+      actionUrl: customerId ? `/?customer=${customerId}` : "/?section=performances",
+      tag: "crm-sheet-error",
+    });
     return warning;
   }
 
@@ -1001,6 +1028,15 @@ export class CrmService {
     const warning = `סנכרון יומן Google (${actionDesc}) נכשל: ${raw}`;
     console.warn(`[calendar] ${warning}`);
     await this.store.notifyOnceIfUnread(customerId, "error", warning).catch(() => {});
+    await this.dispatchNotificationSink({
+      notificationId: 0,
+      kind: "error",
+      title: "שגיאה בסנכרון יומן Google",
+      body: warning,
+      customerId,
+      actionUrl: "/?section=performances",
+      tag: "crm-calendar-error",
+    });
     return warning;
   }
 
@@ -1994,11 +2030,21 @@ export class CrmService {
             );
             if (!firstWarning) firstWarning = w;
           }
-          await this.store.notify(
+          const blockedText = `מחיקת ${title} של ${perf.customer_name} (${this.formatEventSlotHebrew(perf.event_date, perf.event_time)}) ביומן Google נחסמה כי האירוע ${reason} – האירוע שוחזר אוטומטית ליומן`;
+          const blockedNotifId = await this.store.notifyWithId(
             perf.customer_id,
             "calendar_warning",
-            `מחיקת ${title} של ${perf.customer_name} (${this.formatEventSlotHebrew(perf.event_date, perf.event_time)}) ביומן Google נחסמה כי האירוע ${reason} – האירוע שוחזר אוטומטית ליומן`,
+            blockedText,
           );
+          await this.dispatchNotificationSink({
+            notificationId: blockedNotifId,
+            kind: "calendar_warning",
+            title: "נחסמה מחיקת אירוע מוגן ביומן Google",
+            body: blockedText,
+            customerId: perf.customer_id,
+            actionUrl: `/?customer=${perf.customer_id}`,
+            tag: `crm-calendar-warning-${perf.id}`,
+          });
           pulledBlocked += 1;
           continue;
         }
@@ -2101,11 +2147,23 @@ export class CrmService {
           ? " (שים לב: האירוע כבר סומן כהתקיים)"
           : " (שים לב: האירוע כבר שולם)"
         : "";
-      await this.store.notify(
+      const changeText = `${title} של ${perf.customer_name} עודכן מיומן Google: ${changeParts.join(" · ")}${statusSuffix}`;
+      const changeNotifId = await this.store.notifyWithId(
         perf.customer_id,
         isProtected ? "calendar_warning" : "calendar_sync",
-        `${title} של ${perf.customer_name} עודכן מיומן Google: ${changeParts.join(" · ")}${statusSuffix}`,
+        changeText,
       );
+      if (isProtected) {
+        await this.dispatchNotificationSink({
+          notificationId: changeNotifId,
+          kind: "calendar_warning",
+          title: "שינוי ביומן Google לאירוע מוגן",
+          body: changeText,
+          customerId: perf.customer_id,
+          actionUrl: `/?customer=${perf.customer_id}`,
+          tag: `crm-calendar-warning-${perf.id}`,
+        });
+      }
       pulledUpdated += 1;
     }
 
@@ -3086,11 +3144,22 @@ export class CrmService {
             sheet_synced_at: null,
             resolved_at: null,
           });
-          await this.store.notify(
+          const refundText = `התקבל זיכוי מ-Sumit (${receiptLabel}) על סך ₪${amountShekels} מ-${receipt.customer || "לקוח"} – לטיפול ידני`;
+          const refundNotifId = await this.store.notifyWithId(
             null,
             "sumit_refund",
-            `התקבל זיכוי מ-Sumit (${receiptLabel}) על סך ₪${amountShekels} מ-${receipt.customer || "לקוח"} – לטיפול ידני`,
+            refundText,
           );
+          await this.dispatchNotificationSink({
+            notificationId: refundNotifId,
+            kind: "sumit_refund",
+            title: `זיכוי מ-Sumit (₪${amountShekels})`,
+            body: refundText,
+            customerId: null,
+            actionUrl: "/?sumitReview=1",
+            tag: `crm-sumit-refund-${receipt.doc_id}`,
+            dedupeKey: `sumit_refund:${receipt.doc_id}`,
+          });
           ingested += 1;
           refunds += 1;
           continue;
@@ -3137,13 +3206,27 @@ export class CrmService {
             sheet_synced_at: sheetResult.ok ? nowIso(this.store.tz) : null,
             resolved_at: nowIso(this.store.tz),
           });
-          await this.store.notify(
+          const matchedKind = sheetResult.warning ? "error" : "sumit_matched";
+          const matchedText = sheetResult.warning
+            ? `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}) סומנה כשולמה ב-CRM, אך עדכון האקסל נכשל: ${sheetResult.warning}`
+            : `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || target.customer_name}) הותאמה אוטומטית וסומנה כשולמה`;
+          const matchedNotifId = await this.store.notifyWithId(
             target.customer_id,
-            sheetResult.warning ? "error" : "sumit_matched",
-            sheetResult.warning
-              ? `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}) סומנה כשולמה ב-CRM, אך עדכון האקסל נכשל: ${sheetResult.warning}`
-              : `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || target.customer_name}) הותאמה אוטומטית וסומנה כשולמה`,
+            matchedKind,
+            matchedText,
           );
+          await this.dispatchNotificationSink({
+            notificationId: matchedNotifId,
+            kind: matchedKind,
+            title: sheetResult.warning
+              ? `שגיאה בעדכון אקסל לקבלה (₪${amountShekels})`
+              : `התקבל תשלום: ₪${amountShekels} · ${receipt.customer || target.customer_name}`,
+            body: matchedText,
+            customerId: target.customer_id,
+            actionUrl: `/?customer=${target.customer_id}`,
+            tag: `crm-sumit-matched-${receipt.doc_id}`,
+            dedupeKey: `sumit_matched:${receipt.doc_id}`,
+          });
           ingested += 1;
           autoMatched += 1;
           continue;
@@ -3180,11 +3263,22 @@ export class CrmService {
           sheet_synced_at: null,
           resolved_at: null,
         });
-        await this.store.notify(
+        const reviewText = `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || "לקוח"}) ממתינה לאישור התאמה`;
+        const reviewNotifId = await this.store.notifyWithId(
           aiSuggestion?.customer_id ?? det.customer_id,
           "sumit_review",
-          `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || "לקוח"}) ממתינה לאישור התאמה`,
+          reviewText,
         );
+        await this.dispatchNotificationSink({
+          notificationId: reviewNotifId,
+          kind: "sumit_review",
+          title: `קבלה לאישור מ-Sumit (₪${amountShekels})`,
+          body: reviewText,
+          customerId: aiSuggestion?.customer_id ?? det.customer_id,
+          actionUrl: "/?sumitReview=1",
+          tag: `crm-sumit-review-${receipt.doc_id}`,
+          dedupeKey: `sumit_review:${receipt.doc_id}`,
+        });
         ingested += 1;
         pendingReview += 1;
       } catch (err) {
@@ -3195,13 +3289,17 @@ export class CrmService {
         }
         errors += 1;
         console.error(`[sumit] failed to ingest receipt doc_id=${receipt.doc_id}:`, msg);
-        await this.store
-          .notifyOnceIfUnread(
-            null,
-            "error",
-            `קליטת קבלת Sumit #${receipt.number ?? receipt.doc_id} נכשלה: ${msg}`,
-          )
-          .catch(() => {});
+        const errText = `קליטת קבלת Sumit #${receipt.number ?? receipt.doc_id} נכשלה: ${msg}`;
+        await this.store.notifyOnceIfUnread(null, "error", errText).catch(() => {});
+        await this.dispatchNotificationSink({
+          notificationId: 0,
+          kind: "error",
+          title: "שגיאה בקליטת קבלה מ-Sumit",
+          body: errText,
+          customerId: null,
+          actionUrl: "/?sumitReview=1",
+          tag: `crm-sumit-error-${receipt.doc_id}`,
+        });
       }
     }
 

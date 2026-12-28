@@ -91,6 +91,7 @@ function writeInstallDismissed(dismissed: boolean): void {
 export interface ServiceWorkerCallbacks {
   onUpdateAvailable?: () => void;
   onAuthRequired?: () => void;
+  onPushNavigate?: (url: string) => void;
 }
 
 export function registerServiceWorker(callbacks: ServiceWorkerCallbacks = {}): () => void {
@@ -104,11 +105,13 @@ export function registerServiceWorker(callbacks: ServiceWorkerCallbacks = {}): (
 
   const onMessage = (event: MessageEvent) => {
     if (disposed) return;
-    const data = event.data as { type?: string } | null | undefined;
+    const data = event.data as { type?: string; url?: unknown } | null | undefined;
     if (data?.type === "shell-updated") {
       callbacks.onUpdateAvailable?.();
     } else if (data?.type === "auth-required") {
       callbacks.onAuthRequired?.();
+    } else if (data?.type === "push-navigate" && typeof data.url === "string" && data.url) {
+      callbacks.onPushNavigate?.(data.url);
     }
   };
 
@@ -278,3 +281,119 @@ export function useOnlineStatus(): boolean {
 
   return isOnline;
 }
+
+// ---- Web Push client helpers ----
+
+export interface BrowserPushSubscriptionPayload {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+}
+
+export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const output = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; i += 1) {
+    output[i] = rawData.charCodeAt(i);
+  }
+  return output;
+}
+
+export function isPushSupported(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    "serviceWorker" in navigator &&
+    "PushManager" in window &&
+    "Notification" in window
+  );
+}
+
+export function getNotificationPermission(): NotificationPermission | "unsupported" {
+  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+  return Notification.permission;
+}
+
+async function getReadySwRegistration(): Promise<ServiceWorkerRegistration> {
+  const existing = await navigator.serviceWorker.getRegistration("/");
+  if (!existing) {
+    await navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" });
+  }
+  return navigator.serviceWorker.ready;
+}
+
+export async function getExistingPushSubscription(): Promise<PushSubscription | null> {
+  if (!isPushSupported()) return null;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/");
+    if (!reg || !reg.pushManager) return null;
+    return await reg.pushManager.getSubscription();
+  } catch {
+    return null;
+  }
+}
+
+function arrayBuffersEqual(a: ArrayBuffer | null, b: Uint8Array): boolean {
+  if (!a || a.byteLength !== b.byteLength) return false;
+  const view = new Uint8Array(a);
+  for (let i = 0; i < view.length; i += 1) {
+    if (view[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export async function subscribeBrowserPush(
+  vapidPublicKey: string,
+): Promise<BrowserPushSubscriptionPayload> {
+  if (!isPushSupported()) {
+    throw new Error("הדפדפן הנוכחי אינו תומך בהתראות Push");
+  }
+
+  let permission = Notification.permission;
+  if (permission === "default") {
+    permission = await Notification.requestPermission();
+  }
+  if (permission !== "granted") {
+    throw new Error("הרשאת ההתראות נחסמה. ניתן לאפשר התראות בהגדרות הדפדפן.");
+  }
+
+  const reg = await getReadySwRegistration();
+  const appServerKey = urlBase64ToUint8Array(vapidPublicKey);
+
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && !arrayBuffersEqual(sub.options.applicationServerKey, appServerKey)) {
+    await sub.unsubscribe().catch(() => {});
+    sub = null;
+  }
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: appServerKey,
+    });
+  }
+
+  const json = sub.toJSON();
+  if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+    throw new Error("לא ניתן להשלים את רישום המכשיר להתראות");
+  }
+  return {
+    endpoint: json.endpoint,
+    keys: {
+      p256dh: json.keys.p256dh,
+      auth: json.keys.auth,
+    },
+  };
+}
+
+export async function unsubscribeBrowserPush(): Promise<string | null> {
+  const sub = await getExistingPushSubscription();
+  if (!sub) return null;
+  const endpoint = sub.endpoint;
+  await sub.unsubscribe().catch(() => {});
+  return endpoint;
+}
+

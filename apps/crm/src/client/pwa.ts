@@ -257,6 +257,87 @@ export function registerServiceWorker(callbacks: ServiceWorkerCallbacks = {}): (
   };
 }
 
+export interface LaunchParamsLike {
+  readonly targetURL?: string | null;
+}
+
+export interface LaunchQueueLike {
+  setConsumer(consumer: (launchParams: LaunchParamsLike) => void): void;
+}
+
+interface OriginLike {
+  isSameOrigin(other: OriginLike): boolean;
+}
+
+interface OriginConstructorLike {
+  from(value: unknown): OriginLike;
+}
+
+/**
+ * Parses `rawUrl` against `currentOrigin` and returns the URL only when it is same-origin
+ * (rejecting invalid URLs, opaque origins, and cross-origin targets).
+ */
+export function parseSameOriginUrl(
+  rawUrl: string,
+  currentOrigin = typeof window !== "undefined" ? window.location.origin : "",
+): URL | null {
+  if (!rawUrl || !currentOrigin) return null;
+  try {
+    const parsed = new URL(rawUrl, currentOrigin);
+    const originCtor = (globalThis as { Origin?: OriginConstructorLike }).Origin;
+    if (originCtor && typeof originCtor.from === "function") {
+      return originCtor.from(parsed).isSameOrigin(originCtor.from(currentOrigin)) ? parsed : null;
+    }
+    const base = new URL(currentOrigin);
+    return parsed.origin !== "null" && parsed.origin === base.origin ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+const INITIAL_LAUNCH_DEDUPE_WINDOW_MS = 1_500;
+
+/**
+ * Subscribes to the Web App Launch Handler API (`window.launchQueue`) so captured links and
+ * shortcuts focus and reuse an already-open PWA window instead of opening duplicate windows.
+ * Skips a single initial launch matching `initialHref` during startup so cold starts are not
+ * processed twice.
+ */
+export function registerLaunchQueueConsumer(
+  onLaunchUrl: (url: string) => void,
+  initialHref?: string,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const win = window as Window & { launchQueue?: LaunchQueueLike };
+  const queue = win.launchQueue;
+  if (!queue || typeof queue.setConsumer !== "function") {
+    return () => {};
+  }
+
+  let disposed = false;
+  const registeredAt = Date.now();
+  let pendingInitialHref = initialHref ?? null;
+
+  queue.setConsumer((launchParams) => {
+    if (disposed) return;
+    const targetUrl =
+      typeof launchParams?.targetURL === "string" ? launchParams.targetURL.trim() : "";
+    if (!targetUrl) return;
+    if (pendingInitialHref !== null) {
+      const initial = pendingInitialHref;
+      pendingInitialHref = null;
+      if (targetUrl === initial && Date.now() - registeredAt < INITIAL_LAUNCH_DEDUPE_WINDOW_MS) {
+        return;
+      }
+    }
+    onLaunchUrl(targetUrl);
+  });
+
+  return () => {
+    disposed = true;
+  };
+}
+
 export interface PwaInstallState {
   isInstalled: boolean;
   canPromptInstall: boolean;

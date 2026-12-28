@@ -9,9 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/client/App.js";
 import {
   isIosDevice,
+  parseSameOriginUrl,
   parseStartupParams,
   reauthUrl,
+  registerLaunchQueueConsumer,
   registerServiceWorker,
+  type LaunchParamsLike,
 } from "../src/client/pwa.js";
 import { THEME_COLOR_DARK, THEME_COLOR_LIGHT, applyThemePreference } from "../src/client/theme.js";
 import { createApp } from "../src/server/app.js";
@@ -151,6 +154,8 @@ describe("PWA manifest, icons, and HTML metadata", () => {
       start_url: string;
       scope: string;
       display: string;
+      handle_links?: string;
+      launch_handler?: { client_mode: string | string[] };
       lang: string;
       dir: string;
       theme_color: string;
@@ -163,6 +168,8 @@ describe("PWA manifest, icons, and HTML metadata", () => {
     expect(manifest.start_url).toBe("/");
     expect(manifest.scope).toBe("/");
     expect(manifest.display).toBe("standalone");
+    expect(manifest.handle_links).toBe("preferred");
+    expect(manifest.launch_handler).toEqual({ client_mode: ["focus-existing", "auto"] });
     expect(manifest.lang).toBe("he");
     expect(manifest.dir).toBe("rtl");
     expect(manifest.theme_color).toBe("#2643A8");
@@ -639,6 +646,125 @@ describe("PWA React UI integration", () => {
 
     expect(await screen.findByText("נועה קיימת")).toBeTruthy();
     expect(screen.getByText(/נמצא לקוח קיים עם פרט זה/)).toBeTruthy();
+  });
+
+  it("handles captured Meta Leads links in an already-open CRM PWA via window.launchQueue without losing state on bare icon launches", async () => {
+    let launchConsumer: ((params: LaunchParamsLike) => void) | null = null;
+    const setConsumer = vi.fn((fn: (params: LaunchParamsLike) => void) => {
+      launchConsumer = fn;
+    });
+    Object.defineProperty(window, "launchQueue", {
+      configurable: true,
+      value: { setConsumer },
+    });
+
+    try {
+      const stateWithVocal: AppStateResponse = {
+        ...makeState(),
+        config: {
+          ...makeState().config,
+          products: {
+            sing_along: { title: "שירה בציבור", kind: "performance" },
+            vocal_lesson: { title: "שיעור פיתוח קול", kind: "lesson" },
+          },
+        },
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => jsonResponse(stateWithVocal)),
+      );
+
+      // Start already open on the Performances section
+      window.history.replaceState(null, "", "/?section=performances");
+      render(<App />);
+
+      await waitFor(() => {
+        expect(setConsumer).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByText("יצירת לקוח/ה")).toBeNull();
+
+      // Same-origin helper checks
+      expect(parseSameOriginUrl("/?action=new-customer", "https://crm.example.com")?.pathname).toBe("/");
+      expect(parseSameOriginUrl("https://evil.example.com/?action=new-customer", "https://crm.example.com")).toBeNull();
+      expect(parseSameOriginUrl("javascript:alert(1)", "https://crm.example.com")).toBeNull();
+
+      // 1. Cold-start launch matching initialHref is ignored (not double-handled)
+      act(() => {
+        launchConsumer?.({ targetURL: window.location.href });
+      });
+      expect(screen.queryByText("יצירת לקוח/ה")).toBeNull();
+
+      // 2. Bare start_url icon click leaves existing view untouched
+      act(() => {
+        launchConsumer?.({ targetURL: `${window.location.origin}/` });
+      });
+      expect(screen.queryByText("יצירת לקוח/ה")).toBeNull();
+      expect(window.location.search).toContain("section=performances");
+
+      // 3. Cross-origin launch URL is ignored
+      act(() => {
+        launchConsumer?.({
+          targetURL: "https://other.example.com/?action=new-customer&full_name=Evil",
+        });
+      });
+      expect(screen.queryByText("יצירת לקוח/ה")).toBeNull();
+
+      // 4. Captured Meta Leads link opens prefilled vocal student dialog in the existing window
+      act(() => {
+        launchConsumer?.({
+          targetURL: `${window.location.origin}/?action=new-customer&vocal_student=1&full_name=%D7%AA%D7%9E%D7%A8+%D7%9C%D7%95%D7%99&phone=0541112233&notes=%D7%9C%D7%99%D7%93+%D7%9E-Facebook`,
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("יצירת לקוח/ה")).toBeTruthy();
+      });
+      expect(document.querySelector<HTMLInputElement>('input[name="full_name"]')?.value).toBe("תמר לוי");
+      expect(document.querySelector<HTMLInputElement>('input[name="phone"]')?.value).toBe("0541112233");
+      expect(document.querySelector<HTMLTextAreaElement>('textarea[name="notes"]')?.value).toBe(
+        "ליד מ-Facebook",
+      );
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="products"][value="vocal_lesson"]')
+          ?.checked,
+      ).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, "launchQueue");
+    }
+  });
+
+  it("registerLaunchQueueConsumer dedupes only the first initial launch and stops after dispose", () => {
+    const consumers: Array<(params: LaunchParamsLike) => void> = [];
+    Object.defineProperty(window, "launchQueue", {
+      configurable: true,
+      value: {
+        setConsumer: (fn: (params: LaunchParamsLike) => void) => {
+          consumers.push(fn);
+        },
+      },
+    });
+    try {
+      const received: string[] = [];
+      const initial = "https://crm.example.com/?action=new-customer&full_name=Noa";
+      const dispose = registerLaunchQueueConsumer((u) => received.push(u), initial);
+      expect(consumers).toHaveLength(1);
+      const fire = consumers[0]!;
+
+      // Initial cold-start replay is skipped once
+      fire({ targetURL: initial });
+      expect(received).toEqual([]);
+
+      // Clicking the same link again later IS delivered
+      fire({ targetURL: initial });
+      expect(received).toEqual([initial]);
+
+      // After dispose, further launches are ignored
+      dispose();
+      fire({ targetURL: "https://crm.example.com/?view=today" });
+      expect(received).toEqual([initial]);
+    } finally {
+      Reflect.deleteProperty(window, "launchQueue");
+    }
   });
 
   it("shows offline strip when connectivity drops and hides it when online returns", async () => {

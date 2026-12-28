@@ -53,6 +53,14 @@ export class ApiError extends Error {
   }
 }
 
+export interface GoogleCalendarWatchChannel {
+  channelId: string;
+  resourceId: string;
+  token: string;
+  webhookUrl: string;
+  expirationMs: number;
+}
+
 // Physical MySQL table `leads` and foreign-key columns `lead_id` are kept as-is
 // for non-destructive backwards compatibility with the live production database and safe rollbacks.
 const SCHEMA_STATEMENTS: readonly string[] = [
@@ -246,6 +254,11 @@ const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS google_calendar_sync_state (
     calendar_id VARCHAR(255) PRIMARY KEY,
     sync_token TEXT NULL,
+    watch_channel_id VARCHAR(128) NULL,
+    watch_resource_id VARCHAR(255) NULL,
+    watch_token VARCHAR(255) NULL,
+    watch_webhook_url VARCHAR(512) NULL,
+    watch_expiration_ms BIGINT NULL,
     updated_at VARCHAR(32) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
@@ -1325,6 +1338,16 @@ export class CrmStore {
     );
   }
 
+  private async ensureGoogleCalendarSyncStateColumns(): Promise<void> {
+    await this.ensureColumns("google_calendar_sync_state", [
+      ["watch_channel_id", "ALTER TABLE google_calendar_sync_state ADD COLUMN watch_channel_id VARCHAR(128) NULL"],
+      ["watch_resource_id", "ALTER TABLE google_calendar_sync_state ADD COLUMN watch_resource_id VARCHAR(255) NULL"],
+      ["watch_token", "ALTER TABLE google_calendar_sync_state ADD COLUMN watch_token VARCHAR(255) NULL"],
+      ["watch_webhook_url", "ALTER TABLE google_calendar_sync_state ADD COLUMN watch_webhook_url VARCHAR(512) NULL"],
+      ["watch_expiration_ms", "ALTER TABLE google_calendar_sync_state ADD COLUMN watch_expiration_ms BIGINT NULL"],
+    ]);
+  }
+
   private async initSchema(): Promise<void> {
     for (const ddl of SCHEMA_STATEMENTS) {
       await this.pool.query(ddl);
@@ -1334,6 +1357,7 @@ export class CrmStore {
     await this.ensureSettingsColumns();
     await this.ensurePerformanceColumns();
     await this.ensureRecurringSeriesColumns();
+    await this.ensureGoogleCalendarSyncStateColumns();
 
     // Seed default business settings if missing.
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
@@ -3065,6 +3089,80 @@ export class CrmStore {
        VALUES (?, ?, ?)
        ON DUPLICATE KEY UPDATE sync_token = VALUES(sync_token), updated_at = VALUES(updated_at)`,
       [cleanId, syncToken, updatedAt],
+    );
+  }
+
+  async getGoogleCalendarWatchChannel(calendarId: string): Promise<GoogleCalendarWatchChannel | null> {
+    const cleanId = calendarId.trim();
+    if (!cleanId) return null;
+    const [rows] = await this.pool.query<
+      Array<
+        RowDataPacket & {
+          watch_channel_id: string | null;
+          watch_resource_id: string | null;
+          watch_token: string | null;
+          watch_webhook_url: string | null;
+          watch_expiration_ms: number | string | null;
+        }
+      >
+    >(
+      `SELECT watch_channel_id, watch_resource_id, watch_token, watch_webhook_url, watch_expiration_ms
+       FROM google_calendar_sync_state
+       WHERE calendar_id = ?`,
+      [cleanId],
+    );
+    const row = rows[0];
+    if (
+      !row ||
+      !row.watch_channel_id ||
+      !row.watch_resource_id ||
+      !row.watch_token ||
+      !row.watch_webhook_url ||
+      row.watch_expiration_ms === null ||
+      row.watch_expiration_ms === undefined
+    ) {
+      return null;
+    }
+    const expirationMs = Number(row.watch_expiration_ms);
+    if (!Number.isFinite(expirationMs) || expirationMs <= 0) {
+      return null;
+    }
+    return {
+      channelId: row.watch_channel_id,
+      resourceId: row.watch_resource_id,
+      token: row.watch_token,
+      webhookUrl: row.watch_webhook_url,
+      expirationMs,
+    };
+  }
+
+  async saveGoogleCalendarWatchChannel(
+    calendarId: string,
+    channel: GoogleCalendarWatchChannel | null,
+  ): Promise<void> {
+    const cleanId = calendarId.trim();
+    if (!cleanId) return;
+    const updatedAt = nowIso(this.tz);
+    await this.pool.execute(
+      `INSERT INTO google_calendar_sync_state
+         (calendar_id, sync_token, watch_channel_id, watch_resource_id, watch_token, watch_webhook_url, watch_expiration_ms, updated_at)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         watch_channel_id = VALUES(watch_channel_id),
+         watch_resource_id = VALUES(watch_resource_id),
+         watch_token = VALUES(watch_token),
+         watch_webhook_url = VALUES(watch_webhook_url),
+         watch_expiration_ms = VALUES(watch_expiration_ms),
+         updated_at = VALUES(updated_at)`,
+      [
+        cleanId,
+        channel?.channelId ?? null,
+        channel?.resourceId ?? null,
+        channel?.token ?? null,
+        channel?.webhookUrl ?? null,
+        channel ? Math.floor(channel.expirationMs) : null,
+        updatedAt,
+      ],
     );
   }
 

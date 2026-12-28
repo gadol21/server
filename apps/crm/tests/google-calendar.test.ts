@@ -28,6 +28,8 @@ import {
   type GoogleCalendarEventInput,
   type GoogleCalendarListChangesResult,
   type GoogleCalendarRemoteEvent,
+  type GoogleCalendarWatchInput,
+  type GoogleCalendarWatchResponse,
 } from "../src/server/googleCalendar.js";
 import type { IncomeSheetClient } from "../src/server/incomeSheet.js";
 import type { FollowupScheduler } from "../src/server/scheduler.js";
@@ -85,20 +87,27 @@ function makeFakeServiceAccountB64(): { b64: string; email: string } {
 class FakeGoogleCalendarClient implements GoogleCalendarClient {
   readonly enabled = true;
   readonly calendarId: string;
+  webhookUrl: string | null;
   events = new Map<string, GoogleCalendarEventInput>();
   upsertCalls: Array<{ existingEventId: string | null; input: GoogleCalendarEventInput }> = [];
   deleteCalls: string[] = [];
   listChangesCalls: Array<string | null> = [];
+  watchCalls: GoogleCalendarWatchInput[] = [];
+  stopCalls: Array<{ channelId: string; resourceId: string }> = [];
   pendingRemoteChanges: GoogleCalendarRemoteEvent[] = [];
   nextSyncTokenValue = "sync_tok_1";
   syncTokenSeq = 1;
   nextId = 1;
+  nextResourceSeq = 1;
   failNextUpsertWith: Error | null = null;
   failNextDeleteWith: Error | null = null;
   failNextListChangesWith: Error | null = null;
+  failNextWatchWith: Error | null = null;
+  onWatchEvents: ((input: GoogleCalendarWatchInput) => Promise<void>) | null = null;
 
-  constructor(calendarId = "owner@gmail.com") {
+  constructor(calendarId = "owner@gmail.com", webhookUrl: string | null = null) {
     this.calendarId = calendarId;
+    this.webhookUrl = webhookUrl;
   }
 
   async upsertEvent(
@@ -137,6 +146,27 @@ class FakeGoogleCalendarClient implements GoogleCalendarClient {
     const nextSyncToken = `sync_tok_${this.syncTokenSeq++}`;
     this.nextSyncTokenValue = nextSyncToken;
     return { items, nextSyncToken };
+  }
+
+  async watchEvents(input: GoogleCalendarWatchInput): Promise<GoogleCalendarWatchResponse> {
+    this.watchCalls.push(input);
+    if (this.onWatchEvents) {
+      await this.onWatchEvents(input);
+    }
+    if (this.failNextWatchWith) {
+      const err = this.failNextWatchWith;
+      this.failNextWatchWith = null;
+      throw err;
+    }
+    return {
+      channelId: input.channelId,
+      resourceId: `res_${this.nextResourceSeq++}`,
+      expirationMs: input.expirationMs,
+    };
+  }
+
+  async stopChannel(channelId: string, resourceId: string): Promise<void> {
+    this.stopCalls.push({ channelId, resourceId });
   }
 }
 
@@ -533,6 +563,10 @@ class MiniCalendarStore implements CrmStorePort {
       .map((p) => this.hydrate(p));
   }
   calendarSyncTokens = new Map<string, string | null>();
+  calendarWatchChannels = new Map<
+    string,
+    { channelId: string; resourceId: string; token: string; webhookUrl: string; expirationMs: number } | null
+  >();
   async findPerformanceByGoogleEventId(googleEventId: string): Promise<Performance | null> {
     const found = this.performances.find((p) => p.google_event_id === googleEventId);
     return found ? this.hydrate(found) : null;
@@ -548,6 +582,15 @@ class MiniCalendarStore implements CrmStorePort {
   }
   async saveGoogleCalendarSyncToken(calendarId: string, syncToken: string | null): Promise<void> {
     this.calendarSyncTokens.set(calendarId, syncToken);
+  }
+  async getGoogleCalendarWatchChannel(calendarId: string) {
+    return this.calendarWatchChannels.get(calendarId) ?? null;
+  }
+  async saveGoogleCalendarWatchChannel(
+    calendarId: string,
+    channel: { channelId: string; resourceId: string; token: string; webhookUrl: string; expirationMs: number } | null,
+  ): Promise<void> {
+    this.calendarWatchChannels.set(calendarId, channel);
   }
   async getSumitReceipt() {
     return null;
@@ -690,6 +733,7 @@ describe("Google Calendar event formatting & timezone math", () => {
       serviceAccountRaw: "abc",
       calendarId: "my.personal@gmail.com",
       timeZone: "Asia/Jerusalem",
+      webhookUrl: null,
     });
   });
 });
@@ -1445,3 +1489,402 @@ describe("Two-way Google Calendar pull sync", () => {
     expect(calendar.events.get(p1.google_event_id!)?.location).toBe("ירושלים (Calendar חדש)");
   });
 });
+
+describe("Google Calendar push notifications & hourly fallback polling", () => {
+  it("derives googleCalendar.webhookUrl from HTTPS PUBLIC_URL (or legacy OAUTH_PUBLIC_URL), disabling push for loopback HTTP", () => {
+    const { b64 } = makeFakeServiceAccountB64();
+    const base = {
+      MYSQL_URL: "mysql://root:crm@127.0.0.1:3306/crm",
+      GOOGLE_SERVICE_ACCOUNT_JSON_B64: b64,
+      GOOGLE_CALENDAR_ID: "owner@gmail.com",
+    };
+
+    const withPublic = loadEnvConfig({ ...base, PUBLIC_URL: "https://crm.example.com/" });
+    expect(withPublic.googleCalendar?.webhookUrl).toBe(
+      "https://crm.example.com/webhooks/google-calendar",
+    );
+
+    // Loopback http is valid for local OAuth dev, but Google Calendar webhooks require public HTTPS.
+    const withLocalHttp = loadEnvConfig({ ...base, PUBLIC_URL: "http://localhost:3000" });
+    expect(withLocalHttp.publicUrl).toBe("http://localhost:3000");
+    expect(withLocalHttp.googleCalendar?.webhookUrl).toBeNull();
+
+    // Legacy OAUTH_PUBLIC_URL fallback (when full OAuth config is set) also enables calendar push.
+    const withLegacyOAuth = loadEnvConfig({
+      ...base,
+      OAUTH_PUBLIC_URL: "https://legacy.example.com",
+      OAUTH_ALLOWED_EMAILS: "owner@gmail.com",
+      GOOGLE_CLIENT_ID: "cid",
+      GOOGLE_CLIENT_SECRET: "csec",
+      OAUTH_TOKEN_SECRET: "x".repeat(32),
+    });
+    expect(withLegacyOAuth.googleCalendar?.webhookUrl).toBe(
+      "https://legacy.example.com/webhooks/google-calendar",
+    );
+  });
+
+  it("GoogleCalendarApiClient.watchEvents and stopChannel send the expected REST calls and handle domain verification / 404", async () => {
+    const { b64 } = makeFakeServiceAccountB64();
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    let nextWatchStatus = 200;
+    let nextWatchBody: unknown = {
+      kind: "api#channel",
+      id: "chan-abc",
+      resourceId: "res-xyz",
+      expiration: "1900000000000",
+    };
+    let nextStopStatus = 204;
+
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? "GET";
+      if (url === "https://oauth2.googleapis.com/token") {
+        return new Response(JSON.stringify({ access_token: "tok-1", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const parsedBody = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      calls.push({ url, method, body: parsedBody });
+      if (url.endsWith("/events/watch")) {
+        return new Response(JSON.stringify(nextWatchBody), {
+          status: nextWatchStatus,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/channels/stop")) {
+        return new Response(null, { status: nextStopStatus });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    const client = new GoogleCalendarApiClient(
+      {
+        serviceAccountRaw: b64,
+        calendarId: "owner@gmail.com",
+        timeZone: "Asia/Jerusalem",
+        webhookUrl: "https://crm.example.com/webhooks/google-calendar",
+      },
+      fakeFetch,
+    );
+
+    const watchRes = await client.watchEvents({
+      channelId: "chan-abc",
+      address: "https://crm.example.com/webhooks/google-calendar",
+      token: "secret-tok",
+      expirationMs: 1_900_000_000_000,
+    });
+    expect(watchRes).toEqual({
+      channelId: "chan-abc",
+      resourceId: "res-xyz",
+      expirationMs: 1_900_000_000_000,
+    });
+    expect(calls[0]).toEqual({
+      url: "https://www.googleapis.com/calendar/v3/calendars/owner%40gmail.com/events/watch",
+      method: "POST",
+      body: {
+        id: "chan-abc",
+        type: "web_hook",
+        address: "https://crm.example.com/webhooks/google-calendar",
+        token: "secret-tok",
+        expiration: "1900000000000",
+      },
+    });
+
+    // stopChannel is idempotent on 204 and 404
+    await client.stopChannel("chan-abc", "res-xyz");
+    expect(calls[1]).toEqual({
+      url: "https://www.googleapis.com/calendar/v3/channels/stop",
+      method: "POST",
+      body: { id: "chan-abc", resourceId: "res-xyz" },
+    });
+    nextStopStatus = 404;
+    await expect(client.stopChannel("chan-abc", "res-xyz")).resolves.toBeUndefined();
+
+    // Domain verification error surfaces actionable message
+    nextWatchStatus = 401;
+    nextWatchBody = {
+      error: {
+        code: 401,
+        message: "Unauthorized WebHook callback channel: https://crm.example.com/webhooks/google-calendar",
+      },
+    };
+    await expect(
+      client.watchEvents({
+        channelId: "chan-fail",
+        address: "https://crm.example.com/webhooks/google-calendar",
+        token: "secret-tok",
+        expirationMs: 1_900_000_000_000,
+      }),
+    ).rejects.toThrow(/Google Search Console/);
+  });
+
+  it("reuses persisted watch channel across restarts, renews before expiry (stopping old channel), and falls back to polling on failure", async () => {
+    const store = new MiniCalendarStore();
+    const webhookUrl = "https://crm.example.com/webhooks/google-calendar";
+    const calendar = new FakeGoogleCalendarClient("owner@gmail.com", webhookUrl);
+    let now = 1_800_000_000_000;
+
+    const makeSvc = () =>
+      new CrmService({
+        store,
+        smtp: SIMULATED_SMTP,
+        scheduler: { runNow: vi.fn(async () => {}) } as unknown as FollowupScheduler,
+        googleCalendar: calendar,
+        nowMs: () => now,
+        calendarSafetyPullIntervalMs: 60 * 60_000,
+        calendarWebhookDebounceMs: 0,
+      });
+
+    // First boot registers a new watch channel
+    const svc1 = makeSvc();
+    expect(await svc1.ensureGoogleCalendarWatchChannel()).toBe(true);
+    expect(calendar.watchCalls).toHaveLength(1);
+    const saved1 = await store.getGoogleCalendarWatchChannel("owner@gmail.com");
+    expect(saved1).not.toBeNull();
+    expect(saved1?.webhookUrl).toBe(webhookUrl);
+    expect(saved1?.resourceId).toBe("res_1");
+
+    // Simulated container restart/upgrade: new CrmService reuses persisted channel with 0 watch calls
+    now += 2 * 24 * 60 * 60_000; // +2 days (still > 24h left)
+    const svc2 = makeSvc();
+    expect(await svc2.ensureGoogleCalendarWatchChannel()).toBe(true);
+    expect(calendar.watchCalls).toHaveLength(1);
+    expect(calendar.stopCalls).toHaveLength(0);
+
+    // Advance into the <24h renewal window: creates new channel first, then stops old channel
+    now += 4.5 * 24 * 60 * 60_000; // +6.5 days total (~12h left)
+    expect(await svc2.ensureGoogleCalendarWatchChannel()).toBe(true);
+    expect(calendar.watchCalls).toHaveLength(2);
+    expect(calendar.stopCalls).toEqual([{ channelId: saved1!.channelId, resourceId: "res_1" }]);
+    const saved2 = await store.getGoogleCalendarWatchChannel("owner@gmail.com");
+    expect(saved2?.resourceId).toBe("res_2");
+    expect(saved2?.channelId).not.toBe(saved1!.channelId);
+
+    // Webhook URL change forces replacement and stops old channel
+    calendar.webhookUrl = "https://crm2.example.com/webhooks/google-calendar";
+    expect(await svc2.ensureGoogleCalendarWatchChannel()).toBe(true);
+    expect(calendar.watchCalls).toHaveLength(3);
+    expect(calendar.stopCalls).toHaveLength(2);
+    expect(calendar.stopCalls[1]).toEqual({ channelId: saved2!.channelId, resourceId: "res_2" });
+
+    // Failure to register when no valid channel exists falls back to active polling
+    await store.saveGoogleCalendarWatchChannel("owner@gmail.com", null);
+    calendar.failNextWatchWith = new Error("domain not verified");
+    const svc3 = makeSvc();
+    expect(await svc3.ensureGoogleCalendarWatchChannel()).toBe(false);
+    await svc3.syncDueEventsToGoogleCalendar(true);
+    await svc3.syncDueEventsToGoogleCalendar(true);
+    // Without an active watch channel, background sweeps keep polling on every tick
+    expect(calendar.listChangesCalls).toHaveLength(2);
+  });
+
+  it("reduces background polling to once per hour when push watch is active while still pushing dirty CRM events immediately", async () => {
+    const store = new MiniCalendarStore();
+    const webhookUrl = "https://crm.example.com/webhooks/google-calendar";
+    const calendar = new FakeGoogleCalendarClient("owner@gmail.com", webhookUrl);
+    let now = 1_800_000_000_000;
+
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler: { runNow: vi.fn(async () => {}) } as unknown as FollowupScheduler,
+      googleCalendar: calendar,
+      nowMs: () => now,
+      calendarSafetyPullIntervalMs: 60 * 60_000,
+      calendarWebhookDebounceMs: 0,
+    });
+
+    // Boot sweep #1: registers watch + performs initial pull
+    await service.syncDueEventsToGoogleCalendar(true);
+    expect(calendar.watchCalls).toHaveLength(1);
+    expect(calendar.listChangesCalls).toHaveLength(1);
+
+    // Sweeps within the hour: 0 listChanges calls
+    now += 60_000;
+    await service.syncDueEventsToGoogleCalendar(true);
+    now += 30 * 60_000;
+    await service.syncDueEventsToGoogleCalendar(true);
+    expect(calendar.listChangesCalls).toHaveLength(1);
+
+    // Dirty CRM event created while push is active is still pushed on the next 60s sweep without polling
+    const customer = await store.createCustomer({ full_name: "דנה" });
+    const { performance: rawPerf } = await store.createPerformance({
+      customer_id: customer.id,
+      product_key: "solo",
+      event_kind: "performance",
+      event_date: "2099-08-10",
+      event_time: "18:00",
+      duration_minutes: 60,
+    });
+    expect(rawPerf.google_event_id).toBeNull();
+    now += 60_000;
+    await service.syncDueEventsToGoogleCalendar(true);
+    expect(calendar.listChangesCalls).toHaveLength(1);
+    expect(calendar.upsertCalls).toHaveLength(1);
+    expect((await store.getPerformance(rawPerf.id)).google_event_id).toBe("gcal_evt_1");
+
+    // Once 1 hour has elapsed since the last pull, safety-net poll runs
+    now += 30 * 60_000; // total > 60m since last pull
+    await service.syncDueEventsToGoogleCalendar(true);
+    expect(calendar.listChangesCalls).toHaveLength(2);
+    service.close();
+  });
+
+  it("validates webhook headers, accepts early sync handshake during watch registration, and triggers incremental pull on exists", async () => {
+    const store = new MiniCalendarStore();
+    const webhookUrl = "https://crm.example.com/webhooks/google-calendar";
+    const calendar = new FakeGoogleCalendarClient("owner@gmail.com", webhookUrl);
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler: { runNow: vi.fn(async () => {}) } as unknown as FollowupScheduler,
+      googleCalendar: calendar,
+      calendarWebhookDebounceMs: 0,
+    });
+    const app = createApp({
+      store: store as unknown as CrmStore,
+      smtp: SIMULATED_SMTP,
+      scheduler: { runNow: vi.fn(async () => {}) } as unknown as FollowupScheduler,
+      service,
+    });
+
+    // Simulate Google delivering the initial `sync` webhook BEFORE `watchEvents` returns
+    let earlySyncStatus = 0;
+    calendar.onWatchEvents = async (input) => {
+      const res = await app.request("https://crm.example.com/webhooks/google-calendar", {
+        method: "POST",
+        headers: {
+          "X-Goog-Channel-ID": input.channelId,
+          "X-Goog-Channel-Token": input.token,
+          "X-Goog-Resource-ID": "res_1",
+          "X-Goog-Resource-State": "sync",
+          "X-Goog-Message-Number": "1",
+        },
+      });
+      earlySyncStatus = res.status;
+    };
+
+    expect(await service.ensureGoogleCalendarWatchChannel()).toBe(true);
+    expect(earlySyncStatus).toBe(204);
+    expect(calendar.listChangesCalls).toHaveLength(0);
+    calendar.onWatchEvents = null;
+
+    const channel = (await store.getGoogleCalendarWatchChannel("owner@gmail.com"))!;
+
+    // Reject missing/invalid token or mismatched channel/resource ID
+    const badToken = await app.request("https://crm.example.com/webhooks/google-calendar", {
+      method: "POST",
+      headers: {
+        "X-Goog-Channel-ID": channel.channelId,
+        "X-Goog-Channel-Token": "wrong-token",
+        "X-Goog-Resource-ID": channel.resourceId,
+        "X-Goog-Resource-State": "exists",
+      },
+    });
+    expect(badToken.status).toBe(401);
+
+    const badResource = await app.request("https://crm.example.com/webhooks/google-calendar", {
+      method: "POST",
+      headers: {
+        "X-Goog-Channel-ID": channel.channelId,
+        "X-Goog-Channel-Token": channel.token,
+        "X-Goog-Resource-ID": "wrong-resource",
+        "X-Goog-Resource-State": "exists",
+      },
+    });
+    expect(badResource.status).toBe(401);
+    expect(calendar.listChangesCalls).toHaveLength(0);
+
+    // Create a synced performance, enqueue a remote reschedule, and send a valid `exists` webhook
+    const customer = await store.createCustomer({ full_name: "אורי" });
+    const { performance: created } = await service.createPerformance({
+      customer_id: customer.id,
+      product_key: "solo",
+      event_kind: "performance",
+      event_date: "2099-09-01",
+      event_time: "17:00",
+      duration_minutes: 60,
+      location: "תל אביב",
+    });
+    calendar.pendingRemoteChanges.push({
+      id: created.google_event_id!,
+      status: "confirmed",
+      updated: "2099-08-01T12:00:00Z",
+      location: "חיפה",
+      start: { dateTime: "2099-09-02T19:30:00+03:00" },
+      end: { dateTime: "2099-09-02T20:30:00+03:00" },
+      crmPerformanceId: created.id,
+    });
+
+    const okRes = await app.request("https://crm.example.com/webhooks/google-calendar", {
+      method: "POST",
+      headers: {
+        "X-Goog-Channel-ID": channel.channelId,
+        "X-Goog-Channel-Token": channel.token,
+        "X-Goog-Resource-ID": channel.resourceId,
+        "X-Goog-Resource-State": "exists",
+        "X-Goog-Message-Number": "2",
+      },
+    });
+    expect(okRes.status).toBe(204);
+    expect(okRes.headers.get("cache-control")).toBe("no-store");
+
+    // Wait briefly for the async webhook-triggered pull to complete
+    await vi.waitFor(async () => {
+      const updated = await store.getPerformance(created.id);
+      expect(updated.event_date).toBe("2099-09-02");
+      expect(updated.event_time).toBe("19:30");
+      expect(updated.location).toBe("חיפה");
+    });
+
+    // Returns 404 when webhook is not configured
+    calendar.webhookUrl = null;
+    const disabledRes = await app.request("https://crm.example.com/webhooks/google-calendar", {
+      method: "POST",
+      headers: {
+        "X-Goog-Channel-ID": channel.channelId,
+        "X-Goog-Channel-Token": channel.token,
+        "X-Goog-Resource-ID": channel.resourceId,
+        "X-Goog-Resource-State": "exists",
+      },
+    });
+    expect(disabledRes.status).toBe(404);
+    service.close();
+  });
+
+  it("coalesces bursts of rapid exists webhooks into a single debounced listChanges pull", async () => {
+    const store = new MiniCalendarStore();
+    const webhookUrl = "https://crm.example.com/webhooks/google-calendar";
+    const calendar = new FakeGoogleCalendarClient("owner@gmail.com", webhookUrl);
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler: { runNow: vi.fn(async () => {}) } as unknown as FollowupScheduler,
+      googleCalendar: calendar,
+      calendarWebhookDebounceMs: 40,
+    });
+    expect(await service.ensureGoogleCalendarWatchChannel()).toBe(true);
+    const channel = (await store.getGoogleCalendarWatchChannel("owner@gmail.com"))!;
+
+    // Fire 5 rapid notifications (simulating a batch push from CRM or rapid edits)
+    for (let i = 0; i < 5; i += 1) {
+      const outcome = await service.handleGoogleCalendarWebhook({
+        channelId: channel.channelId,
+        channelToken: channel.token,
+        resourceId: channel.resourceId,
+        resourceState: "exists",
+        messageNumber: String(i + 2),
+      });
+      expect(outcome).toEqual({ status: 204, action: "scheduled" });
+    }
+    expect(calendar.listChangesCalls).toHaveLength(0);
+
+    await vi.waitFor(() => {
+      expect(calendar.listChangesCalls).toHaveLength(1);
+    });
+    service.close();
+  });
+});
+
+

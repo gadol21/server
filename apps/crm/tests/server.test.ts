@@ -1090,12 +1090,37 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     await store.resetPerformanceBeforePaymentReminder(created.performance.id);
     expect((await store.getPerformance(created.performance.id)).payment_reminder_before_sent_at).toBeNull();
 
-    // Sync token persistence per calendar ID
-    expect(await store.getGoogleCalendarSyncToken("test-cal@group.calendar.google.com")).toBeNull();
-    await store.saveGoogleCalendarSyncToken("test-cal@group.calendar.google.com", "tok_alpha_1");
-    expect(await store.getGoogleCalendarSyncToken("test-cal@group.calendar.google.com")).toBe("tok_alpha_1");
-    await store.saveGoogleCalendarSyncToken("test-cal@group.calendar.google.com", null);
-    expect(await store.getGoogleCalendarSyncToken("test-cal@group.calendar.google.com")).toBeNull();
+    // Sync token & watch channel persistence per calendar ID (independent columns on the same row)
+    const testCalId = "test-cal@group.calendar.google.com";
+    expect(await store.getGoogleCalendarSyncToken(testCalId)).toBeNull();
+    expect(await store.getGoogleCalendarWatchChannel(testCalId)).toBeNull();
+
+    await store.saveGoogleCalendarSyncToken(testCalId, "tok_alpha_1");
+    expect(await store.getGoogleCalendarSyncToken(testCalId)).toBe("tok_alpha_1");
+
+    const watchChannel = {
+      channelId: "chan-mysql-1",
+      resourceId: "res-mysql-1",
+      token: "secret-tok-123",
+      webhookUrl: "https://crm.example.com/webhooks/google-calendar",
+      expirationMs: 1_900_000_000_000,
+    };
+    await store.saveGoogleCalendarWatchChannel(testCalId, watchChannel);
+    expect(await store.getGoogleCalendarWatchChannel(testCalId)).toEqual(watchChannel);
+    // Saving watch channel preserves sync_token
+    expect(await store.getGoogleCalendarSyncToken(testCalId)).toBe("tok_alpha_1");
+
+    // Updating sync_token preserves watch channel
+    await store.saveGoogleCalendarSyncToken(testCalId, "tok_alpha_2");
+    expect(await store.getGoogleCalendarSyncToken(testCalId)).toBe("tok_alpha_2");
+    expect(await store.getGoogleCalendarWatchChannel(testCalId)).toEqual(watchChannel);
+
+    await store.saveGoogleCalendarWatchChannel(testCalId, null);
+    expect(await store.getGoogleCalendarWatchChannel(testCalId)).toBeNull();
+    expect(await store.getGoogleCalendarSyncToken(testCalId)).toBe("tok_alpha_2");
+
+    await store.saveGoogleCalendarSyncToken(testCalId, null);
+    expect(await store.getGoogleCalendarSyncToken(testCalId)).toBeNull();
 
     // Clearing google_event_id removes canceled event from due list
     await store.updatePerformanceGoogleSync(created.performance.id, {

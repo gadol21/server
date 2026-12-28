@@ -5050,12 +5050,67 @@ dialog.drawer-dialog::backdrop {
   display: grid;
   gap: 12px;
 }
-.sumit-history-row {
+.sumit-history-row.is-editing {
+  border-color: var(--accent);
+}
+.sumit-history-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+.sumit-history-row-info {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.sumit-history-row-side {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.sumit-history-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sumit-history-linked {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12.5px;
+  max-width: 100%;
+}
+.sumit-reassign-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.sumit-current-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: 11.5px;
+  font-weight: 600;
 }
 .sumit-receipt-card.is-credit {
   border-color: var(--err-border);
@@ -5238,8 +5293,13 @@ dialog.drawer-dialog::backdrop {
   .payment-actions-row button,
   .sumit-card-footer button,
   .sumit-refund-actions button,
-  .sumit-sync-btns button {
+  .sumit-sync-btns button,
+  .sumit-history-actions button {
     min-height: 44px;
+  }
+  .sumit-history-row-side {
+    width: 100%;
+    justify-content: space-between;
   }
   .sumit-toolbar {
     padding: 10px 14px;

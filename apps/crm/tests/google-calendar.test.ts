@@ -719,6 +719,9 @@ class MiniCalendarStore implements CrmStorePort {
   async getMaxSumitDocId() {
     return 0;
   }
+  async listPerformancesBySumitDocId() {
+    return [];
+  }
   async insertSumitReceipt(): Promise<never> {
     throw new Error("not implemented");
   }
@@ -727,6 +730,9 @@ class MiniCalendarStore implements CrmStorePort {
   }
   async updateSumitReceiptSheetSync() {
     return null;
+  }
+  async resetSumitReceiptToPending(): Promise<never> {
+    throw new Error("not implemented");
   }
   async logMessage() {}
   async getMessageLog() {
@@ -1299,6 +1305,7 @@ describe("Two-way Google Calendar pull sync", () => {
       markRowPaid: vi.fn(async () => true),
       revertRowToUnpaid: vi.fn(async () => true),
       deleteMatchingRows: vi.fn(async () => 1),
+      deletePaidRow: vi.fn(async () => true),
     };
     const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
     const service = new CrmService({
@@ -1412,6 +1419,7 @@ describe("Two-way Google Calendar pull sync", () => {
         deletedSheetLocators.push(...locs);
         return locs.length;
       }),
+      deletePaidRow: vi.fn(async () => true),
     };
     const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
     const service = new CrmService({

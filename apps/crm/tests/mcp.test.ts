@@ -1109,7 +1109,13 @@ class InMemoryCrmStore implements CrmStorePort {
     matched_performance_ids: number[];
     ai_suggestion: SumitAiSuggestion | null;
     resolution_note: string;
+    resolution_action?: SumitReceiptRecord["resolution_action"];
+    bundle_lesson_count?: number | null;
     sheet_synced_at: string | null;
+    sheet_row_tab?: string | null;
+    sheet_row_customer?: string | null;
+    sheet_row_date?: string | null;
+    sheet_row_title?: string | null;
     resolved_at: string | null;
   }): Promise<SumitReceiptRecord> {
     const rec: SumitReceiptRecord = {
@@ -1120,6 +1126,12 @@ class InMemoryCrmStore implements CrmStorePort {
     return { ...rec };
   }
 
+  async listPerformancesBySumitDocId(docId: number): Promise<Performance[]> {
+    return this.performances
+      .filter((p) => p.sumit_doc_id === docId)
+      .map((p) => this.withCustomerInfo(p));
+  }
+
   async updateSumitReceiptResolution(
     docId: number,
     data: {
@@ -1127,7 +1139,13 @@ class InMemoryCrmStore implements CrmStorePort {
       matched_customer_id?: number | null;
       matched_performance_ids?: number[];
       resolution_note?: string;
+      resolution_action?: SumitReceiptRecord["resolution_action"];
+      bundle_lesson_count?: number | null;
       sheet_synced_at?: string | null;
+      sheet_row_tab?: string | null;
+      sheet_row_customer?: string | null;
+      sheet_row_date?: string | null;
+      sheet_row_title?: string | null;
     },
   ): Promise<SumitReceiptRecord> {
     const rec = this.sumitReceipts.get(docId);
@@ -1136,7 +1154,13 @@ class InMemoryCrmStore implements CrmStorePort {
     rec.matched_customer_id = data.matched_customer_id ?? null;
     rec.matched_performance_ids = data.matched_performance_ids ?? [];
     rec.resolution_note = data.resolution_note ?? "";
+    rec.resolution_action = data.resolution_action ?? null;
+    rec.bundle_lesson_count = data.bundle_lesson_count ?? null;
     if (data.sheet_synced_at !== undefined) rec.sheet_synced_at = data.sheet_synced_at;
+    rec.sheet_row_tab = data.sheet_row_tab ?? null;
+    rec.sheet_row_customer = data.sheet_row_customer ?? null;
+    rec.sheet_row_date = data.sheet_row_date ?? null;
+    rec.sheet_row_title = data.sheet_row_title ?? null;
     rec.resolved_at = nowIso(this.tz);
     return { ...rec };
   }
@@ -1146,12 +1170,41 @@ class InMemoryCrmStore implements CrmStorePort {
     data: {
       sheet_synced_at?: string | null;
       resolution_note?: string;
+      sheet_row_tab?: string | null;
+      sheet_row_customer?: string | null;
+      sheet_row_date?: string | null;
+      sheet_row_title?: string | null;
     },
   ): Promise<SumitReceiptRecord | null> {
     const rec = this.sumitReceipts.get(docId);
     if (!rec) return null;
     if (data.sheet_synced_at !== undefined) rec.sheet_synced_at = data.sheet_synced_at;
     if (data.resolution_note !== undefined) rec.resolution_note = data.resolution_note;
+    if (data.sheet_row_tab !== undefined) rec.sheet_row_tab = data.sheet_row_tab;
+    if (data.sheet_row_customer !== undefined) rec.sheet_row_customer = data.sheet_row_customer;
+    if (data.sheet_row_date !== undefined) rec.sheet_row_date = data.sheet_row_date;
+    if (data.sheet_row_title !== undefined) rec.sheet_row_title = data.sheet_row_title;
+    return { ...rec };
+  }
+
+  async resetSumitReceiptToPending(
+    docId: number,
+    data: { status: "pending_review" | "refund_notice"; resolution_note: string },
+  ): Promise<SumitReceiptRecord> {
+    const rec = this.sumitReceipts.get(docId);
+    if (!rec) throw new ApiError("הקבלה לא נמצאה", 404);
+    rec.status = data.status;
+    rec.matched_customer_id = null;
+    rec.matched_performance_ids = [];
+    rec.resolution_note = data.resolution_note;
+    rec.resolution_action = null;
+    rec.bundle_lesson_count = null;
+    rec.sheet_synced_at = null;
+    rec.sheet_row_tab = null;
+    rec.sheet_row_customer = null;
+    rec.sheet_row_date = null;
+    rec.sheet_row_title = null;
+    rec.resolved_at = null;
     return { ...rec };
   }
 }
@@ -1237,10 +1290,12 @@ describe("CRM MCP server", () => {
         "list_sumit_receipts",
         "mark_notifications_read",
         "prepare_whatsapp_message",
+        "reassign_sumit_receipt",
         "resolve_sumit_receipt",
         "run_followups",
         "send_customer_email",
         "sync_google_calendar",
+        "unassign_sumit_receipt",
         "update_customer",
         "update_customer_activity",
         "update_event_payment_status",
@@ -1903,6 +1958,78 @@ describe("CRM MCP server", () => {
         await client.callTool({ name: "list_sumit_receipts", arguments: {} }),
       );
       expect(receipts.total).toBe(0);
+
+      // Seed a pending Sumit receipt and two unpaid lessons, then resolve -> reassign -> unassign via MCP tools.
+      const lessonA = await harness.store.createPerformance(
+        {
+          customer_id: student.id,
+          event_kind: "lesson",
+          product_key: "vocal_lesson",
+          event_date: "2027-05-01",
+          price_ils: 200,
+        },
+        await harness.store.loadRuntimeConfig(),
+      );
+      const lessonB = await harness.store.createPerformance(
+        {
+          customer_id: student.id,
+          event_kind: "lesson",
+          product_key: "vocal_lesson",
+          event_date: "2027-05-08",
+          price_ils: 200,
+        },
+        await harness.store.loadRuntimeConfig(),
+      );
+      await harness.store.insertSumitReceipt({
+        doc_id: 4401,
+        doc_number: 88,
+        doc_date: "2027-05-02",
+        customer_name: student.full_name,
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+        status: "pending_review",
+        matched_customer_id: null,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        resolved_at: null,
+      });
+
+      const resolved = parseToolJson<{ receipt: SumitReceiptRecord }>(
+        await client.callTool({
+          name: "resolve_sumit_receipt",
+          arguments: { doc_id: 4401, action: "match_events", performance_ids: [lessonA.performance.id] },
+        }),
+      );
+      expect(resolved.receipt.status).toBe("approved");
+      expect((await harness.store.getPerformance(lessonA.performance.id)).payment_status).toBe("paid");
+
+      const reassigned = parseToolJson<{ receipt: SumitReceiptRecord }>(
+        await client.callTool({
+          name: "reassign_sumit_receipt",
+          arguments: { doc_id: 4401, action: "match_events", performance_ids: [lessonB.performance.id] },
+        }),
+      );
+      expect(reassigned.receipt.status).toBe("approved");
+      expect(reassigned.receipt.matched_performance_ids).toEqual([lessonB.performance.id]);
+      expect((await harness.store.getPerformance(lessonA.performance.id)).payment_status).toBe("unpaid");
+      expect((await harness.store.getPerformance(lessonB.performance.id)).payment_status).toBe("paid");
+
+      const unassigned = parseToolJson<{ receipt: SumitReceiptRecord }>(
+        await client.callTool({
+          name: "unassign_sumit_receipt",
+          arguments: { doc_id: 4401 },
+        }),
+      );
+      expect(unassigned.receipt.status).toBe("pending_review");
+      expect(unassigned.receipt.matched_performance_ids).toEqual([]);
+      expect((await harness.store.getPerformance(lessonB.performance.id)).payment_status).toBe("unpaid");
     } finally {
       await client.close();
       await harness.mcpHandler.close();

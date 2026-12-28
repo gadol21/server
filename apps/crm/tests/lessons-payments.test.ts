@@ -294,6 +294,29 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     }
     return removed;
   }
+
+  async deletePaidRow(locator: SheetRowLocator, opts: { receivedText: string }): Promise<boolean> {
+    this.consumeFailureIfArmed();
+    const list = this.tabs.get(locator.tab) ?? [];
+    const targetReceived = opts.receivedText.trim().toLowerCase();
+    if (!targetReceived || targetReceived === "טרם") return false;
+    const targetCustomer = locator.customer.trim().toLowerCase();
+    const targetDate = locator.date.trim().toLowerCase();
+    const targetTitle = locator.title?.trim().toLowerCase() ?? "";
+    const candidates: number[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const r = list[i]!;
+      if (r.dateA.trim().toLowerCase() !== targetReceived) continue;
+      if (r.customerB.trim().toLowerCase() !== targetCustomer) continue;
+      if (r.eventDateI.trim().toLowerCase() !== targetDate) continue;
+      if (targetTitle && r.titleH.trim().toLowerCase() !== targetTitle) continue;
+      candidates.push(i);
+    }
+    if (candidates.length === 0) return false;
+    if (!targetTitle && candidates.length > 1) return false;
+    list.splice(candidates[candidates.length - 1]!, 1);
+    return true;
+  }
 }
 
 function makeTestConfig(): RuntimeConfig {
@@ -661,6 +684,50 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
       "מועדון אביב",
       "28.12.26",
     ]);
+
+    // 3b. deletePaidRow refuses to delete unpaid ("טרם") rows and deletes exact matching paid rows only!
+    expect(
+      await client.deletePaidRow(
+        { tab: "2026", customer: "בית אקשטיין", date: "28.12.26", title: "מועדון אביב" },
+        { receivedText: "טרם" },
+      ),
+    ).toBe(false);
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "15.1.28",
+      customer: "רונית שמש",
+      grossAmount: 510,
+      netAmount: 510,
+      receiptIssued: "כן",
+      title: "נועה שמש – כרטיסיית 3 שיעורי פיתוח קול",
+      eventDate: "15.1.28",
+    });
+    expect(tabGrids["2028"]).toHaveLength(2);
+    // Mismatched receivedText does not delete
+    expect(
+      await client.deletePaidRow(
+        {
+          tab: "2028",
+          customer: "רונית שמש",
+          date: "15.1.28",
+          title: "נועה שמש – כרטיסיית 3 שיעורי פיתוח קול",
+        },
+        { receivedText: "16.1.28" },
+      ),
+    ).toBe(false);
+    // Exact match deletes the paid row cleanly
+    expect(
+      await client.deletePaidRow(
+        {
+          tab: "2028",
+          customer: "רונית שמש",
+          date: "15.1.28",
+          title: "נועה שמש – כרטיסיית 3 שיעורי פיתוח קול",
+        },
+        { receivedText: "15.1.28" },
+      ),
+    ).toBe(true);
+    expect(tabGrids["2028"]).toHaveLength(1);
 
     // 4. Concurrent writes serialize via writeLock AND auto-expand rowCount (> 3 triggers appendDimension)!
     await Promise.all([
@@ -2847,11 +2914,13 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(explicitBody.performance.sumit_doc_id).toBe(9901);
     expect(explicitBody.performance.sumit_doc_number).toBe(4101);
     expect(explicitBody.settled_receipt?.status).toBe("approved");
+    expect(explicitBody.settled_receipt?.resolution_action).toBe("match_events");
     expect(explicitBody.settled_receipt?.matched_customer_id).toBe(student.id);
     expect(explicitBody.settled_receipt?.matched_performance_ids).toEqual([
       explicitBody.performance.id,
     ]);
     expect(explicitBody.settled_receipt?.sheet_synced_at).not.toBeNull();
+    expect(explicitBody.settled_receipt?.sheet_row_tab).toBe(today.slice(0, 4));
 
     // Only 1 paid row written directly to Income Sheet (never an unpaid "טרם" row)
     expect(sheet.rows).toHaveLength(1);
@@ -3020,6 +3089,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(seriesBody.performances[0]!.sumit_doc_id).toBe(9904);
     expect(seriesBody.performances[1]!.payment_status).toBe("unpaid");
     expect(seriesBody.settled_receipt?.status).toBe("approved");
+    expect(seriesBody.settled_receipt?.resolution_action).toBe("match_events");
     expect(seriesBody.settled_receipt?.matched_performance_ids).toEqual([
       seriesBody.performances[0]!.id,
     ]);
@@ -3050,6 +3120,236 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       }),
     });
     expect(creditRes.status).toBe(409);
+  });
+
+  it("allows reassigning and unassigning Sumit receipts from history across 1:1, multi-lesson, bundle, sheet-append, and ignored credit receipts", async () => {
+    const student = await service.createCustomer({
+      full_name: "נועה שמש",
+      phone: "054-8889900",
+      payer_name: "רונית שמש",
+      payer_phone: "054-1112233",
+      products: ["vocal_lesson"],
+      lesson_default_price_ils: 200,
+    });
+    const otherStudent = await service.createCustomer({
+      full_name: "איתי רז",
+      phone: "052-7776655",
+      products: ["vocal_lesson"],
+      lesson_default_price_ils: 200,
+    });
+
+    const { performance: l1 } = await service.createPerformance({
+      customer_id: student.id,
+      event_kind: "lesson",
+      product_key: "vocal_lesson",
+      event_date: "2026-08-05",
+      price_ils: 200,
+    });
+    const { performance: l2 } = await service.createPerformance({
+      customer_id: student.id,
+      event_kind: "lesson",
+      product_key: "vocal_lesson",
+      event_date: "2026-08-12",
+      price_ils: 200,
+    });
+    const { performance: l3 } = await service.createPerformance({
+      customer_id: otherStudent.id,
+      event_kind: "lesson",
+      product_key: "vocal_lesson",
+      event_date: "2026-08-19",
+      price_ils: 200,
+    });
+    // Mark l3 paid manually to test guard against reassigning onto an already-paid lesson
+    await service.updateEventPayment(l3.id, {
+      payment_status: "paid",
+      payment_source: "manual_cash",
+      paid_at: "2026-08-19",
+    });
+
+    // 1. Ingest a 200 ILS receipt -> auto-matches l1 (closest within 14d? both l1 and l2 are within 14d so let's make receipt date 2026-07-25 -> only l1 is within 14d!)
+    const ingestRes = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9901,
+            number: 101,
+            date: "2026-07-25",
+            customer: "רונית שמש",
+            total_agorot: 20000,
+            doc_type: 405,
+            is_credit: false,
+            items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+          },
+        ],
+      }),
+    });
+    expect(ingestRes.status).toBe(200);
+    expect((await store.getSumitReceipt(9901))?.status).toBe("auto_matched");
+    expect((await store.getPerformance(l1.id)).payment_status).toBe("paid");
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
+
+    // 2. Attempting to reassign onto l3 (already paid by cash) returns 409 and leaves l1 untouched!
+    const badReassign = await app.request("/api/sumit/receipts/9901/reassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "match_events", performance_ids: [l3.id] }),
+    });
+    expect(badReassign.status).toBe(409);
+    expect((await store.getPerformance(l1.id)).payment_status).toBe("paid");
+    expect((await store.getSumitReceipt(9901))?.status).toBe("auto_matched");
+
+    // 3. Reassign receipt 9901 from l1 -> l2: l1 reverts to unpaid & "טרם" in Sheet, l2 becomes paid!
+    const reassign1 = await app.request("/api/sumit/receipts/9901/reassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "match_events", performance_ids: [l2.id] }),
+    });
+    expect(reassign1.status).toBe(200);
+    const reassignedRec = (await reassign1.json()) as SumitReceiptRecord;
+    expect(reassignedRec.status).toBe("approved");
+    expect(reassignedRec.matched_performance_ids).toEqual([l2.id]);
+    expect((await store.getPerformance(l1.id)).payment_status).toBe("unpaid");
+    expect((await store.getPerformance(l1.id)).sumit_doc_id).toBeNull();
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("paid");
+    expect((await store.getPerformance(l2.id)).sumit_doc_id).toBe(9901);
+
+    const rowsAfterReassign1 = sheet.rowsIn("2026");
+    expect(rowsAfterReassign1.find((r) => r.eventDateI === "5.8.26")?.dateA).toBe("טרם");
+    expect(rowsAfterReassign1.find((r) => r.eventDateI === "12.8.26")?.dateA).toBe("25.7.26");
+
+    // 4. Reassign receipt 9901 to cover BOTH l2 (already linked to 9901) + l1 -> consolidated row!
+    const reassignMulti = await app.request("/api/sumit/receipts/9901/reassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "match_events",
+        performance_ids: [l1.id, l2.id],
+        sheet_title: "נועה שמש – 2 שיעורים",
+      }),
+    });
+    expect(reassignMulti.status).toBe(200);
+    expect((await store.getPerformance(l1.id)).payment_status).toBe("paid");
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("paid");
+    expect((await store.getPerformance(l1.id)).sheet_consolidated_by_doc_id).toBe(9901);
+    expect(
+      sheet.rowsIn("2026").some((r) => r.titleH === "נועה שמש – 2 שיעורים" && r.dateA === "25.7.26"),
+    ).toBe(true);
+    expect(sheet.rowsIn("2026").some((r) => r.eventDateI === "5.8.26")).toBe(false);
+    expect(sheet.rowsIn("2026").some((r) => r.eventDateI === "12.8.26")).toBe(false);
+
+    // 5. Unassign consolidated receipt 9901 -> moves back to pending_review, restores BOTH "טרם" rows & deletes consolidated row!
+    const unassignMulti = await app.request("/api/sumit/receipts/9901/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(unassignMulti.status).toBe(200);
+    const pendingAgain = (await unassignMulti.json()) as SumitReceiptRecord;
+    expect(pendingAgain.status).toBe("pending_review");
+    expect(pendingAgain.matched_performance_ids).toEqual([]);
+    expect((await store.getPerformance(l1.id)).payment_status).toBe("unpaid");
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
+    expect(sheet.rowsIn("2026").some((r) => r.titleH === "נועה שמש – 2 שיעורים")).toBe(false);
+    expect(sheet.rowsIn("2026").find((r) => r.eventDateI === "5.8.26")?.dateA).toBe("טרם");
+    expect(sheet.rowsIn("2026").find((r) => r.eventDateI === "12.8.26")?.dateA).toBe("טרם");
+
+    // Calling /unassign again when already pending_review returns 409
+    const dupUnassign = await app.request("/api/sumit/receipts/9901/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(dupUnassign.status).toBe(409);
+
+    // 6. Resolve 9901 as prepaid_bundle (4 lessons -> covers l1 & l2 + 2 prepaid credits), then unassign -> credits revert to 0!
+    const resolveBundle = await app.request("/api/sumit/receipts/9901/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "prepaid_bundle",
+        customer_id: student.id,
+        performance_ids: [l1.id],
+        bundle_lesson_count: 4,
+      }),
+    });
+    expect(resolveBundle.status).toBe(200);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
+    expect((await store.getPerformance(l1.id)).payment_source).toBe("bundle");
+    expect((await store.getPerformance(l2.id)).payment_source).toBe("bundle");
+
+    const unassignBundle = await app.request("/api/sumit/receipts/9901/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(unassignBundle.status).toBe(200);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(0);
+    expect((await store.getPerformance(l1.id)).payment_status).toBe("unpaid");
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
+    expect(
+      sheet.rowsIn("2026").some((r) => r.titleH.includes("כרטיסיית 4 שיעורי פיתוח קול")),
+    ).toBe(false);
+
+    // 7. Resolve as append_sheet, then unassign -> appended paid row is deleted from Sheet!
+    const resolveAppend = await app.request("/api/sumit/receipts/9901/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "append_sheet",
+        sheet_title: "סדנה חיצונית חד פעמית",
+      }),
+    });
+    expect(resolveAppend.status).toBe(200);
+    expect(sheet.rowsIn("2026").some((r) => r.titleH === "סדנה חיצונית חד פעמית")).toBe(true);
+
+    const unassignAppend = await app.request("/api/sumit/receipts/9901/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(unassignAppend.status).toBe(200);
+    expect((await store.getSumitReceipt(9901))?.status).toBe("pending_review");
+    expect(sheet.rowsIn("2026").some((r) => r.titleH === "סדנה חיצונית חד פעמית")).toBe(false);
+
+    // 8. Credit note marked ignored -> unassign restores status back to refund_notice!
+    await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9902,
+            number: 102,
+            date: "2026-07-26",
+            customer: "רונית שמש",
+            total_agorot: -20000,
+            doc_type: 405,
+            is_credit: true,
+            items: [{ name: "זיכוי", quantity: 1, total: -20000 }],
+          },
+        ],
+      }),
+    });
+    expect(
+      (
+        await app.request("/api/sumit/receipts/9902/resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "ignore" }),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await store.getSumitReceipt(9902))?.status).toBe("ignored");
+
+    const unassignCredit = await app.request("/api/sumit/receipts/9902/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(unassignCredit.status).toBe(200);
+    expect((await store.getSumitReceipt(9902))?.status).toBe("refund_notice");
   });
 });
 

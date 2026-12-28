@@ -321,6 +321,20 @@ describe("Web Push endpoint validation and device labels", () => {
 });
 
 describe("PushManager lifecycle, API routes, and triggers", () => {
+  it("initializes VAPID keys using the real web-push ESM transport without any env vars", async () => {
+    const store = new InMemoryPushStore();
+    const pm = new PushManager({
+      store,
+      env: { vapidPublicKey: "", vapidPrivateKey: "", vapidSubject: "mailto:crm@localhost" },
+    });
+    await pm.init();
+    expect(pm.enabled).toBe(true);
+    const cfg = await pm.getConfig();
+    expect(cfg.enabled).toBe(true);
+    expect(cfg.public_key).toBeTruthy();
+    expect(cfg.public_key!.length).toBeGreaterThan(40);
+  });
+
   it("auto-generates persistent VAPID keys and serves /api/push/* routes without exposing private key", async () => {
     const store = new InMemoryPushStore();
     const { transport, sent } = createFakeTransport();

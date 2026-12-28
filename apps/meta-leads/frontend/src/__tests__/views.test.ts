@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { ALL_STAGE, DEFAULT_STAGE_ID, crmNewCustomerUrl, defaultStageFilter, leadView, resolveStageFilter } from "../views";
+import {
+  ALL_STAGE,
+  DEFAULT_STAGE_ID,
+  crmNewCustomerUrl,
+  defaultStageFilter,
+  leadView,
+  normalizeIsraeliPhone,
+  resolveStageFilter,
+} from "../views";
 import type { Lead, Stage } from "../types";
 
 const STAGES: Stage[] = [
@@ -44,8 +52,27 @@ describe("stage filter defaults", () => {
   });
 });
 
+describe("normalizeIsraeliPhone", () => {
+  it("converts +972, 00972, and 972 Israeli numbers to local 0-prefixed format", () => {
+    expect(normalizeIsraeliPhone("+972541234567")).toBe("0541234567");
+    expect(normalizeIsraeliPhone("+972 54-123-4567")).toBe("0541234567");
+    expect(normalizeIsraeliPhone("+972 (0)54-123-4567")).toBe("0541234567");
+    expect(normalizeIsraeliPhone("00972541234567")).toBe("0541234567");
+    expect(normalizeIsraeliPhone("972541234567")).toBe("0541234567");
+    expect(normalizeIsraeliPhone("+97231234567")).toBe("031234567");
+  });
+
+  it("leaves already-local and non-Israeli numbers unchanged", () => {
+    expect(normalizeIsraeliPhone("050-1112222")).toBe("050-1112222");
+    expect(normalizeIsraeliPhone("0541234567")).toBe("0541234567");
+    expect(normalizeIsraeliPhone("+1 555-123-4567")).toBe("+1 555-123-4567");
+    expect(normalizeIsraeliPhone("+972 54")).toBe("+972 54");
+    expect(normalizeIsraeliPhone("")).toBe("");
+  });
+});
+
 describe("crmNewCustomerUrl & leadView CRM button", () => {
-  it("builds a prefilled CRM new-customer URL marked as vocal student", () => {
+  it("builds a prefilled CRM new-customer URL marked as vocal student with normalized Israeli phone", () => {
     const href = crmNewCustomerUrl("https://crm.example.com/", SAMPLE_LEAD);
     expect(href).not.toBeNull();
     const parsed = new URL(href!);
@@ -53,7 +80,7 @@ describe("crmNewCustomerUrl & leadView CRM button", () => {
     expect(parsed.searchParams.get("action")).toBe("new-customer");
     expect(parsed.searchParams.get("vocal_student")).toBe("1");
     expect(parsed.searchParams.get("full_name")).toBe("נועה כהן");
-    expect(parsed.searchParams.get("phone")).toBe("+972521234567");
+    expect(parsed.searchParams.get("phone")).toBe("0521234567");
     expect(parsed.searchParams.get("email")).toBe("noa@example.com");
     expect(parsed.searchParams.get("city")).toBe("תל אביב");
     const notes = parsed.searchParams.get("notes") ?? "";
@@ -63,6 +90,7 @@ describe("crmNewCustomerUrl & leadView CRM button", () => {
     expect(notes).toContain("ניסיון קודם: שרה במקהלה");
     // Structured fields should not be duplicated inside notes
     expect(notes).not.toContain("+972521234567");
+    expect(notes).not.toContain("0521234567");
     expect(notes).not.toContain("noa@example.com");
   });
 
@@ -82,12 +110,12 @@ describe("crmNewCustomerUrl & leadView CRM button", () => {
 
     const phoneOnlyLead: Lead = {
       ...SAMPLE_LEAD,
-      title: "050-1112222",
-      fields: [{ name: "phone_number", label: "Phone", value: "050-1112222" }],
+      title: "+972541112222",
+      fields: [{ name: "phone_number", label: "Phone", value: "+972541112222" }],
     };
     const u2 = new URL(crmNewCustomerUrl("https://crm.example.com", phoneOnlyLead)!);
     expect(u2.searchParams.get("full_name")).toBeNull();
-    expect(u2.searchParams.get("phone")).toBe("050-1112222");
+    expect(u2.searchParams.get("phone")).toBe("0541112222");
   });
 
   it("rejects empty or non-http(s) CRM URLs", () => {
@@ -103,6 +131,7 @@ describe("crmNewCustomerUrl & leadView CRM button", () => {
     expect(withCrm).toContain('target="_blank" rel="noopener noreferrer"');
     expect(withCrm).toContain("action=new-customer");
     expect(withCrm).toContain("vocal_student=1");
+    expect(withCrm).toContain("phone=0521234567");
 
     const withoutCrm = leadView(SAMPLE_LEAD, [], STAGES, false, 10, null);
     expect(withoutCrm).not.toContain('id="add-to-crm-btn"');

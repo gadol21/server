@@ -62,6 +62,28 @@ const FALLBACK_LEAD_TITLE = "ליד חדש";
 const MAX_CRM_NOTES_CHARS = 1500;
 
 /**
+ * Converts Israeli international phone numbers (`+972…`, `00972…`, or `972…`) to local `0…`
+ * format (e.g. `+972541234567` → `0541234567`), leaving local and non-Israeli numbers unchanged.
+ */
+export function normalizeIsraeliPhone(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^\+?[\d\s().-]+$/.test(trimmed)) return trimmed;
+  const digits = trimmed.replace(/\D/g, "");
+  let national: string | null = null;
+  if (trimmed.startsWith("+972")) {
+    national = digits.slice(3).replace(/^0+/, "");
+  } else if (digits.startsWith("00972")) {
+    national = digits.slice(5).replace(/^0+/, "");
+  } else if (digits.startsWith("972") && digits.length >= 11 && digits.length <= 13) {
+    national = digits.slice(3).replace(/^0+/, "");
+  }
+  if (national && (national.length === 8 || national.length === 9)) {
+    return `0${national}`;
+  }
+  return trimmed;
+}
+
+/**
  * Builds a CRM "new customer" launch URL prefilled with the lead's details and marked as a vocal
  * lesson student. Returns `null` if `crmBaseUrl` is missing or not a valid http(s) URL.
  */
@@ -99,9 +121,10 @@ export function crmNewCustomerUrl(crmBaseUrl: string | null | undefined, lead: L
     fullName = [first, last].filter(Boolean).join(" ");
   }
 
-  const phone =
+  const rawPhone =
     takeField((n) => n === "phone_number" || n === "phone" || n === "work_phone_number") ||
     takeField((n) => /phone/.test(n));
+  const phone = normalizeIsraeliPhone(rawPhone);
   const email =
     takeField((n) => n === "email" || n === "work_email") ||
     takeField((n) => /email/.test(n));
@@ -110,7 +133,13 @@ export function crmNewCustomerUrl(crmBaseUrl: string | null | undefined, lead: L
 
   if (!fullName) {
     const title = lead.title.trim();
-    if (title && title !== FALLBACK_LEAD_TITLE && title !== email && title !== phone) {
+    if (
+      title &&
+      title !== FALLBACK_LEAD_TITLE &&
+      title !== email &&
+      title !== rawPhone &&
+      title !== phone
+    ) {
       fullName = title;
     }
   }

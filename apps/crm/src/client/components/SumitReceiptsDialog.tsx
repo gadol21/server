@@ -32,15 +32,25 @@ interface ReceiptDraft {
   sheetTitle: string;
 }
 
+interface ReceiptMutationResponse extends SumitReceiptRecord {
+  sheet_warning?: string;
+  calendar_warning?: string;
+  credit_warning?: string;
+}
+
 const HISTORY_PAGE_SIZE = 25;
 
-function defaultDraft(receipt: SumitReceiptRecord): ReceiptDraft {
-  const ai = receipt.ai_suggestion;
-  const fallbackTitle =
+function fallbackSheetTitle(receipt: SumitReceiptRecord): string {
+  return (
     receipt.items.map((i) => i.name).filter(Boolean).join(" + ") ||
     receipt.description ||
     receipt.customer_name ||
-    "הכנסה מ-Sumit";
+    "הכנסה מ-Sumit"
+  );
+}
+
+function defaultDraft(receipt: SumitReceiptRecord): ReceiptDraft {
+  const ai = receipt.ai_suggestion;
   const initialAction: SumitAiAction =
     ai?.action && ai.action !== "ignore" ? ai.action : "match_events";
   return {
@@ -48,8 +58,63 @@ function defaultDraft(receipt: SumitReceiptRecord): ReceiptDraft {
     customerId: ai?.customer_id ?? receipt.matched_customer_id ?? null,
     performanceIds: ai?.performance_ids ?? receipt.matched_performance_ids ?? [],
     bundleCount: ai?.bundle_lesson_count ? String(ai.bundle_lesson_count) : "3",
-    sheetTitle: ai?.sheet_title ?? fallbackTitle,
+    sheetTitle: ai?.sheet_title ?? fallbackSheetTitle(receipt),
   };
+}
+
+function defaultReassignDraft(
+  receipt: SumitReceiptRecord,
+  performances: readonly Performance[],
+): ReceiptDraft {
+  const inferredAction: SumitAiAction =
+    receipt.resolution_action && receipt.resolution_action !== "ignore"
+      ? receipt.resolution_action
+      : receipt.status === "appended_to_sheet"
+        ? "append_sheet"
+        : /כרטיסייה/.test(receipt.resolution_note)
+          ? "prepaid_bundle"
+          : "match_events";
+
+  const linkedPerfs = performances.filter(
+    (p) => p.status !== "canceled" && p.sumit_doc_id === receipt.doc_id,
+  );
+  const perfIds =
+    linkedPerfs.length > 0
+      ? linkedPerfs.map((p) => p.id)
+      : receipt.matched_performance_ids.filter((id) =>
+          performances.some(
+            (p) =>
+              p.id === id &&
+              p.status !== "canceled" &&
+              ((p.payment_status ?? "unpaid") === "unpaid" || p.sumit_doc_id === receipt.doc_id),
+          ),
+        );
+
+  const noteBundleMatch = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*שיעורים\)/);
+  const parsedBundleCount =
+    receipt.bundle_lesson_count ??
+    (noteBundleMatch?.[1] ? Number.parseInt(noteBundleMatch[1], 10) : null) ??
+    receipt.ai_suggestion?.bundle_lesson_count ??
+    3;
+
+  return {
+    action: inferredAction,
+    customerId: receipt.matched_customer_id ?? receipt.ai_suggestion?.customer_id ?? null,
+    performanceIds: perfIds,
+    bundleCount: String(Math.max(1, parsedBundleCount)),
+    sheetTitle: receipt.sheet_row_title || receipt.ai_suggestion?.sheet_title || fallbackSheetTitle(receipt),
+  };
+}
+
+function combineMutationWarnings(res: {
+  sheet_warning?: string;
+  calendar_warning?: string;
+  credit_warning?: string;
+}): string | null {
+  const parts = [res.sheet_warning, res.credit_warning, res.calendar_warning].filter(
+    (w): w is string => Boolean(w && w.trim()),
+  );
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 const STATUS_LABELS: Record<SumitReceiptRecord["status"], string> = {
@@ -66,6 +131,295 @@ const CONFIDENCE_LABELS: Record<"high" | "medium" | "low", string> = {
   medium: "ביטחון בינוני",
   low: "בדיקה ידנית",
 };
+
+interface ReceiptAssignmentFormProps {
+  receipt: SumitReceiptRecord;
+  mode: "resolve" | "reassign";
+  draft: ReceiptDraft;
+  customers: readonly Customer[];
+  selectableEvents: readonly Performance[];
+  currentlyAssignedIds?: ReadonlySet<number>;
+  eventSearch: string;
+  onEventSearchChange: (val: string) => void;
+  isBusy: boolean;
+  onUpdateDraft: (patch: Partial<ReceiptDraft>) => void;
+  onTogglePerformance: (perfId: number) => void;
+  onSubmit: (overrideAction?: SumitAiAction) => void;
+  onCancelReassign?: () => void;
+  onUnassign?: () => void;
+  panelId?: string;
+}
+
+function ReceiptAssignmentForm({
+  receipt,
+  mode,
+  draft,
+  customers,
+  selectableEvents,
+  currentlyAssignedIds,
+  eventSearch,
+  onEventSearchChange,
+  isBusy,
+  onUpdateDraft,
+  onTogglePerformance,
+  onSubmit,
+  onCancelReassign,
+  onUnassign,
+  panelId,
+}: ReceiptAssignmentFormProps) {
+  const fieldPrefix = useId();
+  const docDateMs = Date.parse(`${receipt.doc_date}T00:00:00Z`) || 0;
+
+  const priorityCustomerIds = useMemo(
+    () => new Set(selectableEvents.map((e) => e.customer_id)),
+    [selectableEvents],
+  );
+
+  const candidateEvents = useMemo(() => {
+    const base = draft.customerId
+      ? selectableEvents.filter((e) => e.customer_id === draft.customerId)
+      : selectableEvents;
+    return [...base].sort((a, b) => {
+      const aAssigned = currentlyAssignedIds?.has(a.id) ? 1 : 0;
+      const bAssigned = currentlyAssignedIds?.has(b.id) ? 1 : 0;
+      if (aAssigned !== bAssigned) return bAssigned - aAssigned;
+      const da = Math.abs((Date.parse(`${a.event_date}T00:00:00Z`) || 0) - docDateMs);
+      const db = Math.abs((Date.parse(`${b.event_date}T00:00:00Z`) || 0) - docDateMs);
+      return da - db || a.event_date.localeCompare(b.event_date);
+    });
+  }, [currentlyAssignedIds, docDateMs, draft.customerId, selectableEvents]);
+
+  const evSearch = eventSearch.trim().toLowerCase();
+  const searchedEvents = useMemo(
+    () =>
+      evSearch
+        ? candidateEvents.filter((ev) =>
+            `${ev.customer_name} ${ev.event_date} ${ev.event_time ?? ""} ${ev.location} ${ev.price_ils ?? ""}`
+              .toLowerCase()
+              .includes(evSearch),
+          )
+        : candidateEvents,
+    [candidateEvents, evSearch],
+  );
+
+  const filteredEvents = evSearch ? searchedEvents : searchedEvents.slice(0, 30);
+  const isTruncatedList = !evSearch && searchedEvents.length > 30;
+  const showEventSearch = candidateEvents.length > 6;
+  const bundleInputId = `${fieldPrefix}-bundle`;
+  const titleInputId = `${fieldPrefix}-title`;
+
+  return (
+    <div id={panelId} className="sumit-resolve-form">
+      {mode === "reassign" && (
+        <div className="sumit-reassign-hint">
+          <Icon name="info" size={14} />
+          <span>
+            שמירת שיוך חדש תבטל את השיוך הקודם ותעדכן את השיעורים וגיליון ההכנסות בהתאם.
+          </span>
+        </div>
+      )}
+
+      <div className="sumit-action-radios" role="radiogroup" aria-label="פעולה לקבלה">
+        {(
+          [
+            ["match_events", "התאם לאירוע/שיעורים"],
+            ["prepaid_bundle", "כרטיסייה (מראש)"],
+            ["append_sheet", "שורה חדשה באקסל"],
+          ] as const
+        ).map(([val, label]) => (
+          <label key={val} className="radio-pill">
+            <input
+              type="radio"
+              name={`action-${mode}-${receipt.doc_id}`}
+              checked={draft.action === val}
+              disabled={isBusy}
+              onChange={() => onUpdateDraft({ action: val })}
+            />
+            <span>{label}</span>
+          </label>
+        ))}
+      </div>
+
+      {(draft.action === "match_events" || draft.action === "prepaid_bundle") && (
+        <div className="sumit-resolve-fields">
+          <CustomerCombobox
+            customers={customers}
+            value={draft.customerId}
+            label="לקוח / תלמיד"
+            allOptionLabel="כל הלקוחות עם אירועים פתוחים"
+            priorityCustomerIds={priorityCustomerIds}
+            disabled={isBusy}
+            onChange={(c) =>
+              onUpdateDraft({
+                customerId: c ? c.id : null,
+                performanceIds: [],
+              })
+            }
+          />
+
+          {draft.action === "prepaid_bundle" && (
+            <div className="sumit-field-stack">
+              <label htmlFor={bundleInputId}>מספר שיעורים בכרטיסייה</label>
+              <input
+                id={bundleInputId}
+                type="number"
+                min={1}
+                max={100}
+                dir="ltr"
+                disabled={isBusy}
+                value={draft.bundleCount}
+                onChange={(e) => onUpdateDraft({ bundleCount: e.target.value })}
+              />
+            </div>
+          )}
+
+          {candidateEvents.length > 0 ? (
+            <div className="sumit-event-checklist">
+              <span className="field-hint">
+                {draft.action === "prepaid_bundle"
+                  ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
+                  : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תאחד לשורה אחת באקסל):"}
+              </span>
+
+              {showEventSearch && (
+                <div className="sumit-checklist-search">
+                  <Icon name="search" size={13} />
+                  <input
+                    type="search"
+                    placeholder="סנן שיעורים לפי שם, תאריך או סכום…"
+                    aria-label="סינון רשימת אירועים פתוחים"
+                    value={eventSearch}
+                    onChange={(e) => onEventSearchChange(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {isTruncatedList && (
+                <span className="field-hint">
+                  מוצגים 30 האירועים הקרובים ביותר לתאריך הקבלה — בחרי לקוח/תלמיד או חפשי למעלה לצמצום
+                </span>
+              )}
+
+              {filteredEvents.length === 0 ? (
+                <p className="field-hint">לא נמצאו אירועים תואמים לסינון.</p>
+              ) : (
+                filteredEvents.map((ev) => {
+                  const isCurrent = Boolean(currentlyAssignedIds?.has(ev.id));
+                  return (
+                    <label key={ev.id} className="check-row">
+                      <input
+                        type="checkbox"
+                        disabled={isBusy}
+                        checked={draft.performanceIds.includes(ev.id)}
+                        onChange={() => onTogglePerformance(ev.id)}
+                      />
+                      <span className="tabular-nums">
+                        {ev.customer_name} · {fmtDateFull(ev.event_date)}
+                        {ev.event_time ? ` ${ev.event_time}` : ""}
+                        {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
+                        {isCurrent && (
+                          <span className="sumit-current-tag">משויך כרגע</span>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <p className="field-hint">
+              {draft.action === "prepaid_bundle"
+                ? `אין שיעורים פתוחים כרגע — כל ${Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)} השיעורים יישמרו כיתרת כרטיסייה לשיעורים הבאים.`
+                : "אין אירועים או שיעורים פתוחים שטרם שולמו עבור הבחירה הנוכחית. בחרי לקוח אחר או 'שורה חדשה באקסל'."}
+            </p>
+          )}
+        </div>
+      )}
+
+      {(draft.action === "append_sheet" ||
+        draft.action === "prepaid_bundle" ||
+        (draft.action === "match_events" && draft.performanceIds.length > 1)) && (
+        <div className="sumit-title-field sumit-field-stack">
+          <label htmlFor={titleInputId}>תיאור השורה באקסל (עמודת שם המופע)</label>
+          <input
+            id={titleInputId}
+            type="text"
+            disabled={isBusy}
+            value={draft.sheetTitle}
+            onChange={(e) => onUpdateDraft({ sheetTitle: e.target.value })}
+          />
+        </div>
+      )}
+
+      <div className="sumit-card-footer">
+        {mode === "resolve" ? (
+          <>
+            <button
+              type="button"
+              className="ghost btn-sm muted-btn"
+              disabled={isBusy}
+              onClick={() => onSubmit("ignore")}
+            >
+              התעלם מקבלה
+            </button>
+            <div className="spacer" />
+            <button
+              type="button"
+              className="primary btn-sm"
+              disabled={isBusy}
+              onClick={() => onSubmit()}
+            >
+              {isBusy ? "מבצע…" : "אשר ובצע"}
+            </button>
+          </>
+        ) : (
+          <>
+            {onUnassign && (
+              <button
+                type="button"
+                className="ghost btn-sm muted-btn"
+                disabled={isBusy}
+                onClick={onUnassign}
+              >
+                <Icon name="rotate-ccw" size={14} />
+                <span>החזר להמתנה</span>
+              </button>
+            )}
+            {receipt.status !== "ignored" && (
+              <button
+                type="button"
+                className="ghost btn-sm muted-btn"
+                disabled={isBusy}
+                onClick={() => onSubmit("ignore")}
+              >
+                התעלם מקבלה
+              </button>
+            )}
+            <div className="spacer" />
+            {onCancelReassign && (
+              <button
+                type="button"
+                className="ghost btn-sm"
+                disabled={isBusy}
+                onClick={onCancelReassign}
+              >
+                ביטול
+              </button>
+            )}
+            <button
+              type="button"
+              className="primary btn-sm"
+              disabled={isBusy}
+              onClick={() => onSubmit()}
+            >
+              {isBusy ? "מעדכן…" : "שמור שיוך חדש"}
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export function SumitReceiptsDialog({
   open,
@@ -85,6 +439,7 @@ export function SumitReceiptsDialog({
   const [syncing, setSyncing] = useState(false);
   const [syncErrorNotice, setSyncErrorNotice] = useState<string | null>(null);
   const [resolvingDocId, setResolvingDocId] = useState<number | null>(null);
+  const [editingHistoryDocId, setEditingHistoryDocId] = useState<number | null>(null);
   const [tab, setTab] = useState<"pending" | "history">("pending");
   const [eventSearchByDoc, setEventSearchByDoc] = useState<Record<number, string>>({});
   const [historySearch, setHistorySearch] = useState("");
@@ -138,6 +493,7 @@ export function SumitReceiptsDialog({
   useEffect(() => {
     if (!open) {
       setLoading(false);
+      setEditingHistoryDocId(null);
       return;
     }
     setSyncErrorNotice(null);
@@ -157,6 +513,24 @@ export function SumitReceiptsDialog({
     setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
   }, [historySearch, historyStatusFilter]);
 
+  const performancesById = useMemo(() => {
+    const map = new Map<number, Performance>();
+    for (const p of performances) map.set(p.id, p);
+    return map;
+  }, [performances]);
+
+  const linkedPerformancesByDocId = useMemo(() => {
+    const map = new Map<number, Performance[]>();
+    for (const p of performances) {
+      if (p.sumit_doc_id && p.status !== "canceled") {
+        const list = map.get(p.sumit_doc_id) ?? [];
+        list.push(p);
+        map.set(p.sumit_doc_id, list);
+      }
+    }
+    return map;
+  }, [performances]);
+
   const pendingReceipts = useMemo(
     () => receipts.filter((r) => r.status === "pending_review" || r.status === "refund_notice"),
     [receipts],
@@ -171,6 +545,13 @@ export function SumitReceiptsDialog({
     return historyReceipts.filter((r) => {
       if (historyStatusFilter !== "all" && r.status !== historyStatusFilter) return false;
       if (!q) return true;
+      const linked = linkedPerformancesByDocId.get(r.doc_id) ?? [];
+      const matchedFromIds = r.matched_performance_ids
+        .map((id) => performancesById.get(id))
+        .filter((p): p is Performance => Boolean(p));
+      const matchedNames = [...linked, ...matchedFromIds].map(
+        (p) => `${p.customer_name} ${p.event_date}`,
+      );
       const hay = [
         String(r.doc_number ?? r.doc_id),
         r.customer_name,
@@ -178,12 +559,13 @@ export function SumitReceiptsDialog({
         r.resolution_note,
         r.doc_date,
         ...r.items.map((i) => i.name),
+        ...matchedNames,
       ]
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [historyReceipts, historySearch, historyStatusFilter]);
+  }, [historyReceipts, historySearch, historyStatusFilter, linkedPerformancesByDocId, performancesById]);
 
   const openUnpaidEvents = useMemo(
     () =>
@@ -191,11 +573,6 @@ export function SumitReceiptsDialog({
         (p) => p.status !== "canceled" && (p.payment_status ?? "unpaid") === "unpaid",
       ),
     [performances],
-  );
-
-  const customersWithOpenEvents = useMemo(
-    () => new Set(openUnpaidEvents.map((e) => e.customer_id)),
-    [openUnpaidEvents],
   );
 
   const handleSync = async (poll: boolean) => {
@@ -242,13 +619,16 @@ export function SumitReceiptsDialog({
   };
 
   const updateDraft = (docId: number, patch: Partial<ReceiptDraft>) => {
-    setDrafts((prev) => ({
-      ...prev,
-      [docId]: {
-        ...(prev[docId] ?? defaultDraft(receipts.find((r) => r.doc_id === docId)!)),
-        ...patch,
-      },
-    }));
+    setDrafts((prev) => {
+      const existing = prev[docId] ?? defaultDraft(receipts.find((r) => r.doc_id === docId)!);
+      return {
+        ...prev,
+        [docId]: {
+          ...existing,
+          ...patch,
+        },
+      };
+    });
   };
 
   const togglePerformance = (docId: number, perfId: number) => {
@@ -261,8 +641,27 @@ export function SumitReceiptsDialog({
     updateDraft(docId, { performanceIds: nextIds });
   };
 
-  const handleResolve = async (receipt: SumitReceiptRecord, overrideAction?: SumitAiAction) => {
-    const draft = drafts[receipt.doc_id] ?? defaultDraft(receipt);
+  const toggleHistoryEdit = (receipt: SumitReceiptRecord) => {
+    if (editingHistoryDocId === receipt.doc_id) {
+      setEditingHistoryDocId(null);
+      return;
+    }
+    setDrafts((prev) => ({
+      ...prev,
+      [receipt.doc_id]: defaultReassignDraft(receipt, performances),
+    }));
+    setEventSearchByDoc((prev) => ({ ...prev, [receipt.doc_id]: "" }));
+    setEditingHistoryDocId(receipt.doc_id);
+  };
+
+  const handleResolveOrReassign = async (
+    receipt: SumitReceiptRecord,
+    mode: "resolve" | "reassign",
+    overrideAction?: SumitAiAction,
+  ) => {
+    const draft =
+      drafts[receipt.doc_id] ??
+      (mode === "reassign" ? defaultReassignDraft(receipt, performances) : defaultDraft(receipt));
     const action = overrideAction ?? draft.action;
     if (action === "match_events" && draft.performanceIds.length === 0) {
       toast("יש לבחור לפחות אירוע או שיעור אחד להתאמה", "error");
@@ -276,8 +675,14 @@ export function SumitReceiptsDialog({
       const amountIls = Math.abs(receipt.total_agorot) / 100;
       const ok = await confirm({
         title: "להתעלם מהקבלה?",
-        message: `להעביר את קבלה #${receipt.doc_number ?? receipt.doc_id} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) להיסטוריה ללא שיוך?`,
-        details: "הקבלה לא תסמן אף שיעור כשולם ולא תתווסף לאקסל ההכנסות.",
+        message:
+          mode === "reassign"
+            ? `לבטל את השיוך של קבלה #${receipt.doc_number ?? receipt.doc_id} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולסמן אותה כהתעלמות?`
+            : `להעביר את קבלה #${receipt.doc_number ?? receipt.doc_id} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) להיסטוריה ללא שיוך?`,
+        details:
+          mode === "reassign"
+            ? "השיעורים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם."
+            : "הקבלה לא תסמן אף שיעור כשולם ולא תתווסף לאקסל ההכנסות.",
         confirmLabel: "כן, התעלם מקבלה",
         cancelLabel: "חזור",
         tone: "danger",
@@ -286,9 +691,11 @@ export function SumitReceiptsDialog({
     }
     setResolvingDocId(receipt.doc_id);
     try {
-      const { sheet_warning: sheetWarning, ...resolvedReceipt } = await api<
-        SumitReceiptRecord & { sheet_warning?: string }
-      >("POST", `/api/sumit/receipts/${receipt.doc_id}/resolve`, {
+      const endpoint =
+        mode === "reassign"
+          ? `/api/sumit/receipts/${receipt.doc_id}/reassign`
+          : `/api/sumit/receipts/${receipt.doc_id}/resolve`;
+      const response = await api<ReceiptMutationResponse>("POST", endpoint, {
         action,
         customer_id: draft.customerId,
         performance_ids:
@@ -299,13 +706,107 @@ export function SumitReceiptsDialog({
             : null,
         sheet_title: draft.sheetTitle,
       });
+      const {
+        sheet_warning: sheetWarning,
+        calendar_warning: calendarWarning,
+        credit_warning: creditWarning,
+        ...updatedReceipt
+      } = response;
       setReceipts((prev) =>
-        prev.map((item) => (item.doc_id === resolvedReceipt.doc_id ? resolvedReceipt : item)),
+        prev.map((item) => (item.doc_id === updatedReceipt.doc_id ? updatedReceipt : item)),
       );
-      if (sheetWarning) {
-        toast(`הקבלה טופלה ב-CRM, אך ${sheetWarning}`, "error");
+      if (mode === "reassign") {
+        setEditingHistoryDocId(null);
+      }
+      const warningText = combineMutationWarnings({
+        sheet_warning: sheetWarning,
+        calendar_warning: calendarWarning,
+        credit_warning: creditWarning,
+      });
+      if (warningText) {
+        toast(`הקבלה עודכנה ב-CRM, אך ${warningText}`, "error");
+      } else if (mode === "reassign") {
+        toast(action === "ignore" ? "הקבלה סומנה כהתעלמות" : "שיוך הקבלה עודכן בהצלחה", "success");
       } else {
         toast(action === "ignore" ? "הקבלה סומנה כהתעלמות" : "הקבלה טופלה בהצלחה", "success");
+      }
+      await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+      if (mode === "reassign") {
+        // Reassign may have reverted the old assignment before failing on the new one; refresh so UI reflects actual state.
+        setEditingHistoryDocId(null);
+        await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
+      }
+    } finally {
+      setResolvingDocId(null);
+    }
+  };
+
+  const handleUnassign = async (receipt: SumitReceiptRecord) => {
+    const amountIls = Math.abs(receipt.total_agorot) / 100;
+    const docLabel = receipt.doc_number ?? receipt.doc_id;
+    const isBundle =
+      receipt.resolution_action === "prepaid_bundle" || /כרטיסייה/.test(receipt.resolution_note);
+
+    let details: string;
+    if (receipt.status === "ignored") {
+      details = receipt.is_credit
+        ? "הזיכוי יחזור ללשונית 'ממתינות לאישור' לטיפול ידני."
+        : "הקבלה תחזור ללשונית 'ממתינות לאישור' כדי שתוכל/י לשייך אותה מחדש.";
+    } else if (receipt.status === "appended_to_sheet") {
+      details =
+        "השורה שנוספה לאקסל ההכנסות תוסר אוטומטית (במידה ונמצאה), והקבלה תחזור לממתינות לאישור.";
+    } else if (isBundle) {
+      details =
+        "השיעורים שסומנו כשולמו דרך כרטיסייה זו יוחזרו לסטטוס 'לא שולם', יתרת הכרטיסייה תעודכן בהתאם וגיליון ההכנסות יעודכן.";
+    } else {
+      details =
+        "השיעורים או האירועים המשויכים יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם.";
+    }
+
+    const ok = await confirm({
+      title: "להחזיר קבלה ללא שיוך?",
+      message: `להסיר את השיוך של ${receipt.is_credit ? "זיכוי" : "קבלה"} #${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולהחזיר ללשונית 'ממתינות לאישור'?`,
+      details,
+      confirmLabel: "כן, החזר להמתנה",
+      cancelLabel: "ביטול",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    setResolvingDocId(receipt.doc_id);
+    try {
+      const response = await api<ReceiptMutationResponse>(
+        "POST",
+        `/api/sumit/receipts/${receipt.doc_id}/unassign`,
+        {},
+      );
+      const {
+        sheet_warning: sheetWarning,
+        calendar_warning: calendarWarning,
+        credit_warning: creditWarning,
+        ...updatedReceipt
+      } = response;
+      setReceipts((prev) =>
+        prev.map((item) => (item.doc_id === updatedReceipt.doc_id ? updatedReceipt : item)),
+      );
+      setDrafts((prev) => ({
+        ...prev,
+        [updatedReceipt.doc_id]: defaultDraft(updatedReceipt),
+      }));
+      if (editingHistoryDocId === receipt.doc_id) {
+        setEditingHistoryDocId(null);
+      }
+      const warningText = combineMutationWarnings({
+        sheet_warning: sheetWarning,
+        calendar_warning: calendarWarning,
+        credit_warning: creditWarning,
+      });
+      if (warningText) {
+        toast(`הקבלה הוחזרה לממתינות ב-CRM, אך ${warningText}`, "error");
+      } else {
+        toast("הקבלה הוחזרה לממתינות לאישור", "success");
       }
       await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
     } catch (err) {
@@ -411,32 +912,6 @@ export function SumitReceiptsDialog({
                   const draft = drafts[r.doc_id] ?? defaultDraft(r);
                   const amountIls = Math.abs(r.total_agorot) / 100;
                   const isBusy = resolvingDocId === r.doc_id;
-                  const docDateMs = Date.parse(`${r.doc_date}T00:00:00Z`) || 0;
-                  const sortByProximity = (list: readonly Performance[]) =>
-                    [...list].sort((a, b) => {
-                      const da = Math.abs((Date.parse(`${a.event_date}T00:00:00Z`) || 0) - docDateMs);
-                      const db = Math.abs((Date.parse(`${b.event_date}T00:00:00Z`) || 0) - docDateMs);
-                      return da - db || a.event_date.localeCompare(b.event_date);
-                    });
-
-                  const candidateEvents = draft.customerId
-                    ? sortByProximity(
-                        openUnpaidEvents.filter((e) => e.customer_id === draft.customerId),
-                      )
-                    : sortByProximity(openUnpaidEvents);
-
-                  const evSearch = (eventSearchByDoc[r.doc_id] ?? "").trim().toLowerCase();
-                  const searchedEvents = evSearch
-                    ? candidateEvents.filter((ev) =>
-                        `${ev.customer_name} ${ev.event_date} ${ev.event_time ?? ""} ${ev.location} ${ev.price_ils ?? ""}`
-                          .toLowerCase()
-                          .includes(evSearch),
-                      )
-                    : candidateEvents;
-
-                  const filteredEvents = evSearch ? searchedEvents : searchedEvents.slice(0, 30);
-                  const isTruncatedList = !evSearch && searchedEvents.length > 30;
-                  const showEventSearch = candidateEvents.length > 6;
 
                   return (
                     <article key={r.doc_id} className="sumit-receipt-card">
@@ -478,160 +953,27 @@ export function SumitReceiptsDialog({
                             type="button"
                             className="ghost btn-sm"
                             disabled={isBusy}
-                            onClick={() => void handleResolve(r, "ignore")}
+                            onClick={() => void handleResolveOrReassign(r, "resolve", "ignore")}
                           >
                             סמן כטופל
                           </button>
                         </div>
                       ) : (
-                        <div className="sumit-resolve-form">
-                          <div className="sumit-action-radios" role="radiogroup" aria-label="פעולה לקבלה">
-                            {(
-                              [
-                                ["match_events", "התאם לאירוע/שיעורים"],
-                                ["prepaid_bundle", "כרטיסייה (מראש)"],
-                                ["append_sheet", "שורה חדשה באקסל"],
-                              ] as const
-                            ).map(([val, label]) => (
-                              <label key={val} className="radio-pill">
-                                <input
-                                  type="radio"
-                                  name={`action-${r.doc_id}`}
-                                  checked={draft.action === val}
-                                  onChange={() => updateDraft(r.doc_id, { action: val })}
-                                />
-                                <span>{label}</span>
-                              </label>
-                            ))}
-                          </div>
-
-                          {(draft.action === "match_events" || draft.action === "prepaid_bundle") && (
-                            <div className="sumit-resolve-fields">
-                              <CustomerCombobox
-                                customers={customers}
-                                value={draft.customerId}
-                                label="לקוח / תלמיד"
-                                allOptionLabel="כל הלקוחות עם אירועים פתוחים"
-                                priorityCustomerIds={customersWithOpenEvents}
-                                disabled={isBusy}
-                                onChange={(c) =>
-                                  updateDraft(r.doc_id, {
-                                    customerId: c ? c.id : null,
-                                    performanceIds: [],
-                                  })
-                                }
-                              />
-
-                              {draft.action === "prepaid_bundle" && (
-                                <label className="sumit-field-stack">
-                                  <span>מספר שיעורים בכרטיסייה</span>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={100}
-                                    dir="ltr"
-                                    value={draft.bundleCount}
-                                    onChange={(e) =>
-                                      updateDraft(r.doc_id, { bundleCount: e.target.value })
-                                    }
-                                  />
-                                </label>
-                              )}
-
-                              {candidateEvents.length > 0 ? (
-                                <div className="sumit-event-checklist">
-                                  <span className="field-hint">
-                                    {draft.action === "prepaid_bundle"
-                                      ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
-                                      : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תאחד לשורה אחת באקסל):"}
-                                  </span>
-
-                                  {showEventSearch && (
-                                    <div className="sumit-checklist-search">
-                                      <Icon name="search" size={13} />
-                                      <input
-                                        type="search"
-                                        placeholder="סנן שיעורים לפי שם, תאריך או סכום…"
-                                        aria-label="סינון רשימת אירועים פתוחים"
-                                        value={eventSearchByDoc[r.doc_id] ?? ""}
-                                        onChange={(e) =>
-                                          setEventSearchByDoc((prev) => ({
-                                            ...prev,
-                                            [r.doc_id]: e.target.value,
-                                          }))
-                                        }
-                                      />
-                                    </div>
-                                  )}
-
-                                  {isTruncatedList && (
-                                    <span className="field-hint">
-                                      מוצגים 30 האירועים הקרובים ביותר לתאריך הקבלה — בחרי לקוח/תלמיד או חפשי למעלה לצמצום
-                                    </span>
-                                  )}
-
-                                  {filteredEvents.length === 0 ? (
-                                    <p className="field-hint">לא נמצאו אירועים תואמים לסינון.</p>
-                                  ) : (
-                                    filteredEvents.map((ev) => (
-                                      <label key={ev.id} className="check-row">
-                                        <input
-                                          type="checkbox"
-                                          checked={draft.performanceIds.includes(ev.id)}
-                                          onChange={() => togglePerformance(r.doc_id, ev.id)}
-                                        />
-                                        <span className="tabular-nums">
-                                          {ev.customer_name} · {fmtDateFull(ev.event_date)}
-                                          {ev.event_time ? ` ${ev.event_time}` : ""}
-                                          {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
-                                        </span>
-                                      </label>
-                                    ))
-                                  )}
-                                </div>
-                              ) : (
-                                <p className="field-hint">
-                                  {draft.action === "prepaid_bundle"
-                                    ? `אין שיעורים פתוחים כרגע — כל ${Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)} השיעורים יישמרו כיתרת כרטיסייה לשיעורים הבאים.`
-                                    : "אין אירועים או שיעורים פתוחים שטרם שולמו עבור הבחירה הנוכחית. בחרי לקוח אחר או 'שורה חדשה באקסל'."}
-                                </p>
-                              )}
-                            </div>
-                          )}
-
-                          {(draft.action === "append_sheet" ||
-                            draft.action === "prepaid_bundle" ||
-                            (draft.action === "match_events" && draft.performanceIds.length > 1)) && (
-                            <label className="sumit-title-field sumit-field-stack">
-                              <span>תיאור השורה באקסל (עמודת שם המופע)</span>
-                              <input
-                                type="text"
-                                value={draft.sheetTitle}
-                                onChange={(e) => updateDraft(r.doc_id, { sheetTitle: e.target.value })}
-                              />
-                            </label>
-                          )}
-
-                          <div className="sumit-card-footer">
-                            <button
-                              type="button"
-                              className="ghost btn-sm muted-btn"
-                              disabled={isBusy}
-                              onClick={() => void handleResolve(r, "ignore")}
-                            >
-                              התעלם מקבלה
-                            </button>
-                            <div className="spacer" />
-                            <button
-                              type="button"
-                              className="primary btn-sm"
-                              disabled={isBusy}
-                              onClick={() => void handleResolve(r)}
-                            >
-                              {isBusy ? "מבצע…" : "אשר ובצע"}
-                            </button>
-                          </div>
-                        </div>
+                        <ReceiptAssignmentForm
+                          receipt={r}
+                          mode="resolve"
+                          draft={draft}
+                          customers={customers}
+                          selectableEvents={openUnpaidEvents}
+                          eventSearch={eventSearchByDoc[r.doc_id] ?? ""}
+                          onEventSearchChange={(val) =>
+                            setEventSearchByDoc((prev) => ({ ...prev, [r.doc_id]: val }))
+                          }
+                          isBusy={isBusy}
+                          onUpdateDraft={(patch) => updateDraft(r.doc_id, patch)}
+                          onTogglePerformance={(perfId) => togglePerformance(r.doc_id, perfId)}
+                          onSubmit={(override) => void handleResolveOrReassign(r, "resolve", override)}
+                        />
                       )}
                     </article>
                   );
@@ -683,21 +1025,126 @@ export function SumitReceiptsDialog({
               ) : (
                 <>
                   <div className="sumit-history-list">
-                    {filteredHistoryReceipts.slice(0, historyVisibleLimit).map((r) => (
-                      <div key={r.doc_id} className="sumit-history-row">
-                        <div>
-                          <strong>
-                            #{r.doc_number ?? r.doc_id} · {r.customer_name || "ללא שם"}
-                          </strong>
-                          <div className="sumit-receipt-meta tabular-nums">
-                            {fmtDateFull(r.doc_date)} ·{" "}
-                            {fmtCurrencyIls(Math.abs(r.total_agorot) / 100)}
-                            {r.resolution_note ? ` · ${r.resolution_note}` : ""}
+                    {filteredHistoryReceipts.slice(0, historyVisibleLimit).map((r) => {
+                      const docLabel = r.doc_number ?? r.doc_id;
+                      const isBusy = resolvingDocId === r.doc_id;
+                      const isEditing = editingHistoryDocId === r.doc_id;
+                      const panelId = `sumit-reassign-panel-${r.doc_id}`;
+
+                      const linkedPerfs = linkedPerformancesByDocId.get(r.doc_id) ?? [];
+                      const displayPerfs =
+                        linkedPerfs.length > 0
+                          ? linkedPerfs
+                          : r.matched_performance_ids
+                              .map((id) => performancesById.get(id))
+                              .filter((p): p is Performance => Boolean(p));
+
+                      const currentlyAssignedIds = new Set(linkedPerfs.map((p) => p.id));
+                      const selectableEventsForReassign = isEditing
+                        ? [
+                            ...linkedPerfs,
+                            ...openUnpaidEvents.filter((e) => !currentlyAssignedIds.has(e.id)),
+                          ]
+                        : openUnpaidEvents;
+                      const draft = drafts[r.doc_id] ?? defaultReassignDraft(r, performances);
+
+                      return (
+                        <article
+                          key={r.doc_id}
+                          className={
+                            isEditing ? "sumit-history-row is-editing" : "sumit-history-row"
+                          }
+                        >
+                          <div className="sumit-history-row-head">
+                            <div className="sumit-history-row-info">
+                              <strong>
+                                {r.is_credit ? "זיכוי " : ""}#{docLabel} ·{" "}
+                                {r.customer_name || "ללא שם"}
+                              </strong>
+                              <div className="sumit-receipt-meta tabular-nums">
+                                {fmtDateFull(r.doc_date)} ·{" "}
+                                {fmtCurrencyIls(Math.abs(r.total_agorot) / 100)}
+                                {r.resolution_note ? ` · ${r.resolution_note}` : ""}
+                              </div>
+                              {displayPerfs.length > 0 && (
+                                <div className="sumit-history-linked tabular-nums">
+                                  <Icon name="calendar" size={12} />
+                                  <span>
+                                    {displayPerfs.length === 1
+                                      ? `משויך ל: ${displayPerfs[0]!.customer_name} · ${fmtDateFull(displayPerfs[0]!.event_date)}${displayPerfs[0]!.event_time ? ` ${displayPerfs[0]!.event_time}` : ""}`
+                                      : `משויך ל-${displayPerfs.length} שיעורים: ${displayPerfs
+                                          .slice(0, 3)
+                                          .map(
+                                            (p) =>
+                                              `${p.customer_name} (${fmtDateFull(p.event_date)})`,
+                                          )
+                                          .join(", ")}${displayPerfs.length > 3 ? ` +${displayPerfs.length - 3}` : ""}`}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="sumit-history-row-side">
+                              <span className="pill">{STATUS_LABELS[r.status]}</span>
+                              <div className="sumit-history-actions">
+                                {!r.is_credit && (
+                                  <button
+                                    type="button"
+                                    className={isEditing ? "soft btn-sm" : "ghost btn-sm"}
+                                    disabled={isBusy}
+                                    aria-expanded={isEditing}
+                                    aria-controls={panelId}
+                                    aria-label={
+                                      isEditing
+                                        ? `סגור עריכת שיוך לקבלה #${docLabel}`
+                                        : `שנה שיוך לקבלה #${docLabel}`
+                                    }
+                                    onClick={() => toggleHistoryEdit(r)}
+                                  >
+                                    <Icon name={isEditing ? "x" : "pencil"} size={13} />
+                                    <span>{isEditing ? "סגור" : "שנה שיוך"}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="ghost btn-sm muted-btn"
+                                  disabled={isBusy}
+                                  aria-label={`החזר להמתנה קבלה #${docLabel}`}
+                                  onClick={() => void handleUnassign(r)}
+                                >
+                                  <Icon name="rotate-ccw" size={13} />
+                                  <span>{isBusy && !isEditing ? "מחזיר…" : "החזר להמתנה"}</span>
+                                </button>
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                        <span className="pill">{STATUS_LABELS[r.status]}</span>
-                      </div>
-                    ))}
+
+                          {isEditing && !r.is_credit && (
+                            <ReceiptAssignmentForm
+                              receipt={r}
+                              mode="reassign"
+                              draft={draft}
+                              customers={customers}
+                              selectableEvents={selectableEventsForReassign}
+                              currentlyAssignedIds={currentlyAssignedIds}
+                              eventSearch={eventSearchByDoc[r.doc_id] ?? ""}
+                              onEventSearchChange={(val) =>
+                                setEventSearchByDoc((prev) => ({ ...prev, [r.doc_id]: val }))
+                              }
+                              isBusy={isBusy}
+                              onUpdateDraft={(patch) => updateDraft(r.doc_id, patch)}
+                              onTogglePerformance={(perfId) => togglePerformance(r.doc_id, perfId)}
+                              onSubmit={(override) =>
+                                void handleResolveOrReassign(r, "reassign", override)
+                              }
+                              onCancelReassign={() => setEditingHistoryDocId(null)}
+                              onUnassign={() => void handleUnassign(r)}
+                              panelId={panelId}
+                            />
+                          )}
+                        </article>
+                      );
+                    })}
                   </div>
                   {filteredHistoryReceipts.length > historyVisibleLimit && (
                     <div className="perf-list-more">

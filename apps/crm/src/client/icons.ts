@@ -64,7 +64,8 @@ export type IconName =
   | "download"
   | "smartphone"
   | "wifi-off"
-  | "share";
+  | "share"
+  | "rotate-ccw";
 
 export type SvgPrimitive =
   | { tag: "path"; d: string; fill?: string }
@@ -526,6 +527,14 @@ export const ICONS: Record<IconName, IconSpec> = {
       { tag: "path", d: "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" },
       { tag: "polyline", points: "16 6 12 2 8 6" },
       { tag: "line", x1: 12, y1: 2, x2: 12, y2: 15 },
+    ],
+  },
+  "rotate-ccw": {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      { tag: "path", d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" },
+      { tag: "path", d: "M3 3v5h5" },
     ],
   },
 };

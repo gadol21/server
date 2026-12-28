@@ -161,8 +161,10 @@ export type CrmStorePort = Pick<
   | "listSumitReceipts"
   | "listPendingSumitReceipts"
   | "getMaxSumitDocId"
+  | "listPerformancesBySumitDocId"
   | "insertSumitReceipt"
   | "updateSumitReceiptResolution"
+  | "resetSumitReceiptToPending"
   | "logMessage"
   | "getMessageLog"
   | "notify"
@@ -3108,11 +3110,14 @@ export class CrmService {
             sumit_doc_id: receipt.doc_id,
             sumit_doc_number: receipt.number ?? null,
           });
+          const desc = buildSheetRowDescriptor(target, cfg);
+          const sheetCustomer = receipt.customer || target.customer_payer_name || target.customer_name;
+          const sheetTab = this.resolveYearTab(receipt.date);
           const sheetResult = await this.syncPaidEventToSheet(target, cfg, {
             paidDateIso: receipt.date,
             source: "sumit",
             grossAmount: amountShekels,
-            customerOverride: receipt.customer || target.customer_payer_name || target.customer_name,
+            customerOverride: sheetCustomer,
           });
           const resolutionNote = sheetResult.warning
             ? `הותאם אוטומטית (${det.reason}) – אך עדכון האקסל נכשל: ${sheetResult.warning}`
@@ -3134,7 +3139,13 @@ export class CrmService {
             matched_performance_ids: [target.id],
             ai_suggestion: null,
             resolution_note: resolutionNote,
+            resolution_action: "match_events",
+            bundle_lesson_count: null,
             sheet_synced_at: sheetResult.ok ? nowIso(this.store.tz) : null,
+            sheet_row_tab: sheetResult.ok ? sheetTab : null,
+            sheet_row_customer: sheetResult.ok ? sheetCustomer : null,
+            sheet_row_date: sheetResult.ok ? desc.date : null,
+            sheet_row_title: sheetResult.ok ? desc.title : null,
             resolved_at: nowIso(this.store.tz),
           });
           await this.store.notify(
@@ -3285,6 +3296,12 @@ export class CrmService {
             resolution_note:
               input.note?.trim() ||
               (locked.status === "refund_notice" ? "סומן כטופל ידנית" : "סומן כהתעלם"),
+            resolution_action: "ignore",
+            bundle_lesson_count: null,
+            sheet_row_tab: null,
+            sheet_row_customer: null,
+            sheet_row_date: null,
+            sheet_row_title: null,
           },
           conn,
         );
@@ -3328,7 +3345,13 @@ export class CrmService {
             matched_customer_id: input.customer_id ?? null,
             matched_performance_ids: [],
             resolution_note: input.note?.trim() || "נוסף כשורה חדשה באקסל הכנסות",
+            resolution_action: "append_sheet",
+            bundle_lesson_count: null,
             sheet_synced_at: sheetSyncedAt,
+            sheet_row_tab: sheetSyncedAt ? receiptTab : null,
+            sheet_row_customer: sheetSyncedAt ? receipt.customer_name : null,
+            sheet_row_date: sheetSyncedAt ? paidDateFormatted : null,
+            sheet_row_title: sheetSyncedAt ? defaultItemTitle : null,
           },
           conn,
         );
@@ -3434,7 +3457,13 @@ export class CrmService {
               matched_customer_id: single.customer_id,
               matched_performance_ids: [single.id],
               resolution_note: input.note?.trim() || "הותאם ואושר ידנית",
+              resolution_action: "match_events",
+              bundle_lesson_count: null,
               sheet_synced_at: sheetSyncedAt,
+              sheet_row_tab: sheetSyncedAt ? receiptTab : null,
+              sheet_row_customer: sheetSyncedAt ? customer : null,
+              sheet_row_date: sheetSyncedAt ? desc.date : null,
+              sheet_row_title: sheetSyncedAt ? desc.title : null,
             },
             conn,
           );
@@ -3517,7 +3546,13 @@ export class CrmService {
             matched_performance_ids: events.map((e) => e.id),
             resolution_note:
               input.note?.trim() || `אוחד ל-${events.length} שיעורים בשורה מרוכזת אחת באקסל`,
+            resolution_action: "match_events",
+            bundle_lesson_count: null,
             sheet_synced_at: sheetSyncedAt,
+            sheet_row_tab: sheetSyncedAt ? receiptTab : null,
+            sheet_row_customer: sheetSyncedAt ? consolidatedCustomer : null,
+            sheet_row_date: sheetSyncedAt ? paidDateFormatted : null,
+            sheet_row_title: sheetSyncedAt ? consolidatedTitle : null,
           },
           conn,
         );
@@ -3567,6 +3602,7 @@ export class CrmService {
       .filter((l): l is SheetRowLocator => l !== null);
     let sheetSyncedAt: string | null = null;
     let sheetWarning: string | undefined;
+    const bundleCustomer = receipt.customer_name || customer.payer_name || customer.full_name;
     const bundleTitle =
       input.sheet_title?.trim() ||
       `${customer.full_name} – כרטיסיית ${totalCount} שיעורי פיתוח קול`;
@@ -3576,7 +3612,7 @@ export class CrmService {
         await this.incomeSheet.appendPaidRow({
           tab: receiptTab,
           receivedText: paidDateFormatted,
-          customer: receipt.customer_name || customer.payer_name || customer.full_name,
+          customer: bundleCustomer,
           grossAmount: amountShekels,
           netAmount: amountShekels,
           receiptIssued: "כן",
@@ -3637,12 +3673,433 @@ export class CrmService {
           resolution_note:
             input.note?.trim() ||
             `כרטיסייה (${totalCount} שיעורים): ${covered.length} סומנו כשולמו, ${remainingCredits} יתרת שיעורים מראש`,
+          resolution_action: "prepaid_bundle",
+          bundle_lesson_count: totalCount,
           sheet_synced_at: sheetSyncedAt,
+          sheet_row_tab: sheetSyncedAt ? receiptTab : null,
+          sheet_row_customer: sheetSyncedAt ? bundleCustomer : null,
+          sheet_row_date: sheetSyncedAt ? paidDateFormatted : null,
+          sheet_row_title: sheetSyncedAt ? bundleTitle : null,
         },
         conn,
       );
     });
     return sheetWarning ? { ...resolved, sheet_warning: sheetWarning } : resolved;
+  }
+
+  private inferReceiptBundleLessonCount(
+    receipt: SumitReceiptRecord,
+    linkedPerfs: readonly Performance[],
+  ): number | null {
+    if (receipt.resolution_action === "prepaid_bundle") {
+      return receipt.bundle_lesson_count ?? Math.max(1, linkedPerfs.length);
+    }
+    if (receipt.resolution_action) return null;
+    const match = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*שיעורים\)/);
+    if (match?.[1]) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isInteger(parsed) && parsed > 0) return parsed;
+    }
+    const bundlePaid = linkedPerfs.filter((p) => p.payment_source === "bundle");
+    if (bundlePaid.length > 0) return bundlePaid.length;
+    return null;
+  }
+
+  async unassignSumitReceipt(
+    docId: number,
+    input: { note?: string } = {},
+  ): Promise<
+    SumitReceiptRecord & {
+      sheet_warning?: string;
+      calendar_warning?: string;
+      credit_warning?: string;
+    }
+  > {
+    if (this.resolvingReceiptIds.has(docId)) {
+      throw new ApiError("הקבלה כבר נמצאת בעיבוד – אנא המתן רגע", 409);
+    }
+    this.resolvingReceiptIds.add(docId);
+    try {
+      return await this.unassignSumitReceiptLocked(docId, input);
+    } finally {
+      this.resolvingReceiptIds.delete(docId);
+    }
+  }
+
+  private async unassignSumitReceiptLocked(
+    docId: number,
+    input: { note?: string } = {},
+  ): Promise<
+    SumitReceiptRecord & {
+      sheet_warning?: string;
+      calendar_warning?: string;
+      credit_warning?: string;
+    }
+  > {
+    const cfg = await this.store.loadRuntimeConfig();
+
+    const {
+      previousReceipt,
+      updatedReceipt,
+      revertedPairs,
+      wasBundle,
+      wasConsolidated,
+      creditWarning,
+    } = await this.store.withTransaction(async (conn) => {
+      const locked = await this.store.getSumitReceiptForUpdate(docId, conn);
+      if (!locked) throw new ApiError("הקבלה לא נמצאה", 404);
+      if (locked.status === "pending_review" || locked.status === "refund_notice") {
+        throw new ApiError("הקבלה כבר ממתינה לאישור ואינה משויכת", 409);
+      }
+
+      const linkedPerfs = await this.store.listPerformancesBySumitDocId(docId, conn, {
+        forUpdate: true,
+      });
+      const paidLinked = linkedPerfs.filter((p) => (p.payment_status ?? "unpaid") === "paid");
+
+      const bundleCount = this.inferReceiptBundleLessonCount(locked, paidLinked);
+      const isBundle = bundleCount !== null;
+      const isConsolidated =
+        isBundle ||
+        paidLinked.some((p) => p.sheet_consolidated_by_doc_id === docId) ||
+        locked.matched_performance_ids.length > 1;
+
+      const pairs: Array<{ prev: Performance; next: Performance }> = [];
+      for (const prevPerf of paidLinked) {
+        await this.store.markPerformancePayment(
+          prevPerf.id,
+          {
+            payment_status: "unpaid",
+            payment_source: "none",
+            paid_at: null,
+            clear_payment_links: true,
+          },
+          conn,
+        );
+        if (prevPerf.sheet_consolidated_by_doc_id === docId || isConsolidated) {
+          // Old individual "טרם" rows were deleted during consolidation; clear stale sync fields so they re-sync cleanly.
+          await this.store.updatePerformanceSheetSync(
+            prevPerf.id,
+            {
+              sheet_synced_at: null,
+              sheet_row_tab: null,
+              sheet_row_customer: null,
+              sheet_row_date: null,
+              sheet_row_title: null,
+            },
+            conn,
+          );
+        }
+        const nextPerf = await this.store.getPerformance(prevPerf.id, conn);
+        pairs.push({ prev: prevPerf, next: nextPerf });
+      }
+
+      let creditWarn: string | undefined;
+      if (isBundle && bundleCount !== null && locked.matched_customer_id) {
+        const creditsToDeduct = Math.max(0, bundleCount - pairs.length);
+        if (creditsToDeduct > 0) {
+          try {
+            const student = await this.store.getCustomer(locked.matched_customer_id);
+            const available = student.prepaid_lesson_credits ?? 0;
+            if (available < creditsToDeduct) {
+              const missing = creditsToDeduct - available;
+              creditWarn = `חלק מיתרת הכרטיסייה (${missing} שיעורים) כבר נוצלו או עודכנו ידנית — מומלץ לבדוק את יתרת הכרטיסייה של ${student.full_name}`;
+            }
+            await this.store.adjustCustomerPrepaidCredits(
+              locked.matched_customer_id,
+              -creditsToDeduct,
+              conn,
+            );
+          } catch (err) {
+            if (!(err instanceof ApiError && err.code === 404)) throw err;
+          }
+        }
+      }
+
+      const nextStatus: "pending_review" | "refund_notice" = locked.is_credit
+        ? "refund_notice"
+        : "pending_review";
+      const nextNote =
+        input.note?.trim() ||
+        (locked.is_credit ? "זיכוי מ-Sumit – לטיפול ידני" : "הוחזרה להמתנה מהיסטוריית הקבלות");
+      const reset = await this.store.resetSumitReceiptToPending(
+        docId,
+        { status: nextStatus, resolution_note: nextNote },
+        conn,
+      );
+
+      return {
+        previousReceipt: locked,
+        updatedReceipt: reset,
+        revertedPairs: pairs,
+        wasBundle: isBundle,
+        wasConsolidated: isConsolidated,
+        creditWarning: creditWarn,
+      };
+    });
+
+    const sheetWarnings: string[] = [];
+    const paidDateFormatted = formatSheetDate(previousReceipt.doc_date);
+    const receiptTab = previousReceipt.sheet_row_tab || this.resolveYearTab(previousReceipt.doc_date);
+
+    if (this.incomeSheet.enabled && previousReceipt.status !== "ignored") {
+      if (previousReceipt.status === "appended_to_sheet" || wasConsolidated || wasBundle) {
+        // Re-add unpaid "טרם" rows for reverted non-canceled events FIRST so unpaid tracking is never lost.
+        for (const { next } of revertedPairs) {
+          if (next.status !== "canceled") {
+            const w = await this.syncNewUnpaidEventToSheet(next, cfg);
+            if (w) sheetWarnings.push(w);
+          }
+        }
+        const receiptLocator: SheetRowLocator | null =
+          previousReceipt.sheet_row_tab &&
+          previousReceipt.sheet_row_customer &&
+          previousReceipt.sheet_row_date
+            ? {
+                tab: previousReceipt.sheet_row_tab,
+                customer: previousReceipt.sheet_row_customer,
+                date: previousReceipt.sheet_row_date,
+                title: previousReceipt.sheet_row_title ?? undefined,
+              }
+            : previousReceipt.customer_name || revertedPairs[0]?.prev.customer_name
+              ? {
+                  tab: receiptTab,
+                  customer:
+                    previousReceipt.customer_name ||
+                    revertedPairs[0]?.prev.customer_payer_name ||
+                    revertedPairs[0]?.prev.customer_name ||
+                    "",
+                  date: paidDateFormatted,
+                  title: previousReceipt.sheet_row_title ?? undefined,
+                }
+              : null;
+
+        if (receiptLocator && (previousReceipt.sheet_synced_at || previousReceipt.sheet_row_tab)) {
+          try {
+            const deleted = await this.incomeSheet.deletePaidRow(receiptLocator, {
+              receivedText: paidDateFormatted,
+            });
+            if (!deleted) {
+              sheetWarnings.push(
+                "השורה הישנה באקסל ההכנסות לא נמצאה להסרה אוטומטית – מומלץ לוודא באקסל שאין כפילות",
+              );
+            }
+          } catch (err) {
+            const w = await this.recordSheetWarning(
+              previousReceipt.matched_customer_id,
+              `הסרת שורת קבלה #${previousReceipt.doc_number ?? docId} מאקסל ההכנסות`,
+              err,
+            );
+            sheetWarnings.push(w);
+          }
+        }
+      } else if (revertedPairs.length > 0) {
+        // Single 1:1 matched performance(s)
+        for (const { prev, next } of revertedPairs) {
+          if (next.status !== "canceled") {
+            const w = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
+            if (w) sheetWarnings.push(w);
+          } else {
+            const locator = this.locatorOf(prev, cfg);
+            if (locator) {
+              try {
+                await this.incomeSheet.deletePaidRow(locator, { receivedText: paidDateFormatted });
+                await this.store.updatePerformanceSheetSync(next.id, {
+                  sheet_synced_at: null,
+                  sheet_row_tab: null,
+                  sheet_row_customer: null,
+                  sheet_row_date: null,
+                  sheet_row_title: null,
+                });
+              } catch (err) {
+                const w = await this.recordSheetWarning(
+                  prev.customer_id,
+                  `הסרת שורת קבלה שבוטלה עבור ${prev.customer_name}`,
+                  err,
+                );
+                sheetWarnings.push(w);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled) {
+      for (const { next } of revertedPairs) {
+        if (next.status !== "canceled" && next.google_event_id) {
+          const calRes = await this.syncPerformanceToGoogleCalendar(next, cfg);
+          if (calRes.warning && !calendarWarning) {
+            calendarWarning = calRes.warning;
+          }
+        }
+      }
+    }
+
+    console.log(
+      `[sumit] unassigned receipt doc_id=${docId} prev_status=${previousReceipt.status} reverted_events=${revertedPairs.length}`,
+    );
+
+    const sheetWarning = sheetWarnings.length > 0 ? sheetWarnings.join(" · ") : undefined;
+    return {
+      ...updatedReceipt,
+      ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
+      ...(creditWarning ? { credit_warning: creditWarning } : {}),
+    };
+  }
+
+  async reassignSumitReceipt(
+    docId: number,
+    input: {
+      action: SumitAiAction;
+      customer_id?: number | null;
+      performance_ids?: number[];
+      bundle_lesson_count?: number | null;
+      sheet_title?: string;
+      note?: string;
+    },
+  ): Promise<
+    SumitReceiptRecord & {
+      sheet_warning?: string;
+      calendar_warning?: string;
+      credit_warning?: string;
+    }
+  > {
+    if (this.resolvingReceiptIds.has(docId)) {
+      throw new ApiError("הקבלה כבר נמצאת בעיבוד – אנא המתן רגע", 409);
+    }
+    this.resolvingReceiptIds.add(docId);
+    try {
+      return await this.reassignSumitReceiptLocked(docId, input);
+    } finally {
+      this.resolvingReceiptIds.delete(docId);
+    }
+  }
+
+  private async reassignSumitReceiptLocked(
+    docId: number,
+    input: {
+      action: SumitAiAction;
+      customer_id?: number | null;
+      performance_ids?: number[];
+      bundle_lesson_count?: number | null;
+      sheet_title?: string;
+      note?: string;
+    },
+  ): Promise<
+    SumitReceiptRecord & {
+      sheet_warning?: string;
+      calendar_warning?: string;
+      credit_warning?: string;
+    }
+  > {
+    const receipt = await this.store.getSumitReceipt(docId);
+    if (!receipt) throw new ApiError("הקבלה לא נמצאה", 404);
+    if (receipt.status === "pending_review" || receipt.status === "refund_notice") {
+      throw new ApiError("הקבלה עדיין ממתינה לאישור – ניתן לשייך אותה ישירות", 409);
+    }
+    if (receipt.is_credit && input.action !== "ignore") {
+      throw new ApiError("זיכוי מ-Sumit דורש טיפול ידני – ניתן רק לסמן כטופל", 400);
+    }
+
+    // Pre-validate the new target BEFORE reverting the previous assignment so invalid requests leave everything untouched.
+    if (input.action === "match_events") {
+      const ids = Array.from(new Set(input.performance_ids ?? []));
+      if (ids.length === 0) {
+        throw new ApiError("יש לבחור לפחות אירוע או שיעור אחד להתאמה", 400);
+      }
+      for (const pid of ids) {
+        const ev = await this.store.getPerformance(pid);
+        if (ev.status === "canceled") {
+          throw new ApiError(`לא ניתן לשייך קבלה לאירוע מבוטל (${ev.event_date})`, 409);
+        }
+        if ((ev.payment_status ?? "unpaid") === "paid" && ev.sumit_doc_id !== docId) {
+          throw new ApiError(
+            `האירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר מסומן כשולם`,
+            409,
+          );
+        }
+      }
+    } else if (input.action === "prepaid_bundle") {
+      const customerId = input.customer_id ?? receipt.matched_customer_id;
+      if (!customerId) {
+        throw new ApiError("יש לבחור תלמיד עבור כרטיסייה", 400);
+      }
+      await this.store.getCustomer(customerId);
+      for (const pid of new Set(input.performance_ids ?? [])) {
+        const ev = await this.store.getPerformance(pid);
+        if (ev.customer_id !== customerId) {
+          throw new ApiError("כל השיעורים שנבחרו לכרטיסייה חייבים להשתייך לאותו תלמיד/ה", 400);
+        }
+        if (ev.status === "canceled") {
+          throw new ApiError(`לא ניתן לשייך קבלה לאירוע מבוטל (${ev.event_date})`, 409);
+        }
+        if ((ev.payment_status ?? "unpaid") === "paid" && ev.sumit_doc_id !== docId) {
+          throw new ApiError(
+            `האירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר מסומן כשולם`,
+            409,
+          );
+        }
+      }
+    }
+
+    const unassigned = await this.unassignSumitReceiptLocked(docId, {
+      note: "מועבר לשיוך מחדש",
+    });
+
+    const resolveInput =
+      input.action === "prepaid_bundle" && input.customer_id === undefined
+        ? { ...input, customer_id: receipt.matched_customer_id }
+        : input;
+
+    let resolved: SumitReceiptRecord & { sheet_warning?: string };
+    try {
+      resolved = await this.resolveSumitReceiptLocked(docId, resolveInput);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw new ApiError(
+          `השיוך הקודם בוטל והקבלה הועברה לממתינות לאישור, אך השיוך החדש נכשל: ${err.message}`,
+          err.code,
+        );
+      }
+      throw err;
+    }
+
+    // Sync Google Calendar for any newly paid events that have a linked calendar event.
+    let calendarWarning = unassigned.calendar_warning;
+    if (this.googleCalendar.enabled && resolved.matched_performance_ids.length > 0) {
+      const cfg = await this.store.loadRuntimeConfig();
+      for (const pid of resolved.matched_performance_ids) {
+        try {
+          const perf = await this.store.getPerformance(pid);
+          if (perf.status !== "canceled" && perf.google_event_id) {
+            const calRes = await this.syncPerformanceToGoogleCalendar(perf, cfg);
+            if (calRes.warning && !calendarWarning) {
+              calendarWarning = calRes.warning;
+            }
+          }
+        } catch {
+          // ignore if event was concurrently removed
+        }
+      }
+    }
+
+    const combinedSheetWarning = [unassigned.sheet_warning, resolved.sheet_warning]
+      .filter((w): w is string => Boolean(w))
+      .join(" · ");
+
+    console.log(
+      `[sumit] reassigned receipt doc_id=${docId} new_action=${input.action} new_status=${resolved.status}`,
+    );
+
+    return {
+      ...resolved,
+      ...(combinedSheetWarning ? { sheet_warning: combinedSheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
+      ...(unassigned.credit_warning ? { credit_warning: unassigned.credit_warning } : {}),
+    };
   }
 
   /** Pulls cached receipts from budget-tracking over the internal Docker network (0 Sumit API calls). */

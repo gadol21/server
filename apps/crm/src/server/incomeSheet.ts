@@ -89,6 +89,7 @@ export interface IncomeSheetClient {
   markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean>;
   revertRowToUnpaid(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
   deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number>;
+  deletePaidRow(locator: SheetRowLocator, opts: { receivedText: string }): Promise<boolean>;
 }
 
 export function buildSheetRowDescriptor(
@@ -245,6 +246,9 @@ export class NoopIncomeSheetClient implements IncomeSheetClient {
   }
   async deleteMatchingRows(): Promise<number> {
     return 0;
+  }
+  async deletePaidRow(): Promise<boolean> {
+    return false;
   }
 }
 
@@ -1112,6 +1116,42 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
         }
       }
       return totalDeleted;
+    });
+  }
+
+  /**
+   * Deletes a single previously settled paid row matching `(customer, eventDate, receivedText)` and
+   * optional exact `title`. Requires a non-empty `receivedText` match on Col A so unpaid `"טרם"`
+   * rows or unrelated dates are never deleted.
+   */
+  async deletePaidRow(locator: SheetRowLocator, opts: { receivedText: string }): Promise<boolean> {
+    const targetReceived = normCell(opts.receivedText);
+    if (!targetReceived || isUnpaidStatusCell(targetReceived)) return false;
+
+    return this.withWriteLock(async () => {
+      const tabMeta = await this.getExistingSheetMeta(locator.tab);
+      if (!tabMeta) return false;
+      const rows = await this.readGrid(locator.tab);
+      const targetCustomer = normCell(locator.customer);
+      const targetDate = normCell(locator.date);
+      const targetTitle = locator.title ? normCell(locator.title) : "";
+
+      const candidates: number[] = [];
+      for (let i = 1; i < rows.length; i += 1) {
+        const r = rows[i] ?? [];
+        if (normCell(r[0]) !== targetReceived) continue;
+        if (normCell(r[1]) !== targetCustomer) continue;
+        if (normCell(r[8]) !== targetDate) continue;
+        if (targetTitle && normCell(r[7]) !== targetTitle) continue;
+        candidates.push(i);
+      }
+
+      if (candidates.length === 0) return false;
+      if (!targetTitle && candidates.length > 1) return false;
+
+      const targetIdx = candidates[candidates.length - 1]!;
+      await this.deleteRowIndicesInTab(tabMeta, [targetIdx]);
+      return true;
     });
   }
 }

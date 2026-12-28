@@ -659,6 +659,10 @@ export const resolveSumitReceiptSchema = z.object({
   note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
 });
 
+export const unassignSumitReceiptSchema = z.object({
+  note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
+});
+
 export const approveCalendarLessonImportSchema = z.object({
   customer_id: z.coerce
     .number({ message: "יש לבחור תלמיד/ה" })

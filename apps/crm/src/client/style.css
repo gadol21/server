@@ -471,7 +471,8 @@ dialog.wide { width: min(1040px, 96vw); max-height: 92vh; }
 #whatsappPreviewDlg[open],
 #paymentWhatsappDlg[open],
 #performanceDlg[open],
-#sumitReceiptsDlg[open] {
+#sumitReceiptsDlg[open],
+#calendarLessonImportsDlg[open] {
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -6686,12 +6687,17 @@ dialog.drawer-dialog::backdrop {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
+  min-height: 24px;
 }
 .cal-import-field-label,
 .cal-import-field label {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 .cal-field-needed-badge {
   display: inline-flex;

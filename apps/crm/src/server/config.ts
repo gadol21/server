@@ -19,10 +19,14 @@ export interface IncomeSheetConfig {
   templateTabName?: string;
 }
 
+export const GOOGLE_CALENDAR_WEBHOOK_PATH = "/webhooks/google-calendar";
+
 export interface GoogleCalendarConfig {
   serviceAccountRaw: string;
   calendarId: string;
   timeZone: string;
+  /** Public HTTPS webhook callback URL for Google Calendar push notifications, or null when polling-only. */
+  webhookUrl?: string | null;
 }
 
 export interface GeminiConfig {
@@ -50,6 +54,7 @@ export interface EnvConfig {
   host: string;
   port: number;
   tz: string;
+  publicUrl: string | null;
   smtp: SmtpConfig;
   incomeSheet: IncomeSheetConfig | null;
   googleCalendar: GoogleCalendarConfig | null;
@@ -66,6 +71,7 @@ const envSchema = z.object({
   HOST: z.string().optional(),
   PORT: z.coerce.number().int().min(1).max(65535).optional(),
   TZ: z.string().default("Asia/Jerusalem"),
+  PUBLIC_URL: z.string().default(""),
   SMTP_HOST: z.string().default(""),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
   SMTP_SECURITY: z.enum(["starttls", "ssl", "none"]).default("starttls"),
@@ -121,38 +127,69 @@ function isLoopbackHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
 }
 
-function parseOAuthConfig(parsed: z.infer<typeof envSchema>): OAuthConfig | null {
-  const publicUrlRaw = parsed.OAUTH_PUBLIC_URL.trim().replace(/\/+$/, "");
+function parsePublicUrl(parsed: z.infer<typeof envSchema>): { url: string | null; parsedUrl: URL | null } {
+  const fromPublic = parsed.PUBLIC_URL.trim().replace(/\/+$/, "");
+  const fromLegacy = parsed.OAUTH_PUBLIC_URL.trim().replace(/\/+$/, "");
+  const raw = fromPublic || fromLegacy;
+  const varName = fromPublic ? "PUBLIC_URL" : "OAUTH_PUBLIC_URL";
+
+  if (!raw) {
+    return { url: null, parsedUrl: null };
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(raw);
+  } catch {
+    throw new Error(`${varName} is not a valid URL: ${raw}`);
+  }
+  if (
+    parsedUrl.protocol !== "https:" &&
+    !(parsedUrl.protocol === "http:" && isLoopbackHost(parsedUrl.hostname))
+  ) {
+    throw new Error(`${varName} must use https (or http on localhost/loopback)`);
+  }
+  if (parsedUrl.search || parsedUrl.hash) {
+    throw new Error(`${varName} must not contain a query string or fragment`);
+  }
+
+  return { url: raw, parsedUrl };
+}
+
+function parseOAuthConfig(
+  parsed: z.infer<typeof envSchema>,
+  publicUrl: string | null,
+): OAuthConfig | null {
   const allowedEmailsRaw = parsed.OAUTH_ALLOWED_EMAILS.trim();
   const googleClientId = parsed.GOOGLE_CLIENT_ID.trim();
   const googleClientSecret = parsed.GOOGLE_CLIENT_SECRET.trim();
   const tokenSecret = parsed.OAUTH_TOKEN_SECRET.trim();
+  const legacyOAuthPublicUrl = parsed.OAUTH_PUBLIC_URL.trim();
+  const hasPublicUrl = Boolean(parsed.PUBLIC_URL.trim());
 
-  if (!publicUrlRaw && !allowedEmailsRaw && !googleClientId && !googleClientSecret && !tokenSecret) {
+  const hasAnyOAuthSpecific = Boolean(
+    allowedEmailsRaw || googleClientId || googleClientSecret || tokenSecret,
+  );
+
+  // PUBLIC_URL alone is valid (e.g. for Google Calendar push notifications without OAuth MCP).
+  // Legacy OAUTH_PUBLIC_URL alone still errors as an incomplete OAuth config.
+  if (!hasAnyOAuthSpecific) {
+    if (legacyOAuthPublicUrl && !hasPublicUrl) {
+      throw new Error(
+        "Incomplete OAuth MCP configuration: missing OAUTH_ALLOWED_EMAILS, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, OAUTH_TOKEN_SECRET",
+      );
+    }
     return null;
   }
 
   const missing: string[] = [];
-  if (!publicUrlRaw) missing.push("OAUTH_PUBLIC_URL");
+  if (!publicUrl) missing.push("PUBLIC_URL");
   if (!allowedEmailsRaw) missing.push("OAUTH_ALLOWED_EMAILS");
   if (!googleClientId) missing.push("GOOGLE_CLIENT_ID");
   if (!googleClientSecret) missing.push("GOOGLE_CLIENT_SECRET");
   if (!tokenSecret) missing.push("OAUTH_TOKEN_SECRET");
   if (missing.length > 0) {
     throw new Error(`Incomplete OAuth MCP configuration: missing ${missing.join(", ")}`);
-  }
-
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(publicUrlRaw);
-  } catch {
-    throw new Error(`OAUTH_PUBLIC_URL is not a valid URL: ${publicUrlRaw}`);
-  }
-  if (parsedUrl.protocol !== "https:" && !(parsedUrl.protocol === "http:" && isLoopbackHost(parsedUrl.hostname))) {
-    throw new Error("OAUTH_PUBLIC_URL must use https (or http on localhost/loopback)");
-  }
-  if (parsedUrl.search || parsedUrl.hash) {
-    throw new Error("OAUTH_PUBLIC_URL must not contain a query string or fragment");
   }
 
   const allowedEmails = new Set(
@@ -171,7 +208,7 @@ function parseOAuthConfig(parsed: z.infer<typeof envSchema>): OAuthConfig | null
   }
 
   return {
-    publicUrl: publicUrlRaw,
+    publicUrl: publicUrl!,
     googleClientId,
     googleClientSecret,
     allowedEmails,
@@ -200,12 +237,20 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   const calendarId = parsed.GOOGLE_CALENDAR_ID.trim();
   const tz = parsed.TZ || "Asia/Jerusalem";
   const geminiKey = parsed.GEMINI_API_KEY.trim();
-  const oauth = parseOAuthConfig(parsed);
+  const { url: publicUrl, parsedUrl } = parsePublicUrl(parsed);
+  const oauth = parseOAuthConfig(parsed, publicUrl);
+  // Google Calendar push notifications require a public HTTPS callback URL (non-loopback).
+  const calendarWebhookUrl =
+    publicUrl && parsedUrl && parsedUrl.protocol === "https:" && !isLoopbackHost(parsedUrl.hostname)
+      ? `${publicUrl}${GOOGLE_CALENDAR_WEBHOOK_PATH}`
+      : null;
+
   return {
     mysqlUrl: parsed.MYSQL_URL,
     host,
     port,
     tz,
+    publicUrl,
     smtp: {
       host: parsed.SMTP_HOST.trim(),
       port: parsed.SMTP_PORT,
@@ -229,6 +274,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
             serviceAccountRaw: saRaw,
             calendarId,
             timeZone: tz,
+            webhookUrl: calendarWebhookUrl,
           }
         : null,
     gemini: geminiKey

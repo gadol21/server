@@ -959,12 +959,28 @@ class InMemoryCrmStore implements CrmStorePort {
     p.payment_reminder_dismissed_at = null;
   }
 
+  private readonly calendarWatchChannels = new Map<
+    string,
+    { channelId: string; resourceId: string; token: string; webhookUrl: string; expirationMs: number } | null
+  >();
+
   async getGoogleCalendarSyncToken(calendarId: string): Promise<string | null> {
     return this.calendarSyncTokens.get(calendarId) ?? null;
   }
 
   async saveGoogleCalendarSyncToken(calendarId: string, syncToken: string | null): Promise<void> {
     this.calendarSyncTokens.set(calendarId, syncToken);
+  }
+
+  async getGoogleCalendarWatchChannel(calendarId: string) {
+    return this.calendarWatchChannels.get(calendarId) ?? null;
+  }
+
+  async saveGoogleCalendarWatchChannel(
+    calendarId: string,
+    channel: { channelId: string; resourceId: string; token: string; webhookUrl: string; expirationMs: number } | null,
+  ): Promise<void> {
+    this.calendarWatchChannels.set(calendarId, channel);
   }
 
   async getCalendarLessonImport() {

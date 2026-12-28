@@ -158,6 +158,27 @@ describe("OAuth env config parsing", () => {
       }),
     ).toThrow(/at least 32 characters/);
   });
+
+  it("supports shared PUBLIC_URL for OAuth (taking precedence over legacy OAUTH_PUBLIC_URL) and allows PUBLIC_URL alone", () => {
+    const publicOnly = loadEnvConfig({
+      ...baseEnv,
+      PUBLIC_URL: "https://crm.example.com/",
+    });
+    expect(publicOnly.publicUrl).toBe("https://crm.example.com");
+    expect(publicOnly.oauth).toBeNull();
+
+    const both = loadEnvConfig({
+      ...baseEnv,
+      PUBLIC_URL: "https://crm-new.example.com///",
+      OAUTH_PUBLIC_URL: "https://crm-old.example.com",
+      OAUTH_ALLOWED_EMAILS: "omer@example.com",
+      GOOGLE_CLIENT_ID: "gid",
+      GOOGLE_CLIENT_SECRET: "gsecret",
+      OAUTH_TOKEN_SECRET: "a".repeat(32),
+    });
+    expect(both.publicUrl).toBe("https://crm-new.example.com");
+    expect(both.oauth?.publicUrl).toBe("https://crm-new.example.com");
+  });
 });
 
 describe("OAuthServer crypto & helpers", () => {
@@ -702,6 +723,10 @@ describe("OAuth 2.1 /oauth-mcp HTTP flow", () => {
         { method: "GET", path: "/oauth-mcp/foobar", status: 404 },
         { method: "GET", path: "/OAUTH-MCP", status: 404 },
         { method: "GET", path: "/%6fauth-mcp", status: 401 },
+        { method: "GET", path: "/does-not-exist", status: 404 },
+        { method: "GET", path: "/random/nested/path", status: 404 },
+        { method: "GET", path: "/webhooks/google-calendar", status: 404 },
+        { method: "POST", path: "/webhooks/unknown", status: 404 },
       ];
 
       for (const { method, path: reqPath, status } of blockedPaths) {
@@ -737,10 +762,11 @@ describe("OAuth 2.1 /oauth-mcp HTTP flow", () => {
     }
   });
 
-  it("bypasses OAuth endpoints in the PWA service worker", () => {
+  it("bypasses OAuth and webhook endpoints in the PWA service worker", () => {
     const sw = fs.readFileSync(path.resolve(process.cwd(), "src/client/public/sw.js"), "utf8");
     expect(sw).toContain('url.pathname === "/oauth-mcp"');
     expect(sw).toContain('url.pathname.startsWith("/oauth/")');
+    expect(sw).toContain('url.pathname.startsWith("/webhooks/")');
     expect(sw).toContain('url.pathname.startsWith("/.well-known/")');
   });
 });

@@ -127,6 +127,8 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/oauth-mcp/") ||
     url.pathname === "/oauth" ||
     url.pathname.startsWith("/oauth/") ||
+    url.pathname === "/webhooks" ||
+    url.pathname.startsWith("/webhooks/") ||
     url.pathname.startsWith("/.well-known/") ||
     url.pathname.startsWith("/cdn-cgi/") ||
     url.pathname === "/sw.js" ||

@@ -88,10 +88,24 @@ async function main(): Promise<void> {
     port: env.port,
   });
 
+  if (googleCalendar.enabled && googleCalendar.webhookUrl) {
+    void service.ensureGoogleCalendarWatchChannel().catch((err) => {
+      console.warn(
+        "[calendar] initial watch registration failed:",
+        err instanceof Error ? err.message : err,
+      );
+    });
+  }
+
   const mode = env.smtp.host ? `real (${env.smtp.host})` : "simulated";
   const oauthMode = oauth ? `/oauth-mcp (${oauth.config.allowedEmails.size} account(s))` : "off";
+  const calendarMode = googleCalendar.enabled
+    ? googleCalendar.webhookUrl
+      ? "on (push+1h)"
+      : "on (poll)"
+    : "off";
   console.log(
-    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | oauth-mcp=${oauthMode} | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${googleCalendar.enabled ? "on" : "off"} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
+    `[crm] listening on http://${env.host}:${env.port} | mcp=/mcp | oauth-mcp=${oauthMode} | email=${mode} | sheet=${incomeSheet.enabled ? "on" : "off"} | calendar=${calendarMode} | ai=${env.gemini ? env.gemini.model : "off"} | tz=${env.tz}`,
   );
 
   let shuttingDown = false;
@@ -100,6 +114,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     console.log(`[crm] received ${signal}, shutting down...`);
     scheduler.stop();
+    service.close();
     server.close(() => {
       void mcpHandler
         .close()

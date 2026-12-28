@@ -14,7 +14,7 @@ import {
   type ImportTableDescription,
   type RuntimeConfig,
 } from "../shared/types.js";
-import type { SmtpConfig } from "./config.js";
+import { GOOGLE_CALENDAR_WEBHOOK_PATH, type SmtpConfig } from "./config.js";
 import { ApiError, type CrmStore } from "./db.js";
 import * as ingest from "./ingest.js";
 import { createCrmMcpHandler } from "./mcp/index.js";
@@ -182,6 +182,27 @@ export function createApp({
 
   // OAuth 2.1 discovery, Google sign-in flow, and Bearer-protected /oauth-mcp endpoint
   registerOAuthMcpRoutes(app, oauth, (c) => mcpHandler.fetch(c.req.raw));
+
+  // ---------------------------------------------------------------- Webhooks
+  // Google Calendar push notifications (authenticated via X-Goog-Channel-Token; bypass Cloudflare Access)
+  app.post(GOOGLE_CALENDAR_WEBHOOK_PATH, async (c) => {
+    const start = Date.now();
+    const outcome = await service.handleGoogleCalendarWebhook({
+      channelId: c.req.header("x-goog-channel-id") ?? "",
+      channelToken: c.req.header("x-goog-channel-token") ?? "",
+      resourceId: c.req.header("x-goog-resource-id") ?? "",
+      resourceState: c.req.header("x-goog-resource-state") ?? "",
+      messageNumber: c.req.header("x-goog-message-number") ?? "",
+    });
+    c.header("Cache-Control", "no-store");
+    console.log(
+      `[webhook] POST ${GOOGLE_CALENDAR_WEBHOOK_PATH} ${outcome.status} action=${outcome.action} ${Date.now() - start}ms`,
+    );
+    if (outcome.status === 204) {
+      return c.body(null, 204);
+    }
+    return c.json({ error: outcome.status === 404 ? "Not found" : "Unauthorized" }, outcome.status);
+  });
 
   // ------------------------------------------------------------------ health
   app.get("/api/health", async (c) => {
@@ -705,7 +726,9 @@ export function createApp({
     const rootRel = path.relative(process.cwd(), staticDir) || ".";
     app.use("/assets/*", async (c, next) => {
       await next();
-      c.header("Cache-Control", "public, max-age=31536000, immutable");
+      if (c.res.status === 200) {
+        c.header("Cache-Control", "public, max-age=31536000, immutable");
+      }
     });
     app.use("/*", async (c, next) => {
       await next();
@@ -715,13 +738,19 @@ export function createApp({
       } else if (c.req.path === "/sw.js" && c.res.status === 200) {
         c.header("Content-Type", "application/javascript; charset=utf-8");
         c.header("Cache-Control", "no-cache, no-store, must-revalidate");
-      } else if (!c.req.path.startsWith("/assets/")) {
+      } else if (!c.req.path.startsWith("/assets/") && c.res.status === 200) {
         c.header("Cache-Control", "no-cache");
       }
     });
     app.use("/*", serveStatic({ root: rootRel }));
-    app.get("*", serveStatic({ root: rootRel, path: "index.html" }));
+    app.get("/", serveStatic({ root: rootRel, path: "index.html" }));
   }
+
+  // Never fall through to SPA index.html for unknown non-root paths.
+  app.notFound((c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ error: "Not found" }, 404);
+  });
 
   return app;
 }

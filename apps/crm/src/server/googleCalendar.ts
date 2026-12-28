@@ -9,7 +9,8 @@ import { resolveEventTitle } from "./messaging.js";
 import { shiftIsoDate } from "./time.js";
 
 const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events";
-const CALENDAR_BASE = "https://www.googleapis.com/calendar/v3/calendars";
+const CALENDAR_API_ROOT = "https://www.googleapis.com/calendar/v3";
+const CALENDAR_BASE = `${CALENDAR_API_ROOT}/calendars`;
 
 export interface GoogleCalendarEventInput {
   performanceId: number;
@@ -61,6 +62,19 @@ export interface GoogleCalendarListChangesResult {
   nextSyncToken: string | null;
 }
 
+export interface GoogleCalendarWatchInput {
+  channelId: string;
+  address: string;
+  token: string;
+  expirationMs: number;
+}
+
+export interface GoogleCalendarWatchResponse {
+  channelId: string;
+  resourceId: string;
+  expirationMs: number;
+}
+
 export interface ParsedGoogleCalendarSchedule {
   event_date: string;
   event_time: string | null;
@@ -70,9 +84,12 @@ export interface ParsedGoogleCalendarSchedule {
 export interface GoogleCalendarClient {
   readonly enabled: boolean;
   readonly calendarId: string;
+  readonly webhookUrl: string | null;
   upsertEvent(existingEventId: string | null, input: GoogleCalendarEventInput): Promise<string>;
   deleteEvent(eventId: string): Promise<void>;
   listChanges(syncToken: string | null): Promise<GoogleCalendarListChangesResult>;
+  watchEvents(input: GoogleCalendarWatchInput): Promise<GoogleCalendarWatchResponse>;
+  stopChannel(channelId: string, resourceId: string): Promise<void>;
 }
 
 function wallClockPartsInTz(epochMs: number, timeZone: string): {
@@ -309,6 +326,12 @@ function formatGoogleCalendarHttpError(
   serviceAccountEmail: string,
 ): string {
   const detail = extractGoogleErrorDetail(body);
+  if (
+    detail &&
+    (/webhookUrlUnauthorized/i.test(detail) || /Unauthorized WebHook callback channel/i.test(detail))
+  ) {
+    return `כתובת ה-Webhook של Google Calendar אינה מאומתת (HTTP ${status}): יש לאמת את הדומיין ב-Google Search Console ולהוסיף אותו תחת APIs & Services → Domain verification בפרויקט ה-GCP (${detail})`;
+  }
   if (status === 403) {
     return `אין הרשאת עריכה ליומן Google (${calendarId}, HTTP 403). יש לשתף את היומן בהרשאת "ביצוע שינויים באירועים" עם ${serviceAccountEmail} ולוודא ש-Google Calendar API מופעל`;
   }
@@ -329,6 +352,7 @@ function formatGoogleCalendarHttpError(
 export class NoopGoogleCalendarClient implements GoogleCalendarClient {
   readonly enabled = false;
   readonly calendarId = "";
+  readonly webhookUrl = null;
   async upsertEvent(): Promise<string> {
     return "";
   }
@@ -336,17 +360,23 @@ export class NoopGoogleCalendarClient implements GoogleCalendarClient {
   async listChanges(): Promise<GoogleCalendarListChangesResult> {
     return { items: [], nextSyncToken: null };
   }
+  async watchEvents(input: GoogleCalendarWatchInput): Promise<GoogleCalendarWatchResponse> {
+    return { channelId: input.channelId, resourceId: "", expirationMs: input.expirationMs };
+  }
+  async stopChannel(): Promise<void> {}
 }
 
 export class GoogleCalendarApiClient implements GoogleCalendarClient {
   readonly enabled = true;
   readonly calendarId: string;
+  readonly webhookUrl: string | null;
   private readonly sa: ServiceAccountKey;
   private readonly tokenProvider: GoogleServiceAccountTokenProvider;
   private readonly fetchImpl: typeof fetch;
 
   constructor(cfg: GoogleCalendarConfig, fetchImpl: typeof fetch = fetch) {
     this.calendarId = cfg.calendarId;
+    this.webhookUrl = cfg.webhookUrl?.trim() || null;
     this.tokenProvider = new GoogleServiceAccountTokenProvider(
       cfg.serviceAccountRaw,
       CALENDAR_SCOPE,
@@ -360,9 +390,8 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
     return `${CALENDAR_BASE}/${encodeURIComponent(this.calendarId)}/events`;
   }
 
-  private async requestRaw(pathSuffix: string, init: RequestInit = {}): Promise<Response> {
+  private async requestUrl(url: string, init: RequestInit = {}): Promise<Response> {
     const token = await this.tokenProvider.getAccessToken();
-    const url = `${this.eventsBaseUrl()}${pathSuffix}`;
     try {
       return await this.fetchImpl(url, {
         ...init,
@@ -380,6 +409,10 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
         }`,
       );
     }
+  }
+
+  private async requestRaw(pathSuffix: string, init: RequestInit = {}): Promise<Response> {
+    return this.requestUrl(`${this.eventsBaseUrl()}${pathSuffix}`, init);
   }
 
   private async findExistingEventIdByPerformanceId(performanceId: number): Promise<string | null> {
@@ -560,6 +593,65 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
     }
 
     return { items, nextSyncToken };
+  }
+
+  async watchEvents(input: GoogleCalendarWatchInput): Promise<GoogleCalendarWatchResponse> {
+    const resp = await this.requestRaw("/watch", {
+      method: "POST",
+      body: JSON.stringify({
+        id: input.channelId,
+        type: "web_hook",
+        address: input.address,
+        token: input.token,
+        expiration: String(Math.floor(input.expirationMs)),
+      }),
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      throw new Error(
+        formatGoogleCalendarHttpError(resp.status, text, this.calendarId, this.sa.client_email),
+      );
+    }
+    const data = (await resp.json().catch(() => ({}))) as {
+      id?: string;
+      resourceId?: string;
+      expiration?: string | number;
+    };
+    const resourceId = data.resourceId?.trim();
+    if (!resourceId) {
+      throw new Error("Google Calendar watch החזיר תגובה ללא resourceId");
+    }
+    const parsedExp =
+      data.expiration !== undefined && data.expiration !== null
+        ? Number(data.expiration)
+        : Number.NaN;
+    const expirationMs = Number.isFinite(parsedExp) && parsedExp > 0 ? parsedExp : input.expirationMs;
+    return {
+      channelId: data.id?.trim() || input.channelId,
+      resourceId,
+      expirationMs,
+    };
+  }
+
+  async stopChannel(channelId: string, resourceId: string): Promise<void> {
+    const cleanId = channelId.trim();
+    const cleanResourceId = resourceId.trim();
+    if (!cleanId || !cleanResourceId) return;
+    const resp = await this.requestUrl(`${CALENDAR_API_ROOT}/channels/stop`, {
+      method: "POST",
+      body: JSON.stringify({
+        id: cleanId,
+        resourceId: cleanResourceId,
+      }),
+    });
+    // 204/200 = stopped; 404/410 = already expired or stopped (idempotent).
+    if (resp.ok || resp.status === 404 || resp.status === 410) {
+      return;
+    }
+    const text = await resp.text().catch(() => "");
+    throw new Error(
+      formatGoogleCalendarHttpError(resp.status, text, this.calendarId, this.sa.client_email),
+    );
   }
 }
 

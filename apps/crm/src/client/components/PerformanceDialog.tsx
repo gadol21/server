@@ -1384,7 +1384,7 @@ export function PerformanceDialog({
                         <span>
                           {matchingPendingReceipts.length === 1
                             ? "קבלה ממתינה מ-Sumit לתלמיד/ה"
-                            : `קבלות ממתינות מ-Sumit (${matchingPendingReceipts.length})`}
+                            : `${matchingPendingReceipts.length} קבלות ממתינות מ-Sumit`}
                         </span>
                       </legend>
 
@@ -1435,11 +1435,13 @@ export function PerformanceDialog({
                               </label>
                               {assessment.isLikelyBundle && (
                                 <div className="perf-pending-receipt-warn">
-                                  <Icon name="alert-triangle" size={14} />
-                                  <span>
-                                    ייתכן שזו כרטיסייה או תשלום למספר שיעורים — לא סומנה אוטומטית כדי לא
-                                    לנצל אותה לשיעור אחד בלבד.
-                                  </span>
+                                  <div className="perf-pending-receipt-warn-row">
+                                    <Icon name="alert-triangle" size={14} />
+                                    <span>
+                                      ייתכן שזו כרטיסייה או תשלום למספר שיעורים — לא סומנה אוטומטית כדי לא
+                                      לנצל אותה לשיעור אחד בלבד.
+                                    </span>
+                                  </div>
                                   {onOpenSumitReceipts && (
                                     <button
                                       type="button"
@@ -1455,11 +1457,13 @@ export function PerformanceDialog({
                                 assessment.priceMismatch &&
                                 parsedLessonPrice !== null && (
                                   <div className="perf-pending-receipt-warn tabular-nums">
-                                    <Icon name="alert-triangle" size={14} />
-                                    <span>
-                                      שים לב: סכום הקבלה ({fmtCurrencyIls(assessment.amountIls)}) שונה
-                                      ממחיר השיעור המוזן ({fmtCurrencyIls(parsedLessonPrice)}).
-                                    </span>
+                                    <div className="perf-pending-receipt-warn-row">
+                                      <Icon name="alert-triangle" size={14} />
+                                      <span>
+                                        שים לב: סכום הקבלה ({fmtCurrencyIls(assessment.amountIls)}) שונה
+                                        ממחיר השיעור המוזן ({fmtCurrencyIls(parsedLessonPrice)}).
+                                      </span>
+                                    </div>
                                   </div>
                                 )}
                             </>
@@ -1544,8 +1548,10 @@ export function PerformanceDialog({
                                 }).isLikelyBundle,
                             ) && (
                               <div className="perf-pending-receipt-warn">
-                                <Icon name="alert-triangle" size={14} />
-                                <span>לאישור כרטיסייה או התאמה למספר שיעורים ניתן לפתוח את מסך הקבלות.</span>
+                                <div className="perf-pending-receipt-warn-row">
+                                  <Icon name="alert-triangle" size={14} />
+                                  <span>לאישור כרטיסייה או התאמה למספר שיעורים ניתן לפתוח את מסך הקבלות.</span>
+                                </div>
                                 <button
                                   type="button"
                                   className="ghost compact-btn"

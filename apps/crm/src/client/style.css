@@ -4731,17 +4731,25 @@ dialog.drawer-dialog::backdrop {
   font-weight: 700;
 }
 .perf-pending-receipt-warn {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 7px 10px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: var(--warn-bg);
   color: var(--warn-ink);
   border: 1px solid var(--warn-border);
   font-size: 12.5px;
   font-weight: 600;
+}
+.perf-pending-receipt-warn-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.perf-pending-receipt-warn-row svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }
 .perf-pending-receipt-status {
   display: flex;

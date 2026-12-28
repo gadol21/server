@@ -34,11 +34,24 @@ export class GoogleCalendarSyncTokenExpiredError extends Error {
   }
 }
 
+export interface GoogleCalendarRemoteAttendee {
+  email?: string;
+  displayName?: string;
+  self?: boolean;
+}
+
 export interface GoogleCalendarRemoteEvent {
   id: string;
   status: string;
   updated: string | null;
+  created?: string | null;
+  summary?: string;
+  description?: string;
   location: string;
+  colorId?: string | null;
+  recurrence?: string[] | null;
+  recurringEventId?: string | null;
+  attendees?: GoogleCalendarRemoteAttendee[];
   start: { date?: string; dateTime?: string; timeZone?: string } | null;
   end: { date?: string; dateTime?: string; timeZone?: string } | null;
   crmPerformanceId: number | null;
@@ -523,7 +536,14 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
           id?: string;
           status?: string;
           updated?: string;
+          created?: string;
+          summary?: string;
+          description?: string;
           location?: string;
+          colorId?: string;
+          recurrence?: string[];
+          recurringEventId?: string;
+          attendees?: Array<{ email?: string; displayName?: string; self?: boolean }>;
           start?: { date?: string; dateTime?: string; timeZone?: string };
           end?: { date?: string; dateTime?: string; timeZone?: string };
           extendedProperties?: { private?: Record<string, string> };
@@ -536,11 +556,27 @@ export class GoogleCalendarApiClient implements GoogleCalendarClient {
         if (!raw.id) continue;
         const rawPerfId = raw.extendedProperties?.private?.crm_performance_id;
         const parsedPerfId = rawPerfId ? Number.parseInt(rawPerfId, 10) : Number.NaN;
+        const attendees = Array.isArray(raw.attendees)
+          ? raw.attendees
+              .filter((a) => !a.self && (a.email || a.displayName))
+              .slice(0, 10)
+              .map((a) => ({
+                ...(a.email ? { email: a.email.trim().slice(0, 255) } : {}),
+                ...(a.displayName ? { displayName: a.displayName.trim().slice(0, 255) } : {}),
+              }))
+          : undefined;
         items.push({
           id: raw.id,
           status: raw.status ?? "confirmed",
           updated: raw.updated ?? null,
+          created: raw.created ?? null,
+          summary: (raw.summary ?? "").trim().slice(0, 500),
+          description: (raw.description ?? "").trim().slice(0, 5000),
           location: (raw.location ?? "").trim().slice(0, 255),
+          colorId: raw.colorId ?? null,
+          recurrence: Array.isArray(raw.recurrence) && raw.recurrence.length > 0 ? raw.recurrence : null,
+          recurringEventId: raw.recurringEventId ? raw.recurringEventId.trim() : null,
+          ...(attendees && attendees.length > 0 ? { attendees } : {}),
           start: raw.start ?? null,
           end: raw.end ?? null,
           crmPerformanceId: Number.isInteger(parsedPerfId) && parsedPerfId > 0 ? parsedPerfId : null,

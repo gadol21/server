@@ -662,3 +662,30 @@ export const resolveSumitReceiptSchema = z.object({
 export const unassignSumitReceiptSchema = z.object({
   note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
 });
+
+export const approveCalendarLessonImportSchema = z.object({
+  customer_id: z.coerce
+    .number({ message: "יש לבחור תלמיד/ה" })
+    .int()
+    .positive("יש לבחור תלמיד/ה"),
+  product_key: nullableProductKeySchema.optional(),
+  event_date: requiredIsoDateSchema,
+  event_time: z.preprocess(
+    (val) => (typeof val === "string" ? val.trim() : val),
+    z.string().regex(TIME_24H_RE, "יש להזין שעה תקינה (HH:MM)"),
+  ),
+  duration_minutes: z.coerce
+    .number({ message: "משך לא תקין" })
+    .int()
+    .min(15, "משך מינימלי 15 דקות")
+    .max(720, "משך מקסימלי 12 שעות")
+    .default(45),
+  location: trimmedString.max(255, "המיקום ארוך מדי").default(""),
+  price_ils: nullableAmountSchema.optional(),
+  notes: trimmedString.max(5000, "ההערה ארוכה מדי").default(""),
+  activate_customer: z.boolean().default(true),
+  create_recurring_weekly: z.boolean().default(false),
+  series_end_date: nullableIsoDateSchema.optional(),
+  payment_reminder_before_enabled: z.boolean().optional(),
+  payment_reminder_after_enabled: z.boolean().optional(),
+});

@@ -6,6 +6,7 @@ import type {
   SumitReceiptItem,
 } from "../shared/types.js";
 import type { GeminiConfig } from "./config.js";
+import { callGeminiStructuredJson } from "./gemini.js";
 import * as ingest from "./ingest.js";
 import { resolveEventTitle } from "./messaging.js";
 import { daysBetweenIso } from "./time.js";
@@ -55,9 +56,12 @@ function nameTokens(s: string | null | undefined): string[] {
 }
 
 /**
- * Finds a high-confidence 1:1 deterministic match between a Sumit receipt and a single open unpaid
- * CRM event. Any bundle, multi-lesson payment, parent/name ambiguity, or multiple open candidates
- * intentionally returns `{ matched: false }` so Gemini AI + user approval handle it safely.
+ * Finds a high-confidence 1:1 deterministic match between a Sumit receipt and an open unpaid
+ * CRM event. When a student has multiple unpaid lessons at the same price within ±14 days of the
+ * receipt (e.g. weekly recurring lessons), selects the chronologically earliest unpaid lesson in
+ * that window—unless the student also has any unpaid lesson more than 14 days in the past, in
+ * which case approval is required. Multiple same-price performances, bundles, multi-lesson
+ * payments, or customer/name ambiguity also return `{ matched: false }` for Gemini AI + approval.
  */
 export function findDeterministicMatch(
   receipt: IncomingSumitReceipt,
@@ -112,15 +116,42 @@ export function findDeterministicMatch(
     (p) => p.customer_id === customer.id && p.status !== "canceled" && (p.payment_status ?? "unpaid") === "unpaid",
   );
 
-  const exactCandidates = customerOpen.filter((p) => {
-    if (p.price_ils === null) return false;
-    const priceDiff = Math.abs(p.price_ils - receiptShekels);
-    const dayDiff = Math.abs(daysBetweenIso(p.event_date, receipt.date));
-    return priceDiff <= 0.5 && dayDiff <= 14;
-  });
+  const exactCandidates = customerOpen
+    .filter((p) => {
+      if (p.price_ils === null) return false;
+      const priceDiff = Math.abs(p.price_ils - receiptShekels);
+      const dayDiff = Math.abs(daysBetweenIso(p.event_date, receipt.date));
+      return priceDiff <= 0.5 && dayDiff <= 14;
+    })
+    .sort((a, b) => {
+      const dateCmp = a.event_date.localeCompare(b.event_date);
+      if (dateCmp !== 0) return dateCmp;
+      const timeCmp = (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99");
+      if (timeCmp !== 0) return timeCmp;
+      return a.id - b.id;
+    });
 
-  if (exactCandidates.length === 1) {
+  const canAutoPick =
+    exactCandidates.length === 1 ||
+    (exactCandidates.length > 1 && exactCandidates.every((e) => e.event_kind === "lesson"));
+
+  if (canAutoPick) {
     const candidate = exactCandidates[0]!;
+    // If the student has any unpaid lesson > 14 days before the receipt date, defer to approval so
+    // an older debt isn't accidentally skipped in favor of a newer lesson.
+    const hasOverdueUnpaidLesson =
+      candidate.event_kind === "lesson" &&
+      customerOpen.some(
+        (p) => p.event_kind === "lesson" && daysBetweenIso(p.event_date, receipt.date) > 14,
+      );
+    if (hasOverdueUnpaidLesson) {
+      return {
+        matched: false,
+        customer_id: customer.id,
+        performance: null,
+        reason: "overdue_unpaid_lesson_requires_approval",
+      };
+    }
     // Safety check: if the customer also has >= 2 other open unpaid events whose prices sum to
     // the exact receipt amount (e.g. two 200 ILS lessons + one 400 ILS event), defer to AI approval.
     const others = customerOpen.filter(
@@ -145,7 +176,8 @@ export function findDeterministicMatch(
       matched: true,
       customer_id: customer.id,
       performance: candidate,
-      reason: "exact_customer_amount_date",
+      reason:
+        exactCandidates.length === 1 ? "exact_customer_amount_date" : "earliest_unpaid_lesson_in_window",
     };
   }
 
@@ -261,46 +293,6 @@ function scoreCustomerRelevance(
   return score;
 }
 
-interface GeminiInteractionStep {
-  type?: string;
-  content?: Array<{ type?: string; text?: string }>;
-  error?: { message?: string };
-}
-
-interface GeminiInteractionResponse {
-  status?: string;
-  error?: { message?: string };
-  steps?: GeminiInteractionStep[];
-}
-
-function extractInteractionOutputText(data: GeminiInteractionResponse): string | null {
-  const steps = Array.isArray(data.steps) ? data.steps : [];
-  let lastModelIdx = -1;
-  for (let i = steps.length - 1; i >= 0; i--) {
-    if (steps[i]?.type === "model_output") {
-      lastModelIdx = i;
-      break;
-    }
-  }
-  if (lastModelIdx === -1) return null;
-  let firstModelIdx = lastModelIdx;
-  while (firstModelIdx > 0 && steps[firstModelIdx - 1]?.type === "model_output") {
-    firstModelIdx--;
-  }
-  const chunks: string[] = [];
-  for (let i = firstModelIdx; i <= lastModelIdx; i++) {
-    const content = steps[i]?.content;
-    if (!Array.isArray(content)) continue;
-    for (const part of content) {
-      if (part?.type === "text" && typeof part.text === "string") {
-        chunks.push(part.text);
-      }
-    }
-  }
-  const combined = chunks.join("");
-  return combined.length > 0 ? combined : null;
-}
-
 export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
   private readonly cfg: GeminiConfig;
   private readonly fetchImpl: typeof fetch;
@@ -411,63 +403,21 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
       required: ["action", "performance_ids", "confidence", "reason"],
     };
 
-    const model = this.cfg.model.trim().replace(/^models\//, "");
-    const url = "https://generativelanguage.googleapis.com/v1/interactions";
+    const { text, error } = await callGeminiStructuredJson({
+      cfg: this.cfg,
+      systemInstruction: systemPrompt,
+      input: JSON.stringify(userPayload),
+      responseSchema,
+      thinkingLevel: "medium",
+      timeoutMs: 45_000,
+      logPrefix: "[sumit-ai]",
+      fetchImpl: this.fetchImpl,
+    });
+    if (error || !text) {
+      return { suggestion: null, error: error ?? "Gemini החזיר תגובה ריקה" };
+    }
 
     try {
-      const resp = await this.fetchImpl(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": this.cfg.apiKey,
-          "Api-Revision": "2026-05-20",
-        },
-        body: JSON.stringify({
-          model,
-          // Single-turn correlation contains customer PII; opt out of server-side interaction storage.
-          store: false,
-          system_instruction: systemPrompt,
-          input: JSON.stringify(userPayload),
-          generation_config: {
-            thinking_level: "medium",
-          },
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: responseSchema,
-          },
-        }),
-        signal: AbortSignal.timeout(45_000),
-      });
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => "");
-        let detail = "";
-        try {
-          const errJson = JSON.parse(body) as { error?: { message?: string } };
-          detail = errJson.error?.message?.trim() ?? "";
-        } catch {
-          detail = body.trim().slice(0, 140);
-        }
-        const errorMsg =
-          resp.status === 401 || resp.status === 403
-            ? `מפתח GEMINI_API_KEY לא תקין או ללא הרשאה (HTTP ${resp.status})`
-            : resp.status === 429
-              ? "חריגה זמנית ממכסת Gemini AI (HTTP 429)"
-              : `שגיאת Gemini AI (HTTP ${resp.status}${detail ? `: ${detail}` : ""})`;
-        console.warn(`[sumit-ai] ${errorMsg}`);
-        return { suggestion: null, error: errorMsg };
-      }
-      const data = (await resp.json()) as GeminiInteractionResponse;
-      if (data.status === "failed" || data.error?.message) {
-        const detail = data.error?.message?.trim() || "interaction failed";
-        const errorMsg = `שגיאת Gemini AI (${detail})`;
-        console.warn(`[sumit-ai] ${errorMsg}`);
-        return { suggestion: null, error: errorMsg };
-      }
-      const text = extractInteractionOutputText(data);
-      if (!text) {
-        return { suggestion: null, error: "Gemini החזיר תגובה ריקה" };
-      }
       const parsed = JSON.parse(text) as Partial<SumitAiSuggestion>;
 
       const validCustomerIds = new Set(customers.map((c) => c.id));

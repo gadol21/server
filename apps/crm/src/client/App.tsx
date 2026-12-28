@@ -3,6 +3,7 @@ import { resolveCustomerContact } from "../shared/contact.js";
 import type {
   AppConfigSummary,
   AppStateResponse,
+  CalendarLessonImportRecord,
   Customer,
   EventKind,
   GoogleCalendarSyncResult,
@@ -15,6 +16,7 @@ import type {
 } from "../shared/types.js";
 import { AuthRequiredError, api, getErrorMessage } from "./api.js";
 import { AlertsBar } from "./components/AlertsBar.js";
+import { CalendarLessonImportsDialog } from "./components/CalendarLessonImportsDialog.js";
 import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog.js";
 import { CustomerDrawer } from "./components/CustomerDrawer.js";
 import { CustomerEditDialog } from "./components/CustomerEditDialog.js";
@@ -125,6 +127,9 @@ function CrmWorkspace() {
   const [recurringSeries, setRecurringSeries] = useState<RecurringLessonSeries[]>([]);
   const [paymentReminders, setPaymentReminders] = useState<PaymentReminderItem[]>([]);
   const [pendingSumitReceipts, setPendingSumitReceipts] = useState<SumitReceiptRecord[]>([]);
+  const [pendingCalendarLessons, setPendingCalendarLessons] = useState<
+    CalendarLessonImportRecord[]
+  >([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [config, setConfig] = useState<AppConfigSummary>(DEFAULT_CONFIG);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -183,6 +188,10 @@ function CrmWorkspace() {
       : { open: false, performance: null },
   );
   const [sumitDialogOpen, setSumitDialogOpen] = useState(false);
+  const [calendarLessonsDialogOpen, setCalendarLessonsDialogOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).has("calendarReview");
+  });
   const [emailPreviewCustomerId, setEmailPreviewCustomerId] = useState<number | null>(null);
   const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
   const [paymentWhatsappTarget, setPaymentWhatsappTarget] =
@@ -208,6 +217,7 @@ function CrmWorkspace() {
       setRecurringSeries(data.recurring_series ?? []);
       setPaymentReminders(data.payment_reminders ?? []);
       setPendingSumitReceipts(data.pending_sumit_receipts ?? []);
+      setPendingCalendarLessons(data.pending_calendar_lessons ?? []);
       setNotifications(data.notifications);
       setConfig(data.config);
       setNowDate(new Date());
@@ -322,6 +332,7 @@ function CrmWorkspace() {
     createDialogOpen ||
     performanceDialog.open ||
     sumitDialogOpen ||
+    calendarLessonsDialogOpen ||
     emailPreviewCustomerId !== null ||
     whatsappPreviewCustomerId !== null ||
     paymentWhatsappTarget !== null ||
@@ -676,6 +687,10 @@ function CrmWorkspace() {
         toast(res.warning, "error");
       } else {
         const parts: string[] = [];
+        if ((res.pulled_created ?? 0) > 0) parts.push(`נוצרו ${res.pulled_created} שיעורים מהיומן`);
+        if ((res.pulled_pending_review ?? 0) > 0) {
+          parts.push(`${res.pulled_pending_review} אירועים ממתינים להשלמה`);
+        }
         if ((res.pulled_updated ?? 0) > 0) parts.push(`התקבלו ${res.pulled_updated} עדכונים מהיומן`);
         if ((res.pulled_canceled ?? 0) > 0) parts.push(`בוטלו ${res.pulled_canceled} מהיומן`);
         if ((res.pulled_blocked ?? 0) > 0) parts.push(`שוחזרו ${res.pulled_blocked} מוגנים`);
@@ -972,6 +987,8 @@ function CrmWorkspace() {
         section={section}
         upcomingPerformancesCount={upcomingPerformances.length}
         pendingSumitCount={pendingSumitReceipts.length}
+        pendingCalendarLessonsCount={pendingCalendarLessons.length}
+        googleCalendarConfigured={Boolean(config.google_calendar_configured)}
         selectedPerformanceDate={
           section === "performances" && isCalendarLikeView ? selectedCalendarDay : null
         }
@@ -989,6 +1006,7 @@ function CrmWorkspace() {
           })
         }
         onOpenSumitReceipts={() => setSumitDialogOpen(true)}
+        onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
         onOpenImport={() => setImportOpen(true)}
         onOpenSettings={() => openSettings("general")}
         onOpenHelp={() => setHelpOpen(true)}
@@ -1095,7 +1113,11 @@ function CrmWorkspace() {
           />
         ) : (
           <>
-            <AlertsBar notifications={notifications} onDismiss={handleDismissNotification} />
+            <AlertsBar
+              notifications={notifications}
+              onDismiss={handleDismissNotification}
+              onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
+            />
 
             {paymentReminders.length > 0 && (
               <PaymentRemindersStrip
@@ -1157,6 +1179,8 @@ function CrmWorkspace() {
                   googleCalendarTarget={config.google_calendar_target ?? ""}
                   syncingGoogleCalendar={syncingGoogleCalendar}
                   onSyncGoogleCalendar={handleSyncGoogleCalendar}
+                  pendingCalendarLessonsCount={pendingCalendarLessons.length}
+                  onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
                 />
               </main>
             ) : (
@@ -1332,6 +1356,17 @@ function CrmWorkspace() {
         sumitSyncConfigured={Boolean(config.sumit_sync_configured)}
         incomeSheetConfigured={Boolean(config.income_sheet_configured)}
         onClose={() => setSumitDialogOpen(false)}
+        onChanged={load}
+      />
+
+      <CalendarLessonImportsDialog
+        open={calendarLessonsDialogOpen}
+        customers={customers}
+        products={config.products}
+        initialItems={pendingCalendarLessons}
+        googleCalendarConfigured={Boolean(config.google_calendar_configured)}
+        geminiConfigured={Boolean(config.gemini_configured)}
+        onClose={() => setCalendarLessonsDialogOpen(false)}
         onChanged={load}
       />
 

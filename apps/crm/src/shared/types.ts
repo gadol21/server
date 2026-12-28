@@ -279,6 +279,73 @@ export interface CustomerTimelineResponse {
   items: CustomerTimelineItem[];
 }
 
+export const CALENDAR_LESSON_IMPORT_STATUSES = [
+  "pending_review",
+  "auto_created",
+  "approved_created",
+  "dismissed",
+  "not_lesson",
+] as const;
+export type CalendarLessonImportStatus = (typeof CALENDAR_LESSON_IMPORT_STATUSES)[number];
+
+export type CalendarLessonMissingField =
+  | "customer"
+  | "event_date"
+  | "event_time"
+  | "duration_minutes"
+  | "product_key"
+  | "price_ils"
+  | "ambiguous_customer"
+  | "ambiguous_event"
+  | "recurring_event"
+  | "duplicate_lesson"
+  | "ai_error"
+  | "create_failed";
+
+export interface CalendarLessonExtraction {
+  classification: "lesson" | "not_lesson" | "uncertain";
+  confidence: "high" | "medium" | "low";
+  customer_id: number | null;
+  student_name: string | null;
+  student_phone: string | null;
+  student_email: string | null;
+  product_key: string | null;
+  event_date: string | null;
+  event_time: string | null;
+  duration_minutes: number | null;
+  price_ils: number | null;
+  location: string;
+  notes: string;
+  reason: string;
+  is_recurring_weekly?: boolean;
+  series_end_date?: string | null;
+}
+
+export interface CalendarLessonImportRecord {
+  id: number;
+  google_event_id: string;
+  calendar_id: string;
+  remote_updated_at: string | null;
+  event_summary: string;
+  event_description: string;
+  event_location: string;
+  event_date: string | null;
+  event_time: string | null;
+  duration_minutes: number | null;
+  is_recurring: boolean;
+  recurrence_rule: string | null;
+  status: CalendarLessonImportStatus;
+  extracted: CalendarLessonExtraction | null;
+  missing_fields: CalendarLessonMissingField[];
+  error_message: string;
+  created_performance_id: number | null;
+  matched_customer_id: number | null;
+  notification_id: number | null;
+  created_at: string;
+  updated_at: string | null;
+  resolved_at: string | null;
+}
+
 export type NotificationKind =
   | "followup_sent"
   | "followup_manual"
@@ -287,7 +354,8 @@ export type NotificationKind =
   | "sumit_review"
   | "sumit_refund"
   | "calendar_sync"
-  | "calendar_warning";
+  | "calendar_warning"
+  | "calendar_lesson_review";
 
 export interface NotificationItem {
   id: number;
@@ -355,6 +423,8 @@ export interface GoogleCalendarSyncResult {
   pulled_updated?: number;
   pulled_canceled?: number;
   pulled_blocked?: number;
+  pulled_created?: number;
+  pulled_pending_review?: number;
   warning?: string;
 }
 
@@ -368,6 +438,7 @@ export interface AppConfigSummary {
   sumit_sync_configured?: boolean;
   google_calendar_configured?: boolean;
   google_calendar_target?: string;
+  gemini_configured?: boolean;
 }
 
 export interface AppStateResponse {
@@ -376,6 +447,7 @@ export interface AppStateResponse {
   recurring_series?: RecurringLessonSeries[];
   payment_reminders?: PaymentReminderItem[];
   pending_sumit_receipts?: SumitReceiptRecord[];
+  pending_calendar_lessons?: CalendarLessonImportRecord[];
   notifications: NotificationItem[];
   config: AppConfigSummary;
 }

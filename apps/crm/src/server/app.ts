@@ -33,6 +33,7 @@ import {
   sendOfferEmailSchema,
   settingsSchema,
   statusSchema,
+  unassignSumitReceiptSchema,
   updateActivitySchema,
   updateCustomerSchema,
   updatePaymentSchema,
@@ -525,6 +526,30 @@ export function createApp({
     });
     const parsed = resolveSumitReceiptSchema.parse(body);
     return c.json(await service.resolveSumitReceipt(docId, parsed));
+  });
+
+  app.post("/api/sumit/receipts/:docId/unassign", async (c) => {
+    const docId = parsePositiveId(c.req.param("docId") ?? "");
+    const raw = await c.req.text();
+    let body: unknown = {};
+    if (raw.trim().length > 0) {
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        throw new ApiError("JSON לא תקין");
+      }
+    }
+    const parsed = unassignSumitReceiptSchema.parse(body);
+    return c.json(await service.unassignSumitReceipt(docId, parsed));
+  });
+
+  app.post("/api/sumit/receipts/:docId/reassign", async (c) => {
+    const docId = parsePositiveId(c.req.param("docId") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = resolveSumitReceiptSchema.parse(body);
+    return c.json(await service.reassignSumitReceipt(docId, parsed));
   });
 
   // Internal Docker-network push endpoint called by budget-tracking's single Sumit poller.

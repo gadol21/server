@@ -245,7 +245,13 @@ export interface SumitReceiptRecord {
   matched_performance_ids: number[];
   ai_suggestion: SumitAiSuggestion | null;
   resolution_note: string;
+  resolution_action?: SumitAiAction | null;
+  bundle_lesson_count?: number | null;
   sheet_synced_at: string | null;
+  sheet_row_tab?: string | null;
+  sheet_row_customer?: string | null;
+  sheet_row_date?: string | null;
+  sheet_row_title?: string | null;
   created_at: string;
   resolved_at: string | null;
 }

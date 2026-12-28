@@ -4,6 +4,7 @@ import {
   cancelRecurringSeriesFromDateSchema,
   createRecurringSeriesSchema,
   resolveSumitReceiptSchema,
+  unassignSumitReceiptSchema,
   updatePaymentSchema,
   updateRecurringSeriesFromDateSchema,
 } from "../../schemas.js";
@@ -224,6 +225,51 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
     async ({ doc_id, ...input }) =>
       runTool("resolve_sumit_receipt", async () => {
         const receipt = await service.resolveSumitReceipt(doc_id, input);
+        return { receipt };
+      }),
+  );
+
+  server.registerTool(
+    "unassign_sumit_receipt",
+    {
+      title: "Unassign Sumit Receipt",
+      description:
+        "Move a previously matched/resolved Sumit receipt from history back to pending_review (or refund_notice for credit notes), reverting any linked lessons back to unpaid, adjusting prepaid bundle credits, and updating the Income Google Sheet.",
+      inputSchema: z.object({
+        doc_id: positiveIntIdSchema.describe("Resolved Sumit document ID to move back to unassigned."),
+        note: unassignSumitReceiptSchema.shape.note,
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ doc_id, note }) =>
+      runTool("unassign_sumit_receipt", async () => {
+        const receipt = await service.unassignSumitReceipt(doc_id, { note });
+        return { receipt };
+      }),
+  );
+
+  server.registerTool(
+    "reassign_sumit_receipt",
+    {
+      title: "Reassign Sumit Receipt",
+      description:
+        "Reassign a previously resolved Sumit receipt from history to a different lesson/event, prepaid bundle, Income Sheet row, or ignore. Reverts the previous assignment and applies the new one.",
+      inputSchema: resolveSumitReceiptInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ doc_id, ...input }) =>
+      runTool("reassign_sumit_receipt", async () => {
+        const receipt = await service.reassignSumitReceipt(doc_id, input);
         return { receipt };
       }),
   );

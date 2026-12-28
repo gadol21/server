@@ -658,3 +658,7 @@ export const resolveSumitReceiptSchema = z.object({
   sheet_title: trimmedString.max(255, "תיאור השורה ארוך מדי (עד 255 תווים)").optional(),
   note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
 });
+
+export const unassignSumitReceiptSchema = z.object({
+  note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
+});

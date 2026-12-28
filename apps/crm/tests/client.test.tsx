@@ -19,6 +19,7 @@ import type {
   ProductConfig,
   SettingsResponse,
   StatusConfig,
+  SumitReceiptRecord,
   WhatsappPreviewResponse,
 } from "../src/shared/types.js";
 
@@ -607,20 +608,118 @@ describe("React CRM client", () => {
       }
       if (method === "POST" && /^\/api\/sumit\/receipts\/\d+\/resolve$/.test(url)) {
         const docId = Number(url.split("/")[4]);
-        const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          action?: string;
+          customer_id?: number | null;
+          performance_ids?: number[];
+        };
         const target = (state.pending_sumit_receipts ?? []).find((r) => r.doc_id === docId);
         if (!target) {
           return jsonResponse({ error: "not found" }, 404);
         }
+        const perfIds = body.performance_ids ?? [];
         const updated = {
           ...target,
-          status: body.action === "ignore" ? ("ignored" as const) : ("approved" as const),
+          status:
+            body.action === "ignore"
+              ? ("ignored" as const)
+              : body.action === "append_sheet"
+                ? ("appended_to_sheet" as const)
+                : ("approved" as const),
+          matched_customer_id: body.customer_id ?? target.matched_customer_id,
+          matched_performance_ids: perfIds,
+          resolution_action: (body.action as SumitReceiptRecord["resolution_action"]) ?? null,
         };
         state = {
           ...state,
           pending_sumit_receipts: (state.pending_sumit_receipts ?? []).map((r) =>
             r.doc_id === docId ? updated : r,
           ),
+          performances: (state.performances ?? []).map((p) =>
+            perfIds.includes(p.id)
+              ? { ...p, payment_status: "paid" as const, payment_source: "sumit" as const, sumit_doc_id: docId }
+              : p,
+          ),
+        };
+        return jsonResponse(updated);
+      }
+      if (method === "POST" && /^\/api\/sumit\/receipts\/\d+\/unassign$/.test(url)) {
+        const docId = Number(url.split("/")[4]);
+        const target = (state.pending_sumit_receipts ?? []).find((r) => r.doc_id === docId);
+        if (!target) {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        const updated = {
+          ...target,
+          status: target.is_credit ? ("refund_notice" as const) : ("pending_review" as const),
+          matched_customer_id: null,
+          matched_performance_ids: [],
+          resolution_action: null,
+          resolution_note: "הוחזרה להמתנה מהיסטוריית הקבלות",
+          resolved_at: null,
+        };
+        state = {
+          ...state,
+          pending_sumit_receipts: (state.pending_sumit_receipts ?? []).map((r) =>
+            r.doc_id === docId ? updated : r,
+          ),
+          performances: (state.performances ?? []).map((p) =>
+            p.sumit_doc_id === docId
+              ? { ...p, payment_status: "unpaid" as const, payment_source: "none" as const, sumit_doc_id: null }
+              : p,
+          ),
+        };
+        return jsonResponse(updated);
+      }
+      if (method === "POST" && /^\/api\/sumit\/receipts\/\d+\/reassign$/.test(url)) {
+        const docId = Number(url.split("/")[4]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          action?: string;
+          customer_id?: number | null;
+          performance_ids?: number[];
+        };
+        const target = (state.pending_sumit_receipts ?? []).find((r) => r.doc_id === docId);
+        if (!target) {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        const perfIds = body.performance_ids ?? [];
+        const updated = {
+          ...target,
+          status:
+            body.action === "ignore"
+              ? ("ignored" as const)
+              : body.action === "append_sheet"
+                ? ("appended_to_sheet" as const)
+                : ("approved" as const),
+          matched_customer_id: body.customer_id ?? target.matched_customer_id,
+          matched_performance_ids: perfIds,
+          resolution_action: (body.action as SumitReceiptRecord["resolution_action"]) ?? null,
+          resolution_note: "הותאם ואושר ידנית",
+        };
+        state = {
+          ...state,
+          pending_sumit_receipts: (state.pending_sumit_receipts ?? []).map((r) =>
+            r.doc_id === docId ? updated : r,
+          ),
+          performances: (state.performances ?? []).map((p) => {
+            if (perfIds.includes(p.id)) {
+              return {
+                ...p,
+                payment_status: "paid" as const,
+                payment_source: "sumit" as const,
+                sumit_doc_id: docId,
+              };
+            }
+            if (p.sumit_doc_id === docId) {
+              return {
+                ...p,
+                payment_status: "unpaid" as const,
+                payment_source: "none" as const,
+                sumit_doc_id: null,
+              };
+            }
+            return p;
+          }),
         };
         return jsonResponse(updated);
       }
@@ -2155,6 +2254,146 @@ describe("React CRM client", () => {
     expect(countReceiptsGets()).toBe(2);
     expect(within(dlg).getByText(/עומר דן/)).toBeTruthy();
     expect(within(dlg).getByRole("tab", { name: "היסטוריה (1)" })).toBeTruthy();
+  });
+
+  it("allows reassigning a receipt to a different lesson or moving it back to unassigned from receipt history", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    const customer = state.customers[0]!;
+    state.performances = [
+      {
+        id: 501,
+        customer_id: customer.id,
+        customer_name: customer.full_name,
+        customer_organization: customer.organization,
+        customer_phone: customer.phone,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-20",
+        event_time: "16:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        payment_status: "paid",
+        payment_source: "sumit",
+        paid_at: "2026-12-21",
+        sumit_doc_id: 7201,
+        sumit_doc_number: 610,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        google_event_id: null,
+        google_synced_at: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 502,
+        customer_id: customer.id,
+        customer_name: customer.full_name,
+        customer_organization: customer.organization,
+        customer_phone: customer.phone,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: "2026-12-27",
+        event_time: "17:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        payment_status: "unpaid",
+        payment_source: "none",
+        paid_at: null,
+        sumit_doc_id: null,
+        sumit_doc_number: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        google_event_id: null,
+        google_synced_at: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7201,
+        doc_number: 610,
+        doc_date: "2026-12-21",
+        customer_name: customer.full_name,
+        customer_phone: null,
+        customer_email: null,
+        description: "שיעור פיתוח קול",
+        total_agorot: 20000,
+        doc_type: 405,
+        is_credit: false,
+        items: [{ name: "שיעור פיתוח קול", quantity: 1, total: 20000 }],
+        status: "approved",
+        matched_customer_id: customer.id,
+        matched_performance_ids: [501],
+        ai_suggestion: null,
+        resolution_note: "הותאם ואושר ידנית",
+        resolution_action: "match_events",
+        sheet_synced_at: "2026-12-21T10:00:00",
+        created_at: "2026-12-21T10:00:00",
+        resolved_at: "2026-12-21T10:00:00",
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerSumitBadgeBtn")!);
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+
+    // Switch to History tab
+    await user.click(within(dlg).getByRole("tab", { name: "היסטוריה (1)" }));
+    expect(within(dlg).getByText(/משויך ל:.*20\/12\/2026/)).toBeTruthy();
+
+    // Open inline Reassign editor for receipt #610
+    await user.click(within(dlg).getByRole("button", { name: /שנה שיוך לקבלה #610/ }));
+    expect(within(dlg).getByText("משויך כרגע")).toBeTruthy();
+
+    // Uncheck lesson 501 (20/12/2026) and check lesson 502 (27/12/2026)
+    const checkboxes = within(dlg).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]!.checked).toBe(true);
+    expect(checkboxes[1]!.checked).toBe(false);
+    await user.click(checkboxes[0]!);
+    await user.click(checkboxes[1]!);
+
+    await user.click(within(dlg).getByRole("button", { name: "שמור שיוך חדש" }));
+
+    await waitFor(() => {
+      expect(within(dlg).getByText(/משויך ל:.*27\/12\/2026/)).toBeTruthy();
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input) === "/api/sumit/receipts/7201/reassign" &&
+          String(init?.method).toUpperCase() === "POST",
+      ),
+    ).toBe(true);
+
+    // Move receipt back to unassigned via "החזר להמתנה" + confirmation dialog
+    await user.click(within(dlg).getByRole("button", { name: /החזר להמתנה קבלה #610/ }));
+    const confirmDlg = screen.getByRole("dialog", { name: /להחזיר קבלה ללא שיוך/ });
+    await user.click(within(confirmDlg).getByRole("button", { name: "כן, החזר להמתנה" }));
+
+    await waitFor(() => {
+      expect(within(dlg).getByRole("tab", { name: "ממתינות לאישור (1)" })).toBeTruthy();
+      expect(within(dlg).getByRole("tab", { name: "היסטוריה (0)" })).toBeTruthy();
+    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input) === "/api/sumit/receipts/7201/unassign" &&
+          String(init?.method).toUpperCase() === "POST",
+      ),
+    ).toBe(true);
   });
 
   it("uses an explicit 24-hour time input with normalization and validation", async () => {

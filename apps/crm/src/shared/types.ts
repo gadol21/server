@@ -228,6 +228,18 @@ export interface SumitAiSuggestion {
   sheet_title?: string;
 }
 
+export const RECEIPT_SOURCES = ["sumit", "manual"] as const;
+export type ReceiptSource = (typeof RECEIPT_SOURCES)[number];
+
+export const MANUAL_PAYMENT_METHODS = ["cash", "bank_transfer", "bit_paybox", "other"] as const;
+export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
+
+/**
+ * Positive safe-integer base for synthetic manual receipt `doc_id`s so they never collide with
+ * Sumit document IDs while remaining valid positive integers across all API/MCP endpoints.
+ */
+export const MANUAL_RECEIPT_DOC_ID_BASE = 900_000_000_000_000;
+
 export interface SumitReceiptRecord {
   doc_id: number;
   doc_number: number | null;
@@ -240,6 +252,8 @@ export interface SumitReceiptRecord {
   doc_type: number;
   is_credit: boolean;
   items: SumitReceiptItem[];
+  source?: ReceiptSource;
+  payment_method?: ManualPaymentMethod | null;
   status: SumitReceiptStatus;
   matched_customer_id: number | null;
   matched_performance_ids: number[];

@@ -808,6 +808,103 @@ describe("React CRM client", () => {
         };
         return jsonResponse(updated);
       }
+      if (method === "POST" && url === "/api/sumit/receipts/manual") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          doc_date: string;
+          amount_ils: number;
+          customer_id?: number | null;
+          customer_name?: string;
+          doc_number?: number | null;
+          payment_method?: SumitReceiptRecord["payment_method"];
+          description?: string;
+          action?: string;
+          performance_ids?: number[];
+          bundle_lesson_count?: number | null;
+          sheet_title?: string;
+        };
+        const existingManualIds = (state.pending_sumit_receipts ?? [])
+          .map((r) => r.doc_id)
+          .filter((id) => id >= 900_000_000_000_000);
+        const nextDocId = Math.max(900_000_000_000_000, ...existingManualIds) + 1;
+        const perfIds = body.performance_ids ?? [];
+        const status: SumitReceiptRecord["status"] =
+          body.action === "pending"
+            ? "pending_review"
+            : body.action === "append_sheet"
+              ? "appended_to_sheet"
+              : "approved";
+        const created: SumitReceiptRecord = {
+          doc_id: nextDocId,
+          doc_number: body.doc_number ?? null,
+          doc_date: body.doc_date,
+          customer_name: body.customer_name || "לקוח ידני",
+          customer_phone: null,
+          customer_email: null,
+          description: body.description ?? "",
+          total_agorot: Math.round(body.amount_ils * 100),
+          doc_type: 2,
+          is_credit: false,
+          items: body.description ? [{ name: body.description, quantity: 1, total: body.amount_ils }] : [],
+          source: "manual",
+          payment_method: body.payment_method ?? "cash",
+          status,
+          matched_customer_id: body.customer_id ?? null,
+          matched_performance_ids: perfIds,
+          ai_suggestion: null,
+          resolution_note:
+            status === "pending_review"
+              ? "קבלה ידנית – ממתינה לשיוך"
+              : status === "appended_to_sheet"
+                ? "נוסף כשורה חדשה באקסל הכנסות"
+                : "הותאם ואושר ידנית",
+          resolution_action:
+            body.action && body.action !== "pending"
+              ? (body.action as SumitReceiptRecord["resolution_action"])
+              : null,
+          bundle_lesson_count: body.action === "prepaid_bundle" ? body.bundle_lesson_count ?? 1 : null,
+          sheet_synced_at: status === "pending_review" ? null : "2026-12-29T10:00:00",
+          created_at: "2026-12-29T10:00:00",
+          resolved_at: status === "pending_review" ? null : "2026-12-29T10:00:00",
+        };
+        const paySource = body.payment_method === "cash" ? ("manual_cash" as const) : ("manual" as const);
+        state = {
+          ...state,
+          pending_sumit_receipts: [created, ...(state.pending_sumit_receipts ?? [])],
+          performances: (state.performances ?? []).map((p) =>
+            perfIds.includes(p.id)
+              ? {
+                  ...p,
+                  payment_status: "paid" as const,
+                  payment_source: body.action === "prepaid_bundle" ? ("bundle" as const) : paySource,
+                  paid_at: body.doc_date,
+                  sumit_doc_id: nextDocId,
+                  sumit_doc_number: body.doc_number ?? null,
+                }
+              : p,
+          ),
+        };
+        return jsonResponse(created, 201);
+      }
+      if (method === "DELETE" && /^\/api\/sumit\/receipts\/\d+$/.test(url)) {
+        const docId = Number(url.split("/")[4]);
+        state = {
+          ...state,
+          pending_sumit_receipts: (state.pending_sumit_receipts ?? []).filter((r) => r.doc_id !== docId),
+          performances: (state.performances ?? []).map((p) =>
+            p.sumit_doc_id === docId
+              ? {
+                  ...p,
+                  payment_status: "unpaid" as const,
+                  payment_source: "none" as const,
+                  paid_at: null,
+                  sumit_doc_id: null,
+                  sumit_doc_number: null,
+                }
+              : p,
+          ),
+        };
+        return jsonResponse({ deleted: true, doc_id: docId });
+      }
       if (method === "POST" && url === "/api/performances") {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           customer_id: number;
@@ -3793,6 +3890,167 @@ describe("React CRM client", () => {
     await user.click(settleCheck);
     expect(within(perfDlg).getByText(/לא תנוצל כי נבחרה קבלה לשיוך/)).toBeTruthy();
     expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
+  });
+
+  it("allows documenting a manual physical cash receipt from the Receipts dialog, filtering by source, and deleting it", async () => {
+    const user = userEvent.setup();
+    state.config = {
+      ...state.config,
+      income_sheet_configured: true,
+      sumit_sync_configured: true,
+    };
+    state.customers = [
+      makeCustomer({
+        id: 1,
+        full_name: "מאיה מזומן",
+        phone: "050-5551234",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+        status: "active",
+      }),
+      makeCustomer({
+        id: 2,
+        full_name: "תלמיד אחר",
+        phone: "054-1119999",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 200,
+        status: "active",
+      }),
+    ];
+    state.performances = [
+      {
+        id: 501,
+        customer_id: 1,
+        customer_name: "מאיה מזומן",
+        customer_organization: "",
+        customer_phone: "050-5551234",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2026-12-29",
+        event_time: "17:00",
+        duration_minutes: 45,
+        location: "",
+        price_ils: 180,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        paid_at: null,
+        sumit_doc_id: null,
+        sumit_doc_number: null,
+        created_at: "2026-12-28T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 502,
+        customer_id: 2,
+        customer_name: "תלמיד אחר",
+        customer_organization: "",
+        customer_phone: "054-1119999",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2026-12-30",
+        event_time: "18:00",
+        duration_minutes: 45,
+        location: "",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        paid_at: null,
+        sumit_doc_id: null,
+        sumit_doc_number: null,
+        created_at: "2026-12-28T10:00:00",
+        updated_at: null,
+      },
+    ];
+    state.pending_sumit_receipts = [];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Open Receipts dialog via header menu
+    await user.click(document.getElementById("manageMenuBtn")!);
+    await user.click(document.getElementById("sumitReceiptsBtn")!);
+
+    const dlg = document.getElementById("sumitReceiptsDlg") as HTMLElement;
+    expect(dlg).toBeTruthy();
+    await user.click(within(dlg).getByRole("button", { name: /הוסף קבלה ידנית/ }));
+
+    // Only a single customer combobox (no duplicate customer name text field)
+    expect(within(dlg).queryByLabelText(/שם הלקוח בקבלה/)).toBeNull();
+    const customerInput = within(dlg).getByRole("combobox", { name: /לקוח \/ תלמיד/ });
+    await user.click(customerInput);
+    await user.click(within(dlg).getByRole("option", { name: /מאיה מזומן/ }));
+
+    // Selecting מאיה מזומן filters lessons strictly to her lessons (hides תלמיד אחר) and auto-fills default price
+    expect(within(dlg).getByText(/שיעורים \/ אירועים פתוחים של מאיה מזומן/)).toBeTruthy();
+    expect(within(dlg).queryByRole("checkbox", { name: /תלמיד אחר/ })).toBeNull();
+
+    const docNumberInput = within(dlg).getByLabelText(/מספר קבלה/);
+    await user.type(docNumberInput, "1042");
+
+    // Check her open lesson checkbox
+    const lessonCheckbox = within(dlg).getByRole("checkbox", { name: /מאיה מזומן/ });
+    await user.click(lessonCheckbox);
+
+    // Changing amount to mismatch shows non-blocking warning while still keeping Save enabled
+    const amountInput = within(dlg).getByLabelText(/סכום \(₪\)/);
+    await user.clear(amountInput);
+    await user.type(amountInput, "150");
+    expect(within(dlg).getByText(/שים לב: סכום הקבלה/)).toBeTruthy();
+    expect(within(dlg).getByText(/עדיין ניתן לשמור/)).toBeTruthy();
+    expect(
+      (within(dlg).getByRole("button", { name: /שמור קבלה ידנית/ }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    // Restoring matching amount clears the warning
+    await user.clear(amountInput);
+    await user.type(amountInput, "180");
+    expect(within(dlg).queryByText(/שים לב: סכום הקבלה/)).toBeNull();
+
+    // Sheet preview confirms cash + receiptIssued = כן
+    expect(within(dlg).getByText(/שולם במזומן/)).toBeTruthy();
+    expect(within(dlg).getByText("כן")).toBeTruthy();
+
+    await user.click(within(dlg).getByRole("button", { name: /שמור קבלה ידנית/ }));
+
+    // History view now shows the recorded manual cash receipt with its badge and delete button
+    await waitFor(() => {
+      expect(within(dlg).getByText(/#1042 · מאיה מזומן/)).toBeTruthy();
+    });
+    expect(within(dlg).getByText("ידנית · מזומן")).toBeTruthy();
+    expect(state.performances![0]!.payment_status).toBe("paid");
+    expect(state.performances![0]!.payment_source).toBe("manual_cash");
+    expect(state.performances![0]!.sumit_doc_number).toBe(1042);
+
+    // Filter by source -> Sumit hides it, manual shows it
+    const sourceSelect = within(dlg).getByLabelText("סינון היסטוריה לפי מקור");
+    await user.selectOptions(sourceSelect, "sumit");
+    expect(within(dlg).getByText(/לא נמצאו קבלות תואמות/)).toBeTruthy();
+    await user.selectOptions(sourceSelect, "manual");
+    expect(within(dlg).getByText(/#1042 · מאיה מזומן/)).toBeTruthy();
+
+    // Delete the manual receipt and confirm
+    await user.click(within(dlg).getByRole("button", { name: /מחק קבלה ידנית #1042/ }));
+    const confirmDlg = document.getElementById("confirmDlg") as HTMLElement;
+    await user.click(within(confirmDlg).getByRole("button", { name: "כן, מחק קבלה" }));
+
+    await waitFor(() => {
+      expect(state.pending_sumit_receipts).toHaveLength(0);
+    });
+    expect(state.performances![0]!.payment_status).toBe("unpaid");
   });
 });
 

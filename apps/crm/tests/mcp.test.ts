@@ -26,6 +26,7 @@ import { CrmService, type CrmStorePort } from "../src/server/service.js";
 import { addDaysIso, isoWeekday, nowIso, shiftIsoDate } from "../src/server/time.js";
 import {
   isManualActivityKind,
+  MANUAL_RECEIPT_DOC_ID_BASE,
   type BusinessSettings,
   type Customer,
   type CustomerActivity,
@@ -1086,8 +1087,10 @@ class InMemoryCrmStore implements CrmStorePort {
 
   async getMaxSumitDocId(): Promise<number> {
     let max = 0;
-    for (const id of this.sumitReceipts.keys()) {
-      if (id > max) max = id;
+    for (const [id, rec] of this.sumitReceipts.entries()) {
+      if ((rec.source ?? "sumit") === "sumit" && id < MANUAL_RECEIPT_DOC_ID_BASE && id > max) {
+        max = id;
+      }
     }
     return max;
   }
@@ -1104,6 +1107,8 @@ class InMemoryCrmStore implements CrmStorePort {
     doc_type: number;
     is_credit: boolean;
     items: SumitReceiptItem[];
+    source?: SumitReceiptRecord["source"];
+    payment_method?: SumitReceiptRecord["payment_method"];
     status: SumitReceiptStatus;
     matched_customer_id: number | null;
     matched_performance_ids: number[];
@@ -1120,10 +1125,32 @@ class InMemoryCrmStore implements CrmStorePort {
   }): Promise<SumitReceiptRecord> {
     const rec: SumitReceiptRecord = {
       ...data,
+      source: data.source ?? (data.doc_id >= MANUAL_RECEIPT_DOC_ID_BASE ? "manual" : "sumit"),
+      payment_method: data.payment_method ?? null,
       created_at: nowIso(this.tz),
     };
     this.sumitReceipts.set(rec.doc_id, rec);
     return { ...rec };
+  }
+
+  async insertManualReceipt(
+    data: Omit<Parameters<InMemoryCrmStore["insertSumitReceipt"]>[0], "doc_id" | "source">,
+  ): Promise<SumitReceiptRecord> {
+    let maxManual = MANUAL_RECEIPT_DOC_ID_BASE;
+    for (const id of this.sumitReceipts.keys()) {
+      if (id >= MANUAL_RECEIPT_DOC_ID_BASE && id > maxManual) maxManual = id;
+    }
+    return this.insertSumitReceipt({
+      ...data,
+      doc_id: maxManual + 1,
+      source: "manual",
+    });
+  }
+
+  async deleteManualReceipt(docId: number): Promise<boolean> {
+    const existing = this.sumitReceipts.get(docId);
+    if (!existing || (existing.source ?? "sumit") !== "manual") return false;
+    return this.sumitReceipts.delete(docId);
   }
 
   async listPerformancesBySumitDocId(docId: number): Promise<Performance[]> {
@@ -1269,12 +1296,14 @@ describe("CRM MCP server", () => {
         "add_customer_activity",
         "cancel_recurring_lesson_series_from_date",
         "create_customer",
+        "create_manual_receipt",
         "create_performance",
         "create_product",
         "create_recurring_lesson_series",
         "create_status",
         "delete_customer",
         "delete_customer_activity",
+        "delete_manual_receipt",
         "delete_performance",
         "delete_product",
         "delete_status",
@@ -2160,6 +2189,71 @@ describe("CRM MCP server", () => {
       expect(seriesRes.performances[0]!.sumit_doc_id).toBe(7702);
       expect(seriesRes.performances[1]!.payment_status).toBe("unpaid");
       expect(seriesRes.settled_receipt?.status).toBe("approved");
+    } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("supports create_manual_receipt (cash match_events & pending) and delete_manual_receipt via MCP", async () => {
+    const harness = createTestHarness();
+    const client = await harness.connectClient();
+    try {
+      const created = parseToolJson<{ customer: Customer }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: { full_name: "אורי כהן", phone: "052-1112233", products: ["vocal_lesson"] },
+        }),
+      );
+      const lesson = parseToolJson<{ performance: Performance }>(
+        await client.callTool({
+          name: "create_performance",
+          arguments: {
+            customer_id: created.customer.id,
+            product_key: "vocal_lesson",
+            event_date: "2027-05-03",
+            price_ils: 200,
+          },
+        }),
+      );
+
+      const manualRes = parseToolJson<{ receipt: SumitReceiptRecord }>(
+        await client.callTool({
+          name: "create_manual_receipt",
+          arguments: {
+            doc_date: "2027-05-03",
+            amount_ils: 200,
+            customer_id: created.customer.id,
+            doc_number: 501,
+            payment_method: "cash",
+            description: "שיעור פיתוח קול במזומן",
+            action: "match_events",
+            performance_ids: [lesson.performance.id],
+          },
+        }),
+      );
+      expect(manualRes.receipt.source).toBe("manual");
+      expect(manualRes.receipt.payment_method).toBe("cash");
+      expect(manualRes.receipt.doc_number).toBe(501);
+      expect(manualRes.receipt.status).toBe("approved");
+      expect(manualRes.receipt.doc_id).toBeGreaterThan(MANUAL_RECEIPT_DOC_ID_BASE);
+
+      const paidLesson = await harness.store.getPerformance(lesson.performance.id);
+      expect(paidLesson.payment_status).toBe("paid");
+      expect(paidLesson.payment_source).toBe("manual_cash");
+      expect(paidLesson.sumit_doc_id).toBe(manualRes.receipt.doc_id);
+      expect(paidLesson.sumit_doc_number).toBe(501);
+
+      const delRes = parseToolJson<{ deleted: boolean; doc_id: number }>(
+        await client.callTool({
+          name: "delete_manual_receipt",
+          arguments: { doc_id: manualRes.receipt.doc_id },
+        }),
+      );
+      expect(delRes.deleted).toBe(true);
+      const revertedLesson = await harness.store.getPerformance(lesson.performance.id);
+      expect(revertedLesson.payment_status).toBe("unpaid");
+      expect(revertedLesson.sumit_doc_id).toBeNull();
     } finally {
       await client.close();
       await harness.mcpHandler.close();

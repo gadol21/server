@@ -26,6 +26,7 @@ import {
   cancelRecurringSeriesFromDateSchema,
   createActivitySchema,
   createCustomerSchema,
+  createManualReceiptSchema,
   createPerformanceSchema,
   createRecurringSeriesSchema,
   internalSumitBatchSchema,
@@ -556,6 +557,19 @@ export function createApp({
     const body = (await c.req.json().catch(() => ({}))) as { poll?: unknown };
     const triggerPoll = Boolean(body.poll);
     return c.json(await service.pullCachedSumitReceipts(triggerPoll));
+  });
+
+  app.post("/api/sumit/receipts/manual", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = createManualReceiptSchema.parse(body);
+    return c.json(await service.createManualReceipt(parsed), 201);
+  });
+
+  app.delete("/api/sumit/receipts/:docId", async (c) => {
+    const docId = parsePositiveId(c.req.param("docId") ?? "");
+    return c.json(await service.deleteManualReceipt(docId));
   });
 
   app.post("/api/sumit/receipts/:docId/resolve", async (c) => {

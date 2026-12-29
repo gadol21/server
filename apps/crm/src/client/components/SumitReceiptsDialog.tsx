@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  assessReceiptEventsAmountMismatch,
+  formatReceiptNumberLabel,
+  formatReceiptPaymentMethodLabel,
+  isManualReceipt,
+} from "../../shared/pendingReceipts.js";
 import type {
   Customer,
   Performance,
@@ -10,6 +16,11 @@ import { fmtCurrencyIls, fmtDateFull } from "../dateUtils.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
+import {
+  ManualReceiptForm,
+  type ManualReceiptPrefill,
+  type ManualReceiptSubmitPayload,
+} from "./ManualReceiptForm.js";
 import { ModalDialog } from "./ModalDialog.js";
 import { useToast } from "./Toast.js";
 
@@ -18,6 +29,8 @@ export interface SumitReceiptsDialogProps {
   customers: readonly Customer[];
   performances: readonly Performance[];
   initialReceipts?: readonly SumitReceiptRecord[];
+  initialManualPrefill?: ManualReceiptPrefill | null;
+  onClearInitialManualPrefill?: () => void;
   sumitSyncConfigured: boolean;
   incomeSheetConfigured: boolean;
   onClose: () => void;
@@ -45,7 +58,7 @@ function fallbackSheetTitle(receipt: SumitReceiptRecord): string {
     receipt.items.map((i) => i.name).filter(Boolean).join(" + ") ||
     receipt.description ||
     receipt.customer_name ||
-    "הכנסה מ-Sumit"
+    (isManualReceipt(receipt) ? "הכנסה מקבלה ידנית" : "הכנסה מ-Sumit")
   );
 }
 
@@ -147,6 +160,7 @@ interface ReceiptAssignmentFormProps {
   onSubmit: (overrideAction?: SumitAiAction) => void;
   onCancelReassign?: () => void;
   onUnassign?: () => void;
+  onDeleteManual?: () => void;
   panelId?: string;
 }
 
@@ -165,6 +179,7 @@ function ReceiptAssignmentForm({
   onSubmit,
   onCancelReassign,
   onUnassign,
+  onDeleteManual,
   panelId,
 }: ReceiptAssignmentFormProps) {
   const fieldPrefix = useId();
@@ -351,17 +366,54 @@ function ReceiptAssignmentForm({
         </div>
       )}
 
+      {draft.action === "match_events" &&
+        (() => {
+          const selectedSet = new Set(draft.performanceIds);
+          const selected = selectableEvents.filter((ev) => selectedSet.has(ev.id));
+          const mismatch = assessReceiptEventsAmountMismatch(
+            Math.abs(receipt.total_agorot) / 100,
+            selected,
+          );
+          if (!mismatch) return null;
+          return (
+            <div className="perf-pending-receipt-warn tabular-nums" role="status">
+              <div className="perf-pending-receipt-warn-row">
+                <Icon name="alert-triangle" size={14} />
+                <span>
+                  שים לב: סכום הקבלה ({fmtCurrencyIls(mismatch.receiptAmountIls)}) שונה{" "}
+                  {mismatch.selectedCount === 1
+                    ? `ממחיר האירוע שנבחר (${fmtCurrencyIls(mismatch.selectedSumIls)})`
+                    : `מסכום ${mismatch.selectedCount} השיעורים/אירועים שנבחרו (${fmtCurrencyIls(mismatch.selectedSumIls)})`}
+                  . עדיין ניתן לשמור.
+                </span>
+              </div>
+            </div>
+          );
+        })()}
+
       <div className="sumit-card-footer">
         {mode === "resolve" ? (
           <>
-            <button
-              type="button"
-              className="ghost btn-sm muted-btn"
-              disabled={isBusy}
-              onClick={() => onSubmit("ignore")}
-            >
-              התעלם מקבלה
-            </button>
+            {onDeleteManual ? (
+              <button
+                type="button"
+                className="ghost btn-sm danger-text-btn"
+                disabled={isBusy}
+                onClick={onDeleteManual}
+              >
+                <Icon name="trash" size={14} />
+                <span>מחק קבלה</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ghost btn-sm muted-btn"
+                disabled={isBusy}
+                onClick={() => onSubmit("ignore")}
+              >
+                התעלם מקבלה
+              </button>
+            )}
             <div className="spacer" />
             <button
               type="button"
@@ -426,6 +478,8 @@ export function SumitReceiptsDialog({
   customers,
   performances,
   initialReceipts = [],
+  initialManualPrefill = null,
+  onClearInitialManualPrefill,
   sumitSyncConfigured,
   incomeSheetConfigured,
   onClose,
@@ -441,9 +495,12 @@ export function SumitReceiptsDialog({
   const [resolvingDocId, setResolvingDocId] = useState<number | null>(null);
   const [editingHistoryDocId, setEditingHistoryDocId] = useState<number | null>(null);
   const [tab, setTab] = useState<"pending" | "history">("pending");
+  const [showManualForm, setShowManualForm] = useState(false);
+  const [creatingManual, setCreatingManual] = useState(false);
   const [eventSearchByDoc, setEventSearchByDoc] = useState<Record<number, string>>({});
   const [historySearch, setHistorySearch] = useState("");
   const [historyStatusFilter, setHistoryStatusFilter] = useState<string>("all");
+  const [historySourceFilter, setHistorySourceFilter] = useState<"all" | "sumit" | "manual">("all");
   const [historyVisibleLimit, setHistoryVisibleLimit] = useState(HISTORY_PAGE_SIZE);
   const [drafts, setDrafts] = useState<Record<number, ReceiptDraft>>(() => {
     const init: Record<number, ReceiptDraft> = {};
@@ -494,9 +551,13 @@ export function SumitReceiptsDialog({
     if (!open) {
       setLoading(false);
       setEditingHistoryDocId(null);
+      setShowManualForm(false);
       return;
     }
     setSyncErrorNotice(null);
+    if (initialManualPrefill) {
+      setShowManualForm(true);
+    }
     const initial = initialReceiptsRef.current;
     const hasExisting = receiptsRef.current.length > 0;
     if (initial.length > 0 && !hasExisting) {
@@ -507,11 +568,11 @@ export function SumitReceiptsDialog({
     return () => {
       loadSeqRef.current += 1;
     };
-  }, [open, loadReceipts, mergeDrafts]);
+  }, [open, initialManualPrefill, loadReceipts, mergeDrafts]);
 
   useEffect(() => {
     setHistoryVisibleLimit(HISTORY_PAGE_SIZE);
-  }, [historySearch, historyStatusFilter]);
+  }, [historySearch, historyStatusFilter, historySourceFilter]);
 
   const performancesById = useMemo(() => {
     const map = new Map<number, Performance>();
@@ -544,6 +605,8 @@ export function SumitReceiptsDialog({
     const q = historySearch.trim().toLowerCase();
     return historyReceipts.filter((r) => {
       if (historyStatusFilter !== "all" && r.status !== historyStatusFilter) return false;
+      if (historySourceFilter === "manual" && !isManualReceipt(r)) return false;
+      if (historySourceFilter === "sumit" && isManualReceipt(r)) return false;
       if (!q) return true;
       const linked = linkedPerformancesByDocId.get(r.doc_id) ?? [];
       const matchedFromIds = r.matched_performance_ids
@@ -553,7 +616,8 @@ export function SumitReceiptsDialog({
         (p) => `${p.customer_name} ${p.event_date}`,
       );
       const hay = [
-        String(r.doc_number ?? r.doc_id),
+        formatReceiptNumberLabel(r),
+        isManualReceipt(r) ? `ידנית ${formatReceiptPaymentMethodLabel(r.payment_method)}` : "sumit",
         r.customer_name,
         r.description,
         r.resolution_note,
@@ -565,7 +629,14 @@ export function SumitReceiptsDialog({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [historyReceipts, historySearch, historyStatusFilter, linkedPerformancesByDocId, performancesById]);
+  }, [
+    historyReceipts,
+    historySearch,
+    historyStatusFilter,
+    historySourceFilter,
+    linkedPerformancesByDocId,
+    performancesById,
+  ]);
 
   const openUnpaidEvents = useMemo(
     () =>
@@ -673,12 +744,13 @@ export function SumitReceiptsDialog({
     }
     if (action === "ignore" && receipt.status !== "refund_notice") {
       const amountIls = Math.abs(receipt.total_agorot) / 100;
+      const docLabel = formatReceiptNumberLabel(receipt);
       const ok = await confirm({
         title: "להתעלם מהקבלה?",
         message:
           mode === "reassign"
-            ? `לבטל את השיוך של קבלה #${receipt.doc_number ?? receipt.doc_id} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולסמן אותה כהתעלמות?`
-            : `להעביר את קבלה #${receipt.doc_number ?? receipt.doc_id} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) להיסטוריה ללא שיוך?`,
+            ? `לבטל את השיוך של קבלה ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולסמן אותה כהתעלמות?`
+            : `להעביר את קבלה ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) להיסטוריה ללא שיוך?`,
         details:
           mode === "reassign"
             ? "השיעורים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם."
@@ -745,7 +817,7 @@ export function SumitReceiptsDialog({
 
   const handleUnassign = async (receipt: SumitReceiptRecord) => {
     const amountIls = Math.abs(receipt.total_agorot) / 100;
-    const docLabel = receipt.doc_number ?? receipt.doc_id;
+    const docLabel = formatReceiptNumberLabel(receipt);
     const isBundle =
       receipt.resolution_action === "prepaid_bundle" || /כרטיסייה/.test(receipt.resolution_note);
 
@@ -767,7 +839,7 @@ export function SumitReceiptsDialog({
 
     const ok = await confirm({
       title: "להחזיר קבלה ללא שיוך?",
-      message: `להסיר את השיוך של ${receipt.is_credit ? "זיכוי" : "קבלה"} #${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולהחזיר ללשונית 'ממתינות לאישור'?`,
+      message: `להסיר את השיוך של ${receipt.is_credit ? "זיכוי" : "קבלה"} ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולהחזיר ללשונית 'ממתינות לאישור'?`,
       details,
       confirmLabel: "כן, החזר להמתנה",
       cancelLabel: "ביטול",
@@ -816,6 +888,88 @@ export function SumitReceiptsDialog({
     }
   };
 
+  const handleCreateManualReceipt = async (payload: ManualReceiptSubmitPayload) => {
+    setCreatingManual(true);
+    try {
+      const response = await api<ReceiptMutationResponse>("POST", "/api/sumit/receipts/manual", payload);
+      const {
+        sheet_warning: sheetWarning,
+        calendar_warning: calendarWarning,
+        credit_warning: creditWarning,
+        ...createdReceipt
+      } = response;
+      setReceipts((prev) => [createdReceipt, ...prev.filter((r) => r.doc_id !== createdReceipt.doc_id)]);
+      setDrafts((prev) => ({
+        ...prev,
+        [createdReceipt.doc_id]: defaultDraft(createdReceipt),
+      }));
+      setShowManualForm(false);
+      onClearInitialManualPrefill?.();
+      setTab(createdReceipt.status === "pending_review" ? "pending" : "history");
+
+      const warningText = combineMutationWarnings({
+        sheet_warning: sheetWarning,
+        calendar_warning: calendarWarning,
+        credit_warning: creditWarning,
+      });
+      if (warningText) {
+        toast(`הקבלה הידנית נשמרה ב-CRM, אך ${warningText}`, "error");
+      } else if (createdReceipt.status === "pending_review") {
+        toast("הקבלה הידנית נשמרה בממתינות לאישור", "success");
+      } else {
+        toast("הקבלה הידנית תועדה ושויכה בהצלחה", "success");
+      }
+      await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setCreatingManual(false);
+    }
+  };
+
+  const handleDeleteManualReceipt = async (receipt: SumitReceiptRecord) => {
+    const amountIls = Math.abs(receipt.total_agorot) / 100;
+    const label = formatReceiptNumberLabel(receipt);
+    const isResolved = receipt.status !== "pending_review" && receipt.status !== "ignored";
+    const ok = await confirm({
+      title: "למחוק את הקבלה הידנית?",
+      message: `למחוק לצמיתות את הקבלה הידנית ${label} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)})?`,
+      details: isResolved
+        ? "השיעורים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם', יתרת כרטיסייה (אם קיימת) תעודכן והשורה באקסל ההכנסות תעודכן בהתאם."
+        : "הקבלה תוסר מרשימת הקבלות. פעולה זו אינה הפיכה.",
+      confirmLabel: "כן, מחק קבלה",
+      cancelLabel: "ביטול",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    setResolvingDocId(receipt.doc_id);
+    try {
+      const res = await api<{
+        deleted: boolean;
+        doc_id: number;
+        sheet_warning?: string;
+        calendar_warning?: string;
+        credit_warning?: string;
+      }>("DELETE", `/api/sumit/receipts/${receipt.doc_id}`);
+      setReceipts((prev) => prev.filter((item) => item.doc_id !== receipt.doc_id));
+      if (editingHistoryDocId === receipt.doc_id) {
+        setEditingHistoryDocId(null);
+      }
+      const warningText = combineMutationWarnings(res);
+      if (warningText) {
+        toast(`הקבלה הידנית נמחקה ב-CRM, אך ${warningText}`, "error");
+      } else {
+        toast("הקבלה הידנית נמחקה", "success");
+      }
+      await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setResolvingDocId(null);
+    }
+  };
+
   if (!open) return null;
 
   return (
@@ -831,10 +985,11 @@ export function SumitReceiptsDialog({
           <div>
             <h2 id={titleId} className="email-preview-title">
               <Icon name="receipt" size={18} />
-              <span>קבלות Sumit והתאמה לאקסל הכנסות</span>
+              <span>קבלות והתאמה לאקסל הכנסות</span>
             </h2>
             <p className="modal-sub">
-              התאמת קבלות שהתקבלו מ-Sumit לשיעורים, כרטיסיות או שורת הכנסה באקסל.
+              ניהול קבלות מ-Sumit ותיעוד קבלות ידניות/פיזיות (מזומן), כולל התאמה לשיעורים,
+              כרטיסיות ואקסל הכנסות.
               {!incomeSheetConfigured && " (גיליון ההכנסות טרם חובר)"}
             </p>
           </div>
@@ -844,67 +999,116 @@ export function SumitReceiptsDialog({
         </div>
 
         <div className="sumit-toolbar">
-          <div className="seg-tabs" role="tablist" aria-label="תצוגת קבלות Sumit">
+          <div className="seg-tabs" role="tablist" aria-label="תצוגת קבלות">
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "pending"}
-              className={tab === "pending" ? "seg-tab active" : "seg-tab"}
-              onClick={() => setTab("pending")}
+              aria-selected={!showManualForm && tab === "pending"}
+              className={!showManualForm && tab === "pending" ? "seg-tab active" : "seg-tab"}
+              onClick={() => {
+                setShowManualForm(false);
+                onClearInitialManualPrefill?.();
+                setTab("pending");
+              }}
             >
               ממתינות לאישור ({pendingReceipts.length})
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "history"}
-              className={tab === "history" ? "seg-tab active" : "seg-tab"}
-              onClick={() => setTab("history")}
+              aria-selected={!showManualForm && tab === "history"}
+              className={!showManualForm && tab === "history" ? "seg-tab active" : "seg-tab"}
+              onClick={() => {
+                setShowManualForm(false);
+                onClearInitialManualPrefill?.();
+                setTab("history");
+              }}
             >
               היסטוריה ({historyReceipts.length})
             </button>
           </div>
 
-          {sumitSyncConfigured && (
-            <div className="sumit-sync-btns">
-              <button
-                type="button"
-                className="ghost compact-btn"
-                disabled={syncing}
-                onClick={() => void handleSync(false)}
-                title="בודק קבלות שכבר נשמרו במערכת ללא צריכת קריאות Sumit נוספות"
-              >
-                <Icon name="history" size={14} />
-                <span>{syncing ? "מסנכרן…" : "סנכרון מהיר"}</span>
-              </button>
-              <button
-                type="button"
-                className="ghost compact-btn"
-                disabled={syncing}
-                onClick={() => void handleSync(true)}
-                title="בודק קבלות חדשות ישירות מ-Sumit"
-              >
-                <span>בדוק קבלות חדשות</span>
-              </button>
-            </div>
-          )}
+          <div className="sumit-toolbar-actions">
+            <button
+              id="addManualReceiptBtn"
+              type="button"
+              className={showManualForm ? "ghost compact-btn" : "primary compact-btn"}
+              disabled={creatingManual}
+              onClick={() => {
+                if (showManualForm) {
+                  setShowManualForm(false);
+                  onClearInitialManualPrefill?.();
+                } else {
+                  setShowManualForm(true);
+                }
+              }}
+            >
+              <Icon name={showManualForm ? "x" : "plus"} size={14} />
+              <span>{showManualForm ? "חזרה לרשימה" : "הוסף קבלה ידנית"}</span>
+            </button>
+
+            {sumitSyncConfigured && !showManualForm && (
+              <div className="sumit-sync-btns">
+                <button
+                  type="button"
+                  className="ghost compact-btn"
+                  disabled={syncing}
+                  onClick={() => void handleSync(false)}
+                  title="בודק קבלות שכבר נשמרו במערכת ללא צריכת קריאות Sumit נוספות"
+                >
+                  <Icon name="history" size={14} />
+                  <span>{syncing ? "מסנכרן…" : "סנכרון מהיר"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ghost compact-btn"
+                  disabled={syncing}
+                  onClick={() => void handleSync(true)}
+                  title="בודק קבלות חדשות ישירות מ-Sumit"
+                >
+                  <span>בדוק קבלות חדשות</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="dlg-scroll sumit-body">
-          {syncErrorNotice && (
+          {syncErrorNotice && !showManualForm && (
             <div className="payment-wa-alert payment-wa-alert-error sumit-inline-error" role="alert">
               <Icon name="alert-triangle" size={16} />
               <span>{syncErrorNotice}</span>
             </div>
           )}
 
-          {loading ? (
+          {showManualForm ? (
+            <ManualReceiptForm
+              customers={customers}
+              openUnpaidEvents={openUnpaidEvents}
+              incomeSheetConfigured={incomeSheetConfigured}
+              prefill={initialManualPrefill}
+              submitting={creatingManual}
+              onCancel={() => {
+                setShowManualForm(false);
+                onClearInitialManualPrefill?.();
+              }}
+              onSubmit={handleCreateManualReceipt}
+            />
+          ) : loading ? (
             <p className="muted-note">טוען קבלות…</p>
           ) : tab === "pending" ? (
             pendingReceipts.length === 0 ? (
               <div className="empty-state-compact">
                 <Icon name="check-circle" size={24} />
                 <p>אין קבלות שממתינות לאישור כרגע.</p>
+                <button
+                  type="button"
+                  className="ghost btn-sm"
+                  onClick={() => setShowManualForm(true)}
+                >
+                  <Icon name="plus" size={14} />
+                  <span>תעד קבלה ידנית / מזומן</span>
+                </button>
               </div>
             ) : (
               <div className="sumit-receipt-list">
@@ -912,15 +1116,25 @@ export function SumitReceiptsDialog({
                   const draft = drafts[r.doc_id] ?? defaultDraft(r);
                   const amountIls = Math.abs(r.total_agorot) / 100;
                   const isBusy = resolvingDocId === r.doc_id;
+                  const manual = isManualReceipt(r);
+                  const methodLabel = formatReceiptPaymentMethodLabel(r.payment_method);
+                  const docLabel = formatReceiptNumberLabel(r);
 
                   return (
                     <article key={r.doc_id} className="sumit-receipt-card">
                       <div className="sumit-receipt-top">
                         <div>
-                          <strong>
-                            {r.is_credit ? "זיכוי" : "קבלה"} #{r.doc_number ?? r.doc_id} ·{" "}
-                            {r.customer_name || "ללא שם לקוח"}
-                          </strong>
+                          <div className="sumit-receipt-title-row">
+                            <strong>
+                              {r.is_credit ? "זיכוי" : "קבלה"} {docLabel} ·{" "}
+                              {r.customer_name || "ללא שם לקוח"}
+                            </strong>
+                            {manual && (
+                              <span className="receipt-source-badge is-manual">
+                                ידנית{methodLabel ? ` · ${methodLabel}` : ""}
+                              </span>
+                            )}
+                          </div>
                           <div className="sumit-receipt-meta tabular-nums">
                             {fmtDateFull(r.doc_date)} · {fmtCurrencyIls(amountIls)}
                             {r.items.length > 0 && ` · ${r.items.map((i) => i.name).join(", ")}`}
@@ -940,7 +1154,9 @@ export function SumitReceiptsDialog({
                         r.status === "pending_review" &&
                         r.resolution_note && (
                           <div className="sumit-ai-box">
-                            <span className="sumit-ai-badge">הערת מערכת</span>
+                            <span className="sumit-ai-badge">
+                              {manual ? "קבלה ידנית" : "הערת מערכת"}
+                            </span>
                             <span>{r.resolution_note}</span>
                           </div>
                         )
@@ -973,6 +1189,7 @@ export function SumitReceiptsDialog({
                           onUpdateDraft={(patch) => updateDraft(r.doc_id, patch)}
                           onTogglePerformance={(perfId) => togglePerformance(r.doc_id, perfId)}
                           onSubmit={(override) => void handleResolveOrReassign(r, "resolve", override)}
+                          onDeleteManual={manual ? () => void handleDeleteManualReceipt(r) : undefined}
                         />
                       )}
                     </article>
@@ -981,7 +1198,17 @@ export function SumitReceiptsDialog({
               </div>
             )
           ) : historyReceipts.length === 0 ? (
-            <p className="muted-note">אין עדיין היסטוריית קבלות.</p>
+            <div className="empty-state-compact">
+              <p className="muted-note">אין עדיין היסטוריית קבלות.</p>
+              <button
+                type="button"
+                className="ghost btn-sm"
+                onClick={() => setShowManualForm(true)}
+              >
+                <Icon name="plus" size={14} />
+                <span>תעד קבלה ידנית / מזומן</span>
+              </button>
+            </div>
           ) : (
             <div className="sumit-history-wrap">
               <div className="sumit-history-filters">
@@ -1008,6 +1235,15 @@ export function SumitReceiptsDialog({
                   )}
                 </div>
                 <select
+                  aria-label="סינון היסטוריה לפי מקור"
+                  value={historySourceFilter}
+                  onChange={(e) => setHistorySourceFilter(e.target.value as "all" | "sumit" | "manual")}
+                >
+                  <option value="all">כל המקורות</option>
+                  <option value="manual">קבלות ידניות</option>
+                  <option value="sumit">Sumit</option>
+                </select>
+                <select
                   aria-label="סינון היסטוריה לפי סטטוס"
                   value={historyStatusFilter}
                   onChange={(e) => setHistoryStatusFilter(e.target.value)}
@@ -1026,7 +1262,9 @@ export function SumitReceiptsDialog({
                 <>
                   <div className="sumit-history-list">
                     {filteredHistoryReceipts.slice(0, historyVisibleLimit).map((r) => {
-                      const docLabel = r.doc_number ?? r.doc_id;
+                      const docLabel = formatReceiptNumberLabel(r);
+                      const manual = isManualReceipt(r);
+                      const methodLabel = formatReceiptPaymentMethodLabel(r.payment_method);
                       const isBusy = resolvingDocId === r.doc_id;
                       const isEditing = editingHistoryDocId === r.doc_id;
                       const panelId = `sumit-reassign-panel-${r.doc_id}`;
@@ -1057,10 +1295,17 @@ export function SumitReceiptsDialog({
                         >
                           <div className="sumit-history-row-head">
                             <div className="sumit-history-row-info">
-                              <strong>
-                                {r.is_credit ? "זיכוי " : ""}#{docLabel} ·{" "}
-                                {r.customer_name || "ללא שם"}
-                              </strong>
+                              <div className="sumit-receipt-title-row">
+                                <strong>
+                                  {r.is_credit ? "זיכוי " : ""}
+                                  {docLabel} · {r.customer_name || "ללא שם"}
+                                </strong>
+                                {manual && (
+                                  <span className="receipt-source-badge is-manual">
+                                    ידנית{methodLabel ? ` · ${methodLabel}` : ""}
+                                  </span>
+                                )}
+                              </div>
                               <div className="sumit-receipt-meta tabular-nums">
                                 {fmtDateFull(r.doc_date)} ·{" "}
                                 {fmtCurrencyIls(Math.abs(r.total_agorot) / 100)}
@@ -1096,8 +1341,8 @@ export function SumitReceiptsDialog({
                                     aria-controls={panelId}
                                     aria-label={
                                       isEditing
-                                        ? `סגור עריכת שיוך לקבלה #${docLabel}`
-                                        : `שנה שיוך לקבלה #${docLabel}`
+                                        ? `סגור עריכת שיוך לקבלה ${docLabel}`
+                                        : `שנה שיוך לקבלה ${docLabel}`
                                     }
                                     onClick={() => toggleHistoryEdit(r)}
                                   >
@@ -1109,12 +1354,24 @@ export function SumitReceiptsDialog({
                                   type="button"
                                   className="ghost btn-sm muted-btn"
                                   disabled={isBusy}
-                                  aria-label={`החזר להמתנה קבלה #${docLabel}`}
+                                  aria-label={`החזר להמתנה קבלה ${docLabel}`}
                                   onClick={() => void handleUnassign(r)}
                                 >
                                   <Icon name="rotate-ccw" size={13} />
                                   <span>{isBusy && !isEditing ? "מחזיר…" : "החזר להמתנה"}</span>
                                 </button>
+                                {manual && (
+                                  <button
+                                    type="button"
+                                    className="ghost btn-sm danger-text-btn"
+                                    disabled={isBusy}
+                                    aria-label={`מחק קבלה ידנית ${docLabel}`}
+                                    onClick={() => void handleDeleteManualReceipt(r)}
+                                  >
+                                    <Icon name="trash" size={13} />
+                                    <span>מחק</span>
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>

@@ -12,9 +12,11 @@ import { resolveProductPaymentLink } from "../../shared/paymentLinks.js";
 import {
   assessPendingReceiptForLesson,
   findPendingReceiptsForCustomer,
+  formatReceiptNumberLabel,
   pickDefaultPendingReceiptDocId,
 } from "../../shared/pendingReceipts.js";
 import {
+  MANUAL_RECEIPT_DOC_ID_BASE,
   PERFORMANCE_STATUSES,
   type AppConfigProductSummary,
   type Customer,
@@ -60,6 +62,7 @@ export interface PerformanceDialogProps {
   onScheduleNextLesson?: (customerId: number) => void;
   onOpenPaymentLinkPreview?: (performanceId: number) => void;
   onOpenSumitReceipts?: () => void;
+  onOpenManualReceipt?: (performance: Performance) => void;
 }
 
 interface PerformanceFormState {
@@ -309,6 +312,7 @@ export function PerformanceDialog({
   onScheduleNextLesson,
   onOpenPaymentLinkPreview,
   onOpenSumitReceipts,
+  onOpenManualReceipt,
 }: PerformanceDialogProps) {
   const titleId = useId();
   const comboboxInputId = useId();
@@ -369,9 +373,23 @@ export function PerformanceDialog({
   const [deleting, setDeleting] = useState(false);
   const [paymentBusy, setPaymentBusy] = useState(false);
   const [paidAt, setPaidAt] = useState<string | null>(() => performance?.paid_at ?? null);
-  const [sumitDocNumber, setSumitDocNumber] = useState<number | null>(
-    () => performance?.sumit_doc_number ?? performance?.sumit_doc_id ?? null,
+  const [sumitDocId, setSumitDocId] = useState<number | null>(
+    () => performance?.sumit_doc_id ?? null,
   );
+  const [sumitDocNumber, setSumitDocNumber] = useState<number | null>(
+    () => performance?.sumit_doc_number ?? null,
+  );
+  const receiptBadgeLabel = useMemo(() => {
+    if (sumitDocNumber !== null) {
+      return sumitDocId !== null && sumitDocId >= MANUAL_RECEIPT_DOC_ID_BASE
+        ? `קבלה ידנית #${sumitDocNumber}`
+        : `קבלה #${sumitDocNumber}`;
+    }
+    if (sumitDocId !== null) {
+      return sumitDocId >= MANUAL_RECEIPT_DOC_ID_BASE ? "קבלה ידנית" : `קבלה #${sumitDocId}`;
+    }
+    return null;
+  }, [sumitDocId, sumitDocNumber]);
   const [selectedReceiptDocId, setSelectedReceiptDocId] = useState<number | null>(null);
   const [receiptChoiceTouched, setReceiptChoiceTouched] = useState(false);
 
@@ -407,7 +425,8 @@ export function PerformanceDialog({
     setDeleting(false);
     setPaymentBusy(false);
     setPaidAt(performance?.paid_at ?? null);
-    setSumitDocNumber(performance?.sumit_doc_number ?? performance?.sumit_doc_id ?? null);
+    setSumitDocId(performance?.sumit_doc_id ?? null);
+    setSumitDocNumber(performance?.sumit_doc_number ?? null);
     setReceiptChoiceTouched(false);
     setSelectedReceiptDocId(null);
 
@@ -426,7 +445,8 @@ export function PerformanceDialog({
   useEffect(() => {
     if (!open || !performance) return;
     setPaidAt(performance.paid_at ?? null);
-    setSumitDocNumber(performance.sumit_doc_number ?? performance.sumit_doc_id ?? null);
+    setSumitDocId(performance.sumit_doc_id ?? null);
+    setSumitDocNumber(performance.sumit_doc_number ?? null);
     setForm((prev) => ({
       ...prev,
       paymentStatus: performance.payment_status ?? prev.paymentStatus,
@@ -769,6 +789,7 @@ export function PerformanceDialog({
         paymentSource: updated.payment_source ?? nextSource,
       }));
       setPaidAt(updated.paid_at ?? null);
+      setSumitDocId(updated.sumit_doc_id ?? null);
       setSumitDocNumber(updated.sumit_doc_number ?? null);
 
       const baseMsg =
@@ -1443,7 +1464,7 @@ export function PerformanceDialog({
                             lessonPriceIls: parsedLessonPrice,
                             customerDefaultPriceIls: selectedCustomer.lesson_default_price_ils,
                           });
-                          const receiptLabel = `#${r.doc_number ?? r.doc_id}`;
+                          const receiptLabel = formatReceiptNumberLabel(r);
                           const itemsText = r.items
                             .map((i) => i.name.trim())
                             .filter(Boolean)
@@ -1524,7 +1545,7 @@ export function PerformanceDialog({
                               lessonPriceIls: parsedLessonPrice,
                               customerDefaultPriceIls: selectedCustomer.lesson_default_price_ils,
                             });
-                            const receiptLabel = `#${r.doc_number ?? r.doc_id}`;
+                            const receiptLabel = formatReceiptNumberLabel(r);
                             const itemsText = r.items
                               .map((i) => i.name.trim())
                               .filter(Boolean)
@@ -2023,8 +2044,8 @@ export function PerformanceDialog({
                         תאריך תשלום: {fmtDateWithWeekday(paidAt)}
                       </span>
                     )}
-                    {sumitDocNumber && (
-                      <span className="muted-inline tabular-nums">קבלה #{sumitDocNumber}</span>
+                    {receiptBadgeLabel && (
+                      <span className="muted-inline tabular-nums">{receiptBadgeLabel}</span>
                     )}
                   </div>
 
@@ -2061,6 +2082,17 @@ export function PerformanceDialog({
                         >
                           <span>שולם במזומן</span>
                         </button>
+                        {onOpenManualReceipt && (
+                          <button
+                            type="button"
+                            className="ghost compact-btn"
+                            disabled={paymentBusy}
+                            onClick={() => onOpenManualReceipt(performance)}
+                          >
+                            <Icon name="receipt" size={14} />
+                            <span>תעד קבלה ידנית</span>
+                          </button>
+                        )}
                       </>
                     ) : (
                       <button

@@ -5255,6 +5255,138 @@ dialog.drawer-dialog::backdrop {
   font-size: 13px;
   cursor: pointer;
 }
+.sumit-receipt-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.receipt-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.receipt-source-badge.is-manual {
+  background: var(--ok-bg, var(--ok-soft, #dcfce7));
+  color: var(--ok-ink, var(--ok, #166534));
+  border: 1px solid var(--ok-border, #bbf7d0);
+}
+.danger-text-btn {
+  color: var(--err-ink, var(--danger, #b91c1c));
+}
+.danger-text-btn:hover:not(:disabled) {
+  background: var(--err-bg, var(--danger-soft, #fef2f2));
+  color: var(--err-ink, var(--danger, #b91c1c));
+}
+
+/* Manual / Physical Receipt Form */
+.manual-receipt-card {
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: grid;
+  gap: 16px;
+}
+.manual-receipt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.manual-receipt-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.manual-receipt-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.manual-receipt-section {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 14px;
+  margin: 0;
+  display: grid;
+  gap: 12px;
+  background: var(--card);
+}
+.manual-receipt-section > legend {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.manual-receipt-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: start;
+}
+.manual-receipt-customer-slot {
+  display: grid;
+  gap: 6px;
+}
+.manual-receipt-customer-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.manual-receipt-radios-group {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.manual-receipt-radios-group > legend {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 0;
+  margin-bottom: 2px;
+}
+.manual-receipt-bundle-row {
+  max-width: 240px;
+}
+.manual-receipt-card input[aria-invalid="true"] {
+  border-color: var(--err-ink, var(--danger, #b91c1c));
+  background: var(--err-bg, var(--danger-soft, #fef2f2));
+}
+.manual-field-error {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--err-ink, var(--danger, #b91c1c));
+  line-height: 1.35;
+}
+.manual-receipt-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.manual-receipt-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
 
 @media (max-width: 840px) {
   .audience-seg-group {
@@ -5294,8 +5426,15 @@ dialog.drawer-dialog::backdrop {
   .sumit-card-footer button,
   .sumit-refund-actions button,
   .sumit-sync-btns button,
+  .sumit-toolbar-actions > button,
   .sumit-history-actions button {
     min-height: 44px;
+  }
+  .manual-receipt-grid {
+    grid-template-columns: 1fr;
+  }
+  .manual-receipt-card {
+    padding: 14px;
   }
   .sumit-history-row-side {
     width: 100%;

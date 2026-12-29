@@ -725,6 +725,12 @@ class MiniCalendarStore implements CrmStorePort {
   async insertSumitReceipt(): Promise<never> {
     throw new Error("not implemented");
   }
+  async insertManualReceipt(): Promise<never> {
+    throw new Error("not implemented");
+  }
+  async deleteManualReceipt() {
+    return false;
+  }
   async updateSumitReceiptResolution(): Promise<never> {
     throw new Error("not implemented");
   }

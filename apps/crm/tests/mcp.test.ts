@@ -1397,6 +1397,38 @@ describe("CRM MCP server", () => {
       expect(filtered.total).toBe(1);
       expect(filtered.customers[0]!.id).toBe(created1.customer.id);
 
+      // Filter customers with no associated products
+      const noProductsEmpty = parseToolJson<{ total: number; customers: Customer[] }>(
+        await client.callTool({
+          name: "list_customers",
+          arguments: { product: "__none__" },
+        }),
+      );
+      expect(noProductsEmpty.total).toBe(0);
+
+      const createdNoProduct = parseToolJson<{ customer: Customer }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: { full_name: "תמר מזרחי" },
+        }),
+      );
+      expect(createdNoProduct.customer.products).toEqual([]);
+
+      const noProducts = parseToolJson<{ total: number; customers: Customer[] }>(
+        await client.callTool({
+          name: "list_customers",
+          arguments: { product: "__none__" },
+        }),
+      );
+      expect(noProducts.total).toBe(1);
+      expect(noProducts.customers[0]!.id).toBe(createdNoProduct.customer.id);
+      expect(noProducts.customers[0]!.products).toEqual([]);
+
+      await client.callTool({
+        name: "delete_customer",
+        arguments: { id: createdNoProduct.customer.id },
+      });
+
       // Update customer fields and clear next_contact_date
       const updated = parseToolJson<{ customer: Customer }>(
         await client.callTool({

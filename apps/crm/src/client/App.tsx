@@ -548,6 +548,11 @@ function CrmWorkspace() {
     [activeCustomers, config.products, performances, todayIso],
   );
 
+  const noProductsCount = useMemo(
+    () => activeCustomers.filter((c) => c.products.length === 0).length,
+    [activeCustomers],
+  );
+
   const isGlobalSearchActive = workspaceTab === "today" && Boolean(filters.name.trim());
 
   const tabCohort = useMemo(() => {
@@ -1291,6 +1296,7 @@ function CrmWorkspace() {
                   activeCount={activeCustomers.length}
                   archivedCount={archivedCustomers.length}
                   missingNextLessonCount={missingNextLessonCount}
+                  noProductsCount={noProductsCount}
                   audienceFilter={audienceFilter}
                   filters={filters}
                   statuses={config.statuses}

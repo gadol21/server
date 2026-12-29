@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NO_PRODUCT_FILTER } from "../../../shared/filters.js";
 import { createCustomerSchema, trimmedString, updateCustomerSchema } from "../../schemas.js";
 import { positiveIntIdSchema, runTool } from "../helpers.js";
 import type { McpRegistrar } from "../types.js";
@@ -18,7 +19,9 @@ const listCustomersInputSchema = z.object({
     .describe("Filter by exact status key (e.g. 'new', 'hot', 'active'). Call get_crm_config for valid keys."),
   product: trimmedString
     .optional()
-    .describe("Filter by assigned product key (e.g. 'sing_along', 'band'). Call get_crm_config for valid keys."),
+    .describe(
+      `Filter by assigned product key (e.g. 'sing_along', 'band'), or '${NO_PRODUCT_FILTER}' to list customers with no associated products. Call get_crm_config for valid keys.`,
+    ),
   next_contact: z
     .enum(["overdue_today", "today", "week", "scheduled", "none"])
     .optional()

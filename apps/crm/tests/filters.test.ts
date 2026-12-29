@@ -4,6 +4,7 @@ import {
   filterAndSortCustomers,
   hasAnyFilter,
   matchesPhoneQuery,
+  NO_PRODUCT_FILTER,
   type TableFilters,
 } from "../src/client/filters.js";
 import {
@@ -247,7 +248,9 @@ describe("Table filtering and sorting", () => {
     expect(run("none")).toEqual([5]);
   });
 
-  it("filters by status, multi-select product, and combined criteria", () => {
+  it("filters by status, multi-select product, no-product sentinel, and combined criteria", () => {
+    expect(hasAnyFilter({ ...EMPTY_FILTERS, product: NO_PRODUCT_FILTER })).toBe(true);
+
     expect(
       filterAndSortCustomers(
         SAMPLE_CUSTOMERS,
@@ -269,6 +272,28 @@ describe("Table filtering and sorting", () => {
         WEEK_END,
       ).map((c) => c.id),
     ).toEqual([3]);
+
+    expect(
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
+        { ...EMPTY_FILTERS, product: NO_PRODUCT_FILTER },
+        { key: "next_contact_date", dir: "asc" },
+        STATUS_LABELS,
+        TODAY,
+        WEEK_END,
+      ).map((c) => c.id),
+    ).toEqual([4]);
+
+    expect(
+      filterAndSortCustomers(
+        SAMPLE_CUSTOMERS,
+        { ...EMPTY_FILTERS, product: NO_PRODUCT_FILTER, status: "active" },
+        { key: "next_contact_date", dir: "asc" },
+        STATUS_LABELS,
+        TODAY,
+        WEEK_END,
+      ).map((c) => c.id),
+    ).toEqual([]);
   });
 
   it("sorts by next_contact_date keeping null dates at the bottom, and sorts by name and status", () => {

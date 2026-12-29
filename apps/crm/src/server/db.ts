@@ -2,8 +2,10 @@ import crypto from "node:crypto";
 import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
 import { normalizePaymentLinksByDuration } from "../shared/paymentLinks.js";
 import { normalizePaymentTerms } from "../shared/paymentTerms.js";
+import { receiptToPaymentSource } from "../shared/pendingReceipts.js";
 import {
   isManualActivityKind,
+  MANUAL_RECEIPT_DOC_ID_BASE,
   type ActivityKind,
   type BusinessSettings,
   type CalendarLessonExtraction,
@@ -18,6 +20,7 @@ import {
   type ImportCommitResponse,
   type ImportSkippedRow,
   type ManualActivityKind,
+  type ManualPaymentMethod,
   type MessageChannel,
   type MessageLogEntry,
   type MessageMode,
@@ -32,6 +35,7 @@ import {
   type ProductKind,
   type PushNotificationPreferences,
   type PushSubscriptionSummary,
+  type ReceiptSource,
   type RecurringLessonSeries,
   type RuntimeConfig,
   type StatusConfig,
@@ -254,6 +258,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     doc_type INT NOT NULL DEFAULT 2,
     is_credit TINYINT(1) NOT NULL DEFAULT 0,
     items_json TEXT NOT NULL,
+    source VARCHAR(32) NOT NULL DEFAULT 'sumit',
+    payment_method VARCHAR(32) NULL,
     status VARCHAR(32) NOT NULL,
     matched_customer_id BIGINT NULL,
     matched_performance_ids_json TEXT NOT NULL,
@@ -595,6 +601,8 @@ interface SumitReceiptRow extends RowDataPacket {
   doc_type: number;
   is_credit: number;
   items_json: string;
+  source?: string | null;
+  payment_method?: string | null;
   status: SumitReceiptStatus;
   matched_customer_id: number | null;
   matched_performance_ids_json: string;
@@ -945,6 +953,15 @@ function rowToSumitReceipt(row: SumitReceiptRow): SumitReceiptRecord {
     row.resolution_action === "ignore"
       ? row.resolution_action
       : null;
+  const source: ReceiptSource =
+    row.source === "manual" || Number(row.doc_id) >= MANUAL_RECEIPT_DOC_ID_BASE ? "manual" : "sumit";
+  const paymentMethod: ManualPaymentMethod | null =
+    row.payment_method === "cash" ||
+    row.payment_method === "bank_transfer" ||
+    row.payment_method === "bit_paybox" ||
+    row.payment_method === "other"
+      ? row.payment_method
+      : null;
   return {
     doc_id: Number(row.doc_id),
     doc_number: row.doc_number === null ? null : Number(row.doc_number),
@@ -957,6 +974,8 @@ function rowToSumitReceipt(row: SumitReceiptRow): SumitReceiptRecord {
     doc_type: Number(row.doc_type),
     is_credit: Boolean(row.is_credit),
     items,
+    source,
+    payment_method: paymentMethod,
     status: row.status,
     matched_customer_id: row.matched_customer_id === null ? null : Number(row.matched_customer_id),
     matched_performance_ids: matchedPerformanceIds,
@@ -1253,6 +1272,8 @@ export interface SumitReceiptInsertData {
   doc_type: number;
   is_credit: boolean;
   items: SumitReceiptItem[];
+  source?: ReceiptSource;
+  payment_method?: ManualPaymentMethod | null;
   status: SumitReceiptStatus;
   matched_customer_id: number | null;
   matched_performance_ids: number[];
@@ -1652,6 +1673,8 @@ export class CrmStore {
 
   private async ensureSumitReceiptColumns(): Promise<void> {
     await this.ensureColumns("sumit_receipts", [
+      ["source", "ALTER TABLE sumit_receipts ADD COLUMN source VARCHAR(32) NOT NULL DEFAULT 'sumit'"],
+      ["payment_method", "ALTER TABLE sumit_receipts ADD COLUMN payment_method VARCHAR(32) NULL"],
       ["resolution_action", "ALTER TABLE sumit_receipts ADD COLUMN resolution_action VARCHAR(32) NULL"],
       ["bundle_lesson_count", "ALTER TABLE sumit_receipts ADD COLUMN bundle_lesson_count INT NULL"],
       ["sheet_row_tab", "ALTER TABLE sumit_receipts ADD COLUMN sheet_row_tab VARCHAR(32) NULL"],
@@ -2413,7 +2436,7 @@ export class CrmStore {
           conn,
         );
         paymentStatus = "paid";
-        paymentSource = "sumit";
+        paymentSource = receiptToPaymentSource(lockedReceipt);
         paidAt = lockedReceipt.doc_date;
         sumitDocId = lockedReceipt.doc_id;
         sumitDocNumber = lockedReceipt.doc_number;
@@ -2786,7 +2809,7 @@ export class CrmStore {
 
         if (pendingReceiptForFirst) {
           paymentStatus = "paid";
-          paymentSource = "sumit";
+          paymentSource = receiptToPaymentSource(pendingReceiptForFirst);
           paidAt = pendingReceiptForFirst.doc_date;
           sumitDocId = pendingReceiptForFirst.doc_id;
           sumitDocNumber = pendingReceiptForFirst.doc_number;
@@ -3821,7 +3844,8 @@ export class CrmStore {
 
   async getMaxSumitDocId(): Promise<number> {
     const [rows] = await this.pool.query<Array<RowDataPacket & { max_id: number | null }>>(
-      "SELECT MAX(doc_id) AS max_id FROM sumit_receipts",
+      "SELECT MAX(doc_id) AS max_id FROM sumit_receipts WHERE source = 'sumit' AND doc_id < ?",
+      [MANUAL_RECEIPT_DOC_ID_BASE],
     );
     return Number(rows[0]?.max_id ?? 0);
   }
@@ -3855,14 +3879,16 @@ export class CrmStore {
   async insertSumitReceipt(data: SumitReceiptInsertData, conn?: PoolConnection): Promise<SumitReceiptRecord> {
     const q = conn ?? this.pool;
     const createdAt = nowIso(this.tz);
+    const source: ReceiptSource = data.source === "manual" ? "manual" : "sumit";
+    const paymentMethod: ManualPaymentMethod | null = data.payment_method ?? null;
     await q.execute(
       `INSERT INTO sumit_receipts
         (doc_id, doc_number, doc_date, customer_name, customer_phone, customer_email, description,
-         total_agorot, doc_type, is_credit, items_json, status, matched_customer_id,
+         total_agorot, doc_type, is_credit, items_json, source, payment_method, status, matched_customer_id,
          matched_performance_ids_json, ai_suggestion_json, resolution_note, resolution_action,
          bundle_lesson_count, sheet_synced_at, sheet_row_tab, sheet_row_customer, sheet_row_date,
          sheet_row_title, created_at, resolved_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.doc_id,
         data.doc_number,
@@ -3875,6 +3901,8 @@ export class CrmStore {
         data.doc_type,
         data.is_credit ? 1 : 0,
         JSON.stringify(data.items),
+        source,
+        paymentMethod,
         data.status,
         data.matched_customer_id,
         JSON.stringify(data.matched_performance_ids),
@@ -3894,6 +3922,38 @@ export class CrmStore {
     const inserted = await this.getSumitReceipt(data.doc_id, conn);
     if (!inserted) throw new ApiError("שמירת הקבלה נכשלה", 500);
     return inserted;
+  }
+
+  async insertManualReceipt(
+    data: Omit<SumitReceiptInsertData, "doc_id" | "source">,
+    conn?: PoolConnection,
+  ): Promise<SumitReceiptRecord> {
+    const run = async (c: PoolConnection): Promise<SumitReceiptRecord> => {
+      const [rows] = await c.query<Array<RowDataPacket & { max_id: number | null }>>(
+        "SELECT MAX(doc_id) AS max_id FROM sumit_receipts WHERE doc_id >= ? FOR UPDATE",
+        [MANUAL_RECEIPT_DOC_ID_BASE],
+      );
+      const maxId = Number(rows[0]?.max_id ?? MANUAL_RECEIPT_DOC_ID_BASE);
+      const nextDocId = Math.max(MANUAL_RECEIPT_DOC_ID_BASE, maxId) + 1;
+      return this.insertSumitReceipt(
+        {
+          ...data,
+          doc_id: nextDocId,
+          source: "manual",
+        },
+        c,
+      );
+    };
+    return conn ? run(conn) : this.withTransaction(run);
+  }
+
+  async deleteManualReceipt(docId: number, conn?: PoolConnection): Promise<boolean> {
+    const q = conn ?? this.pool;
+    const [res] = await q.execute<ResultSetHeader>(
+      "DELETE FROM sumit_receipts WHERE doc_id = ? AND source = 'manual'",
+      [docId],
+    );
+    return res.affectedRows > 0;
   }
 
   async updateSumitReceiptResolution(

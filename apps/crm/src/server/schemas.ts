@@ -8,6 +8,7 @@ import {
 import {
   EVENT_KINDS,
   MANUAL_ACTIVITY_KINDS,
+  MANUAL_PAYMENT_METHODS,
   PAYMENT_SOURCES,
   PAYMENT_STATUSES,
   PAYMENT_TERMS,
@@ -689,6 +690,84 @@ export const resolveSumitReceiptSchema = z.object({
 
 export const unassignSumitReceiptSchema = z.object({
   note: trimmedString.max(1000, "ההערה ארוכה מדי").optional(),
+});
+
+export const manualPaymentMethodSchema = z.enum(MANUAL_PAYMENT_METHODS, {
+  message: "אמצעי תשלום לא תקין",
+});
+
+export const createManualReceiptSchema = z.object({
+  doc_date: requiredIsoDateSchema.describe("Receipt date (YYYY-MM-DD)."),
+  amount_ils: z.coerce
+    .number({ message: "יש להזין סכום תקין בשקלים" })
+    .refine((n) => Number.isFinite(n) && n > 0 && n <= 10_000_000, "הסכום חייב להיות גדול מ-0")
+    .describe("Receipt amount in ILS (must be > 0)."),
+  customer_id: z
+    .preprocess(
+      (val) => (val === "" || val === null || val === undefined ? null : val),
+      z.coerce
+        .number({ message: "מזהה לקוח/תלמיד לא תקין" })
+        .int()
+        .positive("מזהה לקוח/תלמיד לא תקין")
+        .nullable(),
+    )
+    .optional()
+    .describe("Optional CRM customer/student ID."),
+  customer_name: trimmedString
+    .max(255, "שם הלקוח ארוך מדי")
+    .default("")
+    .describe("Customer or payer name printed on the physical receipt."),
+  doc_number: z
+    .preprocess(
+      (val) => (val === "" || val === null || val === undefined ? null : val),
+      z.coerce
+        .number({ message: "מספר קבלה חייב להיות מספר שלם חיובי" })
+        .int("מספר קבלה חייב להיות מספר שלם חיובי")
+        .positive("מספר קבלה חייב להיות מספר שלם חיובי")
+        .max(9_000_000_000_000, "מספר קבלה גדול מדי")
+        .nullable(),
+    )
+    .optional()
+    .describe("Optional physical receipt number from the paper receipt book."),
+  payment_method: manualPaymentMethodSchema
+    .default("cash")
+    .describe("Payment method ('cash', 'bank_transfer', 'bit_paybox', 'other'). Defaults to 'cash'."),
+  description: trimmedString
+    .max(1000, "התיאור ארוך מדי")
+    .default("")
+    .describe("Optional receipt description or item note."),
+  action: z
+    .enum(["pending", "match_events", "prepaid_bundle", "append_sheet"], {
+      message: "פעולה לא תקינה לתיעוד קבלה ידנית",
+    })
+    .default("pending")
+    .describe(
+      "Immediate assignment action: 'pending' (save as pending_review), 'match_events', 'prepaid_bundle', or 'append_sheet'.",
+    ),
+  performance_ids: z
+    .array(z.coerce.number({ message: "מזהה אירוע לא תקין" }).int().positive("מזהה אירוע לא תקין"))
+    .default([])
+    .describe("Event/lesson IDs to mark paid when action is 'match_events' or 'prepaid_bundle'."),
+  bundle_lesson_count: z
+    .preprocess(
+      (val) => (val === "" || val === null || val === undefined ? null : val),
+      z.coerce
+        .number({ message: "מספר שיעורים בכרטיסייה חייב להיות בין 1 ל-100" })
+        .int("מספר שיעורים בכרטיסייה חייב להיות מספר שלם")
+        .min(1, "מספר שיעורים בכרטיסייה חייב להיות לפחות 1")
+        .max(100, "מספר שיעורים בכרטיסייה לא יכול לעלות על 100")
+        .nullable(),
+    )
+    .optional()
+    .describe("Total lesson count in the prepaid bundle when action is 'prepaid_bundle'."),
+  sheet_title: trimmedString
+    .max(255, "תיאור השורה ארוך מדי (עד 255 תווים)")
+    .optional()
+    .describe("Optional Income Google Sheet title."),
+  note: trimmedString
+    .max(1000, "ההערה ארוכה מדי")
+    .optional()
+    .describe("Optional resolution note."),
 });
 
 export const approveCalendarLessonImportSchema = z.object({

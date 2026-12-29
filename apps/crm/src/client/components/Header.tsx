@@ -181,7 +181,7 @@ export function Header({
                 id="headerSumitBadgeBtn"
                 type="button"
                 className="sumit-header-pill"
-                title="קבלות Sumit הממתינות לאישור והתאמה"
+                title="קבלות הממתינות לאישור והתאמה"
                 onClick={onOpenSumitReceipts}
               >
                 <Icon name="receipt" size={14} />
@@ -275,7 +275,7 @@ export function Header({
                     onClick={() => handleMenuAction(onOpenSumitReceipts)}
                   >
                     <Icon name="receipt" size={16} />
-                    <span>קבלות Sumit והתאמות</span>
+                    <span>קבלות והתאמות</span>
                     {pendingSumitCount > 0 && (
                       <span className="menu-count-badge tabular-nums">{pendingSumitCount}</span>
                     )}

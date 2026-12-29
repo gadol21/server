@@ -28,6 +28,7 @@ import {
 } from "../src/server/messaging.js";
 import { FollowupScheduler } from "../src/server/scheduler.js";
 import {
+  createManualReceiptSchema,
   createPerformanceSchema,
   createRecurringSeriesSchema,
   productSchema,
@@ -39,10 +40,15 @@ import {
 } from "../src/shared/paymentLinks.js";
 import {
   assessPendingReceiptForLesson,
+  assessReceiptEventsAmountMismatch,
   doesPendingReceiptMatchCustomer,
   findPendingReceiptsForCustomer,
+  formatReceiptNumberLabel,
+  isManualReceipt,
   pickDefaultPendingReceiptDocId,
+  receiptToPaymentSource,
 } from "../src/shared/pendingReceipts.js";
+import { MANUAL_RECEIPT_DOC_ID_BASE } from "../src/shared/types.js";
 import {
   findDeterministicMatch,
   GeminiReceiptAiCorrelator,
@@ -3353,6 +3359,117 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect((await store.getSumitReceipt(9902))?.status).toBe("refund_notice");
   });
 
+  it("creates manual physical cash receipts, syncs to sheet with receiptIssued=כן, supports unassign/delete, and blocks deleting Sumit receipts", async () => {
+    const student = await service.createCustomer({
+      full_name: "תמר מזומן",
+      phone: "052-9988776",
+      products: ["vocal_lesson"],
+      lesson_default_price_ils: 180,
+    });
+    const { performance: lesson } = await service.createPerformance({
+      customer_id: student.id,
+      product_key: "vocal_lesson",
+      event_date: "2027-06-01",
+      price_ils: 180,
+    });
+
+    // 1. Create a manual cash receipt immediately matched to the unpaid lesson
+    const createResp = await app.request("/api/sumit/receipts/manual", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        doc_date: "2027-06-01",
+        amount_ils: 180,
+        customer_id: student.id,
+        doc_number: 1042,
+        payment_method: "cash",
+        description: "שיעור פיתוח קול במזומן",
+        action: "match_events",
+        performance_ids: [lesson.id],
+      }),
+    });
+    expect(createResp.status).toBe(201);
+    const created = (await createResp.json()) as SumitReceiptRecord;
+    expect(created.source).toBe("manual");
+    expect(created.payment_method).toBe("cash");
+    expect(created.doc_number).toBe(1042);
+    expect(created.status).toBe("approved");
+    expect(created.doc_id).toBeGreaterThan(MANUAL_RECEIPT_DOC_ID_BASE);
+    expect(await store.getMaxSumitDocId()).toBe(0);
+
+    const paidLesson = await store.getPerformance(lesson.id);
+    expect(paidLesson.payment_status).toBe("paid");
+    expect(paidLesson.payment_source).toBe("manual_cash");
+    expect(paidLesson.sumit_doc_id).toBe(created.doc_id);
+    expect(paidLesson.sumit_doc_number).toBe(1042);
+
+    // Income Sheet row must show cash payment AND receiptIssued = "כן"
+    const paidRow = sheet.rowsIn("2027").find((r) => r.eventDateI === "1.6.27");
+    expect(paidRow?.dateA).toBe("שולם במזומן 1.6.27");
+    expect(paidRow?.receiptG).toBe("כן");
+
+    // 2. Create an external cash manual receipt appended directly to sheet and delete it
+    const extResp = await app.request("/api/sumit/receipts/manual", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        doc_date: "2027-06-02",
+        amount_ils: 350,
+        customer_name: "הופעה פרטית במזומן",
+        payment_method: "cash",
+        action: "append_sheet",
+        sheet_title: "הופעה פרטית",
+      }),
+    });
+    expect(extResp.status).toBe(201);
+    const extReceipt = (await extResp.json()) as SumitReceiptRecord;
+    expect(extReceipt.status).toBe("appended_to_sheet");
+    const extRow = sheet.rowsIn("2027").find((r) => r.customerB === "הופעה פרטית במזומן");
+    expect(extRow?.dateA).toBe("שולם במזומן 2.6.27");
+    expect(extRow?.receiptG).toBe("כן");
+
+    const delExtResp = await app.request(`/api/sumit/receipts/${extReceipt.doc_id}`, {
+      method: "DELETE",
+    });
+    expect(delExtResp.status).toBe(200);
+    expect(await store.getSumitReceipt(extReceipt.doc_id)).toBeNull();
+    expect(sheet.rowsIn("2027").some((r) => r.customerB === "הופעה פרטית במזומן")).toBe(false);
+
+    // 3. Deleting a matched manual receipt reverts the lesson back to unpaid
+    const delMatchedResp = await app.request(`/api/sumit/receipts/${created.doc_id}`, {
+      method: "DELETE",
+    });
+    expect(delMatchedResp.status).toBe(200);
+    expect(await store.getSumitReceipt(created.doc_id)).toBeNull();
+    const revertedLesson = await store.getPerformance(lesson.id);
+    expect(revertedLesson.payment_status).toBe("unpaid");
+    expect(revertedLesson.sumit_doc_id).toBeNull();
+
+    // 4. Attempting to delete a real Sumit receipt is rejected with 400
+    await store.insertSumitReceipt({
+      doc_id: 55501,
+      doc_number: 77,
+      doc_date: "2027-06-03",
+      customer_name: "תמר מזומן",
+      customer_phone: null,
+      customer_email: null,
+      description: "קבלה מסאמיט",
+      total_agorot: 18000,
+      doc_type: 2,
+      is_credit: false,
+      items: [],
+      status: "pending_review",
+      matched_customer_id: student.id,
+      matched_performance_ids: [],
+      ai_suggestion: null,
+      resolution_note: "",
+      sheet_synced_at: null,
+      resolved_at: null,
+    });
+    const rejectSumitDel = await app.request("/api/sumit/receipts/55501", { method: "DELETE" });
+    expect(rejectSumitDel.status).toBe(400);
+  });
+
   it("persists payment_terms on performances and recurring series and settles 4 weekly kindergarten lessons with 1 Sumit receipt", async () => {
     const cfg = await store.loadRuntimeConfig();
     const cust = await store.createCustomer({ full_name: "גן שקד", phone: "052-1119988" }, cfg);
@@ -3611,5 +3728,88 @@ describe("Pending Sumit receipt matching & lesson settlement schemas", () => {
       createRecurringSeriesSchema.parse({ ...baseSeries, settle_sumit_doc_id: 9001 })
         .settle_sumit_doc_id,
     ).toBe(9001);
+  });
+
+  it("validates createManualReceiptSchema and formats/maps manual receipts accurately", () => {
+    const parsed = createManualReceiptSchema.parse({
+      doc_date: "2027-06-05",
+      amount_ils: "180.5",
+      customer_name: "רוני כהן",
+      doc_number: "1042",
+      payment_method: "cash",
+      action: "append_sheet",
+    });
+    expect(parsed.amount_ils).toBe(180.5);
+    expect(parsed.doc_number).toBe(1042);
+    expect(parsed.payment_method).toBe("cash");
+    expect(parsed.action).toBe("append_sheet");
+
+    const parsedDefaults = createManualReceiptSchema.parse({
+      doc_date: "2027-06-05",
+      amount_ils: 200,
+      doc_number: "",
+      customer_name: "דנה",
+    });
+    expect(parsedDefaults.doc_number).toBeNull();
+    expect(parsedDefaults.payment_method).toBe("cash");
+    expect(parsedDefaults.action).toBe("pending");
+
+    expect(
+      createManualReceiptSchema.safeParse({
+        doc_date: "2027-06-05",
+        amount_ils: 0,
+        customer_name: "דנה",
+      }).success,
+    ).toBe(false);
+    expect(
+      createManualReceiptSchema.safeParse({
+        doc_date: "2027-06-05",
+        amount_ils: 180,
+        doc_number: -10,
+      }).success,
+    ).toBe(false);
+
+    const manualNoNum = makeReceipt({
+      doc_id: MANUAL_RECEIPT_DOC_ID_BASE + 1,
+      doc_number: null,
+      source: "manual",
+      payment_method: "cash",
+    });
+    expect(isManualReceipt(manualNoNum)).toBe(true);
+    expect(formatReceiptNumberLabel(manualNoNum)).toBe("ידנית");
+    expect(receiptToPaymentSource(manualNoNum)).toBe("manual_cash");
+
+    const manualBank = makeReceipt({
+      doc_id: MANUAL_RECEIPT_DOC_ID_BASE + 2,
+      doc_number: 205,
+      source: "manual",
+      payment_method: "bank_transfer",
+    });
+    expect(formatReceiptNumberLabel(manualBank)).toBe("#205");
+    expect(receiptToPaymentSource(manualBank)).toBe("manual");
+
+    const sumitRec = makeReceipt({ doc_id: 1001, doc_number: 501, source: "sumit" });
+    expect(isManualReceipt(sumitRec)).toBe(false);
+    expect(formatReceiptNumberLabel(sumitRec)).toBe("#501");
+    expect(receiptToPaymentSource(sumitRec)).toBe("sumit");
+
+    // Amount mismatch helper: returns null on match or missing price, details on mismatch
+    expect(assessReceiptEventsAmountMismatch(180, [{ price_ils: 180 }])).toBeNull();
+    expect(assessReceiptEventsAmountMismatch(360, [{ price_ils: 180 }, { price_ils: 180 }])).toBeNull();
+    expect(assessReceiptEventsAmountMismatch(360, [{ price_ils: 180 }, { price_ils: null }])).toBeNull();
+    expect(assessReceiptEventsAmountMismatch(200, [{ price_ils: 180 }])).toEqual({
+      receiptAmountIls: 200,
+      selectedCount: 1,
+      selectedSumIls: 180,
+      differenceIls: 20,
+    });
+    expect(
+      assessReceiptEventsAmountMismatch(300, [{ price_ils: 180 }, { price_ils: 180 }]),
+    ).toEqual({
+      receiptAmountIls: 300,
+      selectedCount: 2,
+      selectedSumIls: 360,
+      differenceIls: -60,
+    });
   });
 });

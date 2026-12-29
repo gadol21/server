@@ -2,6 +2,7 @@ import { z } from "zod";
 import { SUMIT_RECEIPT_STATUSES } from "../../../shared/types.js";
 import {
   cancelRecurringSeriesFromDateSchema,
+  createManualReceiptSchema,
   createRecurringSeriesSchema,
   resolveSumitReceiptSchema,
   unassignSumitReceiptSchema,
@@ -273,5 +274,46 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
         const receipt = await service.reassignSumitReceipt(doc_id, input);
         return { receipt };
       }),
+  );
+
+  server.registerTool(
+    "create_manual_receipt",
+    {
+      title: "Create Manual Receipt",
+      description:
+        "Document a manual/physical receipt (for example, cash payment with a paper receipt book not issued through Sumit). Optionally assign it immediately to unpaid lessons/performances (match_events), a prepaid bundle (prepaid_bundle), a new Income Sheet row (append_sheet), or save it as pending_review (pending).",
+      inputSchema: createManualReceiptSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async (input) =>
+      runTool("create_manual_receipt", async () => {
+        const receipt = await service.createManualReceipt(input);
+        return { receipt };
+      }),
+  );
+
+  server.registerTool(
+    "delete_manual_receipt",
+    {
+      title: "Delete Manual Receipt",
+      description:
+        "Delete a manually recorded receipt (source='manual'). If currently assigned, reverts linked lessons, prepaid credits, and the Income Sheet row first. Rejects Sumit-synced receipts.",
+      inputSchema: z.object({
+        doc_id: positiveIntIdSchema.describe("Manual receipt doc_id to delete."),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ doc_id }) =>
+      runTool("delete_manual_receipt", async () => service.deleteManualReceipt(doc_id)),
   );
 };

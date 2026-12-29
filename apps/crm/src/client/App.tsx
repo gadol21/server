@@ -37,6 +37,7 @@ import {
 import { PerformanceDialog } from "./components/PerformanceDialog.js";
 import { PerformancesView } from "./components/PerformancesView.js";
 import { SettingsView } from "./components/SettingsView.js";
+import type { ManualReceiptPrefill } from "./components/ManualReceiptForm.js";
 import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
 import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
@@ -204,6 +205,9 @@ function CrmWorkspace() {
     if (typeof window === "undefined") return false;
     return new URLSearchParams(window.location.search).has("sumitReview");
   });
+  const [manualReceiptPrefill, setManualReceiptPrefill] = useState<ManualReceiptPrefill | null>(
+    null,
+  );
   const [calendarLessonsDialogOpen, setCalendarLessonsDialogOpen] = useState(() => {
     if (typeof window === "undefined") return false;
     return new URLSearchParams(window.location.search).has("calendarReview");
@@ -1462,6 +1466,20 @@ function CrmWorkspace() {
         }
         onOpenSumitReceipts={() => {
           setPerformanceDialog({ open: false, performance: null });
+          setManualReceiptPrefill(null);
+          setSumitDialogOpen(true);
+        }}
+        onOpenManualReceipt={(perf) => {
+          setPerformanceDialog({ open: false, performance: null });
+          setManualReceiptPrefill({
+            customerId: perf.customer_id,
+            customerName: (perf.customer_payer_name || "").trim() || perf.customer_name,
+            performanceIds: [perf.id],
+            amountIls: perf.price_ils,
+            docDate: localTodayIso(),
+            paymentMethod: "cash",
+            action: "match_events",
+          });
           setSumitDialogOpen(true);
         }}
       />
@@ -1471,9 +1489,14 @@ function CrmWorkspace() {
         customers={customers}
         performances={performances}
         initialReceipts={pendingSumitReceipts}
+        initialManualPrefill={manualReceiptPrefill}
+        onClearInitialManualPrefill={() => setManualReceiptPrefill(null)}
         sumitSyncConfigured={Boolean(config.sumit_sync_configured)}
         incomeSheetConfigured={Boolean(config.income_sheet_configured)}
-        onClose={() => setSumitDialogOpen(false)}
+        onClose={() => {
+          setSumitDialogOpen(false);
+          setManualReceiptPrefill(null);
+        }}
         onChanged={load}
       />
 

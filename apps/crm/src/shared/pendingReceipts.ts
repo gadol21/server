@@ -1,4 +1,58 @@
-import type { Customer, SumitReceiptItem, SumitReceiptRecord } from "./types.js";
+import {
+  MANUAL_RECEIPT_DOC_ID_BASE,
+  type Customer,
+  type ManualPaymentMethod,
+  type PaymentSource,
+  type Performance,
+  type SumitReceiptItem,
+  type SumitReceiptRecord,
+} from "./types.js";
+
+export const MANUAL_PAYMENT_METHOD_LABELS: Record<ManualPaymentMethod, string> = {
+  cash: "מזומן",
+  bank_transfer: "העברה בנקאית",
+  bit_paybox: "ביט / פייבוקס",
+  other: "אחר",
+};
+
+export function isManualReceipt(
+  receipt: Pick<SumitReceiptRecord, "doc_id" | "source">,
+): boolean {
+  return receipt.source === "manual" || receipt.doc_id >= MANUAL_RECEIPT_DOC_ID_BASE;
+}
+
+/**
+ * Formats a concise human-readable receipt identifier (e.g. `#1042` or `קבלה ידנית`),
+ * hiding synthetic manual `doc_id`s when the user did not enter a physical receipt number.
+ */
+export function formatReceiptNumberLabel(
+  receipt: Pick<SumitReceiptRecord, "doc_id" | "doc_number" | "source">,
+): string {
+  if (receipt.doc_number !== null && receipt.doc_number !== undefined) {
+    return `#${receipt.doc_number}`;
+  }
+  if (isManualReceipt(receipt)) {
+    return "ידנית";
+  }
+  return `#${receipt.doc_id}`;
+}
+
+export function formatReceiptPaymentMethodLabel(
+  method: ManualPaymentMethod | null | undefined,
+): string {
+  if (!method) return "";
+  return MANUAL_PAYMENT_METHOD_LABELS[method] ?? "";
+}
+
+/** Maps a receipt record to the corresponding `Performance.payment_source` value. */
+export function receiptToPaymentSource(
+  receipt: Pick<SumitReceiptRecord, "doc_id" | "source" | "payment_method">,
+): PaymentSource {
+  if (isManualReceipt(receipt)) {
+    return receipt.payment_method === "cash" ? "manual_cash" : "manual";
+  }
+  return "sumit";
+}
 
 const QUOTES_RE = /["'״׳`´“”‘’]/g;
 
@@ -210,4 +264,46 @@ export function pickDefaultPendingReceiptDocId(
     (r) => !assessPendingReceiptForLesson(r, opts).priceMismatch,
   );
   return (exactPriceMatch ?? nonBundles[0]!).doc_id;
+}
+
+export interface ReceiptEventsAmountMismatch {
+  receiptAmountIls: number;
+  selectedCount: number;
+  selectedSumIls: number;
+  differenceIls: number;
+}
+
+/**
+ * Compares a receipt's amount in ILS against the sum of prices of selected events/lessons.
+ * Returns mismatch details when every selected event has a positive price and the total
+ * differs by more than 0.5 ILS; returns null if any selected event lacks a price or amounts match.
+ */
+export function assessReceiptEventsAmountMismatch(
+  receiptAmountIls: number | null | undefined,
+  selectedEvents: ReadonlyArray<Pick<Performance, "price_ils">>,
+): ReceiptEventsAmountMismatch | null {
+  if (
+    receiptAmountIls === null ||
+    receiptAmountIls === undefined ||
+    !Number.isFinite(receiptAmountIls) ||
+    receiptAmountIls <= 0
+  ) {
+    return null;
+  }
+  if (selectedEvents.length === 0) return null;
+  let sum = 0;
+  for (const ev of selectedEvents) {
+    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) {
+      return null;
+    }
+    sum += ev.price_ils;
+  }
+  const diff = receiptAmountIls - sum;
+  if (Math.abs(diff) <= 0.5) return null;
+  return {
+    receiptAmountIls,
+    selectedCount: selectedEvents.length,
+    selectedSumIls: sum,
+    differenceIls: diff,
+  };
 }

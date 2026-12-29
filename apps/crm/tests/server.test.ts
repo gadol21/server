@@ -1193,7 +1193,7 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
     expect(reloaded?.preferences.morning_digest_time).toBe("09:15");
     expect(reloaded?.preferences.sumit_receipts_enabled).toBe(false);
 
-    // Subscriptions CRUD
+    // Subscriptions CRUD & per-device preferences
     const ep = "https://fcm.googleapis.com/fcm/send/mysql-test-device";
     const subRes = await store.upsertPushSubscription({
       endpoint: ep,
@@ -1203,13 +1203,40 @@ describe.skipIf(!MYSQL_URL)("MySQL + Hono API integration", () => {
       device_label: "iPhone · Safari",
     });
     expect(subRes.subscriber_count).toBe(1);
+    expect(subRes.preferences.sumit_receipts_enabled).toBe(true);
     expect(await store.hasPushSubscription(ep)).toBe(subRes.id);
+
+    const updatedSubPrefs = await store.updatePushSubscriptionPreferences(subRes.id, {
+      ...subRes.preferences,
+      morning_digest_enabled: false,
+      sumit_receipts_enabled: false,
+      upcoming_event_lead_minutes: 15,
+    });
+    expect(updatedSubPrefs?.morning_digest_enabled).toBe(false);
+    expect(updatedSubPrefs?.sumit_receipts_enabled).toBe(false);
+    expect(updatedSubPrefs?.upcoming_event_lead_minutes).toBe(15);
+
+    // Updating an unknown subscription returns null
+    expect(await store.updatePushSubscriptionPreferences("0".repeat(64), subRes.preferences)).toBeNull();
+
+    // Re-subscribing same endpoint preserves its per-device preferences
+    const reSub = await store.upsertPushSubscription({
+      endpoint: ep,
+      p256dh: "p256dh_val_2",
+      auth: "auth_val_2",
+      user_agent: "Mozilla/5.0 (iPhone)",
+      device_label: "iPhone · Safari",
+    });
+    expect(reSub.preferences.morning_digest_enabled).toBe(false);
+    expect(reSub.preferences.sumit_receipts_enabled).toBe(false);
+    expect(reSub.preferences.upcoming_event_lead_minutes).toBe(15);
 
     await store.touchPushSubscriptionsSent([subRes.id]);
     const list = await store.listPushSubscriptions();
     expect(list).toHaveLength(1);
     expect(list[0]!.device_label).toBe("iPhone · Safari");
     expect(list[0]!.last_sent_at).toBeTruthy();
+    expect(list[0]!.preferences.sumit_receipts_enabled).toBe(false);
 
     // Atomic delivery key claim
     expect(await store.claimPushDelivery("morning_digest:2099-01-01", "morning_digest")).toBe(true);

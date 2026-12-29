@@ -609,6 +609,7 @@ export interface PushSubscriptionSummary {
   created_at: string;
   last_seen_at: string;
   last_sent_at: string | null;
+  preferences: PushNotificationPreferences;
 }
 
 export interface PushConfigResponse {

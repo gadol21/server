@@ -99,8 +99,22 @@ class InMemoryPushStore implements PushStorePort {
     return normalized;
   }
 
+  async updatePushSubscriptionPreferences(
+    id: string,
+    preferences: PushNotificationPreferences,
+  ): Promise<PushNotificationPreferences | null> {
+    const sub = this.subscriptions.get(id);
+    if (!sub) return null;
+    const normalized = normalizePushPreferences(preferences);
+    sub.preferences = normalized;
+    return { ...normalized };
+  }
+
   async listPushSubscriptions(): Promise<StoredPushSubscription[]> {
-    return [...this.subscriptions.values()];
+    return [...this.subscriptions.values()].map((s) => ({
+      ...s,
+      preferences: { ...s.preferences },
+    }));
   }
 
   async hasPushSubscription(endpoint: string): Promise<string | null> {
@@ -114,9 +128,15 @@ class InMemoryPushStore implements PushStorePort {
     auth: string;
     user_agent: string;
     device_label: string;
-  }): Promise<{ id: string; subscriber_count: number }> {
+    preferences?: PushNotificationPreferences;
+  }): Promise<{ id: string; subscriber_count: number; preferences: PushNotificationPreferences }> {
     const id = hashPushEndpoint(input.endpoint);
     const prev = this.subscriptions.get(id);
+    const effectivePrefs = input.preferences
+      ? normalizePushPreferences(input.preferences)
+      : prev
+        ? { ...prev.preferences }
+        : { ...DEFAULT_PUSH_PREFERENCES };
     this.subscriptions.set(id, {
       id,
       endpoint: input.endpoint,
@@ -124,11 +144,12 @@ class InMemoryPushStore implements PushStorePort {
       auth: input.auth,
       user_agent: input.user_agent,
       device_label: input.device_label,
+      preferences: effectivePrefs,
       created_at: prev?.created_at ?? "2026-12-28T08:00:00",
       last_seen_at: "2026-12-28T08:00:00",
       last_sent_at: prev?.last_sent_at ?? null,
     });
-    return { id, subscriber_count: this.subscriptions.size };
+    return { id, subscriber_count: this.subscriptions.size, preferences: { ...effectivePrefs } };
   }
 
   async deletePushSubscriptionByEndpoint(endpoint: string): Promise<boolean> {
@@ -390,8 +411,8 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
     });
     expect(badSubRes.status).toBe(400);
 
-    // Update preferences
-    const prefRes = await app.request("/api/push/preferences", {
+    // Update per-device preferences via /api/push/subscriptions/:id/preferences
+    const devicePrefRes = await app.request(`/api/push/subscriptions/${subData.id}/preferences`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -400,10 +421,33 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
         upcoming_event_lead_minutes: 30,
       }),
     });
+    expect(devicePrefRes.status).toBe(200);
+    const updatedDevicePrefs = (await devicePrefRes.json()) as PushNotificationPreferences;
+    expect(updatedDevicePrefs.morning_digest_time).toBe("09:00");
+    expect(updatedDevicePrefs.upcoming_event_lead_minutes).toBe(30);
+
+    // Unknown subscription ID returns 404
+    const missingPrefRes = await app.request(`/api/push/subscriptions/${"f".repeat(64)}/preferences`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(DEFAULT_PUSH_PREFERENCES),
+    });
+    expect(missingPrefRes.status).toBe(404);
+
+    // Legacy /api/push/preferences endpoint stays backwards compatible
+    const prefRes = await app.request("/api/push/preferences", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...DEFAULT_PUSH_PREFERENCES,
+        morning_digest_time: "09:30",
+        upcoming_event_lead_minutes: 45,
+      }),
+    });
     expect(prefRes.status).toBe(200);
     const updatedPrefs = (await prefRes.json()) as PushNotificationPreferences;
-    expect(updatedPrefs.morning_digest_time).toBe("09:00");
-    expect(updatedPrefs.upcoming_event_lead_minutes).toBe(30);
+    expect(updatedPrefs.morning_digest_time).toBe("09:30");
+    expect(updatedPrefs.upcoming_event_lead_minutes).toBe(45);
 
     // Send test push
     const testRes = await app.request("/api/push/test", {
@@ -484,8 +528,8 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
       env: { vapidPublicKey: "", vapidPrivateKey: "", vapidSubject: "mailto:test@example.com" },
       transport,
     });
-    await pm.subscribe(SAMPLE_SUB_BODY, "Chrome");
-    await pm.updatePreferences({
+    const sub = await pm.subscribe(SAMPLE_SUB_BODY, "Chrome");
+    await pm.updateSubscriptionPreferences(sub.id, {
       ...DEFAULT_PUSH_PREFERENCES,
       morning_digest_enabled: false,
       payment_reminders_enabled: false,
@@ -538,8 +582,8 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
       env: { vapidPublicKey: "", vapidPrivateKey: "", vapidSubject: "mailto:test@example.com" },
       transport,
     });
-    await pm.subscribe(SAMPLE_SUB_BODY, "Chrome");
-    await pm.updatePreferences({
+    const sub = await pm.subscribe(SAMPLE_SUB_BODY, "Chrome");
+    await pm.updateSubscriptionPreferences(sub.id, {
       ...DEFAULT_PUSH_PREFERENCES,
       morning_digest_enabled: false,
       upcoming_event_enabled: false,
@@ -575,7 +619,7 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("dispatches high-signal real-time events, suppresses noisy kinds, and respects category toggles", async () => {
+  it("dispatches high-signal real-time events, suppresses noisy kinds, and respects per-device category toggles", async () => {
     const store = new InMemoryPushStore();
     const { transport, sent } = createFakeTransport();
     const pm = new PushManager({
@@ -583,7 +627,7 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
       env: { vapidPublicKey: "", vapidPrivateKey: "", vapidSubject: "mailto:test@example.com" },
       transport,
     });
-    await pm.subscribe(SAMPLE_SUB_BODY, "Chrome");
+    const sub = await pm.subscribe(SAMPLE_SUB_BODY, "Chrome");
 
     // Noisy/routine kinds never send push
     expect(await pm.handleRealtimeEvent({ kind: "followup_sent", body: "נשלח מייל מעקב" })).toBe(false);
@@ -608,8 +652,8 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.payload.url).toBe("/?sumitReview=1");
 
-    // Disable Sumit toggle -> blocks further Sumit pushes
-    await pm.updatePreferences({
+    // Disable Sumit toggle on this device -> blocks further Sumit pushes
+    await pm.updateSubscriptionPreferences(sub.id, {
       ...DEFAULT_PUSH_PREFERENCES,
       sumit_receipts_enabled: false,
     });
@@ -621,6 +665,136 @@ describe("PushManager lifecycle, API routes, and triggers", () => {
       }),
     ).toBe(false);
     expect(sent).toHaveLength(1);
+  });
+
+  it("delivers scheduled and real-time notifications independently per device according to each device's own preferences", async () => {
+    const store = new InMemoryPushStore();
+    const { transport, sent } = createFakeTransport();
+    const pm = new PushManager({
+      store,
+      env: { vapidPublicKey: "", vapidPrivateKey: "", vapidSubject: "mailto:test@example.com" },
+      transport,
+    });
+
+    const phoneEndpoint = "https://web.push.apple.com/QPHONE1";
+    const desktopEndpoint = "https://fcm.googleapis.com/fcm/send/desktop-1";
+    const phone = await pm.subscribe(
+      { ...SAMPLE_SUB_BODY, endpoint: phoneEndpoint },
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1",
+    );
+    const desktop = await pm.subscribe(
+      { ...SAMPLE_SUB_BODY, endpoint: desktopEndpoint },
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0 Safari/537.36",
+    );
+
+    // Phone: morning digest at 08:00, upcoming event 60m before, payment reminders OFF, Sumit ON, calendar OFF
+    await pm.updateSubscriptionPreferences(phone.id, {
+      morning_digest_enabled: true,
+      morning_digest_time: "08:00",
+      upcoming_event_enabled: true,
+      upcoming_event_lead_minutes: 60,
+      payment_reminders_enabled: false,
+      payment_reminders_time: "18:00",
+      sumit_receipts_enabled: true,
+      calendar_and_followups_enabled: false,
+    });
+
+    // Desktop: morning digest at 09:30, upcoming event 15m before, payment reminders ON at 18:00, Sumit OFF, calendar ON
+    await pm.updateSubscriptionPreferences(desktop.id, {
+      morning_digest_enabled: true,
+      morning_digest_time: "09:30",
+      upcoming_event_enabled: true,
+      upcoming_event_lead_minutes: 15,
+      payment_reminders_enabled: true,
+      payment_reminders_time: "18:00",
+      sumit_receipts_enabled: false,
+      calendar_and_followups_enabled: true,
+    });
+
+    // Re-subscribing desktop must keep its custom preferences intact
+    const reSubDesktop = await pm.subscribe(
+      { ...SAMPLE_SUB_BODY, endpoint: desktopEndpoint },
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0 Safari/537.36",
+    );
+    expect(reSubDesktop.preferences.sumit_receipts_enabled).toBe(false);
+    expect(reSubDesktop.preferences.morning_digest_time).toBe("09:30");
+
+    store.customers = [makeCustomer({ id: 7, full_name: "יוסי כהן", next_contact_date: "2026-12-28" })];
+    store.performances = [
+      makePerformance({
+        id: 70,
+        customer_id: 7,
+        customer_name: "יוסי כהן",
+        event_date: "2026-12-28",
+        event_time: "17:00",
+      }),
+      makePerformance({
+        id: 71,
+        customer_id: 8,
+        customer_name: "נועה גל",
+        event_date: "2026-12-29",
+        event_time: "16:00",
+        payment_status: "unpaid",
+        payment_reminder_before_enabled: true,
+      }),
+    ];
+
+    // 1. Morning digest: 08:05 Israel (06:05Z) -> ONLY phone receives it
+    await pm.runScheduledChecks(new Date("2026-12-28T06:05:00Z"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.target.endpoint).toBe(phoneEndpoint);
+    expect(sent[0]!.payload.category).toBe("morning_digest");
+
+    // 09:35 Israel (07:35Z) -> ONLY desktop receives it; phone does NOT get a duplicate
+    await pm.runScheduledChecks(new Date("2026-12-28T07:35:00Z"));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.target.endpoint).toBe(desktopEndpoint);
+    expect(sent[1]!.payload.category).toBe("morning_digest");
+
+    // 2. Upcoming event reminder for 17:00 lesson:
+    // 16:05 Israel (14:05Z, 55m before) -> ONLY phone (lead=60m) receives it
+    await pm.runScheduledChecks(new Date("2026-12-28T14:05:00Z"));
+    expect(sent).toHaveLength(3);
+    expect(sent[2]!.target.endpoint).toBe(phoneEndpoint);
+    expect(sent[2]!.payload.category).toBe("upcoming_event");
+    expect(sent[2]!.payload.title).toContain("שעה");
+
+    // 16:50 Israel (14:50Z, 10m before) -> ONLY desktop (lead=15m) receives it
+    await pm.runScheduledChecks(new Date("2026-12-28T14:50:00Z"));
+    expect(sent).toHaveLength(4);
+    expect(sent[3]!.target.endpoint).toBe(desktopEndpoint);
+    expect(sent[3]!.payload.category).toBe("upcoming_event");
+    expect(sent[3]!.payload.title).toContain("15 דקות");
+
+    // 3. Daily payment reminders at 18:05 Israel (16:05Z) -> ONLY desktop receives it
+    await pm.runScheduledChecks(new Date("2026-12-28T16:05:00Z"));
+    expect(sent).toHaveLength(5);
+    expect(sent[4]!.target.endpoint).toBe(desktopEndpoint);
+    expect(sent[4]!.payload.category).toBe("payment_reminders");
+
+    // 4. Real-time Sumit receipt -> ONLY phone receives it
+    expect(
+      await pm.handleRealtimeEvent({
+        kind: "sumit_review",
+        body: "קבלה #201 ממתינה לאישור",
+        dedupeKey: "sumit_review:201",
+      }),
+    ).toBe(true);
+    expect(sent).toHaveLength(6);
+    expect(sent[5]!.target.endpoint).toBe(phoneEndpoint);
+    expect(sent[5]!.payload.category).toBe("sumit_receipts");
+
+    // 5. Real-time Calendar warning -> ONLY desktop receives it
+    expect(
+      await pm.handleRealtimeEvent({
+        kind: "calendar_warning",
+        body: "שינוי לאירוע מוגן נחסם",
+        dedupeKey: "cal_warn:201",
+      }),
+    ).toBe(true);
+    expect(sent).toHaveLength(7);
+    expect(sent[6]!.target.endpoint).toBe(desktopEndpoint);
+    expect(sent[6]!.payload.category).toBe("calendar_and_followups");
   });
 });
 
@@ -834,6 +1008,8 @@ describe("React SettingsNotificationsSection UI", () => {
       },
     };
 
+    const macId = "a".repeat(64);
+    let macPrefs: PushNotificationPreferences = { ...DEFAULT_PUSH_PREFERENCES };
     let testPushCalled = false;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -866,22 +1042,26 @@ describe("React SettingsNotificationsSection UI", () => {
       if (url.endsWith("/api/push/subscribe") && method === "POST") {
         subscriptions = [
           {
-            id: "a".repeat(64),
+            id: macId,
             device_label: "Mac · Chrome",
             created_at: "2026-12-28T08:00:00",
             last_seen_at: "2026-12-28T08:00:00",
             last_sent_at: null,
+            preferences: { ...macPrefs },
           },
         ];
-        return json({ ok: true, id: "a".repeat(64), subscriber_count: 1 }, 201);
+        return json({ ok: true, id: macId, subscriber_count: 1, preferences: { ...macPrefs } }, 201);
       }
       if (url.endsWith("/api/push/test") && method === "POST") {
         testPushCalled = true;
         return json({ sent: 1, failed: 0, removed: 0 });
       }
-      if (url.endsWith("/api/push/preferences") && method === "PUT") {
-        prefs = JSON.parse(String(init?.body)) as PushNotificationPreferences;
-        return json(prefs);
+      if (url.endsWith(`/api/push/subscriptions/${macId}/preferences`) && method === "PUT") {
+        macPrefs = JSON.parse(String(init?.body)) as PushNotificationPreferences;
+        subscriptions = subscriptions.map((s) =>
+          s.id === macId ? { ...s, preferences: { ...macPrefs } } : s,
+        );
+        return json(macPrefs);
       }
       return json({});
     }) as typeof fetch;
@@ -899,7 +1079,7 @@ describe("React SettingsNotificationsSection UI", () => {
     await waitFor(() => {
       expect(screen.getByText("פעיל במכשיר זה")).toBeTruthy();
     });
-    expect(screen.getByText("Mac · Chrome")).toBeTruthy();
+    expect(screen.getAllByText("Mac · Chrome").length).toBeGreaterThan(0);
 
     // Send test push
     await user.click(screen.getByRole("button", { name: /שלח התראת בדיקה/ }));
@@ -907,7 +1087,7 @@ describe("React SettingsNotificationsSection UI", () => {
       expect(testPushCalled).toBe(true);
     });
 
-    // Toggle Sumit receipts switch off and save preferences
+    // Toggle Sumit receipts switch off and save preferences for this device
     const sumitSwitch = screen.getByLabelText("קבלות ותשלומים מ-Sumit") as HTMLInputElement;
     expect(sumitSwitch.checked).toBe(true);
     await user.click(sumitSwitch);
@@ -915,7 +1095,159 @@ describe("React SettingsNotificationsSection UI", () => {
 
     await user.click(screen.getByRole("button", { name: /שמור העדפות התראות/ }));
     await waitFor(() => {
-      expect(prefs.sumit_receipts_enabled).toBe(false);
+      expect(macPrefs.sumit_receipts_enabled).toBe(false);
     });
+  });
+
+  it("edits notification preferences independently across multiple connected devices", async () => {
+    const user = userEvent.setup();
+    const macId = "a".repeat(64);
+    const iphoneId = "b".repeat(64);
+    const prefsByDevice: Record<string, PushNotificationPreferences> = {
+      [macId]: {
+        ...DEFAULT_PUSH_PREFERENCES,
+        sumit_receipts_enabled: true,
+        morning_digest_enabled: true,
+      },
+      [iphoneId]: {
+        ...DEFAULT_PUSH_PREFERENCES,
+        sumit_receipts_enabled: false,
+        morning_digest_enabled: false,
+      },
+    };
+
+    const currentSub = {
+      endpoint: SAMPLE_ENDPOINT,
+      options: { applicationServerKey: null },
+      toJSON: () => SAMPLE_SUB_BODY,
+      unsubscribe: async () => true,
+    };
+    const fakeReg = {
+      pushManager: {
+        getSubscription: vi.fn(async () => currentSub),
+        subscribe: vi.fn(async () => currentSub),
+      },
+      addEventListener: vi.fn(),
+    };
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: {
+        controller: null,
+        register: vi.fn().mockResolvedValue(fakeReg),
+        getRegistration: vi.fn().mockResolvedValue(fakeReg),
+        ready: Promise.resolve(fakeReg),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    });
+    Object.defineProperty(window, "PushManager", { value: function PushManager() {}, configurable: true });
+    Object.defineProperty(window, "Notification", {
+      value: {
+        permission: "granted" as NotificationPermission,
+        requestPermission: vi.fn(async () => "granted" as NotificationPermission),
+      },
+      configurable: true,
+    });
+
+    const statePayload: AppStateResponse = {
+      customers: [],
+      notifications: [],
+      performances: [],
+      config: {
+        business_name: "הפקות מוזיקה",
+        email_mode: "simulated",
+        followup_days: 4,
+        statuses: [{ key: "new", label: "חדש", sort_order: 0 }],
+        products: { sing_along: { title: "שירה בציבור" } },
+        push_enabled: true,
+      },
+    };
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? "GET";
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      if (url.endsWith("/api/state")) return json(statePayload);
+      if (url.endsWith("/api/settings")) {
+        return json({
+          settings: DEFAULT_SETTINGS,
+          products: DEFAULT_PRODUCTS,
+          statuses: DEFAULT_STATUSES,
+          email_mode: "simulated",
+          smtp_from: "",
+        });
+      }
+      if (url.endsWith("/api/push/config")) {
+        return json({
+          enabled: true,
+          public_key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U",
+          preferences: DEFAULT_PUSH_PREFERENCES,
+          subscriptions: [
+            {
+              id: macId,
+              device_label: "Mac · Chrome",
+              created_at: "2026-12-28T08:00:00",
+              last_seen_at: "2026-12-28T08:00:00",
+              last_sent_at: null,
+              preferences: { ...prefsByDevice[macId]! },
+            },
+            {
+              id: iphoneId,
+              device_label: "iPhone · Safari",
+              created_at: "2026-12-28T07:00:00",
+              last_seen_at: "2026-12-28T07:00:00",
+              last_sent_at: null,
+              preferences: { ...prefsByDevice[iphoneId]! },
+            },
+          ],
+          subscriber_count: 2,
+        } satisfies PushConfigResponse);
+      }
+      if (url.endsWith("/api/push/status") && method === "POST") {
+        return json({ subscribed: true, id: macId });
+      }
+      const prefMatch = /\/api\/push\/subscriptions\/([a-f0-9]{64})\/preferences$/.exec(url);
+      if (prefMatch && method === "PUT") {
+        const id = prefMatch[1]!;
+        prefsByDevice[id] = JSON.parse(String(init?.body)) as PushNotificationPreferences;
+        return json(prefsByDevice[id]);
+      }
+      return json({});
+    }) as typeof fetch;
+
+    window.history.replaceState(null, "", "/?section=settings&stab=notifications");
+    render(<App />);
+
+    // Defaults to editing the current device (Mac · Chrome)
+    const sumitSwitch = (await screen.findByLabelText("קבלות ותשלומים מ-Sumit")) as HTMLInputElement;
+    const morningSwitch = screen.getByLabelText("תדריך בוקר יומי") as HTMLInputElement;
+    expect(sumitSwitch.checked).toBe(true);
+    expect(morningSwitch.checked).toBe(true);
+
+    // Disable morning digest on Mac only and save
+    await user.click(morningSwitch);
+    await user.click(screen.getByRole("button", { name: /שמור העדפות התראות/ }));
+    await waitFor(() => {
+      expect(prefsByDevice[macId]!.morning_digest_enabled).toBe(false);
+    });
+    expect(prefsByDevice[iphoneId]!.sumit_receipts_enabled).toBe(false);
+
+    // Switch to iPhone · Safari and enable Sumit receipts only on iPhone
+    await user.click(screen.getByRole("button", { name: /הגדרות התראות עבור iPhone · Safari/ }));
+    expect((screen.getByLabelText("קבלות ותשלומים מ-Sumit") as HTMLInputElement).checked).toBe(false);
+    await user.click(screen.getByLabelText("קבלות ותשלומים מ-Sumit"));
+    await user.click(screen.getByRole("button", { name: /שמור העדפות התראות/ }));
+
+    await waitFor(() => {
+      expect(prefsByDevice[iphoneId]!.sumit_receipts_enabled).toBe(true);
+    });
+    // Mac's independent preferences remain untouched
+    expect(prefsByDevice[macId]!.morning_digest_enabled).toBe(false);
+    expect(prefsByDevice[macId]!.sumit_receipts_enabled).toBe(true);
   });
 });

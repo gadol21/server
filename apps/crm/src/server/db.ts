@@ -328,6 +328,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     auth VARCHAR(255) NOT NULL,
     user_agent VARCHAR(500) NOT NULL DEFAULT '',
     device_label VARCHAR(120) NOT NULL DEFAULT '',
+    preferences_json TEXT NULL,
     created_at VARCHAR(32) NOT NULL,
     last_seen_at VARCHAR(32) NOT NULL,
     last_sent_at VARCHAR(32) NULL,
@@ -369,6 +370,7 @@ interface PushSubscriptionRow extends RowDataPacket {
   auth: string;
   user_agent: string;
   device_label: string;
+  preferences_json: string | null;
   created_at: string;
   last_seen_at: string;
   last_sent_at: string | null;
@@ -378,6 +380,20 @@ const MAX_PUSH_SUBSCRIPTIONS = 50;
 
 export function hashPushEndpoint(endpoint: string): string {
   return crypto.createHash("sha256").update(endpoint).digest("hex");
+}
+
+function parsePushPreferencesJson(
+  raw: string | null | undefined,
+  fallback?: PushNotificationPreferences,
+): PushNotificationPreferences {
+  if (!raw || !raw.trim()) {
+    return fallback ? { ...fallback } : { ...DEFAULT_PUSH_PREFERENCES };
+  }
+  try {
+    return normalizePushPreferences(JSON.parse(raw));
+  } catch {
+    return fallback ? { ...fallback } : { ...DEFAULT_PUSH_PREFERENCES };
+  }
 }
 
 export function normalizePushPreferences(raw: unknown): PushNotificationPreferences {
@@ -1689,6 +1705,22 @@ export class CrmStore {
     ]);
   }
 
+  private async ensurePushSubscriptionColumns(): Promise<void> {
+    await this.ensureColumns("push_subscriptions", [
+      ["preferences_json", "ALTER TABLE push_subscriptions ADD COLUMN preferences_json TEXT NULL"],
+    ]);
+    // Backfill legacy subscriptions created before per-device preferences existed so existing
+    // devices seamlessly inherit the previously-global preferences from push_config.
+    const [cfgRows] = await this.pool.query<Array<RowDataPacket & { preferences_json: string }>>(
+      "SELECT preferences_json FROM push_config WHERE id = 1 LIMIT 1",
+    );
+    const fallbackPrefs = parsePushPreferencesJson(cfgRows[0]?.preferences_json);
+    await this.pool.execute(
+      "UPDATE push_subscriptions SET preferences_json = ? WHERE preferences_json IS NULL OR preferences_json = ''",
+      [JSON.stringify(fallbackPrefs)],
+    );
+  }
+
   private async initSchema(): Promise<void> {
     for (const ddl of SCHEMA_STATEMENTS) {
       await this.pool.query(ddl);
@@ -1700,6 +1732,7 @@ export class CrmStore {
     await this.ensureRecurringSeriesColumns();
     await this.ensureGoogleCalendarSyncStateColumns();
     await this.ensureSumitReceiptColumns();
+    await this.ensurePushSubscriptionColumns();
 
     // Seed default business settings if missing.
     const [settingsRows] = await this.pool.query<SettingsRow[]>(
@@ -4486,7 +4519,7 @@ export class CrmStore {
   async listPushSubscriptions(): Promise<StoredPushSubscription[]> {
     const [rows] = await this.pool.query<PushSubscriptionRow[]>(
       `SELECT endpoint_hash, endpoint, p256dh, auth, user_agent, device_label,
-              created_at, last_seen_at, last_sent_at
+              preferences_json, created_at, last_seen_at, last_sent_at
        FROM push_subscriptions
        ORDER BY last_seen_at DESC, created_at DESC`,
     );
@@ -4497,10 +4530,53 @@ export class CrmStore {
       auth: row.auth,
       user_agent: row.user_agent,
       device_label: row.device_label,
+      preferences: parsePushPreferencesJson(row.preferences_json),
       created_at: row.created_at,
       last_seen_at: row.last_seen_at,
       last_sent_at: row.last_sent_at ?? null,
     }));
+  }
+
+  async getPushSubscriptionById(id: string): Promise<StoredPushSubscription | null> {
+    const [rows] = await this.pool.query<PushSubscriptionRow[]>(
+      `SELECT endpoint_hash, endpoint, p256dh, auth, user_agent, device_label,
+              preferences_json, created_at, last_seen_at, last_sent_at
+       FROM push_subscriptions
+       WHERE endpoint_hash = ?
+       LIMIT 1`,
+      [id],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      id: row.endpoint_hash,
+      endpoint: row.endpoint,
+      p256dh: row.p256dh,
+      auth: row.auth,
+      user_agent: row.user_agent,
+      device_label: row.device_label,
+      preferences: parsePushPreferencesJson(row.preferences_json),
+      created_at: row.created_at,
+      last_seen_at: row.last_seen_at,
+      last_sent_at: row.last_sent_at ?? null,
+    };
+  }
+
+  async updatePushSubscriptionPreferences(
+    id: string,
+    preferences: PushNotificationPreferences,
+  ): Promise<PushNotificationPreferences | null> {
+    const normalized = normalizePushPreferences(preferences);
+    const [existing] = await this.pool.query<Array<RowDataPacket & { endpoint_hash: string }>>(
+      "SELECT endpoint_hash FROM push_subscriptions WHERE endpoint_hash = ? LIMIT 1",
+      [id],
+    );
+    if (existing.length === 0) return null;
+    await this.pool.execute(
+      "UPDATE push_subscriptions SET preferences_json = ? WHERE endpoint_hash = ?",
+      [JSON.stringify(normalized), id],
+    );
+    return normalized;
   }
 
   async hasPushSubscription(endpoint: string): Promise<string | null> {
@@ -4518,14 +4594,18 @@ export class CrmStore {
     auth: string;
     user_agent: string;
     device_label: string;
-  }): Promise<{ id: string; subscriber_count: number }> {
+    preferences?: PushNotificationPreferences;
+  }): Promise<{ id: string; subscriber_count: number; preferences: PushNotificationPreferences }> {
     const id = hashPushEndpoint(input.endpoint);
     const now = nowIso(this.tz);
     return this.withTransaction(async (conn) => {
-      const [existing] = await conn.query<Array<RowDataPacket & { endpoint_hash: string }>>(
-        "SELECT endpoint_hash FROM push_subscriptions WHERE endpoint_hash = ? FOR UPDATE",
+      const [existing] = await conn.query<
+        Array<RowDataPacket & { endpoint_hash: string; preferences_json: string | null }>
+      >(
+        "SELECT endpoint_hash, preferences_json FROM push_subscriptions WHERE endpoint_hash = ? FOR UPDATE",
         [id],
       );
+      let effectivePrefs: PushNotificationPreferences;
       if (existing.length === 0) {
         const [countRows] = await conn.query<Array<RowDataPacket & { cnt: number }>>(
           "SELECT COUNT(*) AS cnt FROM push_subscriptions",
@@ -4533,10 +4613,11 @@ export class CrmStore {
         if (Number(countRows[0]?.cnt ?? 0) >= MAX_PUSH_SUBSCRIPTIONS) {
           throw new ApiError("הגעת למספר המכשירים המרבי להתראות. הסירי מכשיר ישן ונסו שוב.", 409);
         }
+        effectivePrefs = normalizePushPreferences(input.preferences ?? DEFAULT_PUSH_PREFERENCES);
         await conn.execute(
           `INSERT INTO push_subscriptions
-            (endpoint_hash, endpoint, p256dh, auth, user_agent, device_label, created_at, last_seen_at, last_sent_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+            (endpoint_hash, endpoint, p256dh, auth, user_agent, device_label, preferences_json, created_at, last_seen_at, last_sent_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           [
             id,
             input.endpoint,
@@ -4544,14 +4625,18 @@ export class CrmStore {
             input.auth,
             input.user_agent.slice(0, 500),
             input.device_label.slice(0, 120),
+            JSON.stringify(effectivePrefs),
             now,
             now,
           ],
         );
       } else {
+        effectivePrefs = input.preferences
+          ? normalizePushPreferences(input.preferences)
+          : parsePushPreferencesJson(existing[0]?.preferences_json);
         await conn.execute(
           `UPDATE push_subscriptions
-           SET endpoint = ?, p256dh = ?, auth = ?, user_agent = ?, device_label = ?, last_seen_at = ?
+           SET endpoint = ?, p256dh = ?, auth = ?, user_agent = ?, device_label = ?, preferences_json = ?, last_seen_at = ?
            WHERE endpoint_hash = ?`,
           [
             input.endpoint,
@@ -4559,6 +4644,7 @@ export class CrmStore {
             input.auth,
             input.user_agent.slice(0, 500),
             input.device_label.slice(0, 120),
+            JSON.stringify(effectivePrefs),
             now,
             id,
           ],
@@ -4567,7 +4653,7 @@ export class CrmStore {
       const [afterCount] = await conn.query<Array<RowDataPacket & { cnt: number }>>(
         "SELECT COUNT(*) AS cnt FROM push_subscriptions",
       );
-      return { id, subscriber_count: Number(afterCount[0]?.cnt ?? 0) };
+      return { id, subscriber_count: Number(afterCount[0]?.cnt ?? 0), preferences: effectivePrefs };
     });
   }
 

@@ -1788,7 +1788,12 @@ describe("React CRM client", () => {
     const pad = (n: number) => String(n).padStart(2, "0");
     const toIso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     const todayIso = toIso(now);
-    const inThreeDays = new Date(now.getFullYear(), now.getMonth(), Math.min(28, now.getDate() + 3));
+    const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const inThreeDays = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      Math.min(lastDayOfMonth, now.getDate() + 3),
+    );
     const upcomingIso = toIso(inThreeDays);
     const sameMonthOther = new Date(now.getFullYear(), now.getMonth(), now.getDate() === 1 ? 2 : 1);
     const canceledIso = toIso(sameMonthOther);

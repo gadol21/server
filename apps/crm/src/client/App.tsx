@@ -604,6 +604,23 @@ function CrmWorkspace() {
     return map;
   }, [dueCustomers, todayIso, unpaidLessonsByCustomerId]);
 
+  // Day-before ("מחר") reminders have no overdue row in Today yet, so they appear in the top strip.
+  // Post-due ("after") reminders are consolidated directly into each customer's overdue row in Today.
+  const beforePaymentReminders = useMemo(
+    () => paymentReminders.filter((r) => r.phase === "before"),
+    [paymentReminders],
+  );
+
+  const afterPaymentReminderByPerfId = useMemo(() => {
+    const map = new Map<number, PaymentReminderItem>();
+    for (const r of paymentReminders) {
+      if (r.phase === "after") {
+        map.set(r.performance_id, r);
+      }
+    }
+    return map;
+  }, [paymentReminders]);
+
   const archivedSearchMatchesCount = useMemo(() => {
     if (workspaceTab === "archive" || !filters.name.trim()) return 0;
     return filterAndSortCustomers(
@@ -1294,9 +1311,9 @@ function CrmWorkspace() {
               onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
             />
 
-            {paymentReminders.length > 0 && (
+            {beforePaymentReminders.length > 0 && (
               <PaymentRemindersStrip
-                reminders={paymentReminders}
+                reminders={beforePaymentReminders}
                 todayIso={todayIso}
                 incomeSheetConfigured={Boolean(config.income_sheet_configured)}
                 compactDefault={section === "customers" && workspaceTab !== "today"}
@@ -1415,6 +1432,7 @@ function CrmWorkspace() {
                     customers={visibleCustomers}
                     performances={performances}
                     unpaidLessonsByCustomerId={unpaidLessonsByCustomerId}
+                    afterPaymentReminderByPerfId={afterPaymentReminderByPerfId}
                     pendingReceiptsByCustomerId={pendingReceiptsByCustomerId}
                     totalCount={customers.length}
                     activeCount={activeCustomers.length}
@@ -1446,9 +1464,17 @@ function CrmWorkspace() {
                       void handleSnoozeUnpaidEvents(customerId, events, preset, until)
                     }
                     onMarkLessonPaid={(lesson) => void handleMarkLessonPaid(lesson)}
-                    onOpenPaymentLink={(performanceId) =>
-                      setPaymentWhatsappTarget({ mode: "payment_link", performanceId })
-                    }
+                    onOpenPaymentLink={(performanceId) => {
+                      const pendingAfterReminder = afterPaymentReminderByPerfId.get(performanceId);
+                      if (pendingAfterReminder) {
+                        setPaymentWhatsappTarget({
+                          mode: "payment_reminder",
+                          reminder: pendingAfterReminder,
+                        });
+                      } else {
+                        setPaymentWhatsappTarget({ mode: "payment_link", performanceId });
+                      }
+                    }}
                     onEditPerformance={(perf) =>
                       setPerformanceDialog({ open: true, performance: perf })
                     }

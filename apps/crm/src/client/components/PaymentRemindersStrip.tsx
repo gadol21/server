@@ -201,7 +201,9 @@ export function PaymentRemindersStrip({
           </div>
           {!isCollapsed && (
             <span className="payment-reminders-sub">
-              לפני או אחרי שיעור שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ
+              {reminders.every((r) => r.phase === "before")
+                ? "שיעורים למחר שטרם שולמו — תצוגה מקדימה לפני שליחה בוואטסאפ"
+                : "לפני או אחרי שיעור שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ"}
             </span>
           )}
         </div>

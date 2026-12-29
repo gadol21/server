@@ -4371,9 +4371,10 @@ describe("React CRM client", () => {
     });
   });
 
-  it("opens 'דחה תזכורת' menu with למחר / לשבוע הבא / לחודש הבא in PaymentRemindersStrip and Today table with Undo", async () => {
+  it("keeps PaymentRemindersStrip for day-before reminders only, consolidates overdue reminders into Today with 'תזכורת וואטסאפ' & 'דחה תזכורת', and supports Undo", async () => {
     const user = userEvent.setup();
     const today = localTodayIso();
+    const tomorrowIso = computeReminderSnoozeDate(today, "tomorrow");
     const nextWeekIso = computeReminderSnoozeDate(today, "next_week");
     const nextMonthIso = computeReminderSnoozeDate(today, "next_month");
 
@@ -4386,8 +4387,17 @@ describe("React CRM client", () => {
         products: ["vocal_lesson"],
         next_contact_date: "",
       }),
+      makeCustomer({
+        id: 72,
+        full_name: "נועה שיר",
+        phone: "052-8889900",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: "",
+      }),
     ];
     state.performances = [
+      // Overdue unpaid lesson for Ella -> appears ONCE in Today (NOT duplicated in top strip)
       {
         id: 710,
         customer_id: 71,
@@ -4415,6 +4425,34 @@ describe("React CRM client", () => {
         created_at: "2020-05-01T10:00:00",
         updated_at: null,
       },
+      // Tomorrow lesson for Noa -> appears ONLY in top PaymentRemindersStrip (not yet overdue in Today)
+      {
+        id: 720,
+        customer_id: 72,
+        customer_name: "נועה שיר",
+        customer_organization: "",
+        customer_phone: "052-8889900",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: tomorrowIso,
+        event_time: "18:00",
+        duration_minutes: 45,
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        payment_terms: "same_day",
+        payment_reminder_snoozed_until: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
     ];
     state.payment_reminders = [
       {
@@ -4431,8 +4469,26 @@ describe("React CRM client", () => {
         payment_due_date: "2020-05-10",
         phase: "after",
         payment_link: "https://pay.example/710",
-        message_text: "היי אלה, תזכורת לתשלום",
+        message_text: "היי אלה, תזכורת לתשלום אחרי השיעור",
         whatsapp_url: "https://wa.me/972527778899?text=hi",
+        delivery_mode: "manual_whatsapp",
+      },
+      {
+        performance_id: 720,
+        customer_id: 72,
+        customer_name: "נועה שיר",
+        customer_phone: "052-8889900",
+        event_kind: "lesson",
+        event_title: "שיעור פיתוח קול",
+        event_date: tomorrowIso,
+        event_time: "18:00",
+        price_ils: 200,
+        payment_terms: "same_day",
+        payment_due_date: tomorrowIso,
+        phase: "before",
+        payment_link: "https://pay.example/720",
+        message_text: "היי נועה, תזכורת לשיעור מחר",
+        whatsapp_url: "https://wa.me/972528889900?text=hi",
         delivery_mode: "manual_whatsapp",
       },
     ];
@@ -4440,22 +4496,23 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // 1. Open 'דחה תזכורת' in PaymentRemindersStrip and inspect all 3 options
+    // 1. Top PaymentRemindersStrip shows ONLY Noa's day-before ("מחר") reminder (never duplicates Ella's overdue one)
     const strip = screen.getByLabelText("תזכורות תשלום ממתינות");
-    await user.click(within(strip).getByRole("button", { name: /דחה תזכורת/ }));
+    expect(within(strip).getByText("נועה שיר")).toBeTruthy();
+    expect(within(strip).queryByText("אלה שחר")).toBeNull();
 
-    const menu = screen.getByRole("menu", { name: /דחיית תזכורת תשלום לאלה שחר/ });
+    // Open 'דחה תזכורת' in PaymentRemindersStrip, inspect all 3 options, snooze Noa to next week & undo
+    await user.click(within(strip).getByRole("button", { name: /דחה תזכורת/ }));
+    const menu = screen.getByRole("menu", { name: /דחיית תזכורת תשלום לנועה שיר/ });
     expect(within(menu).getByRole("menuitem", { name: /למחר/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /לשבוע הבא/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /לחודש הבא/ })).toBeTruthy();
 
-    // Pick "לשבוע הבא" -> calls POST /api/payment-reminders/710/snooze with nextWeekIso
     await user.click(within(menu).getByRole("menuitem", { name: /לשבוע הבא/ }));
-
     await waitFor(() => {
       const snoozeCall = fetchMock.mock.calls.find(
         ([url, init]) =>
-          String(url) === "/api/payment-reminders/710/snooze" &&
+          String(url) === "/api/payment-reminders/720/snooze" &&
           (init as RequestInit | undefined)?.method === "POST",
       );
       expect(snoozeCall).toBeTruthy();
@@ -4463,22 +4520,29 @@ describe("React CRM client", () => {
         until: nextWeekIso,
       });
     });
-
-    // Both reminder strip and Today unpaid row clear immediately
     await waitFor(() => {
       expect(screen.queryByLabelText("תזכורות תשלום ממתינות")).toBeNull();
     });
-    expect(screen.getByText("היום טופל במלואו!")).toBeTruthy();
 
-    // Clicking Undo ("בטל") clears snooze and restores both reminder strip & Today row
+    // Clicking Undo ("בטל") restores Noa's day-before reminder strip
     await user.click(await screen.findByRole("button", { name: "בטל" }));
     await waitFor(() => {
       expect(screen.getByLabelText("תזכורות תשלום ממתינות")).toBeTruthy();
     });
 
-    // 2. Snooze directly from Today table row using "לחודש הבא"
+    // 2. Ella's overdue lesson appears ONCE in Today with 'תזכורת וואטסאפ' opening the after-reminder preview
     const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
     const row = agenda.querySelector('[data-customer-id="71"]') as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: "תזכורת וואטסאפ" }));
+    const waDlg = document.getElementById("paymentWhatsappDlg")!;
+    expect(waDlg.hasAttribute("open")).toBe(true);
+    expect(waDlg.textContent).toContain("תזכורת לאחר שיעור");
+    expect((within(waDlg).getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+      "היי אלה, תזכורת לתשלום אחרי השיעור",
+    );
+    await user.click(within(waDlg).getByRole("button", { name: "ביטול" }));
+
+    // 3. Snooze Ella directly from Today table row using "לחודש הבא"
     await user.click(within(row).getByRole("button", { name: /דחה תזכורת/ }));
     const rowMenu = screen.getByRole("menu", { name: /דחיית תזכורת תשלום לאלה שחר/ });
     await user.click(within(rowMenu).getByRole("menuitem", { name: /לחודש הבא/ }));
@@ -4497,6 +4561,10 @@ describe("React CRM client", () => {
       });
     });
 
+    await waitFor(() => {
+      expect(screen.getByText("היום טופל במלואו!")).toBeTruthy();
+    });
+
     // Event remains marked "טרם שולם" in All Customers drawer alongside snooze badge
     await user.click(document.getElementById("tab-all")!);
     await user.click(screen.getByRole("button", { name: "אלה שחר" }));
@@ -4508,6 +4576,7 @@ describe("React CRM client", () => {
     expect(within(drawer).getByText(/תזכורת עד/)).toBeTruthy();
   });
 });
+
 
 
 

@@ -3,6 +3,7 @@ import type { PaymentReminderSnoozePreset } from "../../shared/paymentTerms.js";
 import type {
   AppConfigProductSummary,
   Customer,
+  PaymentReminderItem,
   Performance,
   StatusConfig,
   SumitReceiptRecord,
@@ -24,6 +25,7 @@ export interface CustomerTableProps {
   customers: readonly Customer[];
   performances?: readonly Performance[];
   unpaidLessonsByCustomerId?: ReadonlyMap<number, readonly Performance[]>;
+  afterPaymentReminderByPerfId?: ReadonlyMap<number, PaymentReminderItem>;
   pendingReceiptsByCustomerId?: ReadonlyMap<number, readonly SumitReceiptRecord[]>;
   totalCount: number;
   activeCount: number;
@@ -86,6 +88,7 @@ export function CustomerTable({
   customers,
   performances = [],
   unpaidLessonsByCustomerId,
+  afterPaymentReminderByPerfId,
   pendingReceiptsByCustomerId,
   totalCount,
   activeCount,
@@ -482,7 +485,9 @@ export function CustomerTable({
                                 disabled={isMarkingPaid}
                                 onClick={() => onOpenPaymentLink(singleUnpaid.id)}
                               >
-                                קישור תשלום
+                                {afterPaymentReminderByPerfId?.has(singleUnpaid.id)
+                                  ? "תזכורת וואטסאפ"
+                                  : "קישור תשלום"}
                               </button>
                             )}
                           </>

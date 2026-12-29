@@ -1691,7 +1691,12 @@ describe("React CRM client", () => {
     const pad = (n: number) => String(n).padStart(2, "0");
     const toIso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     const todayIso = toIso(now);
-    const inThreeDays = new Date(now.getFullYear(), now.getMonth(), Math.min(28, now.getDate() + 3));
+    const lastDayOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const inThreeDays = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      Math.min(lastDayOfMonth, now.getDate() + 3),
+    );
     const upcomingIso = toIso(inThreeDays);
     const sameMonthOther = new Date(now.getFullYear(), now.getMonth(), now.getDate() === 1 ? 2 : 1);
     const canceledIso = toIso(sameMonthOther);
@@ -2647,15 +2652,20 @@ describe("React CRM client", () => {
     });
   });
 
-  it("shows unpaid vocal students in Today after their lesson ends until payment is settled (with 1-click mark paid & undo)", async () => {
+  it("shows unpaid overdue lessons and performances in Today only after payment due date passes (with 1-click mark paid & undo)", async () => {
     const user = userEvent.setup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yesterdayIso = `${yesterday.getFullYear()}-${pad(yesterday.getMonth() + 1)}-${pad(yesterday.getDate())}`;
+
     state.config.products.vocal_lesson = {
       title: "שיעור פיתוח קול",
       kind: "lesson",
       default_duration_minutes: 45,
       default_price_ils: 200,
     };
-    // Remove all due call dates so Today opens purely because of unpaid vocal students
+    // Remove all due call dates so Today opens purely because of overdue unpaid events
     state.customers = [
       makeCustomer({
         id: 21,
@@ -2689,6 +2699,14 @@ describe("React CRM client", () => {
         products: ["sing_along"],
         next_contact_date: null,
       }),
+      makeCustomer({
+        id: 25,
+        full_name: "גן שקד",
+        phone: "052-9991111",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: null,
+      }),
     ];
 
     const makeLessonPerf = (
@@ -2719,13 +2737,14 @@ describe("React CRM client", () => {
       payment_reminders_enabled: false,
       payment_status: "unpaid",
       payment_source: "none",
+      payment_terms: "same_day",
       created_at: "2020-05-01T10:00:00",
       updated_at: null,
       ...overrides,
     });
 
     state.performances = [
-      // Maya: 1 unpaid past vocal lesson (even with reminders disabled)
+      // Maya: 1 unpaid past vocal lesson (same_day -> overdue)
       makeLessonPerf(901, 21, "מאיה לוי", { event_date: "2020-05-10", price_ils: 200 }),
       // Tamar: 2 unpaid past vocal lessons + 6 future recurring lessons
       makeLessonPerf(902, 22, "תמר גל", { event_date: "2020-05-01", price_ils: 200 }),
@@ -2738,27 +2757,35 @@ describe("React CRM client", () => {
       ),
       // Noa: only a future unpaid lesson -> must NOT appear in Today
       makeLessonPerf(920, 23, "נועה עתיד", { event_date: "2099-05-10" }),
-      // Matnas: unpaid past regular performance (NOT vocal coaching) -> must NOT appear in Today
+      // Matnas: unpaid past regular performance (same_day -> overdue -> MUST appear in Today!)
       makeLessonPerf(921, 24, "מתנ״ס צפון", {
         event_kind: "performance",
         product_key: "sing_along",
         event_date: "2020-05-10",
         price_ils: 3500,
       }),
+      // Gan Shaked: unpaid past lesson from yesterday with net_30 -> due date hasn't passed -> must NOT appear in Today!
+      makeLessonPerf(922, 25, "גן שקד", {
+        event_date: yesterdayIso,
+        price_ils: 250,
+        payment_terms: "net_30",
+      }),
     ];
 
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Auto-selects Today tab because unpaid vocal students exist
+    // Auto-selects Today tab because overdue unpaid lessons & performances exist
     expect(document.getElementById("tab-today")?.getAttribute("aria-selected")).toBe("true");
-    expect(document.getElementById("workspaceHeading")?.textContent).toBe("2 פניות לטיפול היום");
+    expect(document.getElementById("workspaceHeading")?.textContent).toBe("3 פניות לטיפול היום");
 
     const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
     expect(within(agenda).getByRole("button", { name: "מאיה לוי" })).toBeTruthy();
     expect(within(agenda).getByRole("button", { name: "תמר גל" })).toBeTruthy();
+    expect(within(agenda).getByRole("button", { name: "מתנ״ס צפון" })).toBeTruthy();
+    expect(within(agenda).getByText(/הופעה לא שולמה/)).toBeTruthy();
     expect(within(agenda).queryByRole("button", { name: "נועה עתיד" })).toBeNull();
-    expect(within(agenda).queryByRole("button", { name: "מתנ״ס צפון" })).toBeNull();
+    expect(within(agenda).queryByRole("button", { name: "גן שקד" })).toBeNull();
 
     // Tamar's single row summarizes 2 unpaid lessons totaling ₪400
     expect(within(agenda).getByText(/2 שיעורים לא שולמו · ₪400/)).toBeTruthy();
@@ -2782,7 +2809,7 @@ describe("React CRM client", () => {
     await waitFor(() => {
       expect(within(agenda).queryByRole("button", { name: "מאיה לוי" })).toBeNull();
     });
-    expect(document.getElementById("workspaceHeading")?.textContent).toBe("1 פניות לטיפול היום");
+    expect(document.getElementById("workspaceHeading")?.textContent).toBe("2 פניות לטיפול היום");
 
     // Clicking Undo ("בטל") in the toast restores Maya to Today
     const undoBtn = await screen.findByRole("button", { name: "בטל" });
@@ -2790,6 +2817,15 @@ describe("React CRM client", () => {
     await waitFor(() => {
       expect(within(agenda).getByRole("button", { name: "מאיה לוי" })).toBeTruthy();
     });
+
+    // Gan Shaked's deferred lesson is still visibly marked "טרם שולם" + "שוטף + 30" in All Customers drawer
+    await user.click(document.getElementById("tab-all")!);
+    await user.click(screen.getByRole("button", { name: "גן שקד" }));
+    await waitFor(() => {
+      expect(drawer.hasAttribute("open")).toBe(true);
+    });
+    expect(within(drawer).getByText("טרם שולם")).toBeTruthy();
+    expect(within(drawer).getByText("שוטף + 30")).toBeTruthy();
   });
 
   it("always opens on Today tab by default even when there are no due items or unpaid lessons", async () => {
@@ -3793,6 +3829,174 @@ describe("React CRM client", () => {
     await user.click(settleCheck);
     expect(within(perfDlg).getByText(/לא תנוצל כי נבחרה קבלה לשיוך/)).toBeTruthy();
     expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
+  });
+
+  it("lets the user set payment_terms with live due-date preview and disables before-reminder on deferred terms", async () => {
+    const user = userEvent.setup();
+    state.config.products.vocal_lesson = {
+      title: "שיעור מוזיקה בגן",
+      kind: "lesson",
+      default_duration_minutes: 45,
+      default_price_ils: 250,
+    };
+    state.customers = [
+      makeCustomer({
+        id: 51,
+        full_name: "גן שקד",
+        phone: "052-1234567",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: null,
+      }),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("tab-all")!);
+    const row = screen.getByRole("button", { name: "גן שקד" }).closest("article") as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: /קבע שיעור/ }));
+
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    const dateInput = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-04-06");
+
+    const termsSelect = within(perfDlg).getByLabelText("תנאי תשלום") as HTMLSelectElement;
+    expect(termsSelect.value).toBe("same_day");
+
+    await user.selectOptions(termsSelect, "end_of_month");
+    expect(termsSelect.value).toBe("end_of_month");
+    expect(within(perfDlg).getByText(/מועד תשלום: 30\/04\/2026/)).toBeTruthy();
+
+    // Day-before reminder is automatically disabled for deferred terms
+    const beforeCheck = perfDlg.querySelector(
+      'input[name="payment_reminder_before_enabled"]',
+    ) as HTMLInputElement;
+    expect(beforeCheck.disabled).toBe(true);
+    expect(beforeCheck.checked).toBe(false);
+
+    // Toggle weekly recurring and submit -> sends payment_terms: "end_of_month" to /api/recurring-series
+    const recurringCheck = within(perfDlg).getByRole("checkbox", {
+      name: /שיעור קבוע כל שבוע/,
+    }) as HTMLInputElement;
+    await user.click(recurringCheck);
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע סדרה שבועית" }));
+
+    await waitFor(() => {
+      const seriesCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "/api/recurring-series" && (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(seriesCall).toBeTruthy();
+      const payload = JSON.parse(String((seriesCall![1] as RequestInit).body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      expect(payload.payment_terms).toBe("end_of_month");
+      expect(payload.payment_reminder_before_enabled).toBe(false);
+    });
+  });
+
+  it("supports settling 4 monthly kindergarten lessons with 1 Sumit receipt via quick-select and exact-sum badge", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    state.config.income_sheet_configured = true;
+    state.customers = [
+      makeCustomer({
+        id: 61,
+        full_name: "גן שקד",
+        phone: "052-1234567",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: null,
+      }),
+    ];
+    state.performances = ["2026-04-06", "2026-04-13", "2026-04-20", "2026-04-27"].map(
+      (date, idx) => ({
+        id: 600 + idx,
+        customer_id: 61,
+        customer_name: "גן שקד",
+        customer_organization: "גן שקד",
+        customer_phone: "052-1234567",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: date,
+        event_time: "09:30",
+        duration_minutes: 45,
+        location: "גן שקד",
+        price_ils: 250,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        series_id: 12,
+        payment_status: "unpaid",
+        payment_source: "none",
+        payment_terms: "end_of_month",
+        created_at: "2026-04-01T10:00:00",
+        updated_at: null,
+      }),
+    );
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 8801,
+        doc_number: 8801,
+        doc_date: "2026-04-30",
+        customer_name: "גן שקד",
+        customer_phone: "052-1234567",
+        customer_email: null,
+        description: "חוג מוזיקה אפריל",
+        total_agorot: 100000,
+        doc_type: 2,
+        is_credit: false,
+        items: [{ name: "חוג מוזיקה אפריל", quantity: 1, total: 100000 }],
+        status: "pending_review",
+        matched_customer_id: 61,
+        matched_performance_ids: [],
+        ai_suggestion: null,
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-04-30T15:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // Open Sumit receipts dialog from header button
+    await user.click(screen.getByRole("button", { name: /קבלות לאישור/ }));
+    const sumitDlg = await screen.findByRole("dialog", { name: /קבלות Sumit/ });
+
+    // Click quick-select to choose all 4 April lessons up to receipt date
+    const quickBtn = within(sumitDlg).getByRole("button", {
+      name: "בחר 4 מפגשים עד תאריך הקבלה",
+    });
+    await user.click(quickBtn);
+
+    expect(within(sumitDlg).getByText(/נבחרו 4 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
+    expect(within(sumitDlg).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
+
+    await user.click(within(sumitDlg).getByRole("button", { name: "אשר ובצע" }));
+
+    await waitFor(() => {
+      const resolveCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "/api/sumit/receipts/8801/resolve" &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(resolveCall).toBeTruthy();
+      const payload = JSON.parse(String((resolveCall![1] as RequestInit).body ?? "{}")) as {
+        action: string;
+        performance_ids: number[];
+      };
+      expect(payload.action).toBe("match_events");
+      expect([...payload.performance_ids].sort((a, b) => a - b)).toEqual([600, 601, 602, 603]);
+    });
   });
 });
 

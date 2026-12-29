@@ -1,3 +1,9 @@
+import {
+  computePaymentDueDate,
+  isDeferredPaymentTerms,
+  normalizePaymentTerms,
+  PAYMENT_TERMS_LABELS,
+} from "../shared/paymentTerms.js";
 import type {
   AppConfigProductSummary,
   Customer,
@@ -7,6 +13,13 @@ import type {
   PerformanceStatus,
 } from "../shared/types.js";
 import { localTodayIso } from "./dateUtils.js";
+
+export {
+  computePaymentDueDate,
+  isDeferredPaymentTerms,
+  normalizePaymentTerms,
+  PAYMENT_TERMS_LABELS,
+};
 
 export const PERFORMANCE_STATUS_META: Record<
   PerformanceStatus,
@@ -93,14 +106,14 @@ export function isStudentMissingNextLesson(
 }
 
 /**
- * Returns true once a non-canceled lesson has already ended:
+ * Returns true once a non-canceled lesson or performance has already ended:
  * - Any prior calendar date (`event_date < todayIso`)
  * - Today (`event_date === todayIso`) when explicitly marked `completed`, or when `event_time`
  *   is set and `event_time + duration_minutes <= current local clock time`
- * Today's scheduled lessons without an `event_time` qualify starting the next calendar day.
+ * Today's scheduled events without an `event_time` qualify starting the next calendar day.
  */
 export function hasLessonEnded(
-  p: Pick<Performance, "event_date" | "event_time" | "duration_minutes" | "status">,
+  p: Pick<Performance, "event_date" | "event_time" | "duration_minutes" | "status" | "event_kind">,
   now: Date = new Date(),
   todayIso: string = localTodayIso(now),
 ): boolean {
@@ -116,38 +129,92 @@ export function hasLessonEnded(
   const minutes = Number(match[2]);
   if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return false;
 
+  const fallbackDuration = p.event_kind === "performance" ? 60 : 45;
   const duration =
     typeof p.duration_minutes === "number" &&
     Number.isFinite(p.duration_minutes) &&
     p.duration_minutes > 0
       ? p.duration_minutes
-      : 45;
+      : fallbackDuration;
   const endMinutes = hours * 60 + minutes + duration;
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   return nowMinutes >= endMinutes;
 }
 
 /**
- * Returns true for a non-canceled vocal coaching lesson whose payment is still unsettled (`unpaid`)
- * and whose scheduled time has already ended (or was marked completed today / occurred on a prior day).
+ * Returns true for any non-canceled unpaid lesson or performance whose payment due date has passed:
+ * - `same_day` (default): once the event has ended (`hasLessonEnded`)
+ * - `end_of_month` / `net_30` / `net_45` / `net_60`: strictly after the calculated due date (`todayIso > dueDate`)
+ */
+export function isUnpaidOverdueEvent(
+  p: Pick<
+    Performance,
+    "event_kind" | "event_date" | "event_time" | "duration_minutes" | "status" | "payment_status" | "payment_terms"
+  >,
+  now: Date = new Date(),
+  todayIso: string = localTodayIso(now),
+): boolean {
+  if (p.status === "canceled") return false;
+  if ((p.payment_status ?? "unpaid") !== "unpaid") return false;
+  const terms = normalizePaymentTerms(p.payment_terms);
+  if (terms === "same_day") {
+    return hasLessonEnded(p, now, todayIso);
+  }
+  const dueDate = computePaymentDueDate(p.event_date, terms);
+  return todayIso > dueDate;
+}
+
+/**
+ * Groups all overdue unpaid lessons and performances by `customer_id`, sorted oldest due date first.
+ */
+export function groupUnpaidOverdueEvents(
+  performances: readonly Performance[],
+  now: Date = new Date(),
+  todayIso: string = localTodayIso(now),
+): Map<number, Performance[]> {
+  const map = new Map<number, Performance[]>();
+  for (const p of performances) {
+    if (!isUnpaidOverdueEvent(p, now, todayIso)) continue;
+    const list = map.get(p.customer_id);
+    if (list) {
+      list.push(p);
+    } else {
+      map.set(p.customer_id, [p]);
+    }
+  }
+  for (const list of map.values()) {
+    list.sort((a, b) => {
+      const aDue = computePaymentDueDate(a.event_date, a.payment_terms);
+      const bDue = computePaymentDueDate(b.event_date, b.payment_terms);
+      return (
+        aDue.localeCompare(bDue) ||
+        a.event_date.localeCompare(b.event_date) ||
+        (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99") ||
+        a.id - b.id
+      );
+    });
+  }
+  return map;
+}
+
+/**
+ * Backwards-compatible helper checking overdue unpaid vocal lessons specifically.
  */
 export function isUnpaidEndedVocalLesson(
   p: Pick<
     Performance,
-    "event_kind" | "product_key" | "event_date" | "event_time" | "duration_minutes" | "status" | "payment_status"
+    "event_kind" | "product_key" | "event_date" | "event_time" | "duration_minutes" | "status" | "payment_status" | "payment_terms"
   >,
   products: Record<string, AppConfigProductSummary>,
   now: Date = new Date(),
   todayIso: string = localTodayIso(now),
 ): boolean {
   if (!isVocalLessonEvent(p, products)) return false;
-  if (p.status === "canceled") return false;
-  if ((p.payment_status ?? "unpaid") !== "unpaid") return false;
-  return hasLessonEnded(p, now, todayIso);
+  return isUnpaidOverdueEvent(p, now, todayIso);
 }
 
 /**
- * Groups all unpaid ended vocal lessons by `customer_id`, sorted oldest-first per student.
+ * Backwards-compatible helper grouping overdue unpaid vocal lessons by `customer_id`.
  */
 export function groupUnpaidEndedVocalLessons(
   performances: readonly Performance[],

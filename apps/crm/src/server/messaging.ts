@@ -1,4 +1,5 @@
 import { resolveProductPaymentLink } from "../shared/paymentLinks.js";
+import { computePaymentDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
 import type {
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
@@ -198,13 +199,28 @@ export function computePendingPaymentReminders(
         : Boolean(p.payment_reminders_enabled);
     if (!beforeEnabled && !afterEnabled) continue;
 
-    // daysDiff = event_date - today: +1 means tomorrow (day-before), <= -1 means yesterday or earlier (day-after)
-    const daysDiff = daysBetweenIso(todayIsoDate, p.event_date);
+    const terms = normalizePaymentTerms(p.payment_terms);
+    const dueDate = computePaymentDueDate(p.event_date, terms);
+
+    // eventDaysDiff = event_date - today (+1 means tomorrow)
+    // dueDaysDiff = dueDate - today (<= -1 means payment due date has passed)
+    const eventDaysDiff = daysBetweenIso(todayIsoDate, p.event_date);
+    const dueDaysDiff = daysBetweenIso(todayIsoDate, dueDate);
     let phase: PaymentReminderPhase | null = null;
 
-    if (daysDiff === 1 && beforeEnabled && !p.payment_reminder_before_sent_at) {
+    if (
+      terms === "same_day" &&
+      eventDaysDiff === 1 &&
+      beforeEnabled &&
+      !p.payment_reminder_before_sent_at
+    ) {
       phase = "before";
-    } else if (daysDiff <= -1 && daysDiff >= -60 && afterEnabled && !p.payment_reminder_after_sent_at) {
+    } else if (
+      dueDaysDiff <= -1 &&
+      dueDaysDiff >= -60 &&
+      afterEnabled &&
+      !p.payment_reminder_after_sent_at
+    ) {
       phase = "after";
     }
 
@@ -230,6 +246,8 @@ export function computePendingPaymentReminders(
       event_date: p.event_date,
       event_time: p.event_time,
       price_ils: p.price_ils,
+      payment_terms: terms,
+      payment_due_date: dueDate,
       phase,
       payment_link: prepared.paymentLink,
       message_text: prepared.text,
@@ -238,9 +256,12 @@ export function computePendingPaymentReminders(
     });
   }
 
-  // Day-after overdue reminders first (oldest first), then day-before reminders
+  // Day-after overdue reminders first (oldest due date first), then day-before reminders
   items.sort((a, b) => {
     if (a.phase !== b.phase) return a.phase === "after" ? -1 : 1;
+    const aDue = a.payment_due_date ?? a.event_date;
+    const bDue = b.payment_due_date ?? b.event_date;
+    if (aDue !== bDue) return aDue.localeCompare(bDue);
     if (a.event_date !== b.event_date) return a.event_date.localeCompare(b.event_date);
     return a.performance_id - b.performance_id;
   });

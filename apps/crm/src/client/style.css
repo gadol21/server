@@ -4460,6 +4460,7 @@ dialog.drawer-dialog::backdrop {
 .perf-kind-pill,
 .perf-recurring-pill,
 .perf-pay-pill,
+.perf-terms-pill,
 .upcoming-recurring-tag {
   display: inline-flex;
   align-items: center;
@@ -4467,6 +4468,11 @@ dialog.drawer-dialog::backdrop {
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 700;
+}
+.perf-terms-pill {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border: 1px solid var(--line-soft);
 }
 .perf-kind-pill {
   background: color-mix(in srgb, var(--meeting) 14%, var(--card));
@@ -5246,6 +5252,44 @@ dialog.drawer-dialog::backdrop {
   padding: 6px 10px;
   padding-inline-start: 30px;
   font-size: 13px;
+}
+.sumit-checklist-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.sumit-checklist-quick-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sumit-selected-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  color: var(--ink);
+}
+.sumit-selected-summary.is-exact {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok-ink);
+}
+.sumit-match-ok {
+  font-weight: 700;
+}
+.sumit-terms-tag {
+  margin-inline-start: 6px;
 }
 .sumit-event-check-row,
 .sumit-event-checklist .check-row {

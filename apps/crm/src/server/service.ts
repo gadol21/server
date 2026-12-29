@@ -30,6 +30,7 @@ import type {
   PaymentReminderItem,
   PaymentSource,
   PaymentStatus,
+  PaymentTerms,
   Performance,
   ProductConfig,
   ProductKind,
@@ -244,6 +245,7 @@ export interface ApproveCalendarLessonImportData {
   activate_customer?: boolean;
   payment_reminder_before_enabled?: boolean;
   payment_reminder_after_enabled?: boolean;
+  payment_terms?: PaymentTerms;
   create_recurring_weekly?: boolean;
   series_end_date?: string | null;
 }
@@ -2328,6 +2330,7 @@ export class CrmService {
             ...(data.payment_reminder_after_enabled !== undefined
               ? { payment_reminder_after_enabled: data.payment_reminder_after_enabled }
               : {}),
+            ...(data.payment_terms !== undefined ? { payment_terms: data.payment_terms } : {}),
           },
           existing.google_event_id,
         );
@@ -2375,6 +2378,7 @@ export class CrmService {
           ...(data.payment_reminder_after_enabled !== undefined
             ? { payment_reminder_after_enabled: data.payment_reminder_after_enabled }
             : {}),
+          ...(data.payment_terms !== undefined ? { payment_terms: data.payment_terms } : {}),
         },
         existing.google_event_id,
         cfg,

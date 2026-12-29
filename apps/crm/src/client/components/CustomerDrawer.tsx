@@ -1166,6 +1166,17 @@ export function CustomerDrawer({
                                       {PAYMENT_TERMS_LABELS[p.payment_terms!]}
                                     </span>
                                   )}
+                                  {p.status !== "canceled" &&
+                                    (p.payment_status ?? "unpaid") === "unpaid" &&
+                                    p.payment_reminder_snoozed_until &&
+                                    p.payment_reminder_snoozed_until > todayIso && (
+                                      <span
+                                        className="perf-snoozed-pill tabular-nums"
+                                        title={`תזכורת תשלום נדחתה עד ${fmtDateFull(p.payment_reminder_snoozed_until)}`}
+                                      >
+                                        תזכורת עד {fmtDayMonth(p.payment_reminder_snoozed_until)}
+                                      </span>
+                                    )}
                                 </div>
                               </button>
                             );

@@ -42,6 +42,7 @@ import {
   resolveSumitReceiptSchema,
   sendOfferEmailSchema,
   settingsSchema,
+  snoozePaymentReminderSchema,
   statusSchema,
   unassignSumitReceiptSchema,
   updateActivitySchema,
@@ -536,6 +537,15 @@ export function createApp({
   app.post("/api/payment-reminders/:id/dismiss", async (c) => {
     const performanceId = parsePositiveId(c.req.param("id") ?? "");
     return c.json(await service.dismissPaymentReminder(performanceId));
+  });
+
+  app.post("/api/payment-reminders/:id/snooze", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const { until } = snoozePaymentReminderSchema.parse(body);
+    return c.json(await service.snoozePaymentReminder(performanceId, until));
   });
 
   // ---------------------------------------------------------- Sumit receipts

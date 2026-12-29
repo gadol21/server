@@ -917,6 +917,16 @@ class InMemoryCrmStore implements CrmStorePort {
     return this.withCustomerInfo(p);
   }
 
+  async snoozePerformanceReminder(
+    performanceId: number,
+    untilIso: string | null,
+  ): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    p.payment_reminder_snoozed_until = untilIso;
+    return this.withCustomerInfo(p);
+  }
+
   async updatePerformanceSheetSync(
     performanceId: number,
     sync: {

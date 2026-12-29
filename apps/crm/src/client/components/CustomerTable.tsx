@@ -1,7 +1,9 @@
 import { resolveCustomerContact } from "../../shared/contact.js";
+import type { PaymentReminderSnoozePreset } from "../../shared/paymentTerms.js";
 import type {
   AppConfigProductSummary,
   Customer,
+  PaymentReminderItem,
   Performance,
   StatusConfig,
   SumitReceiptRecord,
@@ -17,11 +19,13 @@ import {
 import { statusToneClass } from "../statusTone.js";
 import type { WorkspaceTab } from "../urlState.js";
 import { Icon } from "./Icon.js";
+import { SnoozeReminderMenu } from "./SnoozeReminderMenu.js";
 
 export interface CustomerTableProps {
   customers: readonly Customer[];
   performances?: readonly Performance[];
   unpaidLessonsByCustomerId?: ReadonlyMap<number, readonly Performance[]>;
+  afterPaymentReminderByPerfId?: ReadonlyMap<number, PaymentReminderItem>;
   pendingReceiptsByCustomerId?: ReadonlyMap<number, readonly SumitReceiptRecord[]>;
   totalCount: number;
   activeCount: number;
@@ -34,11 +38,18 @@ export interface CustomerTableProps {
   loadError?: string | null;
   updatingStatusId?: number | null;
   snoozingId?: number | null;
+  snoozingUnpaidCustomerId?: number | null;
   markingPaidId?: number | null;
   onRetryLoad?: () => void;
   onOpenCustomer: (id: number) => void;
   onStatusChange: (id: number, status: string) => void;
   onSnoozeCustomer: (id: number, days: number) => void;
+  onSnoozeUnpaidEvents?: (
+    customerId: number,
+    events: readonly Performance[],
+    preset: PaymentReminderSnoozePreset,
+    untilIso: string,
+  ) => void;
   onMarkLessonPaid?: (lesson: Performance) => void;
   onOpenPaymentLink?: (performanceId: number) => void;
   onEditPerformance?: (performance: Performance) => void;
@@ -77,6 +88,7 @@ export function CustomerTable({
   customers,
   performances = [],
   unpaidLessonsByCustomerId,
+  afterPaymentReminderByPerfId,
   pendingReceiptsByCustomerId,
   totalCount,
   activeCount,
@@ -89,11 +101,13 @@ export function CustomerTable({
   loadError = null,
   updatingStatusId = null,
   snoozingId = null,
+  snoozingUnpaidCustomerId = null,
   markingPaidId = null,
   onRetryLoad,
   onOpenCustomer,
   onStatusChange,
   onSnoozeCustomer,
+  onSnoozeUnpaidEvents,
   onMarkLessonPaid,
   onOpenPaymentLink,
   onEditPerformance,
@@ -471,7 +485,9 @@ export function CustomerTable({
                                 disabled={isMarkingPaid}
                                 onClick={() => onOpenPaymentLink(singleUnpaid.id)}
                               >
-                                קישור תשלום
+                                {afterPaymentReminderByPerfId?.has(singleUnpaid.id)
+                                  ? "תזכורת וואטסאפ"
+                                  : "קישור תשלום"}
                               </button>
                             )}
                           </>
@@ -483,6 +499,17 @@ export function CustomerTable({
                           >
                             הסדר תשלומים
                           </button>
+                        )}
+                        {onSnoozeUnpaidEvents && (
+                          <SnoozeReminderMenu
+                            todayIso={todayIso}
+                            disabled={isMarkingPaid || snoozingUnpaidCustomerId === c.id}
+                            variant="compact"
+                            menuLabel={`דחיית תזכורת תשלום ל${c.full_name}`}
+                            onSelect={(preset, until) =>
+                              onSnoozeUnpaidEvents(c.id, unpaidLessons, preset, until)
+                            }
+                          />
                         )}
                       </div>
                     </>

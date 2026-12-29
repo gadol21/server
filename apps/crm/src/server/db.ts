@@ -229,6 +229,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     payment_reminder_before_sent_at VARCHAR(32) NULL,
     payment_reminder_after_sent_at VARCHAR(32) NULL,
     payment_reminder_dismissed_at VARCHAR(32) NULL,
+    payment_reminder_snoozed_until VARCHAR(20) NULL,
     payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0,
     payment_reminder_before_enabled TINYINT(1) NOT NULL DEFAULT 0,
     payment_reminder_after_enabled TINYINT(1) NOT NULL DEFAULT 0,
@@ -576,6 +577,7 @@ interface PerformanceRow extends RowDataPacket {
   payment_reminder_before_sent_at?: string | null;
   payment_reminder_after_sent_at?: string | null;
   payment_reminder_dismissed_at?: string | null;
+  payment_reminder_snoozed_until?: string | null;
   payment_reminders_enabled?: number;
   payment_reminder_before_enabled?: number;
   payment_reminder_after_enabled?: number;
@@ -904,6 +906,7 @@ function rowToPerformance(row: PerformanceRow): Performance {
     payment_reminder_before_sent_at: row.payment_reminder_before_sent_at ?? null,
     payment_reminder_after_sent_at: row.payment_reminder_after_sent_at ?? null,
     payment_reminder_dismissed_at: row.payment_reminder_dismissed_at ?? null,
+    payment_reminder_snoozed_until: row.payment_reminder_snoozed_until ?? null,
     payment_reminders_enabled: beforeEnabled || afterEnabled,
     payment_reminder_before_enabled: beforeEnabled,
     payment_reminder_after_enabled: afterEnabled,
@@ -1221,6 +1224,7 @@ export interface PerformanceUpdateData {
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
   paid_at?: string | null;
+  payment_reminder_snoozed_until?: string | null;
   mark_series_exception?: boolean;
 }
 
@@ -1473,6 +1477,7 @@ export class CrmStore {
       ["payment_reminder_before_sent_at", "ALTER TABLE performances ADD COLUMN payment_reminder_before_sent_at VARCHAR(32) NULL"],
       ["payment_reminder_after_sent_at", "ALTER TABLE performances ADD COLUMN payment_reminder_after_sent_at VARCHAR(32) NULL"],
       ["payment_reminder_dismissed_at", "ALTER TABLE performances ADD COLUMN payment_reminder_dismissed_at VARCHAR(32) NULL"],
+      ["payment_reminder_snoozed_until", "ALTER TABLE performances ADD COLUMN payment_reminder_snoozed_until VARCHAR(20) NULL"],
       ["payment_reminders_enabled", "ALTER TABLE performances ADD COLUMN payment_reminders_enabled TINYINT(1) NOT NULL DEFAULT 0"],
       ["sheet_synced_at", "ALTER TABLE performances ADD COLUMN sheet_synced_at VARCHAR(32) NULL"],
       ["sheet_row_tab", "ALTER TABLE performances ADD COLUMN sheet_row_tab VARCHAR(32) NULL"],
@@ -2649,6 +2654,13 @@ export class CrmStore {
           updates.push("paid_at = ?");
           values.push(data.paid_at);
         }
+        if (data.payment_reminder_snoozed_until !== undefined) {
+          updates.push("payment_reminder_snoozed_until = ?");
+          values.push(data.payment_reminder_snoozed_until);
+        } else if (data.payment_status === "paid" || data.payment_status === "waived") {
+          updates.push("payment_reminder_snoozed_until = ?");
+          values.push(null);
+        }
         if (
           data.payment_status !== undefined &&
           data.payment_status !== "paid" &&
@@ -3284,6 +3296,7 @@ export class CrmStore {
     const q = conn ?? this.pool;
     const updatedAt = nowIso(this.tz);
     if (data.clear_payment_links || data.payment_status !== "paid") {
+      const clearSnooze = data.payment_status === "waived";
       await q.execute(
         `UPDATE performances
          SET payment_status = ?,
@@ -3292,6 +3305,7 @@ export class CrmStore {
              sumit_doc_id = NULL,
              sumit_doc_number = NULL,
              sheet_consolidated_by_doc_id = NULL,
+             ${clearSnooze ? "payment_reminder_snoozed_until = NULL," : ""}
              updated_at = ?
          WHERE id = ?`,
         [data.payment_status, data.payment_source, data.paid_at, updatedAt, performanceId],
@@ -3305,6 +3319,7 @@ export class CrmStore {
              sumit_doc_id = COALESCE(?, sumit_doc_id),
              sumit_doc_number = COALESCE(?, sumit_doc_number),
              sheet_consolidated_by_doc_id = COALESCE(?, sheet_consolidated_by_doc_id),
+             payment_reminder_snoozed_until = NULL,
              updated_at = ?
          WHERE id = ?`,
         [
@@ -3351,6 +3366,18 @@ export class CrmStore {
     await this.pool.execute(
       "UPDATE performances SET payment_reminder_dismissed_at = ?, updated_at = ? WHERE id = ?",
       [now, now, performanceId],
+    );
+    return this.getPerformance(performanceId);
+  }
+
+  async snoozePerformanceReminder(
+    performanceId: number,
+    untilIso: string | null,
+  ): Promise<Performance> {
+    const now = nowIso(this.tz);
+    await this.pool.execute(
+      "UPDATE performances SET payment_reminder_snoozed_until = ?, updated_at = ? WHERE id = ?",
+      [untilIso, now, performanceId],
     );
     return this.getPerformance(performanceId);
   }
@@ -3526,7 +3553,8 @@ export class CrmStore {
     await q.execute(
       `UPDATE performances
        SET payment_reminder_before_sent_at = NULL,
-           payment_reminder_dismissed_at = NULL
+           payment_reminder_dismissed_at = NULL,
+           payment_reminder_snoozed_until = NULL
        WHERE id = ?`,
       [performanceId],
     );

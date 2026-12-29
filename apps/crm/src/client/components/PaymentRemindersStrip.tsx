@@ -1,12 +1,18 @@
 import { useState } from "react";
+import {
+  PAYMENT_REMINDER_SNOOZE_LABELS,
+  type PaymentReminderSnoozePreset,
+} from "../../shared/paymentTerms.js";
 import type { PaymentReminderItem } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
-import { fmtCurrencyIls, fmtDayMonth } from "../dateUtils.js";
+import { fmtCurrencyIls, fmtDayMonth, localTodayIso } from "../dateUtils.js";
 import { Icon } from "./Icon.js";
+import { SnoozeReminderMenu } from "./SnoozeReminderMenu.js";
 import { useToast } from "./Toast.js";
 
 export interface PaymentRemindersStripProps {
   reminders: readonly PaymentReminderItem[];
+  todayIso?: string;
   incomeSheetConfigured?: boolean;
   /** When true (e.g., on All Customers or Archive tabs), starts collapsed to keep the workspace calm */
   compactDefault?: boolean;
@@ -31,6 +37,7 @@ function readInitialCollapsePreference(): boolean | null {
 
 export function PaymentRemindersStrip({
   reminders,
+  todayIso,
   incomeSheetConfigured = false,
   compactDefault = false,
   onUpdated,
@@ -46,6 +53,7 @@ export function PaymentRemindersStrip({
 
   if (reminders.length === 0) return null;
 
+  const effectiveTodayIso = todayIso || localTodayIso();
   const isCollapsed = userCollapsePref !== null ? userCollapsePref : compactDefault;
   const visibleReminders = showAllRows ? reminders : reminders.slice(0, INITIAL_VISIBLE_ROWS);
   const hiddenCount = reminders.length - visibleReminders.length;
@@ -131,6 +139,42 @@ export function PaymentRemindersStrip({
     }
   };
 
+  const handleSnooze = async (
+    item: PaymentReminderItem,
+    preset: PaymentReminderSnoozePreset,
+    untilIso: string,
+  ) => {
+    setBusyId(item.performance_id);
+    try {
+      await api("POST", `/api/payment-reminders/${item.performance_id}/snooze`, {
+        until: untilIso,
+      });
+      await onUpdated();
+      toast(
+        `תזכורת התשלום ל${item.customer_name} נדחתה ${PAYMENT_REMINDER_SNOOZE_LABELS[preset]} (${fmtDayMonth(untilIso)})`,
+        "success",
+        {
+          label: "בטל",
+          onClick: async () => {
+            try {
+              await api("POST", `/api/payment-reminders/${item.performance_id}/snooze`, {
+                until: null,
+              });
+              await onUpdated();
+              toast(`דחיית התזכורת ל${item.customer_name} בוטלה`);
+            } catch (err) {
+              toast(getErrorMessage(err), "error");
+            }
+          },
+        },
+      );
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDismiss = async (item: PaymentReminderItem) => {
     setBusyId(item.performance_id);
     try {
@@ -157,7 +201,9 @@ export function PaymentRemindersStrip({
           </div>
           {!isCollapsed && (
             <span className="payment-reminders-sub">
-              לפני או אחרי שיעור שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ
+              {reminders.every((r) => r.phase === "before")
+                ? "שיעורים למחר שטרם שולמו — תצוגה מקדימה לפני שליחה בוואטסאפ"
+                : "לפני או אחרי שיעור שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ"}
             </span>
           )}
         </div>
@@ -241,6 +287,13 @@ export function PaymentRemindersStrip({
                       <Icon name="check-circle" size={14} />
                       <span>סמן כשולם</span>
                     </button>
+                    <SnoozeReminderMenu
+                      todayIso={effectiveTodayIso}
+                      disabled={isBusy}
+                      variant="strip"
+                      menuLabel={`דחיית תזכורת תשלום ל${item.customer_name}`}
+                      onSelect={(preset, until) => handleSnooze(item, preset, until)}
+                    />
                     <button
                       type="button"
                       className="ghost btn-sm muted-btn"

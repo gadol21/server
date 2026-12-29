@@ -60,3 +60,46 @@ export function computePaymentDueDate(
   const due = new Date(Date.UTC(year, month, extraDays));
   return formatUtcIsoDate(due);
 }
+
+export const PAYMENT_REMINDER_SNOOZE_PRESETS = [
+  "tomorrow",
+  "next_week",
+  "next_month",
+] as const;
+
+export type PaymentReminderSnoozePreset = (typeof PAYMENT_REMINDER_SNOOZE_PRESETS)[number];
+
+export const PAYMENT_REMINDER_SNOOZE_LABELS: Record<PaymentReminderSnoozePreset, string> = {
+  tomorrow: "למחר",
+  next_week: "לשבוע הבא",
+  next_month: "לחודש הבא",
+};
+
+/**
+ * Computes the wake-up calendar date (YYYY-MM-DD) for a payment reminder snooze preset:
+ * - `tomorrow`: today + 1 day
+ * - `next_week`: today + 7 days
+ * - `next_month`: same day next calendar month, clamped to the last day of that month
+ */
+export function computeReminderSnoozeDate(
+  todayIso: string,
+  preset: PaymentReminderSnoozePreset,
+): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso.trim());
+  if (!match) return todayIso;
+
+  const year = Number.parseInt(match[1]!, 10);
+  const month = Number.parseInt(match[2]!, 10); // 1..12
+  const day = Number.parseInt(match[3]!, 10);
+
+  if (preset === "tomorrow") {
+    return formatUtcIsoDate(new Date(Date.UTC(year, month - 1, day + 1)));
+  }
+  if (preset === "next_week") {
+    return formatUtcIsoDate(new Date(Date.UTC(year, month - 1, day + 7)));
+  }
+  // `month` (1..12) is the 0-based index of the following calendar month.
+  const targetLastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return formatUtcIsoDate(new Date(Date.UTC(year, month, Math.min(day, targetLastDay))));
+}
+

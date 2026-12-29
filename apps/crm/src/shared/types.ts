@@ -145,6 +145,7 @@ export interface Performance {
   payment_reminder_before_sent_at?: string | null;
   payment_reminder_after_sent_at?: string | null;
   payment_reminder_dismissed_at?: string | null;
+  payment_reminder_snoozed_until?: string | null;
   payment_reminders_enabled?: boolean;
   payment_reminder_before_enabled?: boolean;
   payment_reminder_after_enabled?: boolean;

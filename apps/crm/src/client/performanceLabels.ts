@@ -142,20 +142,31 @@ export function hasLessonEnded(
 }
 
 /**
- * Returns true for any non-canceled unpaid lesson or performance whose payment due date has passed:
+ * Returns true for any non-canceled unpaid lesson or performance whose payment due date has passed
+ * and whose payment reminder is not currently snoozed into the future:
  * - `same_day` (default): once the event has ended (`hasLessonEnded`)
  * - `end_of_month` / `net_30` / `net_45` / `net_60`: strictly after the calculated due date (`todayIso > dueDate`)
  */
 export function isUnpaidOverdueEvent(
   p: Pick<
     Performance,
-    "event_kind" | "event_date" | "event_time" | "duration_minutes" | "status" | "payment_status" | "payment_terms"
+    | "event_kind"
+    | "event_date"
+    | "event_time"
+    | "duration_minutes"
+    | "status"
+    | "payment_status"
+    | "payment_terms"
+    | "payment_reminder_snoozed_until"
   >,
   now: Date = new Date(),
   todayIso: string = localTodayIso(now),
 ): boolean {
   if (p.status === "canceled") return false;
   if ((p.payment_status ?? "unpaid") !== "unpaid") return false;
+  if (p.payment_reminder_snoozed_until && todayIso < p.payment_reminder_snoozed_until) {
+    return false;
+  }
   const terms = normalizePaymentTerms(p.payment_terms);
   if (terms === "same_day") {
     return hasLessonEnded(p, now, todayIso);
@@ -203,7 +214,15 @@ export function groupUnpaidOverdueEvents(
 export function isUnpaidEndedVocalLesson(
   p: Pick<
     Performance,
-    "event_kind" | "product_key" | "event_date" | "event_time" | "duration_minutes" | "status" | "payment_status" | "payment_terms"
+    | "event_kind"
+    | "product_key"
+    | "event_date"
+    | "event_time"
+    | "duration_minutes"
+    | "status"
+    | "payment_status"
+    | "payment_terms"
+    | "payment_reminder_snoozed_until"
   >,
   products: Record<string, AppConfigProductSummary>,
   now: Date = new Date(),

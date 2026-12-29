@@ -514,10 +514,21 @@ export const updatePerformanceSchema = z
     paid_at: nullableIsoDateSchema
       .optional()
       .describe("Updated paid date (YYYY-MM-DD) or null."),
+    payment_reminder_snoozed_until: nullableIsoDateSchema
+      .optional()
+      .describe(
+        "Optional ISO date (YYYY-MM-DD) until which unpaid payment reminders and Today alerts are snoozed, or null to clear.",
+      ),
   })
   .refine((data) => Object.values(data).some((v) => v !== undefined), {
     message: "יש לספק לפחות שדה אחד לעדכון",
   });
+
+export const snoozePaymentReminderSchema = z.object({
+  until: nullableIsoDateSchema.describe(
+    "ISO date (YYYY-MM-DD) until which the payment reminder is snoozed, or null to clear.",
+  ),
+});
 
 export const updatePaymentSchema = z.object({
   payment_status: paymentStatusSchema.describe("New payment status: 'unpaid', 'paid', or 'waived'."),

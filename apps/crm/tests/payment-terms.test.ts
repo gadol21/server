@@ -5,8 +5,10 @@ import {
 } from "../src/client/performanceLabels.js";
 import {
   computePaymentDueDate,
+  computeReminderSnoozeDate,
   isDeferredPaymentTerms,
   normalizePaymentTerms,
+  PAYMENT_REMINDER_SNOOZE_LABELS,
   PAYMENT_TERMS_LABELS,
 } from "../src/shared/paymentTerms.js";
 import type { Customer, Performance, RuntimeConfig } from "../src/shared/types.js";
@@ -15,6 +17,7 @@ import { computePendingPaymentReminders } from "../src/server/messaging.js";
 import {
   createPerformanceSchema,
   createRecurringSeriesSchema,
+  snoozePaymentReminderSchema,
   updatePerformanceSchema,
   updateRecurringSeriesFromDateSchema,
 } from "../src/server/schemas.js";
@@ -356,5 +359,75 @@ describe("payment terms calculation & overdue alerting", () => {
         payment_terms: "net_30",
       }).payment_terms,
     ).toBe("net_30");
+    expect(snoozePaymentReminderSchema.parse({ until: "2026-05-01" }).until).toBe("2026-05-01");
+    expect(snoozePaymentReminderSchema.parse({ until: null }).until).toBeNull();
+    expect(snoozePaymentReminderSchema.safeParse({ until: "invalid-date" }).success).toBe(false);
+    expect(
+      updatePerformanceSchema.parse({ payment_reminder_snoozed_until: "2026-06-01" })
+        .payment_reminder_snoozed_until,
+    ).toBe("2026-06-01");
+  });
+
+  it("computes tomorrow, next_week, and next_month snooze wake-up dates across month-end boundaries", () => {
+    expect(PAYMENT_REMINDER_SNOOZE_LABELS).toEqual({
+      tomorrow: "למחר",
+      next_week: "לשבוע הבא",
+      next_month: "לחודש הבא",
+    });
+    expect(computeReminderSnoozeDate("2026-04-30", "tomorrow")).toBe("2026-05-01");
+    expect(computeReminderSnoozeDate("2026-12-31", "tomorrow")).toBe("2027-01-01");
+    expect(computeReminderSnoozeDate("2026-04-28", "next_week")).toBe("2026-05-05");
+    expect(computeReminderSnoozeDate("2026-01-31", "next_month")).toBe("2026-02-28");
+    expect(computeReminderSnoozeDate("2024-01-31", "next_month")).toBe("2024-02-29");
+    expect(computeReminderSnoozeDate("2026-03-31", "next_month")).toBe("2026-04-30");
+    expect(computeReminderSnoozeDate("2026-12-29", "next_month")).toBe("2027-01-29");
+  });
+
+  it("hides snoozed unpaid events from Today and payment reminders until the snooze date arrives", () => {
+    const cfg = buildRuntimeConfig();
+    const snoozedLesson = makePerf({
+      id: 71,
+      event_date: "2026-04-05",
+      payment_terms: "same_day",
+      payment_reminder_snoozed_until: "2026-05-10",
+    });
+
+    // Before snooze date (May 9): hidden from Today & payment reminders, even though unpaid
+    expect(
+      isUnpaidOverdueEvent(snoozedLesson, new Date(2026, 4, 9, 12, 0), "2026-05-09"),
+    ).toBe(false);
+    expect(computePendingPaymentReminders([snoozedLesson], cfg, "2026-05-09")).toHaveLength(0);
+
+    // On exact snooze date (May 10): reappears in both Today & payment reminders!
+    expect(
+      isUnpaidOverdueEvent(snoozedLesson, new Date(2026, 4, 10, 9, 0), "2026-05-10"),
+    ).toBe(true);
+    const may10Reminders = computePendingPaymentReminders([snoozedLesson], cfg, "2026-05-10");
+    expect(may10Reminders).toHaveLength(1);
+    expect(may10Reminders[0]?.performance_id).toBe(71);
+    expect(may10Reminders[0]?.phase).toBe("after");
+
+    // Snoozed forward beyond the 60-day post-due window still resurfaces on its wake-up date
+    const longSnoozed = makePerf({
+      id: 72,
+      event_date: "2026-02-01",
+      payment_terms: "same_day",
+      payment_reminder_snoozed_until: "2026-05-15",
+    });
+    expect(computePendingPaymentReminders([longSnoozed], cfg, "2026-05-14")).toHaveLength(0);
+    expect(computePendingPaymentReminders([longSnoozed], cfg, "2026-05-15")).toHaveLength(1);
+
+    // Day-before reminder snoozed to the event day resurfaces on the event day
+    const beforeSnoozedToDay = makePerf({
+      id: 73,
+      event_date: "2026-05-12",
+      payment_terms: "same_day",
+      payment_reminder_before_enabled: true,
+      payment_reminder_snoozed_until: "2026-05-12",
+    });
+    expect(computePendingPaymentReminders([beforeSnoozedToDay], cfg, "2026-05-11")).toHaveLength(0);
+    const dayOfReminders = computePendingPaymentReminders([beforeSnoozedToDay], cfg, "2026-05-12");
+    expect(dayOfReminders).toHaveLength(1);
+    expect(dayOfReminders[0]?.phase).toBe("before");
   });
 });

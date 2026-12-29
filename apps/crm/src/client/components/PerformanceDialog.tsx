@@ -10,6 +10,10 @@ import {
 import { resolveCustomerContact } from "../../shared/contact.js";
 import { resolveProductPaymentLink } from "../../shared/paymentLinks.js";
 import {
+  PAYMENT_REMINDER_SNOOZE_LABELS,
+  type PaymentReminderSnoozePreset,
+} from "../../shared/paymentTerms.js";
+import {
   assessPendingReceiptForLesson,
   findPendingReceiptsForCustomer,
   formatReceiptNumberLabel,
@@ -32,7 +36,13 @@ import {
   type SumitReceiptRecord,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
-import { fmtCurrencyIls, fmtDateFull, fmtDateWithWeekday } from "../dateUtils.js";
+import {
+  fmtCurrencyIls,
+  fmtDateFull,
+  fmtDateWithWeekday,
+  fmtDayMonth,
+  localTodayIso,
+} from "../dateUtils.js";
 import {
   computePaymentDueDate,
   isDeferredPaymentTerms,
@@ -45,6 +55,7 @@ import {
   PERFORMANCE_STATUS_META,
 } from "../performanceLabels.js";
 import { useConfirm } from "./ConfirmDialog.js";
+import { SnoozeReminderMenu } from "./SnoozeReminderMenu.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
 import { ModalDialog } from "./ModalDialog.js";
@@ -391,6 +402,9 @@ export function PerformanceDialog({
   const [sumitDocNumber, setSumitDocNumber] = useState<number | null>(
     () => performance?.sumit_doc_number ?? null,
   );
+  const [snoozedUntil, setSnoozedUntil] = useState<string | null>(
+    () => performance?.payment_reminder_snoozed_until ?? null,
+  );
   const receiptBadgeLabel = useMemo(() => {
     if (sumitDocNumber !== null) {
       return sumitDocId !== null && sumitDocId >= MANUAL_RECEIPT_DOC_ID_BASE
@@ -439,6 +453,7 @@ export function PerformanceDialog({
     setPaidAt(performance?.paid_at ?? null);
     setSumitDocId(performance?.sumit_doc_id ?? null);
     setSumitDocNumber(performance?.sumit_doc_number ?? null);
+    setSnoozedUntil(performance?.payment_reminder_snoozed_until ?? null);
     setReceiptChoiceTouched(false);
     setSelectedReceiptDocId(null);
 
@@ -459,6 +474,7 @@ export function PerformanceDialog({
     setPaidAt(performance.paid_at ?? null);
     setSumitDocId(performance.sumit_doc_id ?? null);
     setSumitDocNumber(performance.sumit_doc_number ?? null);
+    setSnoozedUntil(performance.payment_reminder_snoozed_until ?? null);
     setForm((prev) => ({
       ...prev,
       paymentStatus: performance.payment_status ?? prev.paymentStatus,
@@ -803,6 +819,7 @@ export function PerformanceDialog({
       setPaidAt(updated.paid_at ?? null);
       setSumitDocId(updated.sumit_doc_id ?? null);
       setSumitDocNumber(updated.sumit_doc_number ?? null);
+      setSnoozedUntil(updated.payment_reminder_snoozed_until ?? null);
 
       const baseMsg =
         nextStatus === "paid"
@@ -822,6 +839,36 @@ export function PerformanceDialog({
       } else {
         toast(baseMsg, "success");
       }
+      await onSaved(performance.customer_id);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
+
+  const handleSnoozeReminder = async (
+    untilIso: string | null,
+    preset?: PaymentReminderSnoozePreset,
+  ) => {
+    if (!performance || paymentBusy) return;
+    setPaymentBusy(true);
+    try {
+      const updated = await api<Performance>(
+        "POST",
+        `/api/payment-reminders/${performance.id}/snooze`,
+        { until: untilIso },
+      );
+      setSnoozedUntil(updated.payment_reminder_snoozed_until ?? untilIso);
+      toast(
+        untilIso
+          ? `תזכורת התשלום נדחתה ${preset ? PAYMENT_REMINDER_SNOOZE_LABELS[preset] : ""} (${fmtDayMonth(untilIso)})`.replace(
+              /\s+/g,
+              " ",
+            )
+          : "דחיית תזכורת התשלום בוטלה",
+        "success",
+      );
       await onSaved(performance.customer_id);
     } catch (err) {
       toast(getErrorMessage(err), "error");
@@ -2121,6 +2168,21 @@ export function PerformanceDialog({
                     {receiptBadgeLabel && (
                       <span className="muted-inline tabular-nums">{receiptBadgeLabel}</span>
                     )}
+                    {form.paymentStatus === "unpaid" &&
+                      snoozedUntil &&
+                      snoozedUntil > localTodayIso() && (
+                        <span className="perf-snoozed-pill tabular-nums">
+                          <span>תזכורת נדחתה עד {fmtDateFull(snoozedUntil)}</span>
+                          <button
+                            type="button"
+                            className="perf-snoozed-clear"
+                            disabled={paymentBusy}
+                            onClick={() => void handleSnoozeReminder(null)}
+                          >
+                            בטל דחייה
+                          </button>
+                        </span>
+                      )}
                   </div>
 
                   <p className="field-hint">
@@ -2166,6 +2228,15 @@ export function PerformanceDialog({
                             <Icon name="receipt" size={14} />
                             <span>תעד קבלה ידנית</span>
                           </button>
+                        )}
+                        {form.paymentStatus === "unpaid" && (
+                          <SnoozeReminderMenu
+                            todayIso={localTodayIso()}
+                            disabled={paymentBusy}
+                            variant="dialog"
+                            menuLabel={`דחיית תזכורת ל${performance.customer_name}`}
+                            onSelect={(preset, until) => handleSnoozeReminder(until, preset)}
+                          />
                         )}
                       </>
                     ) : (

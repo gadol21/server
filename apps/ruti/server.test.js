@@ -49,24 +49,25 @@ async function startServer(t, extraEnv = {}) {
     if (ownsDataDir) fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
+  let stdout = '';
   let stderr = '';
   child.stderr.on('data', (chunk) => {
     stderr += chunk.toString();
   });
 
   await new Promise((resolve, reject) => {
-    let stdout = '';
     const timer = setTimeout(() => {
       reject(new Error(`Server did not start in time.\nstdout: ${stdout}\nstderr: ${stderr}`));
     }, 5000);
 
-    child.stdout.on('data', (chunk) => {
+    const onStdout = (chunk) => {
       stdout += chunk.toString();
       if (stdout.includes(`http://localhost:${port}`)) {
         clearTimeout(timer);
         resolve();
       }
-    });
+    };
+    child.stdout.on('data', onStdout);
 
     child.on('exit', (code, signal) => {
       clearTimeout(timer);
@@ -74,14 +75,14 @@ async function startServer(t, extraEnv = {}) {
     });
   });
 
-  return { base: `http://127.0.0.1:${port}`, dataDir, stop };
+  return { base: `http://127.0.0.1:${port}`, dataDir, stop, getStdout: () => stdout };
 }
 
-function sampleMenus(dishName = 'פילה סלמון') {
+function sampleMenus(dishName = 'פילה סלמון', menuDate = '2026-12-27') {
   return {
     bistro: {
       id: 1,
-      menu_date: '2026-12-27',
+      menu_date: menuDate,
       is_active: true,
       dishes: [
         {
@@ -200,7 +201,7 @@ async function startMockUpstreams(t, state) {
       res.end(
         JSON.stringify({
           status: 1,
-          data: { success: true, menus: sampleMenus(state.dishName) },
+          data: { success: true, menus: sampleMenus(state.dishName, state.menuDate) },
         }),
       );
       return;
@@ -290,6 +291,7 @@ test('reuses session_id, access_code, and rotated MyTower cookie across expiry a
     MYTOWER_RESTAURANT_URL: mock.mytowerUrl,
     MYTOWER_COOKIE: 'mt_cookie_1',
     CACHE_MS: '50',
+    SESSION_KEEPALIVE_MS: '0',
   };
 
   const srv1 = await startServer(t, envBase);
@@ -384,4 +386,110 @@ test('reuses session_id, access_code, and rotated MyTower cookie across expiry a
   assert.equal(r9.status, 200);
   assert.match(mock.lastSeen.mytowerCookie, /PHPSESSID=mt_cookie_3/);
   assert.equal(mock.lastSeen.menusSession, 'sess_5');
+});
+
+test('keepalive pings R2M session while /login is closed and persists last menu across restarts', async (t) => {
+  const mockState = {
+    expectedMyTowerCookie: 'mt_cookie_1',
+    currentAccessCode: 'code_1',
+    validAccessCode: 'code_1',
+    currentSessionId: 'sess_keep',
+    validSessionId: 'sess_keep',
+    closed: false,
+    dishName: 'מנה ראשונה',
+    menuDate: '2026-12-29',
+  };
+  const mock = await startMockUpstreams(t, mockState);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruti-keepalive-test-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+  const envBase = {
+    DATA_DIR: dataDir,
+    R2M_API_BASE: mock.r2mBase,
+    MYTOWER_RESTAURANT_URL: mock.mytowerUrl,
+    MYTOWER_COOKIE: 'mt_cookie_1',
+    CACHE_MS: '60000',
+    SESSION_KEEPALIVE_MS: '80',
+  };
+
+  const srv1 = await startServer(t, envBase);
+  const r1 = await fetch(`${srv1.base}/api/menu`);
+  assert.equal(r1.status, 200);
+  assert.equal(mock.counts.login, 1);
+  assert.equal(mock.counts.menus, 1);
+
+  // Close /login (805) and update the menu dish; keepalive should keep pinging /menus with sess_keep.
+  mockState.closed = true;
+  mockState.dishName = 'תפריט בוקר מוקדם';
+  await new Promise((r) => setTimeout(r, 220));
+  assert.ok(mock.counts.menus >= 2, `expected keepalive pings to /menus, got ${mock.counts.menus}`);
+  assert.equal(mock.counts.login, 1, 'should not re-login while session_id stays valid');
+
+  const r2 = await fetch(`${srv1.base}/api/menu`);
+  assert.equal(r2.status, 200);
+  assert.equal((await r2.json()).sections[0].menu.dishes[0].dish.translations['1'].name, 'תפריט בוקר מוקדם');
+
+  // Even after restart with expired session + closed /login (805), persisted last-menu.json serves 200 stale menu.
+  srv1.stop();
+  await new Promise((r) => setTimeout(r, 100));
+  mockState.validSessionId = 'different_session';
+  const srv2 = await startServer(t, { ...envBase, SESSION_KEEPALIVE_MS: '0' });
+  const r3 = await fetch(`${srv2.base}/api/menu`);
+  assert.equal(r3.status, 200);
+  assert.equal((await r3.json()).sections[0].menu.dishes[0].dish.translations['1'].name, 'תפריט בוקר מוקדם');
+});
+
+test('daily push waits through 805 and stale menu dates, then notifies once today menu arrives', async (t) => {
+  const todayIsrael = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
+  const mockState = {
+    expectedMyTowerCookie: 'mt_cookie_1',
+    currentAccessCode: 'code_1',
+    validAccessCode: 'code_1',
+    currentSessionId: 'sess_push',
+    validSessionId: 'sess_push',
+    closed: true,
+    dishName: 'מנה מאתמול',
+    menuDate: '2020-01-01',
+  };
+  const mock = await startMockUpstreams(t, mockState);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruti-push-test-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const vapid = generateVAPIDKeys();
+  const subsFile = path.join(dataDir, 'subscriptions.json');
+
+  const srv = await startServer(t, {
+    DATA_DIR: dataDir,
+    R2M_API_BASE: mock.r2mBase,
+    MYTOWER_RESTAURANT_URL: mock.mytowerUrl,
+    MYTOWER_COOKIE: 'mt_cookie_1',
+    VAPID_PUBLIC_KEY: vapid.publicKey,
+    VAPID_PRIVATE_KEY: vapid.privateKey,
+    SEND_HOUR: '0',
+    DAILY_CHECK_MS: '40',
+    DAILY_RETRY_MS: '60',
+    CACHE_MS: '20',
+    SESSION_KEEPALIVE_MS: '0',
+    POLL_MS: String(60 * 60 * 1000),
+  });
+
+  // 1. While R2M returns 805 (closed), daily push must NOT claim lastSent for today.
+  await new Promise((r) => setTimeout(r, 150));
+  const stateWhileClosed = fs.existsSync(subsFile) ? JSON.parse(fs.readFileSync(subsFile, 'utf8')) : {};
+  assert.notEqual(stateWhileClosed.lastSent, todayIsrael);
+
+  // 2. Once open, while menu_date is still old (yesterday), daily push still waits.
+  mockState.closed = false;
+  await new Promise((r) => setTimeout(r, 150));
+  const stateWhileOldDate = fs.existsSync(subsFile) ? JSON.parse(fs.readFileSync(subsFile, 'utf8')) : {};
+  assert.notEqual(stateWhileOldDate.lastSent, todayIsrael);
+
+  // 3. As soon as today's menu_date is published, daily push fires once and records lastSent + menu names.
+  mockState.menuDate = todayIsrael;
+  mockState.dishName = 'פילה סלמון טרי';
+  await new Promise((r) => setTimeout(r, 250));
+  const stateAfterPublish = JSON.parse(fs.readFileSync(subsFile, 'utf8'));
+  assert.equal(stateAfterPublish.lastSent, todayIsrael);
+  assert.deepEqual(stateAfterPublish.menu, { date: todayIsrael, names: ['פילה סלמון טרי'] });
+  const pushLogCount = (srv.getStdout().match(/daily push /g) ?? []).length;
+  assert.equal(pushLogCount, 1, `expected daily push to fire exactly once, got ${pushLogCount}`);
 });

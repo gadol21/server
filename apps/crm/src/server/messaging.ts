@@ -188,6 +188,9 @@ export function computePendingPaymentReminders(
     if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
     if (p.skip_automations) continue;
     if (p.payment_reminder_dismissed_at) continue;
+    if (p.payment_reminder_snoozed_until && todayIsoDate < p.payment_reminder_snoozed_until) {
+      continue;
+    }
 
     const beforeEnabled =
       p.payment_reminder_before_enabled !== undefined
@@ -206,18 +209,25 @@ export function computePendingPaymentReminders(
     // dueDaysDiff = dueDate - today (<= -1 means payment due date has passed)
     const eventDaysDiff = daysBetweenIso(todayIsoDate, p.event_date);
     const dueDaysDiff = daysBetweenIso(todayIsoDate, dueDate);
+    const snoozedForToday =
+      Boolean(p.payment_reminder_snoozed_until) &&
+      p.payment_reminder_snoozed_until === todayIsoDate;
+    const withinAfterWindow =
+      dueDaysDiff >= -60 ||
+      (Boolean(p.payment_reminder_snoozed_until) &&
+        daysBetweenIso(todayIsoDate, p.payment_reminder_snoozed_until!) >= -60);
     let phase: PaymentReminderPhase | null = null;
 
     if (
       terms === "same_day" &&
-      eventDaysDiff === 1 &&
+      (eventDaysDiff === 1 || (eventDaysDiff === 0 && snoozedForToday)) &&
       beforeEnabled &&
       !p.payment_reminder_before_sent_at
     ) {
       phase = "before";
     } else if (
       dueDaysDiff <= -1 &&
-      dueDaysDiff >= -60 &&
+      withinAfterWindow &&
       afterEnabled &&
       !p.payment_reminder_after_sent_at
     ) {

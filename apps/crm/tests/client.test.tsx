@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { App } from "../src/client/App.js";
 import { normalizeTime24h } from "../src/client/components/PerformanceDialog.js";
+import { localTodayIso } from "../src/client/dateUtils.js";
+import { computeReminderSnoozeDate } from "../src/shared/paymentTerms.js";
 import type {
   AppStateResponse,
   Customer,
@@ -187,6 +189,11 @@ describe("React CRM client", () => {
         sent_at: "2026-12-10T12:00:00",
       },
     ];
+
+    const snoozedRemindersCache = new Map<
+      number,
+      NonNullable<AppStateResponse["payment_reminders"]>
+    >();
 
     fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -666,6 +673,47 @@ describe("React CRM client", () => {
           ),
         };
         return jsonResponse({ ok: true });
+      }
+      if (method === "POST" && /^\/api\/payment-reminders\/\d+\/snooze$/.test(url)) {
+        const perfId = Number(url.split("/")[3]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as { until?: string | null };
+        const until = body.until ?? null;
+        const target = (state.performances ?? []).find((p) => p.id === perfId);
+        const updated: Performance | null = target
+          ? { ...target, payment_reminder_snoozed_until: until }
+          : null;
+        if (updated) {
+          state = {
+            ...state,
+            performances: (state.performances ?? []).map((p) => (p.id === perfId ? updated : p)),
+          };
+        }
+        if (until) {
+          const removed = (state.payment_reminders ?? []).filter(
+            (r) => r.performance_id === perfId,
+          );
+          if (removed.length > 0) {
+            snoozedRemindersCache.set(perfId, removed);
+          }
+          state = {
+            ...state,
+            payment_reminders: (state.payment_reminders ?? []).filter(
+              (r) => r.performance_id !== perfId,
+            ),
+          };
+        } else {
+          const restored = snoozedRemindersCache.get(perfId);
+          if (restored && restored.length > 0) {
+            snoozedRemindersCache.delete(perfId);
+            state = {
+              ...state,
+              payment_reminders: [...(state.payment_reminders ?? []), ...restored],
+            };
+          }
+        }
+        return jsonResponse(
+          updated ?? { id: perfId, payment_reminder_snoozed_until: until },
+        );
       }
       if (method === "PUT" && /^\/api\/performances\/\d+\/payment$/.test(url)) {
         const perfId = Number(url.split("/")[3]);
@@ -4322,6 +4370,144 @@ describe("React CRM client", () => {
       expect([...payload.performance_ids].sort((a, b) => a - b)).toEqual([600, 601, 602, 603]);
     });
   });
+
+  it("opens 'דחה תזכורת' menu with למחר / לשבוע הבא / לחודש הבא in PaymentRemindersStrip and Today table with Undo", async () => {
+    const user = userEvent.setup();
+    const today = localTodayIso();
+    const nextWeekIso = computeReminderSnoozeDate(today, "next_week");
+    const nextMonthIso = computeReminderSnoozeDate(today, "next_month");
+
+    state.customers = [
+      makeCustomer({
+        id: 71,
+        full_name: "אלה שחר",
+        phone: "052-7778899",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: "",
+      }),
+    ];
+    state.performances = [
+      {
+        id: 710,
+        customer_id: 71,
+        customer_name: "אלה שחר",
+        customer_organization: "",
+        customer_phone: "052-7778899",
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2020-05-10",
+        event_time: "17:00",
+        duration_minutes: 45,
+        location: "זום",
+        price_ils: 220,
+        status: "completed",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        payment_terms: "same_day",
+        payment_reminder_snoozed_until: null,
+        created_at: "2020-05-01T10:00:00",
+        updated_at: null,
+      },
+    ];
+    state.payment_reminders = [
+      {
+        performance_id: 710,
+        customer_id: 71,
+        customer_name: "אלה שחר",
+        customer_phone: "052-7778899",
+        event_kind: "lesson",
+        event_title: "שיעור פיתוח קול",
+        event_date: "2020-05-10",
+        event_time: "17:00",
+        price_ils: 220,
+        payment_terms: "same_day",
+        payment_due_date: "2020-05-10",
+        phase: "after",
+        payment_link: "https://pay.example/710",
+        message_text: "היי אלה, תזכורת לתשלום",
+        whatsapp_url: "https://wa.me/972527778899?text=hi",
+        delivery_mode: "manual_whatsapp",
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. Open 'דחה תזכורת' in PaymentRemindersStrip and inspect all 3 options
+    const strip = screen.getByLabelText("תזכורות תשלום ממתינות");
+    await user.click(within(strip).getByRole("button", { name: /דחה תזכורת/ }));
+
+    const menu = screen.getByRole("menu", { name: /דחיית תזכורת תשלום לאלה שחר/ });
+    expect(within(menu).getByRole("menuitem", { name: /למחר/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /לשבוע הבא/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /לחודש הבא/ })).toBeTruthy();
+
+    // Pick "לשבוע הבא" -> calls POST /api/payment-reminders/710/snooze with nextWeekIso
+    await user.click(within(menu).getByRole("menuitem", { name: /לשבוע הבא/ }));
+
+    await waitFor(() => {
+      const snoozeCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "/api/payment-reminders/710/snooze" &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(snoozeCall).toBeTruthy();
+      expect(JSON.parse(String((snoozeCall![1] as RequestInit).body))).toEqual({
+        until: nextWeekIso,
+      });
+    });
+
+    // Both reminder strip and Today unpaid row clear immediately
+    await waitFor(() => {
+      expect(screen.queryByLabelText("תזכורות תשלום ממתינות")).toBeNull();
+    });
+    expect(screen.getByText("היום טופל במלואו!")).toBeTruthy();
+
+    // Clicking Undo ("בטל") clears snooze and restores both reminder strip & Today row
+    await user.click(await screen.findByRole("button", { name: "בטל" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("תזכורות תשלום ממתינות")).toBeTruthy();
+    });
+
+    // 2. Snooze directly from Today table row using "לחודש הבא"
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    const row = agenda.querySelector('[data-customer-id="71"]') as HTMLElement;
+    await user.click(within(row).getByRole("button", { name: /דחה תזכורת/ }));
+    const rowMenu = screen.getByRole("menu", { name: /דחיית תזכורת תשלום לאלה שחר/ });
+    await user.click(within(rowMenu).getByRole("menuitem", { name: /לחודש הבא/ }));
+
+    await waitFor(() => {
+      const monthCall = [...fetchMock.mock.calls]
+        .reverse()
+        .find(
+          ([url, init]) =>
+            String(url) === "/api/payment-reminders/710/snooze" &&
+            (init as RequestInit | undefined)?.method === "POST",
+        );
+      expect(monthCall).toBeTruthy();
+      expect(JSON.parse(String((monthCall![1] as RequestInit).body))).toEqual({
+        until: nextMonthIso,
+      });
+    });
+
+    // Event remains marked "טרם שולם" in All Customers drawer alongside snooze badge
+    await user.click(document.getElementById("tab-all")!);
+    await user.click(screen.getByRole("button", { name: "אלה שחר" }));
+    const drawer = document.getElementById("customerDrawer")!;
+    await waitFor(() => {
+      expect(drawer.hasAttribute("open")).toBe(true);
+    });
+    expect(within(drawer).getByText("טרם שולם")).toBeTruthy();
+    expect(within(drawer).getByText(/תזכורת עד/)).toBeTruthy();
+  });
 });
+
 
 

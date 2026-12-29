@@ -150,6 +150,7 @@ export type CrmStorePort = Pick<
   | "markPerformancePaymentLinkSent"
   | "markPerformanceReminderSent"
   | "dismissPerformanceReminder"
+  | "snoozePerformanceReminder"
   | "updatePerformanceSheetSync"
   | "listEventsDueForSheetSync"
   | "updatePerformanceGoogleSync"
@@ -3299,6 +3300,13 @@ export class CrmService {
 
   async dismissPaymentReminder(performanceId: number): Promise<Performance> {
     return this.store.dismissPerformanceReminder(performanceId);
+  }
+
+  async snoozePaymentReminder(
+    performanceId: number,
+    untilIso: string | null,
+  ): Promise<Performance> {
+    return this.store.snoozePerformanceReminder(performanceId, untilIso);
   }
 
   // ------------------------------------ Sumit receipt ingestion & correlation

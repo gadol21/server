@@ -3583,6 +3583,24 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     const paidRows = sheet.rowsIn("2026").filter((r) => r.customerB === "גן שקד" && r.dateA !== "טרם");
     expect(paidRows).toHaveLength(1);
     expect(paidRows[0]?.grossD).toBe(1000);
+    // 5. Snoozing a payment reminder persists payment_reminder_snoozed_until and clears on payment
+    const snoozeRes = await app.request(`/api/payment-reminders/${createdPerf.id}/snooze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ until: "2026-07-15" }),
+    });
+    expect(snoozeRes.status).toBe(200);
+    expect(((await snoozeRes.json()) as Performance).payment_reminder_snoozed_until).toBe(
+      "2026-07-15",
+    );
+
+    const unsnoozeRes = await app.request(`/api/payment-reminders/${createdPerf.id}/snooze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ until: null }),
+    });
+    expect(unsnoozeRes.status).toBe(200);
+    expect(((await unsnoozeRes.json()) as Performance).payment_reminder_snoozed_until).toBeNull();
   });
 });
 

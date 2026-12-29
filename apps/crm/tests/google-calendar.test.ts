@@ -522,6 +522,9 @@ class MiniCalendarStore implements CrmStorePort {
   async dismissPerformanceReminder(id: number): Promise<Performance> {
     return this.getPerformance(id);
   }
+  async snoozePerformanceReminder(id: number, _untilIso: string | null): Promise<Performance> {
+    return this.getPerformance(id);
+  }
   async updatePerformanceSheetSync(
     performanceId: number,
     sync: {

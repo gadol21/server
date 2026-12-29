@@ -4,6 +4,12 @@ export type SortKey = "full_name" | "next_contact_date" | "status" | "created_at
 export type SortDir = "asc" | "desc";
 export type NextContactFilter = "" | "overdue_today" | "today" | "week" | "scheduled" | "none";
 
+/**
+ * Sentinel product filter value matching customers with no associated products (`products.length === 0`).
+ * Prefixed with `__` so it can never collide with real product keys (which must start with `[a-z0-9]`).
+ */
+export const NO_PRODUCT_FILTER = "__none__";
+
 export interface TableFilters {
   name: string;
   phone: string;
@@ -87,7 +93,13 @@ export function filterAndSortCustomers(
       return false;
     }
     if (filters.status && c.status !== filters.status) return false;
-    if (filters.product && !c.products.includes(filters.product)) return false;
+    if (filters.product) {
+      if (filters.product === NO_PRODUCT_FILTER) {
+        if (c.products.length > 0) return false;
+      } else if (!c.products.includes(filters.product)) {
+        return false;
+      }
+    }
 
     if (filters.nextContact === "overdue_today") {
       if (!c.next_contact_date || c.next_contact_date > todayIso) return false;

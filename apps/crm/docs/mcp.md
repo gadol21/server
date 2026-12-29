@@ -46,7 +46,7 @@ Discovery & OAuth endpoints exposed when enabled:
 ### Customers
 | Tool | Description |
 |---|---|
-| `list_customers` | List and search customers with filters (`query`, `phone`, `email`, `status`, `product`, `next_contact`), sorting (`sort_by`, `sort_dir`), and pagination (`limit`, `offset`). |
+| `list_customers` | List and search customers with filters (`query`, `phone`, `email`, `status`, `product` — or `"__none__"` for customers with no associated products, `next_contact`), sorting (`sort_by`, `sort_dir`), and pagination (`limit`, `offset`). |
 | `get_customer` | Get a single customer by numeric `id` (optional `include_messages: true`). |
 | `create_customer` | Create a new customer (`full_name` required; all other fields optional). |
 | `update_customer` | Partially modify an existing customer by `id`. Pass `null` or `""` for `next_contact_date` / `followup_due_at` to clear them. |

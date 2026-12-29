@@ -47,6 +47,23 @@ describe("urlState helper", () => {
     expect(parsed.sortDir).toBe("desc");
     expect(parsed.drawerCustomerId).toBe(12);
 
+    const noProductSearch = buildWorkspaceUrlSearch({
+      tab: "all",
+      filters: {
+        name: "",
+        phone: "",
+        email: "",
+        nextContact: "",
+        status: "",
+        product: "__none__",
+      },
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+    });
+    expect(noProductSearch).toBe("?product=__none__");
+    expect(readWorkspaceUrlState(noProductSearch).filters.product).toBe("__none__");
+
     const empty = buildWorkspaceUrlSearch({
       tab: "all",
       filters: {

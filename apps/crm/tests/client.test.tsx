@@ -2097,6 +2097,72 @@ describe("React CRM client", () => {
     expect(screen.getByText("סטטוס: לקוח חם")).toBeTruthy();
   });
 
+  it("filters customers with no associated products via the quick chip and More Filters dropdown", async () => {
+    const user = userEvent.setup();
+    state.customers.push(
+      makeCustomer({
+        id: 21,
+        full_name: "יעל מזרחי",
+        phone: "054-7778899",
+        status: "new",
+        products: [],
+        next_contact_date: "2027-06-01",
+      }),
+      makeCustomer({
+        id: 22,
+        full_name: "רן עם מופע",
+        phone: "054-1234567",
+        status: "active",
+        products: ["sing_along"],
+        next_contact_date: "2027-06-01",
+      }),
+      makeCustomer({
+        id: 23,
+        full_name: "ארכיון מזרחי",
+        phone: "054-0001122",
+        status: "irrelevant",
+        products: [],
+        next_contact_date: null,
+      }),
+    );
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("tab-all")!);
+    const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
+    const audienceGroup = screen.getByRole("group", { name: "סינון לפי סוג איש קשר" });
+
+    // Quick chip appears with count of active customers lacking products (excludes archived customer 23)
+    const noProductChip = within(audienceGroup).getByRole("button", { name: /ללא מוצר/ });
+    expect(noProductChip.textContent).toContain("1");
+
+    await user.click(noProductChip);
+    expect(noProductChip.getAttribute("aria-pressed")).toBe("true");
+    expect(within(agenda).getByRole("button", { name: "יעל מזרחי" })).toBeTruthy();
+    expect(within(agenda).queryByRole("button", { name: "רן עם מופע" })).toBeNull();
+    expect(within(agenda).queryByRole("button", { name: "דנה כהן" })).toBeNull();
+    expect(screen.getByText("ללא מוצר משויך")).toBeTruthy();
+
+    // More Filters product select stays synced with __none__
+    await user.click(document.getElementById("moreFiltersBtn")!);
+    const productSelect = document.getElementById("filterProduct") as HTMLSelectElement;
+    expect(productSelect.value).toBe("__none__");
+
+    // Switching back to "all products" clears the filter and restores customers with products
+    await user.selectOptions(productSelect, "");
+    expect(within(agenda).getByRole("button", { name: "רן עם מופע" })).toBeTruthy();
+    expect(within(agenda).getByRole("button", { name: "יעל מזרחי" })).toBeTruthy();
+
+    // Selecting "ללא מוצר משויך" from the dropdown resets an incompatible audience filter
+    await user.click(document.getElementById("moreFiltersBtn")!); // close popover
+    await user.click(within(audienceGroup).getByRole("button", { name: "תלמידי פיתוח קול" }));
+    await user.click(document.getElementById("moreFiltersBtn")!);
+    await user.selectOptions(document.getElementById("filterProduct") as HTMLSelectElement, "__none__");
+    expect(within(agenda).getByRole("button", { name: "יעל מזרחי" })).toBeTruthy();
+    expect(within(agenda).queryByRole("button", { name: "רן עם מופע" })).toBeNull();
+  });
+
   it("opens PaymentWhatsappDialog preview before wa.me and allows collapsing PaymentRemindersStrip", async () => {
     const user = userEvent.setup();
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);

@@ -34,8 +34,10 @@ import {
   parsePositiveId,
   productSchema,
   pushPreferencesSchema,
+  pushPreferencesUpdateSchema,
   pushStatusSchema,
   pushSubscribeSchema,
+  pushSubscriptionIdSchema,
   pushTestSchema,
   pushUnsubscribeSchema,
   quickProductSchema,
@@ -697,13 +699,29 @@ export function createApp({
     return c.json({ ok: true, ...result });
   });
 
+  app.put("/api/push/subscriptions/:id/preferences", async (c) => {
+    const pm = requirePushManager();
+    const id = pushSubscriptionIdSchema.parse(c.req.param("id"));
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = pushPreferencesSchema.parse(body);
+    return c.json(await pm.updateSubscriptionPreferences(id, parsed));
+  });
+
   app.put("/api/push/preferences", async (c) => {
     const pm = requirePushManager();
     const body = await c.req.json().catch(() => {
       throw new ApiError("JSON לא תקין");
     });
-    const parsed = pushPreferencesSchema.parse(body);
-    return c.json(await pm.updatePreferences(parsed));
+    const { subscription_id, endpoint, ...prefs } = pushPreferencesUpdateSchema.parse(body);
+    if (subscription_id) {
+      return c.json(await pm.updateSubscriptionPreferences(subscription_id, prefs));
+    }
+    if (endpoint) {
+      return c.json(await pm.updateSubscriptionPreferencesByEndpoint(endpoint, prefs));
+    }
+    return c.json(await pm.updatePreferences(prefs));
   });
 
   app.post("/api/push/test", async (c) => {

@@ -798,28 +798,10 @@ export const approveCalendarLessonImportSchema = z.object({
   payment_terms: paymentTermsSchema.optional(),
 });
 
-export const pushSubscribeSchema = z.object({
-  endpoint: trimmedString.min(1, "כתובת התראה לא תקינה").max(2048, "כתובת התראה ארוכה מדי"),
-  keys: z.object({
-    p256dh: trimmedString.min(1, "מפתח הצפנה חסר").max(255),
-    auth: trimmedString.min(1, "מפתח אימות חסר").max(255),
-  }),
-});
-
-export const pushStatusSchema = z.object({
-  endpoint: trimmedString.min(1).max(2048),
-});
-
-export const pushUnsubscribeSchema = z
-  .object({
-    endpoint: trimmedString.min(1).max(2048).optional(),
-    id: trimmedString
-      .regex(/^[a-f0-9]{64}$/i, "מזהה מכשיר לא תקין")
-      .optional(),
-  })
-  .refine((data) => Boolean(data.endpoint || data.id), {
-    message: "יש לציין מכשיר להסרה",
-  });
+export const pushSubscriptionIdSchema = trimmedString.regex(
+  /^[a-f0-9]{64}$/i,
+  "מזהה מכשיר לא תקין",
+);
 
 export const pushPreferencesSchema = z.object({
   morning_digest_enabled: z.boolean(),
@@ -841,6 +823,33 @@ export const pushPreferencesSchema = z.object({
   sumit_receipts_enabled: z.boolean(),
   calendar_and_followups_enabled: z.boolean(),
 });
+
+export const pushPreferencesUpdateSchema = pushPreferencesSchema.extend({
+  subscription_id: pushSubscriptionIdSchema.optional(),
+  endpoint: trimmedString.min(1).max(2048).optional(),
+});
+
+export const pushSubscribeSchema = z.object({
+  endpoint: trimmedString.min(1, "כתובת התראה לא תקינה").max(2048, "כתובת התראה ארוכה מדי"),
+  keys: z.object({
+    p256dh: trimmedString.min(1, "מפתח הצפנה חסר").max(255),
+    auth: trimmedString.min(1, "מפתח אימות חסר").max(255),
+  }),
+  preferences: pushPreferencesSchema.optional(),
+});
+
+export const pushStatusSchema = z.object({
+  endpoint: trimmedString.min(1).max(2048),
+});
+
+export const pushUnsubscribeSchema = z
+  .object({
+    endpoint: trimmedString.min(1).max(2048).optional(),
+    id: pushSubscriptionIdSchema.optional(),
+  })
+  .refine((data) => Boolean(data.endpoint || data.id), {
+    message: "יש לציין מכשיר להסרה",
+  });
 
 export const pushTestSchema = z.object({
   endpoint: trimmedString.min(1).max(2048).optional(),

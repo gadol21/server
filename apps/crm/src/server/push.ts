@@ -49,6 +49,10 @@ export interface PushStorePort {
   updatePushPreferences(
     preferences: PushNotificationPreferences,
   ): Promise<PushNotificationPreferences>;
+  updatePushSubscriptionPreferences(
+    id: string,
+    preferences: PushNotificationPreferences,
+  ): Promise<PushNotificationPreferences | null>;
   listPushSubscriptions(): Promise<StoredPushSubscription[]>;
   hasPushSubscription(endpoint: string): Promise<string | null>;
   upsertPushSubscription(input: {
@@ -57,7 +61,8 @@ export interface PushStorePort {
     auth: string;
     user_agent: string;
     device_label: string;
-  }): Promise<{ id: string; subscriber_count: number }>;
+    preferences?: PushNotificationPreferences;
+  }): Promise<{ id: string; subscriber_count: number; preferences: PushNotificationPreferences }>;
   deletePushSubscriptionByEndpoint(endpoint: string): Promise<boolean>;
   deletePushSubscriptionById(id: string): Promise<boolean>;
   touchPushSubscriptionsSent(ids: readonly string[]): Promise<void>;
@@ -225,7 +230,18 @@ function toSubscriptionSummary(sub: StoredPushSubscription): PushSubscriptionSum
     created_at: sub.created_at,
     last_seen_at: sub.last_seen_at,
     last_sent_at: sub.last_sent_at,
+    preferences: sub.preferences,
   };
+}
+
+function makeSubscriptionDeliveryKey(baseKey: string, subscriptionId: string): string {
+  const suffix = `:s:${subscriptionId.slice(0, 16)}`;
+  const maxBaseLen = 160 - suffix.length;
+  if (baseKey.length <= maxBaseLen) {
+    return `${baseKey}${suffix}`;
+  }
+  const digest = crypto.createHash("sha256").update(baseKey).digest("hex").slice(0, 16);
+  return `${baseKey.slice(0, maxBaseLen - 17)}:${digest}${suffix}`;
 }
 
 export interface PushManagerOptions {
@@ -330,15 +346,41 @@ export class PushManager {
     await this.init();
     const saved = await this.store.updatePushPreferences(preferences);
     console.log(
-      `[push] preferences updated: morning=${saved.morning_digest_enabled ? saved.morning_digest_time : "off"} event=${saved.upcoming_event_enabled ? `${saved.upcoming_event_lead_minutes}m` : "off"} payments=${saved.payment_reminders_enabled ? saved.payment_reminders_time : "off"} sumit=${saved.sumit_receipts_enabled} cal=${saved.calendar_and_followups_enabled}`,
+      `[push] default preferences updated: morning=${saved.morning_digest_enabled ? saved.morning_digest_time : "off"} event=${saved.upcoming_event_enabled ? `${saved.upcoming_event_lead_minutes}m` : "off"} payments=${saved.payment_reminders_enabled ? saved.payment_reminders_time : "off"} sumit=${saved.sumit_receipts_enabled} cal=${saved.calendar_and_followups_enabled}`,
     );
     return saved;
   }
 
+  async updateSubscriptionPreferences(
+    id: string,
+    preferences: PushNotificationPreferences,
+  ): Promise<PushNotificationPreferences> {
+    await this.init();
+    const saved = await this.store.updatePushSubscriptionPreferences(id, preferences);
+    if (!saved) {
+      throw new ApiError("המכשיר לא נמצא ברשימת ההתראות", 404);
+    }
+    console.log(
+      `[push] device preferences updated id=${id.slice(0, 8)}: morning=${saved.morning_digest_enabled ? saved.morning_digest_time : "off"} event=${saved.upcoming_event_enabled ? `${saved.upcoming_event_lead_minutes}m` : "off"} payments=${saved.payment_reminders_enabled ? saved.payment_reminders_time : "off"} sumit=${saved.sumit_receipts_enabled} cal=${saved.calendar_and_followups_enabled}`,
+    );
+    return saved;
+  }
+
+  async updateSubscriptionPreferencesByEndpoint(
+    endpoint: string,
+    preferences: PushNotificationPreferences,
+  ): Promise<PushNotificationPreferences> {
+    return this.updateSubscriptionPreferences(hashPushEndpoint(endpoint), preferences);
+  }
+
   async subscribe(
-    subscription: { endpoint: string; keys: { p256dh: string; auth: string } },
+    subscription: {
+      endpoint: string;
+      keys: { p256dh: string; auth: string };
+      preferences?: PushNotificationPreferences;
+    },
     userAgent: string,
-  ): Promise<{ id: string; subscriber_count: number }> {
+  ): Promise<{ id: string; subscriber_count: number; preferences: PushNotificationPreferences }> {
     await this.init();
     if (!isValidPushEndpoint(subscription.endpoint)) {
       throw new ApiError("כתובת שירות ההתראות אינה נתמכת או אינה מאובטחת", 400);
@@ -350,6 +392,7 @@ export class PushManager {
       auth: subscription.keys.auth,
       user_agent: userAgent,
       device_label: deviceLabel,
+      preferences: subscription.preferences,
     });
     console.log(
       `[push] subscribed device="${deviceLabel}" total=${result.subscriber_count}`,
@@ -481,28 +524,43 @@ export class PushManager {
     );
   }
 
+  private async filterClaimedSubscriptions(
+    subs: readonly StoredPushSubscription[],
+    baseDeliveryKey: string,
+    category: PushNotificationCategory,
+  ): Promise<StoredPushSubscription[]> {
+    const claimed: StoredPushSubscription[] = [];
+    for (const sub of subs) {
+      const deliveryKey = makeSubscriptionDeliveryKey(baseDeliveryKey, sub.id);
+      const ok = await this.store.claimPushDelivery(deliveryKey, category);
+      if (ok) {
+        claimed.push(sub);
+      }
+    }
+    return claimed;
+  }
+
   async handleRealtimeEvent(event: PushRealtimeEvent): Promise<boolean> {
     try {
       await this.init();
       const category = realtimeCategoryForKind(event.kind);
       if (!category) return false;
 
-      const prefs = await this.getPreferences();
-      if (category === "sumit_receipts" && !prefs.sumit_receipts_enabled) return false;
-      if (category === "calendar_and_followups" && !prefs.calendar_and_followups_enabled) {
-        return false;
-      }
-
       const subs = await this.store.listPushSubscriptions();
-      if (subs.length === 0) return false;
+      const eligibleSubs = subs.filter((sub) =>
+        category === "sumit_receipts"
+          ? sub.preferences.sumit_receipts_enabled
+          : sub.preferences.calendar_and_followups_enabled,
+      );
+      if (eligibleSubs.length === 0) return false;
 
       const { date } = localDateTimeParts(this.now(), this.store.tz);
       const dedupeKey =
         event.dedupeKey ||
         `rt:${event.kind}:${date}:${crypto.createHash("sha256").update(event.body).digest("hex").slice(0, 16)}`;
 
-      const claimed = await this.store.claimPushDelivery(dedupeKey, category);
-      if (!claimed) return false;
+      const targetSubs = await this.filterClaimedSubscriptions(eligibleSubs, dedupeKey, category);
+      if (targetSubs.length === 0) return false;
 
       const payload: PushNotificationPayload = {
         title: event.title?.trim() || defaultTitleForKind(event.kind),
@@ -513,7 +571,7 @@ export class PushManager {
         category,
       };
 
-      const res = await this.sendToSubscriptions(subs, payload);
+      const res = await this.sendToSubscriptions(targetSubs, payload);
       return res.sent > 0;
     } catch (err) {
       console.warn(
@@ -542,48 +600,50 @@ export class PushManager {
     const subs = await this.store.listPushSubscriptions();
     if (subs.length === 0) return;
 
-    const prefs = await this.getPreferences();
-    const needsAnyScheduled =
-      prefs.morning_digest_enabled ||
-      prefs.upcoming_event_enabled ||
-      prefs.payment_reminders_enabled;
-    if (!needsAnyScheduled) return;
-
     const { date: today, minutesOfDay } = localDateTimeParts(now, this.store.tz);
-    const cfg = await this.store.loadRuntimeConfig();
 
-    // 1. Morning Digest (once per day, silent if nothing actionable today)
-    if (prefs.morning_digest_enabled) {
-      const targetMin = parseTimeToMinutes(prefs.morning_digest_time);
-      if (
+    const morningDigestDueSubs = subs.filter((sub) => {
+      if (!sub.preferences.morning_digest_enabled) return false;
+      const targetMin = parseTimeToMinutes(sub.preferences.morning_digest_time);
+      return (
         targetMin !== null &&
         minutesOfDay >= targetMin &&
         minutesOfDay < targetMin + CATCHUP_WINDOW_MINUTES
-      ) {
-        await this.maybeSendMorningDigest(today, cfg, subs);
-      }
-    }
-
-    // 2. Upcoming Event Reminders (N minutes before scheduled performance or lesson)
-    if (prefs.upcoming_event_enabled) {
-      await this.maybeSendUpcomingEventReminders(
-        today,
-        minutesOfDay,
-        prefs.upcoming_event_lead_minutes,
-        cfg,
-        subs,
       );
-    }
+    });
 
-    // 3. Daily Payment Reminders Summary (once per day at configured time)
-    if (prefs.payment_reminders_enabled) {
-      const targetMin = parseTimeToMinutes(prefs.payment_reminders_time);
-      if (
+    const upcomingEventSubs = subs.filter((sub) => sub.preferences.upcoming_event_enabled);
+
+    const paymentRemindersDueSubs = subs.filter((sub) => {
+      if (!sub.preferences.payment_reminders_enabled) return false;
+      const targetMin = parseTimeToMinutes(sub.preferences.payment_reminders_time);
+      return (
         targetMin !== null &&
         minutesOfDay >= targetMin &&
         minutesOfDay < targetMin + CATCHUP_WINDOW_MINUTES
-      ) {
-        await this.maybeSendPaymentRemindersSummary(today, cfg, subs);
+      );
+    });
+
+    if (
+      morningDigestDueSubs.length > 0 ||
+      upcomingEventSubs.length > 0 ||
+      paymentRemindersDueSubs.length > 0
+    ) {
+      const cfg = await this.store.loadRuntimeConfig();
+
+      // 1. Morning Digest (once per day per device, silent if nothing actionable today)
+      if (morningDigestDueSubs.length > 0) {
+        await this.maybeSendMorningDigest(today, cfg, morningDigestDueSubs);
+      }
+
+      // 2. Upcoming Event Reminders (N minutes before scheduled performance or lesson, per device)
+      if (upcomingEventSubs.length > 0) {
+        await this.maybeSendUpcomingEventReminders(today, minutesOfDay, cfg, upcomingEventSubs);
+      }
+
+      // 3. Daily Payment Reminders Summary (once per day per device at configured time)
+      if (paymentRemindersDueSubs.length > 0) {
+        await this.maybeSendPaymentRemindersSummary(today, cfg, paymentRemindersDueSubs);
       }
     }
 
@@ -657,15 +717,19 @@ export class PushManager {
 
     if (parts.length === 0) return;
 
-    const claimed = await this.store.claimPushDelivery(`morning_digest:${today}`, "morning_digest");
-    if (!claimed) return;
+    const targetSubs = await this.filterClaimedSubscriptions(
+      subs,
+      `morning_digest:${today}`,
+      "morning_digest",
+    );
+    if (targetSubs.length === 0) return;
 
     const url =
       dueCalls.length === 0 && paymentReminders.length === 0 && todayEvents.length > 0
         ? "/?section=performances"
         : "/?view=today";
 
-    await this.sendToSubscriptions(subs, {
+    await this.sendToSubscriptions(targetSubs, {
       title: "בוקר טוב · סדר היום ב-CRM",
       body: parts.join(" · "),
       url,
@@ -678,7 +742,6 @@ export class PushManager {
   private async maybeSendUpcomingEventReminders(
     today: string,
     minutesOfDay: number,
-    leadMinutes: number,
     cfg: RuntimeConfig,
     subs: readonly StoredPushSubscription[],
   ): Promise<void> {
@@ -688,47 +751,65 @@ export class PushManager {
       to: tomorrow,
       status: "scheduled",
     });
+    if (events.length === 0) return;
 
-    for (const perf of events) {
-      if (!perf.event_time) continue;
-      const eventMin = parseTimeToMinutes(perf.event_time);
-      if (eventMin === null) continue;
-
-      const dayOffset = daysBetweenIso(today, perf.event_date);
-      const minutesUntil = dayOffset * 1440 + eventMin - minutesOfDay;
-      if (minutesUntil <= 0 || minutesUntil > leadMinutes) continue;
-
-      const deliveryKey = `event_reminder:${perf.id}:${perf.event_date}T${perf.event_time}:${leadMinutes}`;
-      const claimed = await this.store.claimPushDelivery(deliveryKey, "upcoming_event");
-      if (!claimed) continue;
-
-      const eventTitle = resolveEventTitle(perf, cfg);
-      const roundedMinutes = Math.max(1, Math.round(minutesUntil));
-      const leadLabel =
-        Math.abs(roundedMinutes - leadMinutes) <= 5
-          ? formatLeadTimeHebrew(leadMinutes)
-          : formatLeadTimeHebrew(roundedMinutes);
-
-      const details: string[] = [perf.event_time, perf.customer_name];
-      if (perf.location.trim()) {
-        details.push(perf.location.trim());
+    const subsByLead = new Map<number, StoredPushSubscription[]>();
+    for (const sub of subs) {
+      const lead = sub.preferences.upcoming_event_lead_minutes;
+      const group = subsByLead.get(lead);
+      if (group) {
+        group.push(sub);
+      } else {
+        subsByLead.set(lead, [sub]);
       }
-      if ((perf.payment_status ?? "unpaid") === "unpaid" && (perf.price_ils ?? 0) > 0) {
-        details.push("טרם שולם");
-      }
+    }
 
-      await this.sendToSubscriptions(
-        subs,
-        {
-          title: `בעוד ${leadLabel}: ${eventTitle}`,
-          body: details.join(" · "),
-          url: `/?customer=${perf.customer_id}`,
-          tag: `crm-event-${perf.id}`,
-          renotify: true,
-          category: "upcoming_event",
-        },
-        { ttlSeconds: Math.max(300, minutesUntil * 60), urgency: "high" },
-      );
+    for (const [leadMinutes, groupSubs] of subsByLead.entries()) {
+      for (const perf of events) {
+        if (!perf.event_time) continue;
+        const eventMin = parseTimeToMinutes(perf.event_time);
+        if (eventMin === null) continue;
+
+        const dayOffset = daysBetweenIso(today, perf.event_date);
+        const minutesUntil = dayOffset * 1440 + eventMin - minutesOfDay;
+        if (minutesUntil <= 0 || minutesUntil > leadMinutes) continue;
+
+        const baseKey = `event_reminder:${perf.id}:${perf.event_date}T${perf.event_time}:${leadMinutes}`;
+        const targetSubs = await this.filterClaimedSubscriptions(
+          groupSubs,
+          baseKey,
+          "upcoming_event",
+        );
+        if (targetSubs.length === 0) continue;
+
+        const eventTitle = resolveEventTitle(perf, cfg);
+        const roundedMinutes = Math.max(1, Math.round(minutesUntil));
+        const leadLabel =
+          Math.abs(roundedMinutes - leadMinutes) <= 5
+            ? formatLeadTimeHebrew(leadMinutes)
+            : formatLeadTimeHebrew(roundedMinutes);
+
+        const details: string[] = [perf.event_time, perf.customer_name];
+        if (perf.location.trim()) {
+          details.push(perf.location.trim());
+        }
+        if ((perf.payment_status ?? "unpaid") === "unpaid" && (perf.price_ils ?? 0) > 0) {
+          details.push("טרם שולם");
+        }
+
+        await this.sendToSubscriptions(
+          targetSubs,
+          {
+            title: `בעוד ${leadLabel}: ${eventTitle}`,
+            body: details.join(" · "),
+            url: `/?customer=${perf.customer_id}`,
+            tag: `crm-event-${perf.id}`,
+            renotify: true,
+            category: "upcoming_event",
+          },
+          { ttlSeconds: Math.max(300, minutesUntil * 60), urgency: "high" },
+        );
+      }
     }
   }
 
@@ -741,11 +822,12 @@ export class PushManager {
     const reminders = computePendingPaymentReminders(unpaid, cfg, today);
     if (reminders.length === 0) return;
 
-    const claimed = await this.store.claimPushDelivery(
+    const targetSubs = await this.filterClaimedSubscriptions(
+      subs,
       `payment_reminders:${today}`,
       "payment_reminders",
     );
-    if (!claimed) return;
+    if (targetSubs.length === 0) return;
 
     const names = reminders.map((item) => {
       const phaseNote = item.phase === "before" ? "מחר" : "עבר";
@@ -757,7 +839,7 @@ export class PushManager {
         ? `תזכורת תשלום ממתינה: ${reminders[0]!.customer_name}`
         : `${reminders.length} תזכורות תשלום ממתינות`;
 
-    await this.sendToSubscriptions(subs, {
+    await this.sendToSubscriptions(targetSubs, {
       title,
       body: `לשליחה בוואטסאפ: ${summarizeListHebrew(names, 3)}`,
       url: "/?view=today",

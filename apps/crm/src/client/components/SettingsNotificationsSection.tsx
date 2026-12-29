@@ -22,6 +22,7 @@ import {
   subscribeBrowserPush,
   unsubscribeBrowserPush,
 } from "../pwa.js";
+import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { useToast } from "./Toast.js";
 
@@ -84,6 +85,24 @@ function formatShortTimestamp(iso: string | null): string {
   return `${m[3]}/${m[2]}/${m[1]} · ${m[4]}:${m[5]}`;
 }
 
+function summarizeEnabledPrefs(p: PushNotificationPreferences): string {
+  const count = [
+    p.morning_digest_enabled,
+    p.upcoming_event_enabled,
+    p.payment_reminders_enabled,
+    p.sumit_receipts_enabled,
+    p.calendar_and_followups_enabled,
+  ].filter(Boolean).length;
+  if (count === 5) return "כל 5 סוגי ההתראות פעילים";
+  if (count === 0) return "כל ההתראות מושתקות";
+  if (count === 1) return "סוג התראה 1 פעיל";
+  return `${count} מתוך 5 סוגי התראות פעילים`;
+}
+
+function deviceIconForLabel(label: string): "smartphone" | "monitor" {
+  return /^(Mac|Windows|Linux)\b/i.test(label) ? "monitor" : "smartphone";
+}
+
 function arePrefsEqual(
   a: PushNotificationPreferences,
   b: PushNotificationPreferences,
@@ -137,6 +156,7 @@ export function SettingsNotificationsSection({
 }: SettingsNotificationsSectionProps) {
   const baseId = useId();
   const toast = useToast();
+  const confirm = useConfirm();
 
   const [loading, setLoading] = useState(true);
   const [serverEnabled, setServerEnabled] = useState(false);
@@ -147,6 +167,7 @@ export function SettingsNotificationsSection({
 
   const [currentSubId, setCurrentSubId] = useState<string | null>(null);
   const [currentEndpoint, setCurrentEndpoint] = useState<string | null>(null);
+  const [selectedSubId, setSelectedSubId] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">(() =>
     getNotificationPermission(),
   );
@@ -170,16 +191,27 @@ export function SettingsNotificationsSection({
     }
   }, []);
 
+  const syncSelectedDevice = useCallback(
+    (subs: readonly PushSubscriptionSummary[], preferredId: string | null) => {
+      const target =
+        (preferredId ? subs.find((s) => s.id === preferredId) : undefined) ?? subs[0] ?? null;
+      setSelectedSubId(target?.id ?? null);
+      const nextPrefs = target?.preferences ?? DEFAULT_PREFS;
+      setPrefs(nextPrefs);
+      setBaseline(nextPrefs);
+    },
+    [],
+  );
+
   const refreshPushState = useCallback(async () => {
     try {
       const cfg = await api<PushConfigResponse>("GET", "/api/push/config");
       setServerEnabled(cfg.enabled);
       setPublicKey(cfg.public_key);
-      setPrefs(cfg.preferences);
-      setBaseline(cfg.preferences);
       setSubscriptions(cfg.subscriptions);
       setPermission(getNotificationPermission());
 
+      let matchedSubId: string | null = null;
       if (cfg.enabled && pushSupported) {
         const localSub = await getExistingPushSubscription();
         if (localSub) {
@@ -189,7 +221,8 @@ export function SettingsNotificationsSection({
             { endpoint: localSub.endpoint },
           ).catch(() => ({ subscribed: false, id: null }));
           setCurrentEndpoint(status.subscribed ? localSub.endpoint : null);
-          setCurrentSubId(status.subscribed ? status.id : null);
+          matchedSubId = status.subscribed ? status.id : null;
+          setCurrentSubId(matchedSubId);
         } else {
           setCurrentEndpoint(null);
           setCurrentSubId(null);
@@ -198,18 +231,28 @@ export function SettingsNotificationsSection({
         setCurrentEndpoint(null);
         setCurrentSubId(null);
       }
+
+      syncSelectedDevice(cfg.subscriptions, matchedSubId);
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
       setLoading(false);
     }
-  }, [pushSupported, toast]);
+  }, [pushSupported, syncSelectedDevice, toast]);
 
   useEffect(() => {
     void refreshPushState();
   }, [refreshPushState]);
 
-  const isDirty = useMemo(() => !arePrefsEqual(prefs, baseline), [baseline, prefs]);
+  const selectedSub = useMemo(
+    () => subscriptions.find((s) => s.id === selectedSubId) ?? null,
+    [selectedSubId, subscriptions],
+  );
+
+  const isDirty = useMemo(
+    () => Boolean(selectedSub) && !arePrefsEqual(prefs, baseline),
+    [baseline, prefs, selectedSub],
+  );
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -217,23 +260,26 @@ export function SettingsNotificationsSection({
   }, [isDirty, onDirtyChange]);
 
   const isDeviceSubscribed = Boolean(currentSubId);
+  const editingCurrentDevice = Boolean(selectedSub && selectedSub.id === currentSubId);
 
   const handleEnableDevice = async () => {
     if (!publicKey || togglingDevice) return;
     setTogglingDevice(true);
     try {
       const subPayload = await subscribeBrowserPush(publicKey);
-      const res = await api<{ ok: boolean; id: string; subscriber_count: number }>(
-        "POST",
-        "/api/push/subscribe",
-        subPayload,
-      );
+      const res = await api<{
+        ok: boolean;
+        id: string;
+        subscriber_count: number;
+        preferences?: PushNotificationPreferences;
+      }>("POST", "/api/push/subscribe", subPayload);
       setCurrentEndpoint(subPayload.endpoint);
       setCurrentSubId(res.id);
       setPermission(getNotificationPermission());
       toast("ההתראות הופעלו במכשיר זה ✓", "success");
       const cfg = await api<PushConfigResponse>("GET", "/api/push/config");
       setSubscriptions(cfg.subscriptions);
+      syncSelectedDevice(cfg.subscriptions, res.id);
     } catch (err) {
       setPermission(getNotificationPermission());
       toast(getErrorMessage(err), "error");
@@ -246,17 +292,21 @@ export function SettingsNotificationsSection({
     if (togglingDevice) return;
     setTogglingDevice(true);
     try {
+      const prevSubId = currentSubId;
       const endpoint = (await unsubscribeBrowserPush()) ?? currentEndpoint;
       if (endpoint) {
         await api("POST", "/api/push/unsubscribe", { endpoint });
-      } else if (currentSubId) {
-        await api("POST", "/api/push/unsubscribe", { id: currentSubId });
+      } else if (prevSubId) {
+        await api("POST", "/api/push/unsubscribe", { id: prevSubId });
       }
       setCurrentEndpoint(null);
       setCurrentSubId(null);
       toast("ההתראות כובו במכשיר זה");
       const cfg = await api<PushConfigResponse>("GET", "/api/push/config");
       setSubscriptions(cfg.subscriptions);
+      if (selectedSubId === prevSubId) {
+        syncSelectedDevice(cfg.subscriptions, null);
+      }
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
@@ -268,19 +318,44 @@ export function SettingsNotificationsSection({
     if (removingDeviceId) return;
     setRemovingDeviceId(id);
     try {
-      if (id === currentSubId) {
+      const removingCurrent = id === currentSubId;
+      if (removingCurrent) {
         await unsubscribeBrowserPush();
         setCurrentEndpoint(null);
         setCurrentSubId(null);
       }
       await api("POST", "/api/push/unsubscribe", { id });
-      setSubscriptions((prev) => prev.filter((s) => s.id !== id));
+      const remaining = subscriptions.filter((s) => s.id !== id);
+      setSubscriptions(remaining);
+      if (selectedSubId === id) {
+        const nextPreferred = removingCurrent ? null : currentSubId;
+        syncSelectedDevice(remaining, nextPreferred);
+      }
       toast("המכשיר הוסר מרשימת ההתראות");
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
       setRemovingDeviceId(null);
     }
+  };
+
+  const handleSelectDevice = async (id: string) => {
+    if (id === selectedSubId) return;
+    if (isDirty) {
+      const ok = await confirm({
+        title: "יש שינויים שלא נשמרו",
+        message: "לעבור לעריכת מכשיר אחר ולבטל את השינויים שטרם נשמרו?",
+        confirmLabel: "עבור ללא שמירה",
+        cancelLabel: "חזור לעריכה",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    const target = subscriptions.find((s) => s.id === id);
+    if (!target) return;
+    setSelectedSubId(target.id);
+    setPrefs(target.preferences);
+    setBaseline(target.preferences);
   };
 
   const handleSendTest = async () => {
@@ -308,17 +383,25 @@ export function SettingsNotificationsSection({
 
   const handleSavePrefs = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (savingPrefs || !isDirty) return;
+    if (savingPrefs || !isDirty || !selectedSub) return;
     setSavingPrefs(true);
     try {
       const saved = await api<PushNotificationPreferences>(
         "PUT",
-        "/api/push/preferences",
+        `/api/push/subscriptions/${selectedSub.id}/preferences`,
         prefs,
       );
       setPrefs(saved);
       setBaseline(saved);
-      toast("העדפות ההתראות נשמרו ✓", "success");
+      setSubscriptions((prev) =>
+        prev.map((s) => (s.id === selectedSub.id ? { ...s, preferences: saved } : s)),
+      );
+      toast(
+        editingCurrentDevice
+          ? "העדפות ההתראות למכשיר זה נשמרו ✓"
+          : `העדפות ההתראות נשמרו עבור ${selectedSub.device_label} ✓`,
+        "success",
+      );
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
@@ -342,7 +425,7 @@ export function SettingsNotificationsSection({
         <div>
           <h2 id={`${baseId}-heading`}>התראות לנייד ולמחשב</h2>
           <p className="settings-section-sub">
-            קבלי התראות ממוקדות בזמן אמת ולפני הופעות ושיעורים — גם כשהאפליקציה סגורה.
+            קבלי התראות ממוקדות בזמן אמת ולפני הופעות ושיעורים — עם הגדרות נפרדות לכל מכשיר.
           </p>
         </div>
       </div>
@@ -354,7 +437,7 @@ export function SettingsNotificationsSection({
             <h3 className="settings-card-title">המכשיר הנוכחי</h3>
             <p className="settings-card-desc">
               {isDeviceSubscribed
-                ? "מכשיר זה מקבל התראות מהמערכת."
+                ? "מכשיר זה מקבל התראות מהמערכת לפי ההעדפות שהוגדרו עבורו למטה."
                 : "הפעילי התראות במכשיר זה כדי לא לפספס שיחות מעקב, הופעות, שיעורים וקבלות."}
             </p>
           </div>
@@ -466,28 +549,49 @@ export function SettingsNotificationsSection({
             </div>
             {subscriptions.map((sub) => {
               const isCurrent = sub.id === currentSubId;
+              const isSelected = sub.id === selectedSubId;
               return (
-                <div key={sub.id} className="push-device-row">
+                <div
+                  key={sub.id}
+                  className={isSelected ? "push-device-row selected" : "push-device-row"}
+                >
                   <div className="push-device-meta">
                     <span className="push-device-name">
-                      <Icon name="smartphone" size={15} />
+                      <Icon name={deviceIconForLabel(sub.device_label)} size={15} />
                       <span>{sub.device_label}</span>
                       {isCurrent && <span className="push-this-device-badge">המכשיר הזה</span>}
                     </span>
                     <span className="push-device-sub tabular-nums">
-                      התראה אחרונה: {formatShortTimestamp(sub.last_sent_at)}
+                      {summarizeEnabledPrefs(sub.preferences)} · התראה אחרונה:{" "}
+                      {formatShortTimestamp(sub.last_sent_at)}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="ghost push-device-remove"
-                    aria-label={`הסר את ${sub.device_label}`}
-                    disabled={removingDeviceId === sub.id}
-                    onClick={() => void handleRemoveDevice(sub.id)}
-                  >
-                    <Icon name="trash" size={14} />
-                    <span>הסר</span>
-                  </button>
+                  <div className="push-device-row-actions">
+                    {subscriptions.length > 1 && (
+                      <button
+                        type="button"
+                        className={
+                          isSelected ? "push-device-select active" : "ghost push-device-select"
+                        }
+                        aria-pressed={isSelected}
+                        aria-label={`הגדרות התראות עבור ${sub.device_label}`}
+                        onClick={() => void handleSelectDevice(sub.id)}
+                      >
+                        <Icon name={isSelected ? "check-circle" : "sliders"} size={14} />
+                        <span>{isSelected ? "נבחר לעריכה" : "הגדרות"}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ghost push-device-remove"
+                      aria-label={`הסר את ${sub.device_label}`}
+                      disabled={removingDeviceId === sub.id}
+                      onClick={() => void handleRemoveDevice(sub.id)}
+                    >
+                      <Icon name="trash" size={14} />
+                      <span>הסר</span>
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -495,230 +599,277 @@ export function SettingsNotificationsSection({
         )}
       </div>
 
-      {/* Card 2: When to send push notifications */}
-      <form
-        id="pushPreferencesForm"
-        className="settings-section-stack"
-        aria-labelledby={`${baseId}-triggers-heading`}
-        onSubmit={(e) => void handleSavePrefs(e)}
-      >
+      {/* Card 2: Per-device notification preferences */}
+      {selectedSub ? (
+        <form
+          id="pushPreferencesForm"
+          className="settings-section-stack"
+          aria-labelledby={`${baseId}-triggers-heading`}
+          onSubmit={(e) => void handleSavePrefs(e)}
+        >
+          <div className="settings-card">
+            <div className="push-prefs-header">
+              <div>
+                <h3 id={`${baseId}-triggers-heading`} className="settings-card-title">
+                  {editingCurrentDevice
+                    ? "אילו התראות לשלוח למכשיר זה?"
+                    : "אילו התראות לשלוח למכשיר הנבחר?"}
+                </h3>
+                <p className="settings-card-desc">
+                  {editingCurrentDevice
+                    ? "הגדרות אלו חלות רק על מכשיר זה ואינן משפיעות על מכשירים אחרים. המערכת שולחת התראות ממוקדות בלבד ואינה מציקה כשאין משימות פתוחות."
+                    : `הגדרות אלו חלות רק על ${selectedSub.device_label} ואינן משפיעות על מכשירים אחרים.`}
+                </p>
+              </div>
+              <div className="push-prefs-scope">
+                <span className="push-target-pill">
+                  <Icon name={deviceIconForLabel(selectedSub.device_label)} size={13} />
+                  <span>{selectedSub.device_label}</span>
+                  {editingCurrentDevice && <span className="push-target-pill-note">· המכשיר הזה</span>}
+                </span>
+                {!editingCurrentDevice && isDeviceSubscribed && currentSubId && (
+                  <button
+                    type="button"
+                    className="ghost push-back-to-current-btn"
+                    onClick={() => void handleSelectDevice(currentSubId)}
+                  >
+                    חזור למכשיר זה
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="push-rules-list">
+              {/* 1. Morning Digest */}
+              <div className="push-rule-row">
+                <div className="push-rule-main">
+                  <label htmlFor={`${baseId}-morning`} className="push-rule-label">
+                    תדריך בוקר יומי
+                  </label>
+                  <p className="push-rule-desc">
+                    סיכום אחד בבוקר של הופעות ושיעורים להיום, שיחות מעקב להיום ובאיחור ופריטים
+                    שממתינים לאישור (נשלח רק כשיש משימות).
+                  </p>
+                  {prefs.morning_digest_enabled && (
+                    <div className="push-rule-extra">
+                      <label htmlFor={`${baseId}-morning-time`}>שעת שליחה:</label>
+                      <select
+                        id={`${baseId}-morning-time`}
+                        className="push-time-select tabular-nums"
+                        value={
+                          MORNING_TIME_OPTIONS.includes(prefs.morning_digest_time)
+                            ? prefs.morning_digest_time
+                            : "08:30"
+                        }
+                        onChange={(e) =>
+                          setPrefs((prev) => ({
+                            ...prev,
+                            morning_digest_time: e.target.value,
+                          }))
+                        }
+                      >
+                        {MORNING_TIME_OPTIONS.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <SwitchInput
+                  id={`${baseId}-morning`}
+                  checked={prefs.morning_digest_enabled}
+                  ariaLabel="תדריך בוקר יומי"
+                  onChange={(checked) =>
+                    setPrefs((prev) => ({ ...prev, morning_digest_enabled: checked }))
+                  }
+                />
+              </div>
+
+              {/* 2. Upcoming Performance / Lesson Reminder */}
+              <div className="push-rule-row">
+                <div className="push-rule-main">
+                  <label htmlFor={`${baseId}-upcoming`} className="push-rule-label">
+                    תזכורת לפני הופעה או שיעור
+                  </label>
+                  <p className="push-rule-desc">
+                    התראה לפני תחילת הופעה או שיעור מתוכנן — כולל שעה, שם לקוח, מיקום והאם כבר
+                    שולם.
+                  </p>
+                  {prefs.upcoming_event_enabled && (
+                    <div className="push-rule-extra">
+                      <label htmlFor={`${baseId}-upcoming-lead`}>תזמון:</label>
+                      <select
+                        id={`${baseId}-upcoming-lead`}
+                        className="push-time-select"
+                        value={prefs.upcoming_event_lead_minutes}
+                        onChange={(e) =>
+                          setPrefs((prev) => ({
+                            ...prev,
+                            upcoming_event_lead_minutes: Number(e.target.value),
+                          }))
+                        }
+                      >
+                        {LEAD_TIME_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <SwitchInput
+                  id={`${baseId}-upcoming`}
+                  checked={prefs.upcoming_event_enabled}
+                  ariaLabel="תזכורת לפני הופעה או שיעור"
+                  onChange={(checked) =>
+                    setPrefs((prev) => ({ ...prev, upcoming_event_enabled: checked }))
+                  }
+                />
+              </div>
+
+              {/* 3. Daily Payment Reminders Summary */}
+              <div className="push-rule-row">
+                <div className="push-rule-main">
+                  <label htmlFor={`${baseId}-payments`} className="push-rule-label">
+                    תזכורות תשלום פתוחות
+                  </label>
+                  <p className="push-rule-desc">
+                    התראה מרוכזת פעם ביום כשיש תזכורות תשלום לשליחה בוואטסאפ (לפני אירוע מחר או
+                    אחרי אירוע שטרם שולם).
+                  </p>
+                  {prefs.payment_reminders_enabled && (
+                    <div className="push-rule-extra">
+                      <label htmlFor={`${baseId}-payments-time`}>שעת שליחה:</label>
+                      <select
+                        id={`${baseId}-payments-time`}
+                        className="push-time-select tabular-nums"
+                        value={
+                          PAYMENT_TIME_OPTIONS.includes(prefs.payment_reminders_time)
+                            ? prefs.payment_reminders_time
+                            : "18:00"
+                        }
+                        onChange={(e) =>
+                          setPrefs((prev) => ({
+                            ...prev,
+                            payment_reminders_time: e.target.value,
+                          }))
+                        }
+                      >
+                        {PAYMENT_TIME_OPTIONS.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <SwitchInput
+                  id={`${baseId}-payments`}
+                  checked={prefs.payment_reminders_enabled}
+                  ariaLabel="תזכורות תשלום פתוחות"
+                  onChange={(checked) =>
+                    setPrefs((prev) => ({ ...prev, payment_reminders_enabled: checked }))
+                  }
+                />
+              </div>
+
+              {/* 4. Real-time Sumit Receipts */}
+              <div className="push-rule-row">
+                <div className="push-rule-main">
+                  <label htmlFor={`${baseId}-sumit`} className="push-rule-label">
+                    קבלות ותשלומים מ-Sumit
+                  </label>
+                  <p className="push-rule-desc">
+                    התראה מיידית כשמתקבל תשלום שהותאם אוטומטית, קבלה שממתינה לאישור התאמה, או
+                    זיכוי לטיפול ידני.
+                  </p>
+                </div>
+                <SwitchInput
+                  id={`${baseId}-sumit`}
+                  checked={prefs.sumit_receipts_enabled}
+                  ariaLabel="קבלות ותשלומים מ-Sumit"
+                  onChange={(checked) =>
+                    setPrefs((prev) => ({ ...prev, sumit_receipts_enabled: checked }))
+                  }
+                />
+              </div>
+
+              {/* 5. Real-time Google Calendar, Manual Followups & Errors */}
+              <div className="push-rule-row">
+                <div className="push-rule-main">
+                  <label htmlFor={`${baseId}-cal`} className="push-rule-label">
+                    יומן Google, מעקבים ידניים ושגיאות
+                  </label>
+                  <p className="push-rule-desc">
+                    התראה מיידית כששיעור חדש מיומן Google דורש השלמה, כששינוי לאירוע מוגן נחסם,
+                    כשמגיע זמן מעקב ידני (ללקוח ללא מייל) או במקרה של שגיאת מייל/סנכרון.
+                  </p>
+                </div>
+                <SwitchInput
+                  id={`${baseId}-cal`}
+                  checked={prefs.calendar_and_followups_enabled}
+                  ariaLabel="יומן Google, מעקבים ידניים ושגיאות"
+                  onChange={(checked) =>
+                    setPrefs((prev) => ({ ...prev, calendar_and_followups_enabled: checked }))
+                  }
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="settings-save-bar">
+            <span className="settings-save-status" role="status" aria-live="polite">
+              {isDirty
+                ? editingCurrentDevice
+                  ? "יש שינויים בהעדפות מכשיר זה שטרם נשמרו"
+                  : `יש שינויים בהעדפות של ${selectedSub.device_label} שטרם נשמרו`
+                : editingCurrentDevice
+                  ? "העדפות ההתראות למכשיר זה שמורות"
+                  : `העדפות ההתראות של ${selectedSub.device_label} שמורות`}
+            </span>
+            <div className="settings-save-actions">
+              {isDirty && (
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={savingPrefs}
+                  onClick={() => setPrefs(baseline)}
+                >
+                  בטל שינויים
+                </button>
+              )}
+              <button
+                id="savePushPrefsBtn"
+                type="submit"
+                className="primary"
+                disabled={savingPrefs || !isDirty || !serverEnabled}
+              >
+                {savingPrefs ? "שומר…" : "שמור העדפות התראות"}
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : (
         <div className="settings-card">
           <h3 id={`${baseId}-triggers-heading`} className="settings-card-title">
-            מתי לשלוח התראות?
+            אילו התראות לשלוח?
           </h3>
           <p className="settings-card-desc">
-            הגדרות אלו חלות על כל המכשירים המחוברים. המערכת שולחת התראות ממוקדות בלבד ואינה
-            מציקה כשאין משימות פתוחות.
+            העדפות התוכן והתזמון נשמרות בנפרד לכל מכשיר מחובר.
           </p>
-
-          <div className="push-rules-list">
-            {/* 1. Morning Digest */}
-            <div className="push-rule-row">
-              <div className="push-rule-main">
-                <label htmlFor={`${baseId}-morning`} className="push-rule-label">
-                  תדריך בוקר יומי
-                </label>
-                <p className="push-rule-desc">
-                  סיכום אחד בבוקר של הופעות ושיעורים להיום, שיחות מעקב להיום ובאיחור ופריטים
-                  שממתינים לאישור (נשלח רק כשיש משימות).
-                </p>
-                {prefs.morning_digest_enabled && (
-                  <div className="push-rule-extra">
-                    <label htmlFor={`${baseId}-morning-time`}>שעת שליחה:</label>
-                    <select
-                      id={`${baseId}-morning-time`}
-                      className="push-time-select tabular-nums"
-                      value={
-                        MORNING_TIME_OPTIONS.includes(prefs.morning_digest_time)
-                          ? prefs.morning_digest_time
-                          : "08:30"
-                      }
-                      onChange={(e) =>
-                        setPrefs((prev) => ({
-                          ...prev,
-                          morning_digest_time: e.target.value,
-                        }))
-                      }
-                    >
-                      {MORNING_TIME_OPTIONS.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-              <SwitchInput
-                id={`${baseId}-morning`}
-                checked={prefs.morning_digest_enabled}
-                ariaLabel="תדריך בוקר יומי"
-                onChange={(checked) =>
-                  setPrefs((prev) => ({ ...prev, morning_digest_enabled: checked }))
-                }
-              />
-            </div>
-
-            {/* 2. Upcoming Performance / Lesson Reminder */}
-            <div className="push-rule-row">
-              <div className="push-rule-main">
-                <label htmlFor={`${baseId}-upcoming`} className="push-rule-label">
-                  תזכורת לפני הופעה או שיעור
-                </label>
-                <p className="push-rule-desc">
-                  התראה לפני תחילת הופעה או שיעור מתוכנן — כולל שעה, שם לקוח, מיקום והאם כבר
-                  שולם.
-                </p>
-                {prefs.upcoming_event_enabled && (
-                  <div className="push-rule-extra">
-                    <label htmlFor={`${baseId}-upcoming-lead`}>תזמון:</label>
-                    <select
-                      id={`${baseId}-upcoming-lead`}
-                      className="push-time-select"
-                      value={prefs.upcoming_event_lead_minutes}
-                      onChange={(e) =>
-                        setPrefs((prev) => ({
-                          ...prev,
-                          upcoming_event_lead_minutes: Number(e.target.value),
-                        }))
-                      }
-                    >
-                      {LEAD_TIME_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-              <SwitchInput
-                id={`${baseId}-upcoming`}
-                checked={prefs.upcoming_event_enabled}
-                ariaLabel="תזכורת לפני הופעה או שיעור"
-                onChange={(checked) =>
-                  setPrefs((prev) => ({ ...prev, upcoming_event_enabled: checked }))
-                }
-              />
-            </div>
-
-            {/* 3. Daily Payment Reminders Summary */}
-            <div className="push-rule-row">
-              <div className="push-rule-main">
-                <label htmlFor={`${baseId}-payments`} className="push-rule-label">
-                  תזכורות תשלום פתוחות
-                </label>
-                <p className="push-rule-desc">
-                  התראה מרוכזת פעם ביום כשיש תזכורות תשלום לשליחה בוואטסאפ (לפני אירוע מחר או
-                  אחרי אירוע שטרם שולם).
-                </p>
-                {prefs.payment_reminders_enabled && (
-                  <div className="push-rule-extra">
-                    <label htmlFor={`${baseId}-payments-time`}>שעת שליחה:</label>
-                    <select
-                      id={`${baseId}-payments-time`}
-                      className="push-time-select tabular-nums"
-                      value={
-                        PAYMENT_TIME_OPTIONS.includes(prefs.payment_reminders_time)
-                          ? prefs.payment_reminders_time
-                          : "18:00"
-                      }
-                      onChange={(e) =>
-                        setPrefs((prev) => ({
-                          ...prev,
-                          payment_reminders_time: e.target.value,
-                        }))
-                      }
-                    >
-                      {PAYMENT_TIME_OPTIONS.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-              <SwitchInput
-                id={`${baseId}-payments`}
-                checked={prefs.payment_reminders_enabled}
-                ariaLabel="תזכורות תשלום פתוחות"
-                onChange={(checked) =>
-                  setPrefs((prev) => ({ ...prev, payment_reminders_enabled: checked }))
-                }
-              />
-            </div>
-
-            {/* 4. Real-time Sumit Receipts */}
-            <div className="push-rule-row">
-              <div className="push-rule-main">
-                <label htmlFor={`${baseId}-sumit`} className="push-rule-label">
-                  קבלות ותשלומים מ-Sumit
-                </label>
-                <p className="push-rule-desc">
-                  התראה מיידית כשמתקבל תשלום שהותאם אוטומטית, קבלה שממתינה לאישור התאמה, או
-                  זיכוי לטיפול ידני.
-                </p>
-              </div>
-              <SwitchInput
-                id={`${baseId}-sumit`}
-                checked={prefs.sumit_receipts_enabled}
-                ariaLabel="קבלות ותשלומים מ-Sumit"
-                onChange={(checked) =>
-                  setPrefs((prev) => ({ ...prev, sumit_receipts_enabled: checked }))
-                }
-              />
-            </div>
-
-            {/* 5. Real-time Google Calendar, Manual Followups & Errors */}
-            <div className="push-rule-row">
-              <div className="push-rule-main">
-                <label htmlFor={`${baseId}-cal`} className="push-rule-label">
-                  יומן Google, מעקבים ידניים ושגיאות
-                </label>
-                <p className="push-rule-desc">
-                  התראה מיידית כששיעור חדש מיומן Google דורש השלמה, כששינוי לאירוע מוגן נחסם,
-                  כשמגיע זמן מעקב ידני (ללקוח ללא מייל) או במקרה של שגיאת מייל/סנכרון.
-                </p>
-              </div>
-              <SwitchInput
-                id={`${baseId}-cal`}
-                checked={prefs.calendar_and_followups_enabled}
-                ariaLabel="יומן Google, מעקבים ידניים ושגיאות"
-                onChange={(checked) =>
-                  setPrefs((prev) => ({ ...prev, calendar_and_followups_enabled: checked }))
-                }
-              />
-            </div>
+          <div className="push-callout info" role="status">
+            <Icon name="bell" size={16} />
+            <span>
+              הפעילי התראות במכשיר זה כדי לבחור אילו סוגי התראות (תדריך בוקר, תזכורות לפני
+              הופעות ושיעורים, תזכורות תשלום, קבלות Sumit ויומן) יישלחו אליו.
+            </span>
           </div>
         </div>
-
-        <div className="settings-save-bar">
-          <span className="settings-save-status" role="status" aria-live="polite">
-            {isDirty ? "יש שינויים בהעדפות ההתראות שטרם נשמרו" : "העדפות ההתראות שמורות"}
-          </span>
-          <div className="settings-save-actions">
-            {isDirty && (
-              <button
-                type="button"
-                className="ghost"
-                disabled={savingPrefs}
-                onClick={() => setPrefs(baseline)}
-              >
-                בטל שינויים
-              </button>
-            )}
-            <button
-              id="savePushPrefsBtn"
-              type="submit"
-              className="primary"
-              disabled={savingPrefs || !isDirty || !serverEnabled}
-            >
-              {savingPrefs ? "שומר…" : "שמור העדפות התראות"}
-            </button>
-          </div>
-        </div>
-      </form>
+      )}
     </div>
   );
 }

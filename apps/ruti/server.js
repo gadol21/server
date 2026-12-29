@@ -15,9 +15,12 @@ const MYTOWER_RESTAURANT_URL =
   process.env.MYTOWER_RESTAURANT_URL || 'https://my-wiz.my-tower.co.il/restaurant?pmode=inner';
 const CACHE_MS = Number(process.env.CACHE_MS) || 60_000;
 const DECLARATION_CACHE_MS = Number(process.env.DECLARATION_CACHE_MS) || 60 * 60 * 1000;
+const SESSION_KEEPALIVE_MS =
+  process.env.SESSION_KEEPALIVE_MS !== undefined ? Number(process.env.SESSION_KEEPALIVE_MS) : 10 * 60 * 1000;
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 const AUTH_FILE = path.join(DATA_DIR, 'r2m-auth.json');
+const MENU_CACHE_FILE = path.join(DATA_DIR, 'last-menu.json');
 
 const R2M_ORIGIN = 'https://order.r2mordersystem.com';
 const R2M_HEADERS = {
@@ -343,9 +346,42 @@ async function fetchR2mMenusWithAuth() {
 }
 
 const app = express();
-let cache = { at: 0, body: null };
+function loadCachedMenu() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(MENU_CACHE_FILE, 'utf8'));
+    if (Array.isArray(saved?.sections) && saved.sections.length) {
+      return { at: 0, body: { sections: saved.sections } };
+    }
+  } catch {
+    // No persisted menu yet
+  }
+  return { at: 0, body: null };
+}
+let cache = loadCachedMenu();
 let declarationCache = { at: 0, data: null };
 let inflightMenu = null;
+let lastDailyAttemptAt = 0;
+let lastDailyAttemptHour = -1;
+
+function saveMenuCache(body) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(`${MENU_CACHE_FILE}.tmp`, JSON.stringify(body));
+    fs.renameSync(`${MENU_CACHE_FILE}.tmp`, MENU_CACHE_FILE);
+  } catch (err) {
+    logError('failed to persist menu cache', err.message);
+  }
+}
+
+function updateMenuCache(sections) {
+  cache = { at: Date.now(), body: { sections } };
+  saveMenuCache(cache.body);
+  // If today's menu just appeared, let the next daily-push tick send immediately without waiting for retry backoff.
+  if (pushEnabled && state.lastSent !== israelNow().date && todaysNames(sections, israelNow().date).length > 0) {
+    lastDailyAttemptAt = 0;
+  }
+  return cache.body;
+}
 
 async function getDeclaration({ fresh = false } = {}) {
   if (!fresh && declarationCache.data && Date.now() - declarationCache.at <= DECLARATION_CACHE_MS) {
@@ -389,8 +425,7 @@ async function getMenu({ fresh = false } = {}) {
     if (!sections.length) {
       throw new Error(`Unexpected upstream payload (data keys: ${Object.keys(combined ?? {})})`);
     }
-    cache = { at: Date.now(), body: { sections } };
-    return cache.body;
+    return updateMenuCache(sections);
   })();
 
   try {
@@ -400,13 +435,53 @@ async function getMenu({ fresh = false } = {}) {
   }
 }
 
+// Periodically pings R2M with the active session_id so the PHP session stays alive across
+// closing hours (allowing /menus reads before 09:00 when /login rejects with 805).
+let keepaliveRunning = false;
+async function keepaliveSession() {
+  if (keepaliveRunning || inflightMenu) return;
+  const hasCreds = Boolean(
+    authState.sessionId || authState.accessCode || Object.keys(authState.mytowerCookies).length,
+  );
+  if (!hasCreds) return;
+  keepaliveRunning = true;
+  try {
+    if (authState.sessionId) {
+      const res = await requestR2mMenus(authState.sessionId);
+      if (res.ok) {
+        const declaration = await getDeclaration({ fresh: false });
+        const sections = toSections({ ...declaration, menus: res.menus });
+        if (sections.length) updateMenuCache(sections);
+        return;
+      }
+      if (!res.authExpired) {
+        logError('r2m keepalive failed:', res.error.message);
+        return;
+      }
+      log('r2m keepalive: session expired, re-authenticating');
+      authState.sessionId = null;
+      delete authState.r2mCookies.PHPSESSID;
+      saveAuthState();
+    }
+    await getMenu({ fresh: true });
+  } catch (err) {
+    logError('r2m keepalive failed:', err.message);
+  } finally {
+    keepaliveRunning = false;
+  }
+}
+
+if (SESSION_KEEPALIVE_MS > 0) {
+  setInterval(() => keepaliveSession(), SESSION_KEEPALIVE_MS).unref();
+}
+
 app.get('/api/menu', async (_req, res) => {
   // Never let the browser or a proxy/CDN (e.g. the Cloudflare tunnel) keep an old menu.
   res.set('Cache-Control', 'no-store');
   try {
     res.json(await getMenu());
   } catch (err) {
-    logError(err);
+    logError('menu fetch failed:', err.message || err);
     if (cache.body) return res.json(cache.body); // serve stale on failure
     res.status(502).json({ error: String(err.message || err) });
   }
@@ -423,7 +498,9 @@ if (pushEnabled) {
 const SUBS_FILE = path.join(DATA_DIR, 'subscriptions.json');
 // Hard cap, so a flood of fake subscriptions can't grow the file or the 7:00 send without limit.
 const MAX_SUBSCRIPTIONS = Number(process.env.MAX_SUBSCRIPTIONS) || 2000;
-const SEND_HOUR = 7; // Israel time
+const SEND_HOUR = process.env.SEND_HOUR !== undefined ? Number(process.env.SEND_HOUR) : 7; // Israel time
+const DAILY_CHECK_MS = Number(process.env.DAILY_CHECK_MS) || 30_000;
+const DAILY_RETRY_MS = Number(process.env.DAILY_RETRY_MS) || 5 * 60 * 1000;
 const POLL_MS = Number(process.env.POLL_MS) || 30 * 60 * 1000; // how often to look for menu changes
 const PUSH_HOSTS = ['googleapis.com', 'mozilla.com', 'apple.com', 'windows.com'];
 
@@ -469,9 +546,11 @@ const todaysNames = (sections, today) =>
 
 const TAG = 'daily-menu'; // one notification slot: a newer one replaces the older one
 
-async function menuNotification() {
-  const { sections } = await getMenu();
-  const names = [...new Set(sections.flatMap((s) => dishNames(s.menu)))];
+async function menuNotification(sectionsOverride, todayOverride) {
+  const { sections } = sectionsOverride ? { sections: sectionsOverride } : await getMenu();
+  const relevant = todayOverride ? sections.filter((s) => s.menu?.menu_date === todayOverride) : sections;
+  const source = relevant.length ? relevant : sections;
+  const names = [...new Set(source.flatMap((s) => dishNames(s.menu)))];
   const shown = names.slice(0, 4).join(' · ');
   const more = names.length > 4 ? ` ועוד ${names.length - 4}` : '';
   return { title: 'התפריט להיום מוכן', body: names.length ? `${shown}${more}` : 'הצצה לתפריט היומי', url: '/', tag: TAG };
@@ -521,36 +600,35 @@ const israelNow = () => {
   return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
 };
 
-async function maybeSendDaily() {
-  const { date, hour } = israelNow();
-  if (hour < SEND_HOUR || hour >= SEND_HOUR + 3 || state.lastSent === date) return;
-  state.lastSent = date; // claim the day first so a slow send can't run twice
-  saveState();
-  try {
-    // Remember what the morning notification announced (possibly nothing, if today's menu isn't up yet).
-    state.menu = { date, names: todaysNames((await getMenu()).sections, date) };
-    saveState();
-    log('daily push', await sendToAll(await menuNotification()));
-  } catch (err) {
-    logError('daily push failed', err);
-  }
-}
-
-// Every POLL_MS: fetch the menu fresh and tell subscribers if today's dishes differ from what we
-// last announced. Sold-out status and descriptions are ignored; only added/removed dishes count.
-async function pollMenu() {
+async function checkMenuAndNotify({ fresh = true, source = 'poll' } = {}) {
   const { date: today, hour } = israelNow();
-  let names;
+  let sections;
   try {
-    names = todaysNames((await getMenu({ fresh: true })).sections, today);
+    ({ sections } = await getMenu({ fresh }));
   } catch (err) {
-    return logError('menu poll failed', err.message);
+    return logError(`${source} failed:`, err.message);
   }
+  const names = todaysNames(sections, today);
   if (!names.length) return; // no menu for today (yet)
+
+  // First time today's menu is available at or after SEND_HOUR (even well after 7:00, e.g. at 9:00):
+  // claim the day only now that today's menu is actually fetched, and send the daily notification.
+  if (hour >= SEND_HOUR && state.lastSent !== today) {
+    state.lastSent = today;
+    state.menu = { date: today, names };
+    saveState();
+    try {
+      const payload = await menuNotification(sections, today);
+      log('daily push', JSON.stringify(payload.body), await sendToAll(payload));
+    } catch (err) {
+      logError('daily push failed', err);
+    }
+    return;
+  }
+
   const rec = state.menu?.date === today ? state.menu : null;
   if (!rec) {
-    // No baseline for today (first run, or an upgrade/restart): learn it silently rather than
-    // announcing the whole menu as new.
+    // Baseline learned before SEND_HOUR (or after an upgrade where lastSent === today already).
     state.menu = { date: today, names };
     return saveState();
   }
@@ -560,16 +638,31 @@ async function pollMenu() {
   if (!added.length && !removed.length) return;
   state.menu = { date: today, names };
   saveState();
-  // Before the morning push, stay quiet: that push will carry the current menu anyway.
+  // Before SEND_HOUR, stay quiet: the daily push at SEND_HOUR will carry the current menu.
   if (!(state.lastSent === today && hour >= SEND_HOUR)) return;
   try {
-    // The morning push went out with no menu for today (published late): say it's ready, not changed.
     const late = prev.length === 0;
-    const payload = late ? await menuNotification() : changeNotification(added, removed);
+    const payload = late ? await menuNotification(sections, today) : changeNotification(added, removed);
     log(late ? 'late menu push' : 'change push', JSON.stringify(payload.body), await sendToAll(payload));
   } catch (err) {
     logError('change push failed', err);
   }
+}
+
+async function maybeSendDaily() {
+  const { date, hour } = israelNow();
+  if (hour < SEND_HOUR || state.lastSent === date) return;
+  const now = Date.now();
+  const hourChanged = hour !== lastDailyAttemptHour;
+  if (!hourChanged && now - lastDailyAttemptAt < DAILY_RETRY_MS) return;
+  lastDailyAttemptAt = now;
+  lastDailyAttemptHour = hour;
+  await checkMenuAndNotify({ fresh: false, source: 'daily push' });
+}
+
+// Every POLL_MS: fetch the menu fresh and notify subscribers on today's new menu or dish changes.
+async function pollMenu() {
+  await checkMenuAndNotify({ fresh: true, source: 'menu poll' });
 }
 
 // One at a time, so a poll can't interleave with the morning send.
@@ -625,7 +718,7 @@ app.post('/api/push/test', async (req, res) => {
   }
 });
 if (pushEnabled) {
-  setInterval(() => serial(maybeSendDaily), 30_000).unref();
+  setInterval(() => serial(maybeSendDaily), DAILY_CHECK_MS).unref();
   setInterval(() => serial(pollMenu), POLL_MS).unref();
   setTimeout(() => serial(pollMenu), 10_000).unref(); // seed the baseline right after (re)start
 }

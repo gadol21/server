@@ -22,7 +22,10 @@ import {
   startOfWeekSundayIso,
 } from "../dateUtils.js";
 import {
+  computePaymentDueDate,
+  isDeferredPaymentTerms,
   PAYMENT_STATUS_META,
+  PAYMENT_TERMS_LABELS,
   PERFORMANCE_STATUS_META,
   performanceTitle,
 } from "../performanceLabels.js";
@@ -510,6 +513,14 @@ export function PerformancesView({
               <span className={`perf-status-pill ${statusMeta.toneClass}`}>{statusMeta.label}</span>
               {p.status !== "canceled" && (
                 <span className={`perf-pay-pill ${payMeta.toneClass}`}>{payMeta.label}</span>
+              )}
+              {p.status !== "canceled" && isDeferredPaymentTerms(p.payment_terms) && (
+                <span
+                  className="perf-terms-pill tabular-nums"
+                  title={`מועד תשלום: ${fmtDateFull(computePaymentDueDate(p.event_date, p.payment_terms))}`}
+                >
+                  {PAYMENT_TERMS_LABELS[p.payment_terms!]}
+                </span>
               )}
               {googleCalendarConfigured && p.status !== "canceled" && (
                 <span

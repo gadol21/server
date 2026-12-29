@@ -17,6 +17,7 @@ import {
 } from "../../shared/pendingReceipts.js";
 import {
   MANUAL_RECEIPT_DOC_ID_BASE,
+  PAYMENT_TERMS,
   PERFORMANCE_STATUSES,
   type AppConfigProductSummary,
   type Customer,
@@ -24,6 +25,7 @@ import {
   type PaymentLinkPreviewResponse,
   type PaymentSource,
   type PaymentStatus,
+  type PaymentTerms,
   type Performance,
   type PerformanceStatus,
   type RecurringLessonSeries,
@@ -32,10 +34,14 @@ import {
 import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDateWithWeekday } from "../dateUtils.js";
 import {
+  computePaymentDueDate,
+  isDeferredPaymentTerms,
   isLessonProductKey,
   isVocalStudent,
+  normalizePaymentTerms,
   PAYMENT_SOURCE_LABELS,
   PAYMENT_STATUS_META,
+  PAYMENT_TERMS_LABELS,
   PERFORMANCE_STATUS_META,
 } from "../performanceLabels.js";
 import { useConfirm } from "./ConfirmDialog.js";
@@ -80,6 +86,7 @@ interface PerformanceFormState {
   isRecurringWeekly: boolean;
   seriesEndDate: string;
   seriesEditScope: "single" | "onwards";
+  paymentTerms: PaymentTerms;
   paymentReminderBefore: boolean;
   paymentReminderAfter: boolean;
   paymentStatus: PaymentStatus;
@@ -194,6 +201,7 @@ function buildInitialState(
       isRecurringWeekly: false,
       seriesEndDate: "",
       seriesEditScope: "single",
+      paymentTerms: normalizePaymentTerms(performance.payment_terms),
       paymentReminderBefore,
       paymentReminderAfter,
       paymentStatus: performance.payment_status ?? "unpaid",
@@ -223,6 +231,7 @@ function buildInitialState(
     isRecurringWeekly: false,
     seriesEndDate: "",
     seriesEditScope: "single",
+    paymentTerms: "same_day",
     paymentReminderBefore: defaultReminders.before,
     paymentReminderAfter: defaultReminders.after,
     paymentStatus: "unpaid",
@@ -244,6 +253,7 @@ function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean
     a.notes === b.notes &&
     a.isRecurringWeekly === b.isRecurringWeekly &&
     a.seriesEndDate === b.seriesEndDate &&
+    a.paymentTerms === b.paymentTerms &&
     a.paymentReminderBefore === b.paymentReminderBefore &&
     a.paymentReminderAfter === b.paymentReminderAfter
   );
@@ -329,6 +339,8 @@ export function PerformanceDialog({
   const quickNameId = useId();
   const quickPhoneId = useId();
   const seriesEndDateId = useId();
+  const paymentTermsId = useId();
+  const paymentTermsHintId = useId();
 
   const toast = useToast();
   const confirm = useConfirm();
@@ -949,6 +961,7 @@ export function PerformanceDialog({
             price_ils: priceValue,
             end_date: form.seriesEndDate.trim() || undefined,
             notes: form.notes.trim(),
+            payment_terms: form.paymentTerms,
             payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
             payment_reminder_before_enabled: form.paymentReminderBefore,
             payment_reminder_after_enabled: form.paymentReminderAfter,
@@ -973,6 +986,7 @@ export function PerformanceDialog({
             price_ils: priceValue,
             status: form.status,
             notes: form.notes.trim(),
+            payment_terms: form.paymentTerms,
             payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
             payment_reminder_before_enabled: form.paymentReminderBefore,
             payment_reminder_after_enabled: form.paymentReminderAfter,
@@ -1004,6 +1018,7 @@ export function PerformanceDialog({
           location: form.location.trim(),
           price_ils: priceValue,
           notes: form.notes.trim(),
+          payment_terms: form.paymentTerms,
           payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
           payment_reminder_before_enabled: form.paymentReminderBefore,
           payment_reminder_after_enabled: form.paymentReminderAfter,
@@ -1049,6 +1064,7 @@ export function PerformanceDialog({
           price_ils: priceValue,
           status: form.status,
           notes: form.notes.trim(),
+          payment_terms: form.paymentTerms,
           payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
           payment_reminder_before_enabled: form.paymentReminderBefore,
           payment_reminder_after_enabled: form.paymentReminderAfter,
@@ -1085,12 +1101,13 @@ export function PerformanceDialog({
       await onSaved(targetCustomerId);
 
       // Offer immediate 1-tap WhatsApp payment link preview right after scheduling an unpaid vocal lesson
-      // unless before-lesson payment notifications were disabled (e.g., trusted student / cash payer).
+      // unless before-lesson payment notifications were disabled or payment terms are deferred.
       if (!sheetWarning) {
         if (
           createdPerfId &&
           !createdPerfPaidByBundle &&
           isLesson &&
+          form.paymentTerms === "same_day" &&
           form.paymentReminderBefore &&
           selectedCustomer &&
           resolveCustomerContact(selectedCustomer).phone
@@ -1165,6 +1182,11 @@ export function PerformanceDialog({
   const showDetailsTab = !isEditing || activeTab === "details";
   const showPaymentTab = isEditing && activeTab === "payment";
   const reminderSubjectLabel = isLesson ? "השיעור" : "האירוע";
+  const isDeferredTerms = isDeferredPaymentTerms(form.paymentTerms);
+  const paymentDueDatePreview =
+    /^\d{4}-\d{2}-\d{2}$/.test(form.eventDate.trim())
+      ? computePaymentDueDate(form.eventDate.trim(), form.paymentTerms)
+      : null;
 
   const paymentReminderControls = (
     <fieldset className="reminder-phase-group">
@@ -1174,7 +1196,8 @@ export function PerformanceDialog({
           <input
             type="checkbox"
             name="payment_reminder_before_enabled"
-            checked={form.paymentReminderBefore}
+            checked={isDeferredTerms ? false : form.paymentReminderBefore}
+            disabled={isDeferredTerms}
             onChange={(e) =>
               setForm((prev) => ({
                 ...prev,
@@ -1182,7 +1205,10 @@ export function PerformanceDialog({
               }))
             }
           />
-          <span>תזכורת יום לפני {reminderSubjectLabel}</span>
+          <span>
+            תזכורת יום לפני {reminderSubjectLabel}
+            {isDeferredTerms ? " (לא פעיל בתנאי תשלום דחויים)" : ""}
+          </span>
         </label>
         <label className="perf-optin-check">
           <input
@@ -1196,9 +1222,19 @@ export function PerformanceDialog({
               }))
             }
           />
-          <span>תזכורת יום אחרי {reminderSubjectLabel}</span>
+          <span>
+            {isDeferredTerms
+              ? "תזכורת לאחר חלוף מועד התשלום"
+              : `תזכורת יום אחרי ${reminderSubjectLabel}`}
+          </span>
         </label>
       </div>
+      {isDeferredTerms && paymentDueDatePreview && (
+        <span className="field-hint tabular-nums">
+          מועד תשלום לפי &quot;{PAYMENT_TERMS_LABELS[form.paymentTerms]}&quot;:{" "}
+          {fmtDateFull(paymentDueDatePreview)} — תזכורת והתראה ב״היום״ יופיעו רק אם יום התשלום חלף.
+        </span>
+      )}
       {selectedPendingReceipt && !isEditing && (
         <span className="field-hint tabular-nums">
           {form.isRecurringWeekly
@@ -1855,6 +1891,38 @@ export function PerformanceDialog({
                       )}
                     </div>
 
+                    <div className="field-group">
+                      <label htmlFor={paymentTermsId}>תנאי תשלום</label>
+                      <select
+                        id={paymentTermsId}
+                        name="payment_terms"
+                        aria-describedby={paymentTermsHintId}
+                        value={form.paymentTerms}
+                        onChange={(e) => {
+                          const nextTerms = normalizePaymentTerms(e.target.value);
+                          setForm((prev) => ({
+                            ...prev,
+                            paymentTerms: nextTerms,
+                            paymentReminderBefore:
+                              !isEditing && nextTerms !== "same_day"
+                                ? false
+                                : prev.paymentReminderBefore,
+                          }));
+                        }}
+                      >
+                        {PAYMENT_TERMS.map((term) => (
+                          <option key={term} value={term}>
+                            {PAYMENT_TERMS_LABELS[term]}
+                          </option>
+                        ))}
+                      </select>
+                      <span id={paymentTermsHintId} className="field-hint tabular-nums">
+                        {isDeferredTerms && paymentDueDatePreview
+                          ? `מועד תשלום: ${fmtDateFull(paymentDueDatePreview)} (התראה ב״היום״ רק אם חלף)`
+                          : "התראה ב״היום״ לאחר סיום המפגש אם טרם שולם"}
+                      </span>
+                    </div>
+
                     <label htmlFor={locationInputId} className="wide">
                       <span>{isLesson ? "מיקום / קישור זום" : "מיקום / אולם"}</span>
                       <input
@@ -2037,6 +2105,12 @@ export function PerformanceDialog({
                       {paymentMeta.label}
                       {form.paymentStatus === "paid" && PAYMENT_SOURCE_LABELS[form.paymentSource]
                         ? ` · ${PAYMENT_SOURCE_LABELS[form.paymentSource]}`
+                        : ""}
+                    </span>
+                    <span className="perf-terms-pill tabular-nums">
+                      תנאי תשלום: {PAYMENT_TERMS_LABELS[form.paymentTerms]}
+                      {isDeferredTerms && paymentDueDatePreview
+                        ? ` · עד ${fmtDateFull(paymentDueDatePreview)}`
                         : ""}
                     </span>
                     {paidAt && (

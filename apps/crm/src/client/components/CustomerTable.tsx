@@ -7,7 +7,13 @@ import type {
   SumitReceiptRecord,
 } from "../../shared/types.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, nextContactUrgency } from "../dateUtils.js";
-import { isStudentMissingNextLesson, isVocalStudent } from "../performanceLabels.js";
+import {
+  computePaymentDueDate,
+  isDeferredPaymentTerms,
+  isStudentMissingNextLesson,
+  isVocalStudent,
+  PAYMENT_TERMS_LABELS,
+} from "../performanceLabels.js";
 import { statusToneClass } from "../statusTone.js";
 import type { WorkspaceTab } from "../urlState.js";
 import { Icon } from "./Icon.js";
@@ -160,7 +166,7 @@ export function CustomerTable({
           </div>
           <div className="empty-title">היום טופל במלואו!</div>
           <p className="empty-sub">
-            אין כרגע שיחות באיחור, תזכורות פתוחות או שיעורי פיתוח קול שטרם שולמו. אפשר לעבור לכל הלקוחות והתלמידים או להוסיף פנייה חדשה.
+            אין כרגע שיחות באיחור, תזכורות פתוחות או שיעורים והופעות שמועד תשלומם חלף. אפשר לעבור לכל הלקוחות והתלמידים או להוסיף פנייה חדשה.
           </p>
           <div className="empty-actions">
             <button
@@ -214,6 +220,16 @@ export function CustomerTable({
           const oldestUnpaid = unpaidLessons[0] ?? null;
           const singleUnpaid = unpaidLessons.length === 1 ? oldestUnpaid : null;
           const isMarkingPaid = singleUnpaid !== null && markingPaidId === singleUnpaid.id;
+          const allUnpaidLessons =
+            hasUnpaidLessons && unpaidLessons.every((ev) => ev.event_kind === "lesson");
+          const allUnpaidPerformances =
+            hasUnpaidLessons && unpaidLessons.every((ev) => ev.event_kind !== "lesson");
+          const singleUnpaidDeferred = Boolean(
+            singleUnpaid && isDeferredPaymentTerms(singleUnpaid.payment_terms),
+          );
+          const singleUnpaidDueDate = singleUnpaid
+            ? computePaymentDueDate(singleUnpaid.event_date, singleUnpaid.payment_terms)
+            : "";
           const unpaidSingleDateLabel = oldestUnpaid
             ? oldestUnpaid.event_date === todayIso
               ? "היום"
@@ -229,6 +245,16 @@ export function CustomerTable({
               lesson.event_date === todayIso ? "היום" : fmtDayMonth(lesson.event_date),
             )
             .join(", ");
+          const multiUnpaidSummary = allUnpaidLessons
+            ? `${unpaidLessons.length} שיעורים לא שולמו`
+            : allUnpaidPerformances
+              ? `${unpaidLessons.length} הופעות לא שולמו`
+              : `${unpaidLessons.length} אירועים לא שולמו`;
+          const multiUnpaidSideLabel = allUnpaidLessons
+            ? `לא שולמו ${unpaidLessons.length} שיעורים`
+            : allUnpaidPerformances
+              ? `לא שולמו ${unpaidLessons.length} הופעות`
+              : `לא שולמו ${unpaidLessons.length} אירועים`;
 
           const subtitle = formatSubtitle(c);
           const statusLabel = statusMap.get(c.status) ?? c.status;
@@ -318,8 +344,8 @@ export function CustomerTable({
                       className="show-pill show-pill-danger tabular-nums"
                       title={
                         singleUnpaid
-                          ? `שיעור פיתוח קול מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaid.event_time ? ` בשעה ${singleUnpaid.event_time}` : ""} טרם שולם — לחצי לפתיחת השיעור והסדרת התשלום`
-                          : `שיעורים שטרם שולמו: ${unpaidDateList} — לחצי לפתיחת הכרטיס והסדרת התשלומים`
+                          ? `${singleUnpaid.event_kind === "lesson" ? "שיעור" : "הופעה"} מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaid.event_time ? ` בשעה ${singleUnpaid.event_time}` : ""} טרם שולם${singleUnpaidDeferred ? ` (${PAYMENT_TERMS_LABELS[singleUnpaid.payment_terms!]} · מועד תשלום ${fmtDateFull(singleUnpaidDueDate)} חלף)` : ""} — לחצי לפתיחה והסדרת התשלום`
+                          : `${multiUnpaidSummary}: ${unpaidDateList} — לחצי לפתיחת הכרטיס והסדרת התשלומים`
                       }
                       onClick={(e) => {
                         e.stopPropagation();
@@ -333,8 +359,8 @@ export function CustomerTable({
                       <Icon name="receipt" size={12} />
                       <span>
                         {singleUnpaid
-                          ? `שיעור לא שולם · ${unpaidSingleDateLabel}${singleUnpaid.price_ils !== null ? ` · ${fmtCurrencyIls(singleUnpaid.price_ils)}` : ""}`
-                          : `${unpaidLessons.length} שיעורים לא שולמו${hasAnyUnpaidPrice ? ` · ${fmtCurrencyIls(unpaidTotalIls)}` : ""}`}
+                          ? `${singleUnpaid.event_kind === "lesson" ? "שיעור לא שולם" : "הופעה לא שולמה"} · ${unpaidSingleDateLabel}${singleUnpaid.price_ils !== null ? ` · ${fmtCurrencyIls(singleUnpaid.price_ils)}` : ""}`
+                          : `${multiUnpaidSummary}${hasAnyUnpaidPrice ? ` · ${fmtCurrencyIls(unpaidTotalIls)}` : ""}`}
                       </span>
                     </button>
                   )}
@@ -415,8 +441,10 @@ export function CustomerTable({
                         <Icon name="receipt" size={13} />
                         <span>
                           {singleUnpaid
-                            ? `לא שולם · ${unpaidSingleDateLabel}`
-                            : `לא שולמו ${unpaidLessons.length} שיעורים`}
+                            ? singleUnpaidDeferred
+                              ? `חלף מועד תשלום · ${fmtDayMonth(singleUnpaidDueDate)}`
+                              : `לא שולם · ${unpaidSingleDateLabel}`
+                            : multiUnpaidSideLabel}
                         </span>
                       </span>
                       <div

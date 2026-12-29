@@ -13,6 +13,11 @@ import type {
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull } from "../dateUtils.js";
+import {
+  computePaymentDueDate,
+  isDeferredPaymentTerms,
+  PAYMENT_TERMS_LABELS,
+} from "../performanceLabels.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
@@ -184,6 +189,7 @@ function ReceiptAssignmentForm({
 }: ReceiptAssignmentFormProps) {
   const fieldPrefix = useId();
   const docDateMs = Date.parse(`${receipt.doc_date}T00:00:00Z`) || 0;
+  const receiptAmountIls = Math.abs(receipt.total_agorot) / 100;
 
   const priorityCustomerIds = useMemo(
     () => new Set(selectableEvents.map((e) => e.customer_id)),
@@ -194,13 +200,18 @@ function ReceiptAssignmentForm({
     const base = draft.customerId
       ? selectableEvents.filter((e) => e.customer_id === draft.customerId)
       : selectableEvents;
+    const distanceMs = (ev: Performance): number => {
+      const evDiff = Math.abs((Date.parse(`${ev.event_date}T00:00:00Z`) || 0) - docDateMs);
+      if (!isDeferredPaymentTerms(ev.payment_terms)) return evDiff;
+      const dueIso = computePaymentDueDate(ev.event_date, ev.payment_terms);
+      const dueDiff = Math.abs((Date.parse(`${dueIso}T00:00:00Z`) || 0) - docDateMs);
+      return Math.min(evDiff, dueDiff);
+    };
     return [...base].sort((a, b) => {
       const aAssigned = currentlyAssignedIds?.has(a.id) ? 1 : 0;
       const bAssigned = currentlyAssignedIds?.has(b.id) ? 1 : 0;
       if (aAssigned !== bAssigned) return bAssigned - aAssigned;
-      const da = Math.abs((Date.parse(`${a.event_date}T00:00:00Z`) || 0) - docDateMs);
-      const db = Math.abs((Date.parse(`${b.event_date}T00:00:00Z`) || 0) - docDateMs);
-      return da - db || a.event_date.localeCompare(b.event_date);
+      return distanceMs(a) - distanceMs(b) || a.event_date.localeCompare(b.event_date);
     });
   }, [currentlyAssignedIds, docDateMs, draft.customerId, selectableEvents]);
 
@@ -220,6 +231,31 @@ function ReceiptAssignmentForm({
   const filteredEvents = evSearch ? searchedEvents : searchedEvents.slice(0, 30);
   const isTruncatedList = !evSearch && searchedEvents.length > 30;
   const showEventSearch = candidateEvents.length > 6;
+  const pastOrDueCandidateIds = useMemo(
+    () =>
+      draft.customerId
+        ? candidateEvents
+            .filter((ev) => ev.event_date <= receipt.doc_date)
+            .map((ev) => ev.id)
+        : [],
+    [candidateEvents, draft.customerId, receipt.doc_date],
+  );
+  const selectedEvents = useMemo(() => {
+    const idSet = new Set(draft.performanceIds);
+    return candidateEvents.filter((ev) => idSet.has(ev.id));
+  }, [candidateEvents, draft.performanceIds]);
+  const selectedTotalIls = useMemo(
+    () => selectedEvents.reduce((sum, ev) => sum + (ev.price_ils ?? 0), 0),
+    [selectedEvents],
+  );
+  const selectedHasPrices = useMemo(
+    () => selectedEvents.some((ev) => ev.price_ils !== null && ev.price_ils > 0),
+    [selectedEvents],
+  );
+  const selectedMatchesReceipt =
+    selectedEvents.length > 0 &&
+    selectedHasPrices &&
+    Math.abs(selectedTotalIls - receiptAmountIls) <= 0.5;
   const bundleInputId = `${fieldPrefix}-bundle`;
   const titleInputId = `${fieldPrefix}-title`;
 
@@ -290,11 +326,52 @@ function ReceiptAssignmentForm({
 
           {candidateEvents.length > 0 ? (
             <div className="sumit-event-checklist">
-              <span className="field-hint">
-                {draft.action === "prepaid_bundle"
-                  ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
-                  : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תאחד לשורה אחת באקסל):"}
-              </span>
+              <div className="sumit-checklist-header">
+                <span className="field-hint">
+                  {draft.action === "prepaid_bundle"
+                    ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
+                    : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תסגור את כולם ותאחד לשורה אחת באקסל):"}
+                </span>
+                {draft.action === "match_events" && pastOrDueCandidateIds.length >= 2 && (
+                  <div className="sumit-checklist-quick-actions">
+                    <button
+                      type="button"
+                      className="ghost compact-btn"
+                      disabled={isBusy}
+                      onClick={() => onUpdateDraft({ performanceIds: pastOrDueCandidateIds })}
+                    >
+                      בחר {pastOrDueCandidateIds.length} מפגשים עד תאריך הקבלה
+                    </button>
+                    {draft.performanceIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="ghost compact-btn muted-btn"
+                        disabled={isBusy}
+                        onClick={() => onUpdateDraft({ performanceIds: [] })}
+                      >
+                        נקה בחירה
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {draft.action === "match_events" && selectedEvents.length > 0 && (
+                <div
+                  className={`sumit-selected-summary tabular-nums${selectedMatchesReceipt ? " is-exact" : ""}`}
+                  role="status"
+                >
+                  <span>
+                    {selectedEvents.length === 1
+                      ? "נבחר מפגש 1"
+                      : `נבחרו ${selectedEvents.length} מפגשים`}
+                    {selectedHasPrices ? ` · סה״כ ${fmtCurrencyIls(selectedTotalIls)}` : ""}
+                  </span>
+                  {selectedMatchesReceipt && (
+                    <span className="sumit-match-ok">תואם לסכום הקבלה ✓</span>
+                  )}
+                </div>
+              )}
 
               {showEventSearch && (
                 <div className="sumit-checklist-search">
@@ -332,6 +409,11 @@ function ReceiptAssignmentForm({
                         {ev.customer_name} · {fmtDateFull(ev.event_date)}
                         {ev.event_time ? ` ${ev.event_time}` : ""}
                         {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
+                        {isDeferredPaymentTerms(ev.payment_terms) && (
+                          <span className="perf-terms-pill sumit-terms-tag">
+                            {PAYMENT_TERMS_LABELS[ev.payment_terms!]}
+                          </span>
+                        )}
                         {isCurrent && (
                           <span className="sumit-current-tag">משויך כרגע</span>
                         )}

@@ -100,6 +100,15 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export const PAYMENT_SOURCES = ["none", "sumit", "manual", "manual_cash", "bundle"] as const;
 export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 
+export const PAYMENT_TERMS = [
+  "same_day",
+  "end_of_month",
+  "net_30",
+  "net_45",
+  "net_60",
+] as const;
+export type PaymentTerms = (typeof PAYMENT_TERMS)[number];
+
 export interface Performance {
   id: number;
   customer_id: number;
@@ -128,6 +137,7 @@ export interface Performance {
   series_exception?: boolean;
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
+  payment_terms?: PaymentTerms;
   paid_at?: string | null;
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
@@ -161,6 +171,7 @@ export interface RecurringLessonSeries {
   start_date: string;
   end_date: string | null;
   notes: string;
+  payment_terms?: PaymentTerms;
   payment_reminders_enabled: boolean;
   payment_reminder_before_enabled?: boolean;
   payment_reminder_after_enabled?: boolean;
@@ -181,6 +192,8 @@ export interface PaymentReminderItem {
   event_date: string;
   event_time: string | null;
   price_ils: number | null;
+  payment_terms?: PaymentTerms;
+  payment_due_date?: string;
   phase: PaymentReminderPhase;
   payment_link: string;
   message_text: string;

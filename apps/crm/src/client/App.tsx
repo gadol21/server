@@ -57,7 +57,8 @@ import {
   type TableFilters,
 } from "./filters.js";
 import {
-  groupUnpaidEndedVocalLessons,
+  computePaymentDueDate,
+  groupUnpaidOverdueEvents,
   isStudentMissingNextLesson,
   isVocalStudent,
 } from "./performanceLabels.js";
@@ -511,11 +512,11 @@ function CrmWorkspace() {
   }, [customers, pendingSumitReceipts]);
 
   const unpaidLessonsByCustomerId = useMemo(
-    () => groupUnpaidEndedVocalLessons(performances, config.products, nowDate, todayIso),
-    [performances, config.products, nowDate, todayIso],
+    () => groupUnpaidOverdueEvents(performances, nowDate, todayIso),
+    [performances, nowDate, todayIso],
   );
 
-  // Partition customers into Today (due/overdue calls + unpaid ended vocal lessons), Active, and Archive
+  // Partition customers into Today (due/overdue calls + overdue unpaid lessons/performances), Active, and Archive
   const { dueCustomers, activeCustomers, archivedCustomers, unpaidVocalStudentsCount } = useMemo(() => {
     const active: Customer[] = [];
     const archived: Customer[] = [];
@@ -552,6 +553,11 @@ function CrmWorkspace() {
     [activeCustomers, config.products, performances, todayIso],
   );
 
+  const noProductsCount = useMemo(
+    () => activeCustomers.filter((c) => c.products.length === 0).length,
+    [activeCustomers],
+  );
+
   const isGlobalSearchActive = workspaceTab === "today" && Boolean(filters.name.trim());
 
   const tabCohort = useMemo(() => {
@@ -577,7 +583,10 @@ function CrmWorkspace() {
     for (const c of dueCustomers) {
       const dueContact =
         c.next_contact_date && c.next_contact_date <= todayIso ? c.next_contact_date : null;
-      const oldestUnpaid = unpaidLessonsByCustomerId.get(c.id)?.[0]?.event_date ?? null;
+      const oldestUnpaidEvent = unpaidLessonsByCustomerId.get(c.id)?.[0] ?? null;
+      const oldestUnpaid = oldestUnpaidEvent
+        ? computePaymentDueDate(oldestUnpaidEvent.event_date, oldestUnpaidEvent.payment_terms)
+        : null;
       if (dueContact && oldestUnpaid) {
         map.set(c.id, dueContact <= oldestUnpaid ? dueContact : oldestUnpaid);
       } else if (dueContact) {
@@ -1295,6 +1304,7 @@ function CrmWorkspace() {
                   activeCount={activeCustomers.length}
                   archivedCount={archivedCustomers.length}
                   missingNextLessonCount={missingNextLessonCount}
+                  noProductsCount={noProductsCount}
                   audienceFilter={audienceFilter}
                   filters={filters}
                   statuses={config.statuses}

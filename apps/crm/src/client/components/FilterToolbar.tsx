@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { StatusConfig } from "../../shared/types.js";
-import type { SortDir, SortKey, TableFilters } from "../filters.js";
+import { NO_PRODUCT_FILTER, type SortDir, type SortKey, type TableFilters } from "../filters.js";
 import type { WorkspaceTab } from "../urlState.js";
 import { Icon } from "./Icon.js";
 
@@ -13,6 +13,7 @@ export interface FilterToolbarProps {
   activeCount: number;
   archivedCount: number;
   missingNextLessonCount?: number;
+  noProductsCount?: number;
   audienceFilter?: AudienceFilter;
   filters: TableFilters;
   statuses: readonly StatusConfig[];
@@ -45,6 +46,7 @@ export function FilterToolbar({
   activeCount,
   archivedCount,
   missingNextLessonCount = 0,
+  noProductsCount = 0,
   audienceFilter = "all",
   filters,
   statuses,
@@ -105,11 +107,14 @@ export function FilterToolbar({
   const activeStatuses = statuses.filter((s) => s.key !== "irrelevant");
   const productEntries = Object.entries(products);
 
+  const isNoProductFilter = filters.product === NO_PRODUCT_FILTER;
   const activeStatusLabel = filters.status
     ? statuses.find((s) => s.key === filters.status)?.label ?? filters.status
     : null;
   const activeProductLabel = filters.product
-    ? products[filters.product]?.title ?? filters.product
+    ? isNoProductFilter
+      ? "ללא מוצר משויך"
+      : products[filters.product]?.title ?? filters.product
     : null;
 
   const countForTab = (tab: WorkspaceTab) => {
@@ -149,8 +154,8 @@ export function FilterToolbar({
     workspaceTab === "today"
       ? unpaidVocalStudentsCount > 0
         ? unpaidVocalStudentsCount === 1
-          ? "כולל תלמיד/ה אחד שלא שילם/ה על שיעור פיתוח קול שהתקיים — יוסר אוטומטית עם הסדרת התשלום."
-          : `כולל ${unpaidVocalStudentsCount} תלמידי פיתוח קול שלא שילמו על שיעור שהתקיים — יוסרו אוטומטית עם הסדרת התשלום.`
+          ? "כולל לקוח/תלמיד אחד עם שיעור או הופעה שמועד תשלומם חלף — יוסר אוטומטית עם הסדרת התשלום."
+          : `כולל ${unpaidVocalStudentsCount} לקוחות ותלמידים עם שיעור או הופעה שמועד תשלומם חלף — יוסרו אוטומטית עם הסדרת התשלום.`
         : "מרוכז לפי דחיפות — עם תקציר השיחה האחרונה ודחייה בקליק אחד."
       : workspaceTab === "all"
         ? "לקוחות הופעות ותלמידי פיתוח קול פעילים. רשומות לא רלוונטיות שמורות בנפרד בארכיון."
@@ -246,51 +251,109 @@ export function FilterToolbar({
           >
             <button
               type="button"
-              className={audienceFilter === "all" ? "filter-chip active" : "filter-chip"}
-              aria-pressed={audienceFilter === "all"}
-              onClick={() => onChangeAudienceFilter("all")}
+              className={
+                audienceFilter === "all" && !isNoProductFilter
+                  ? "filter-chip active"
+                  : "filter-chip"
+              }
+              aria-pressed={audienceFilter === "all" && !isNoProductFilter}
+              onClick={() => {
+                onChangeAudienceFilter("all");
+                if (isNoProductFilter) {
+                  onChangeFilters({ ...filters, product: "" });
+                }
+              }}
             >
               כולם
             </button>
             <button
               type="button"
-              className={audienceFilter === "performances" ? "filter-chip active" : "filter-chip"}
-              aria-pressed={audienceFilter === "performances"}
-              onClick={() =>
-                onChangeAudienceFilter(audienceFilter === "performances" ? "all" : "performances")
+              className={
+                audienceFilter === "performances" && !isNoProductFilter
+                  ? "filter-chip active"
+                  : "filter-chip"
               }
+              aria-pressed={audienceFilter === "performances" && !isNoProductFilter}
+              onClick={() => {
+                const next =
+                  audienceFilter === "performances" && !isNoProductFilter
+                    ? "all"
+                    : "performances";
+                onChangeAudienceFilter(next);
+                if (isNoProductFilter) {
+                  onChangeFilters({ ...filters, product: "" });
+                }
+              }}
             >
               לקוחות הופעות
             </button>
             <button
               type="button"
-              className={audienceFilter === "students" ? "filter-chip active" : "filter-chip"}
-              aria-pressed={audienceFilter === "students"}
-              onClick={() =>
-                onChangeAudienceFilter(audienceFilter === "students" ? "all" : "students")
+              className={
+                audienceFilter === "students" && !isNoProductFilter
+                  ? "filter-chip active"
+                  : "filter-chip"
               }
+              aria-pressed={audienceFilter === "students" && !isNoProductFilter}
+              onClick={() => {
+                const next =
+                  audienceFilter === "students" && !isNoProductFilter ? "all" : "students";
+                onChangeAudienceFilter(next);
+                if (isNoProductFilter) {
+                  onChangeFilters({ ...filters, product: "" });
+                }
+              }}
             >
               תלמידי פיתוח קול
             </button>
             <button
               type="button"
               className={
-                audienceFilter === "missing_next_lesson"
+                audienceFilter === "missing_next_lesson" && !isNoProductFilter
                   ? "filter-chip active filter-chip-warn"
                   : "filter-chip filter-chip-warn"
               }
-              aria-pressed={audienceFilter === "missing_next_lesson"}
-              onClick={() =>
-                onChangeAudienceFilter(
-                  audienceFilter === "missing_next_lesson" ? "all" : "missing_next_lesson",
-                )
-              }
+              aria-pressed={audienceFilter === "missing_next_lesson" && !isNoProductFilter}
+              onClick={() => {
+                const next =
+                  audienceFilter === "missing_next_lesson" && !isNoProductFilter
+                    ? "all"
+                    : "missing_next_lesson";
+                onChangeAudienceFilter(next);
+                if (isNoProductFilter) {
+                  onChangeFilters({ ...filters, product: "" });
+                }
+              }}
             >
               <span>ללא שיעור הבא</span>
               {missingNextLessonCount > 0 && (
                 <span className="chip-count tabular-nums">{missingNextLessonCount}</span>
               )}
             </button>
+            {(noProductsCount > 0 || isNoProductFilter) && (
+              <button
+                type="button"
+                className={
+                  isNoProductFilter
+                    ? "filter-chip active filter-chip-warn"
+                    : "filter-chip filter-chip-warn"
+                }
+                aria-pressed={isNoProductFilter}
+                onClick={() => {
+                  if (isNoProductFilter) {
+                    onChangeFilters({ ...filters, product: "" });
+                  } else {
+                    onChangeAudienceFilter("all");
+                    onChangeFilters({ ...filters, product: NO_PRODUCT_FILTER });
+                  }
+                }}
+              >
+                <span>ללא מוצר</span>
+                {noProductsCount > 0 && (
+                  <span className="chip-count tabular-nums">{noProductsCount}</span>
+                )}
+              </button>
+            )}
           </div>
         )}
 
@@ -353,26 +416,34 @@ export function FilterToolbar({
                     </div>
                   </div>
 
-                  {productEntries.length > 0 && (
-                    <div className="more-filters-section">
-                      <label className="more-filters-label" htmlFor="filterProduct">
-                        מופע או שיעור
-                      </label>
-                      <select
-                        id="filterProduct"
-                        aria-label="סינון לפי מופע"
-                        value={filters.product}
-                        onChange={(e) => onChangeFilters({ ...filters, product: e.target.value })}
-                      >
-                        <option value="">כל המופעים והשיעורים</option>
-                        {productEntries.map(([key, prod]) => (
-                          <option key={key} value={key}>
-                            {prod.title}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
+                  <div className="more-filters-section">
+                    <label className="more-filters-label" htmlFor="filterProduct">
+                      מופע או שיעור
+                    </label>
+                    <select
+                      id="filterProduct"
+                      value={filters.product}
+                      onChange={(e) => {
+                        const nextProduct = e.target.value;
+                        if (
+                          nextProduct === NO_PRODUCT_FILTER &&
+                          onChangeAudienceFilter &&
+                          audienceFilter !== "all"
+                        ) {
+                          onChangeAudienceFilter("all");
+                        }
+                        onChangeFilters({ ...filters, product: nextProduct });
+                      }}
+                    >
+                      <option value="">כל המופעים והשיעורים</option>
+                      <option value={NO_PRODUCT_FILTER}>ללא מוצר משויך</option>
+                      {productEntries.map(([key, prod]) => (
+                        <option key={key} value={key}>
+                          {prod.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
                   <div className="more-filters-footer">
                     {extraFiltersCount > 0 && (
@@ -465,7 +536,9 @@ export function FilterToolbar({
           )}
           {activeProductLabel && (
             <span className="active-filter-tag">
-              <span>מופע: {activeProductLabel}</span>
+              <span>
+                {isNoProductFilter ? activeProductLabel : `מופע: ${activeProductLabel}`}
+              </span>
               <button
                 type="button"
                 aria-label="הסר סינון מופע"

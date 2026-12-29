@@ -54,6 +54,7 @@ import { extractSheetYear, formatSheetDate, shiftIsoDate, todayIso } from "../sr
 import type {
   Customer,
   Performance,
+  RecurringLessonSeries,
   RuntimeConfig,
   SumitAiSuggestion,
   SumitReceiptRecord,
@@ -3350,6 +3351,121 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     });
     expect(unassignCredit.status).toBe(200);
     expect((await store.getSumitReceipt(9902))?.status).toBe("refund_notice");
+  });
+
+  it("persists payment_terms on performances and recurring series and settles 4 weekly kindergarten lessons with 1 Sumit receipt", async () => {
+    const cfg = await store.loadRuntimeConfig();
+    const cust = await store.createCustomer({ full_name: "גן שקד", phone: "052-1119988" }, cfg);
+
+    // 1. Single performance with net_45 persists and updates cleanly
+    const perfRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust.id,
+        event_kind: "performance",
+        event_date: "2026-04-10",
+        price_ils: 3000,
+        payment_terms: "net_45",
+      }),
+    });
+    expect(perfRes.status).toBe(201);
+    const createdPerf = ((await perfRes.json()) as { performance: Performance }).performance;
+    expect(createdPerf.payment_terms).toBe("net_45");
+
+    const updPerfRes = await app.request(`/api/performances/${createdPerf.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_terms: "net_60" }),
+    });
+    expect(updPerfRes.status).toBe(200);
+    expect(((await updPerfRes.json()) as Performance).payment_terms).toBe("net_60");
+
+    // 2. Weekly kindergarten lesson series with end_of_month (4 lessons in April 2026)
+    const seriesRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust.id,
+        start_date: "2026-04-06",
+        end_date: "2026-04-27",
+        event_time: "09:30",
+        duration_minutes: 45,
+        price_ils: 250,
+        payment_terms: "end_of_month",
+      }),
+    });
+    expect(seriesRes.status).toBe(201);
+    const seriesBody = (await seriesRes.json()) as {
+      series: RecurringLessonSeries;
+      performances: Performance[];
+    };
+    expect(seriesBody.series.payment_terms).toBe("end_of_month");
+    expect(seriesBody.performances).toHaveLength(4);
+    expect(seriesBody.performances.every((p) => p.payment_terms === "end_of_month")).toBe(true);
+    expect(seriesBody.performances.every((p) => p.payment_reminder_before_enabled === false)).toBe(true);
+
+    // 3. Updating series from-date propagates payment_terms to future unpaid occurrences
+    const seriesUpdRes = await app.request(`/api/recurring-series/${seriesBody.series.id}/from-date`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from_date: "2026-04-20",
+        payment_terms: "net_30",
+      }),
+    });
+    expect(seriesUpdRes.status).toBe(200);
+    const updatedLessons = await store.listPerformances({ customerId: cust.id, eventKind: "lesson" });
+    expect(updatedLessons.find((l) => l.event_date === "2026-04-06")?.payment_terms).toBe("end_of_month");
+    expect(updatedLessons.find((l) => l.event_date === "2026-04-20")?.payment_terms).toBe("net_30");
+    expect(updatedLessons.find((l) => l.event_date === "2026-04-27")?.payment_terms).toBe("net_30");
+
+    // 4. Single monthly Sumit receipt (₪1,000) settles all 4 weekly lessons in one consolidated action
+    await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9950,
+            number: 950,
+            date: "2026-04-30",
+            customer: "גן שקד",
+            customer_phone: "052-1119988",
+            total_agorot: 100000,
+            doc_type: 2,
+            is_credit: false,
+            description: "חוג מוזיקה אפריל",
+            items: [{ name: "חוג מוזיקה אפריל", quantity: 1, total: 100000 }],
+          },
+        ],
+      }),
+    });
+    expect((await store.getSumitReceipt(9950))?.status).toBe("pending_review");
+
+    const lessonIds = seriesBody.performances.map((p) => p.id);
+    const resolveRes = await app.request("/api/sumit/receipts/9950/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "match_events",
+        customer_id: cust.id,
+        performance_ids: lessonIds,
+        sheet_title: "גן שקד – חוג מוזיקה אפריל (4 שיעורים)",
+      }),
+    });
+    expect(resolveRes.status).toBe(200);
+
+    for (const id of lessonIds) {
+      const settled = await store.getPerformance(id);
+      expect(settled.payment_status).toBe("paid");
+      expect(settled.payment_source).toBe("sumit");
+      expect(settled.sumit_doc_id).toBe(9950);
+      expect(settled.sheet_consolidated_by_doc_id).toBe(9950);
+    }
+    const paidRows = sheet.rowsIn("2026").filter((r) => r.customerB === "גן שקד" && r.dateA !== "טרם");
+    expect(paidRows).toHaveLength(1);
+    expect(paidRows[0]?.grossD).toBe(1000);
   });
 });
 

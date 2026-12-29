@@ -181,7 +181,16 @@ export function PaymentRemindersStrip({
           <div className="payment-reminders-list">
             {visibleReminders.map((item) => {
               const isBusy = busyId === item.performance_id;
-              const phaseLabel = item.phase === "before" ? "מחר" : "לאחר שיעור";
+              const hasDeferredDueDate =
+                Boolean(item.payment_due_date) && item.payment_due_date !== item.event_date;
+              const phaseLabel =
+                item.phase === "before"
+                  ? "מחר"
+                  : hasDeferredDueDate
+                    ? "חלף מועד תשלום"
+                    : item.event_kind === "performance"
+                      ? "לאחר הופעה"
+                      : "לאחר שיעור";
               return (
                 <div key={`${item.performance_id}-${item.phase}`} className="payment-reminder-row">
                   <div className="payment-reminder-info">
@@ -208,6 +217,7 @@ export function PaymentRemindersStrip({
                     <span className="reminder-meta tabular-nums">
                       {item.event_title} · {fmtDayMonth(item.event_date)}
                       {item.event_time ? ` ${item.event_time}` : ""}
+                      {hasDeferredDueDate ? ` · מועד תשלום: ${fmtDayMonth(item.payment_due_date!)}` : ""}
                       {item.price_ils !== null ? ` · ${fmtCurrencyIls(item.price_ils)}` : ""}
                     </span>
                   </div>

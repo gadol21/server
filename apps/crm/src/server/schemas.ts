@@ -10,6 +10,7 @@ import {
   MANUAL_ACTIVITY_KINDS,
   PAYMENT_SOURCES,
   PAYMENT_STATUSES,
+  PAYMENT_TERMS,
   PERFORMANCE_STATUSES,
   PRODUCT_KINDS,
 } from "../shared/types.js";
@@ -236,6 +237,7 @@ export const productKindSchema = z.enum(PRODUCT_KINDS);
 export const eventKindSchema = z.enum(EVENT_KINDS);
 export const paymentStatusSchema = z.enum(PAYMENT_STATUSES);
 export const paymentSourceSchema = z.enum(PAYMENT_SOURCES);
+export const paymentTermsSchema = z.enum(PAYMENT_TERMS);
 
 export const quickProductSchema = z.object({
   title: trimmedString
@@ -429,6 +431,9 @@ export const createPerformanceSchema = z.object({
     .boolean()
     .optional()
     .describe("Enable day-after unpaid payment reminder (defaults to true for lessons, false for performances)."),
+  payment_terms: paymentTermsSchema
+    .optional()
+    .describe("Payment terms: 'same_day' (default), 'end_of_month', 'net_30', 'net_45', or 'net_60'."),
   payment_status: paymentStatusSchema.optional().describe("Optional initial payment status ('unpaid', 'paid', 'waived')."),
   payment_source: paymentSourceSchema.optional().describe("Optional payment source ('none', 'sumit', 'manual', 'manual_cash', 'bundle')."),
   paid_at: nullableIsoDateSchema.optional().describe("Optional paid date (YYYY-MM-DD)."),
@@ -496,6 +501,9 @@ export const updatePerformanceSchema = z
       .boolean()
       .optional()
       .describe("Enable/disable day-after unpaid payment reminder."),
+    payment_terms: paymentTermsSchema
+      .optional()
+      .describe("Updated payment terms ('same_day', 'end_of_month', 'net_30', 'net_45', or 'net_60')."),
     payment_status: paymentStatusSchema
       .optional()
       .describe("Updated payment status ('unpaid', 'paid', 'waived')."),
@@ -559,6 +567,9 @@ export const createRecurringSeriesSchema = z.object({
     .boolean()
     .optional()
     .describe("Enable day-after unpaid payment reminder (defaults to true)."),
+  payment_terms: paymentTermsSchema
+    .optional()
+    .describe("Payment terms applied to each lesson in the series ('same_day', 'end_of_month', 'net_30', 'net_45', 'net_60')."),
   activate_customer: z.boolean().default(true).describe("Mark student as active."),
   settle_sumit_doc_id: nullableSumitDocIdSchema
     .optional()
@@ -593,6 +604,7 @@ export const updateRecurringSeriesFromDateSchema = z.object({
   payment_reminders_enabled: z.boolean().optional(),
   payment_reminder_before_enabled: z.boolean().optional(),
   payment_reminder_after_enabled: z.boolean().optional(),
+  payment_terms: paymentTermsSchema.optional(),
 });
 
 export const cancelRecurringSeriesFromDateSchema = z.object({
@@ -704,6 +716,7 @@ export const approveCalendarLessonImportSchema = z.object({
   series_end_date: nullableIsoDateSchema.optional(),
   payment_reminder_before_enabled: z.boolean().optional(),
   payment_reminder_after_enabled: z.boolean().optional(),
+  payment_terms: paymentTermsSchema.optional(),
 });
 
 export const pushSubscribeSchema = z.object({

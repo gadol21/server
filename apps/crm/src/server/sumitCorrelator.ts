@@ -1,3 +1,4 @@
+import { computePaymentDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
 import { looksLikeBundleReceiptContent } from "../shared/pendingReceipts.js";
 import type {
   Customer,
@@ -112,8 +113,16 @@ export function findDeterministicMatch(
     .filter((p) => {
       if (p.price_ils === null) return false;
       const priceDiff = Math.abs(p.price_ils - receiptShekels);
-      const dayDiff = Math.abs(daysBetweenIso(p.event_date, receipt.date));
-      return priceDiff <= 0.5 && dayDiff <= 14;
+      if (priceDiff > 0.5) return false;
+      const terms = normalizePaymentTerms(p.payment_terms);
+      if (terms === "same_day") {
+        return Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 14;
+      }
+      const dueDate = computePaymentDueDate(p.event_date, terms);
+      return (
+        daysBetweenIso(p.event_date, receipt.date) >= -14 &&
+        daysBetweenIso(dueDate, receipt.date) <= 14
+      );
     })
     .sort((a, b) => {
       const dateCmp = a.event_date.localeCompare(b.event_date);
@@ -129,12 +138,14 @@ export function findDeterministicMatch(
 
   if (canAutoPick) {
     const candidate = exactCandidates[0]!;
-    // If the student has any unpaid lesson > 14 days before the receipt date, defer to approval so
-    // an older debt isn't accidentally skipped in favor of a newer lesson.
+    // If the student has any unpaid lesson whose payment due date passed > 14 days before the
+    // receipt date, defer to approval so an older debt isn't accidentally skipped.
     const hasOverdueUnpaidLesson =
       candidate.event_kind === "lesson" &&
       customerOpen.some(
-        (p) => p.event_kind === "lesson" && daysBetweenIso(p.event_date, receipt.date) > 14,
+        (p) =>
+          p.event_kind === "lesson" &&
+          daysBetweenIso(computePaymentDueDate(p.event_date, p.payment_terms), receipt.date) > 14,
       );
     if (hasOverdueUnpaidLesson) {
       return {
@@ -146,13 +157,18 @@ export function findDeterministicMatch(
     }
     // Safety check: if the customer also has >= 2 other open unpaid events whose prices sum to
     // the exact receipt amount (e.g. two 200 ILS lessons + one 400 ILS event), defer to AI approval.
-    const others = customerOpen.filter(
-      (p) =>
-        p.id !== candidate.id &&
-        p.price_ils !== null &&
-        p.price_ils > 0 &&
-        Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 31,
-    );
+    const others = customerOpen.filter((p) => {
+      if (p.id === candidate.id || p.price_ils === null || p.price_ils <= 0) return false;
+      const terms = normalizePaymentTerms(p.payment_terms);
+      if (terms === "same_day") {
+        return Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 31;
+      }
+      const dueDate = computePaymentDueDate(p.event_date, terms);
+      return (
+        daysBetweenIso(p.event_date, receipt.date) >= -14 &&
+        daysBetweenIso(dueDate, receipt.date) <= 31
+      );
+    });
     if (others.length >= 2) {
       const otherSum = others.reduce((acc, e) => acc + (e.price_ils ?? 0), 0);
       if (Math.abs(otherSum - receiptShekels) <= 0.5) {
@@ -310,13 +326,17 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
     openUnpaidEvents: readonly Performance[],
     runtimeCfg: RuntimeConfig,
   ): Promise<ReceiptAiCorrelationOutcome> {
+    const distanceToReceipt = (e: Performance): number => {
+      const evDiff = Math.abs(daysBetweenIso(e.event_date, receipt.date));
+      const terms = normalizePaymentTerms(e.payment_terms);
+      if (terms === "same_day") return evDiff;
+      const dueDiff = Math.abs(daysBetweenIso(computePaymentDueDate(e.event_date, terms), receipt.date));
+      return Math.min(evDiff, dueDiff);
+    };
+
     const eligibleEvents = openUnpaidEvents
       .filter((e) => e.status !== "canceled" && (e.payment_status ?? "unpaid") === "unpaid")
-      .sort(
-        (a, b) =>
-          Math.abs(daysBetweenIso(a.event_date, receipt.date)) -
-          Math.abs(daysBetweenIso(b.event_date, receipt.date)),
-      );
+      .sort((a, b) => distanceToReceipt(a) - distanceToReceipt(b));
     const openCustomerIds = new Set(eligibleEvents.map((e) => e.customer_id));
     const receiptTokens = nameTokens(`${receipt.customer} ${receipt.description ?? ""}`);
 
@@ -339,23 +359,29 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
         default_lesson_price: c.lesson_default_price_ils ?? undefined,
       }));
 
-    const candidateEvents = eligibleEvents.slice(0, 120).map((e) => ({
-      id: e.id,
-      customer_id: e.customer_id,
-      customer_name: e.customer_name,
-      payer_name: e.customer_payer_name || undefined,
-      event_kind: e.event_kind ?? "performance",
-      title: resolveEventTitle(e, runtimeCfg),
-      date: e.event_date,
-      price_ils: e.price_ils,
-      is_recurring: Boolean(e.series_id),
-    }));
+    const candidateEvents = eligibleEvents.slice(0, 120).map((e) => {
+      const terms = normalizePaymentTerms(e.payment_terms);
+      return {
+        id: e.id,
+        customer_id: e.customer_id,
+        customer_name: e.customer_name,
+        payer_name: e.customer_payer_name || undefined,
+        event_kind: e.event_kind ?? "performance",
+        title: resolveEventTitle(e, runtimeCfg),
+        date: e.event_date,
+        price_ils: e.price_ils,
+        payment_terms: terms,
+        payment_due_date: computePaymentDueDate(e.event_date, terms),
+        is_recurring: Boolean(e.series_id),
+      };
+    });
 
     const systemPrompt =
-      "You correlate incoming Hebrew/English Sumit receipts to pending unpaid events (performances or vocal lessons) in a music teacher & performer CRM. " +
+      "You correlate incoming Hebrew/English Sumit receipts to pending unpaid events (performances or lessons) in a music teacher & performer CRM. " +
       "Real-world patterns include: a parent paying for a child (different first name, same surname or payer_name), Hebrew/English spelling variants, " +
-      "one receipt paying for multiple unpaid lessons (e.g., 360 ILS for two 180 ILS lessons -> action='match_events' with both performance_ids), " +
-      "or a prepaid bundle/כרטיסייה paid BEFORE lessons take place (e.g., 510 ILS for 3 lessons -> action='prepaid_bundle' with customer_id, bundle_lesson_count=3, and any already-scheduled upcoming performance_ids to cover first). " +
+      "one receipt paying for multiple unpaid lessons that already took place or belong to a billed month (e.g. a kindergarten/institution with weekly lessons paid together at end of month or Net+30/45/60, or 360 ILS for two 180 ILS lessons -> ALWAYS use action='match_events' with ALL covered performance_ids, even if the receipt says 'חודשי' or has a flat monthly sum), " +
+      "or a prepaid bundle/כרטיסייה paid BEFORE lessons take place (e.g. 510 ILS paid in advance for 3 future lessons -> action='prepaid_bundle' with customer_id, bundle_lesson_count=3, and any already-scheduled upcoming performance_ids to cover first). " +
+      "Distinguish carefully: postpaid monthly settlement for past/same-month lessons (especially with end_of_month or net_30/45/60 payment_terms) is ALWAYS 'match_events', NEVER 'prepaid_bundle'. " +
       "If the receipt clearly does not belong to any CRM customer/event (e.g. external income), return action='append_sheet' with a concise Hebrew sheet_title. " +
       "Only choose IDs that exist in the provided lists. Explain your reasoning concisely in Hebrew.";
 

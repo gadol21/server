@@ -31,9 +31,12 @@ import {
   nextContactUrgency,
 } from "../dateUtils.js";
 import {
-  isUnpaidEndedVocalLesson,
+  computePaymentDueDate,
+  isDeferredPaymentTerms,
+  isUnpaidOverdueEvent,
   isVocalStudent,
   PAYMENT_STATUS_META,
+  PAYMENT_TERMS_LABELS,
   PERFORMANCE_STATUS_META,
   performanceTitle,
 } from "../performanceLabels.js";
@@ -159,7 +162,7 @@ export function CustomerDrawer({
     const pastOrCanceled: Performance[] = [];
 
     for (const p of performances) {
-      if (isUnpaidEndedVocalLesson(p, products, refNow, todayIso)) {
+      if (isUnpaidOverdueEvent(p, refNow, todayIso)) {
         unpaidEnded.push(p);
       } else if (p.status !== "canceled" && p.event_date >= todayIso) {
         upcoming.push(p);
@@ -170,6 +173,9 @@ export function CustomerDrawer({
 
     unpaidEnded.sort(
       (a, b) =>
+        computePaymentDueDate(a.event_date, a.payment_terms).localeCompare(
+          computePaymentDueDate(b.event_date, b.payment_terms),
+        ) ||
         a.event_date.localeCompare(b.event_date) ||
         (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99"),
     );
@@ -184,7 +190,7 @@ export function CustomerDrawer({
         (b.event_time ?? "").localeCompare(a.event_time ?? ""),
     );
     return [...unpaidEnded, ...upcoming, ...pastOrCanceled];
-  }, [nowDate, performances, products, todayIso]);
+  }, [nowDate, performances, todayIso]);
 
   useEffect(() => {
     setShowAllPerformances(false);
@@ -1150,6 +1156,14 @@ export function CustomerDrawer({
                                   {p.status !== "canceled" && (
                                     <span className={`perf-pay-pill ${payMeta.toneClass}`}>
                                       {payMeta.label}
+                                    </span>
+                                  )}
+                                  {p.status !== "canceled" && isDeferredPaymentTerms(p.payment_terms) && (
+                                    <span
+                                      className="perf-terms-pill tabular-nums"
+                                      title={`מועד תשלום: ${fmtDateFull(computePaymentDueDate(p.event_date, p.payment_terms))}`}
+                                    >
+                                      {PAYMENT_TERMS_LABELS[p.payment_terms!]}
                                     </span>
                                   )}
                                 </div>

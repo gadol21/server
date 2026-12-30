@@ -408,6 +408,12 @@ export interface ProductConfig {
   default_price_ils?: number | null;
   payment_link?: string;
   payment_links_by_duration?: Record<string, string>;
+  supports_recurrence?: boolean;
+  uses_prepaid_credits?: boolean;
+  default_payment_terms?: PaymentTerms;
+  default_reminder_before?: boolean;
+  default_reminder_after?: boolean;
+  track_missing_next_event?: boolean;
 }
 
 export interface BusinessSettings {
@@ -439,6 +445,12 @@ export interface AppConfigProductSummary {
   default_price_ils?: number | null;
   payment_link?: string;
   payment_links_by_duration?: Record<string, string>;
+  supports_recurrence?: boolean;
+  uses_prepaid_credits?: boolean;
+  default_payment_terms?: PaymentTerms;
+  default_reminder_before?: boolean;
+  default_reminder_after?: boolean;
+  track_missing_next_event?: boolean;
 }
 
 export interface GoogleCalendarSyncResult {

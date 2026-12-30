@@ -4022,7 +4022,7 @@ describe("React CRM client", () => {
 
     // Toggling weekly recurring updates the bundle consumption message & submit button
     const recurringCheck = within(perfDlg).getByRole("checkbox", {
-      name: /שיעור קבוע כל שבוע/,
+      name: /מפגש קבוע כל שבוע/,
     }) as HTMLInputElement;
     await user.click(recurringCheck);
     expect(
@@ -4251,7 +4251,7 @@ describe("React CRM client", () => {
 
     // Toggle weekly recurring and submit -> sends payment_terms: "end_of_month" to /api/recurring-series
     const recurringCheck = within(perfDlg).getByRole("checkbox", {
-      name: /שיעור קבוע כל שבוע/,
+      name: /מפגש קבוע כל שבוע/,
     }) as HTMLInputElement;
     await user.click(recurringCheck);
     await user.click(within(perfDlg).getByRole("button", { name: "קבע סדרה שבועית" }));

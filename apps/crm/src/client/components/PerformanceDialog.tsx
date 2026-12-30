@@ -20,6 +20,13 @@ import {
   pickDefaultPendingReceiptDocId,
 } from "../../shared/pendingReceipts.js";
 import {
+  productDefaultPaymentTerms,
+  productDefaultReminderAfter,
+  productDefaultReminderBefore,
+  productSupportsRecurrence,
+  productUsesPrepaidCredits,
+} from "../../shared/productCapabilities.js";
+import {
   MANUAL_RECEIPT_DOC_ID_BASE,
   PAYMENT_TERMS,
   PERFORMANCE_STATUSES,
@@ -107,7 +114,20 @@ interface PerformanceFormState {
 function inferDefaultPaymentReminders(
   c: Customer | undefined,
   eventKind: EventKind,
+  product?: AppConfigProductSummary,
+  productKey?: string | null,
 ): { before: boolean; after: boolean } {
+  if (product) {
+    const terms = productDefaultPaymentTerms(product);
+    const usesCredits = productUsesPrepaidCredits(product, productKey);
+    const beforeDefault = productDefaultReminderBefore(product, productKey);
+    const afterDefault = productDefaultReminderAfter(product, productKey);
+    return {
+      before:
+        terms === "same_day" && beforeDefault && !(usesCredits && c?.trusted_student),
+      after: afterDefault,
+    };
+  }
   if (eventKind !== "lesson") {
     return { before: false, after: false };
   }
@@ -226,7 +246,9 @@ function buildInitialState(
   const kind: EventKind =
     initialEventKind ?? (cust && isVocalStudent(cust, products) ? "lesson" : "performance");
   const productKey = defaultCustomerProduct(cust, products, kind);
-  const defaultReminders = inferDefaultPaymentReminders(cust, kind);
+  const selectedProd = productKey ? products[productKey] : undefined;
+  const defaultReminders = inferDefaultPaymentReminders(cust, kind, selectedProd, productKey);
+  const defaultTerms = selectedProd ? productDefaultPaymentTerms(selectedProd) : "same_day";
   return {
     customerId: cust ? cust.id : null,
     eventKind: kind,
@@ -242,7 +264,7 @@ function buildInitialState(
     isRecurringWeekly: false,
     seriesEndDate: "",
     seriesEditScope: "single",
-    paymentTerms: "same_day",
+    paymentTerms: defaultTerms,
     paymentReminderBefore: defaultReminders.before,
     paymentReminderAfter: defaultReminders.after,
     paymentStatus: "unpaid",
@@ -421,6 +443,13 @@ export function PerformanceDialog({
 
   const isEditing = performance !== null;
   const isLesson = form.eventKind === "lesson";
+  const selectedProduct = form.productKey ? products[form.productKey] : undefined;
+  const supportsRecurrence = selectedProduct
+    ? productSupportsRecurrence(selectedProduct, form.productKey)
+    : isLesson;
+  const usesPrepaidCredits = selectedProduct
+    ? productUsesPrepaidCredits(selectedProduct, form.productKey)
+    : isLesson;
   const isSeriesOccurrence = Boolean(performance?.series_id);
   const isEditingSeriesOnwards =
     isEditing && isSeriesOccurrence && form.seriesEditScope === "onwards";
@@ -496,9 +525,10 @@ export function PerformanceDialog({
   }, [form.priceIls]);
 
   const matchingPendingReceipts = useMemo<SumitReceiptRecord[]>(() => {
-    if (isEditing || !isLesson || !selectedCustomer || form.status === "canceled") return [];
+    if (isEditing || !usesPrepaidCredits || !selectedCustomer || form.status === "canceled")
+      return [];
     return findPendingReceiptsForCustomer(pendingSumitReceipts, selectedCustomer);
-  }, [isEditing, isLesson, selectedCustomer, form.status, pendingSumitReceipts]);
+  }, [isEditing, usesPrepaidCredits, selectedCustomer, form.status, pendingSumitReceipts]);
 
   // Reset manual pending-receipt override whenever the selected student changes
   useEffect(() => {
@@ -506,7 +536,7 @@ export function PerformanceDialog({
   }, [form.customerId]);
 
   useEffect(() => {
-    if (isEditing || !isLesson || !selectedCustomer || form.status === "canceled") {
+    if (isEditing || !usesPrepaidCredits || !selectedCustomer || form.status === "canceled") {
       setSelectedReceiptDocId(null);
       return;
     }
@@ -531,7 +561,7 @@ export function PerformanceDialog({
     setSelectedReceiptDocId(defaultDocId);
   }, [
     isEditing,
-    isLesson,
+    usesPrepaidCredits,
     selectedCustomer,
     form.status,
     matchingPendingReceipts,
@@ -542,7 +572,7 @@ export function PerformanceDialog({
 
   const effectiveReceiptDocId =
     !isEditing &&
-    isLesson &&
+    usesPrepaidCredits &&
     form.status !== "canceled" &&
     selectedReceiptDocId !== null &&
     matchingPendingReceipts.some((r) => r.doc_id === selectedReceiptDocId)
@@ -560,7 +590,7 @@ export function PerformanceDialog({
   const prepaidCredits = selectedCustomer?.prepaid_lesson_credits ?? 0;
   const willConsumePrepaidCredit =
     !isEditing &&
-    isLesson &&
+    usesPrepaidCredits &&
     form.status !== "canceled" &&
     prepaidCredits > 0 &&
     !selectedPendingReceipt;
@@ -638,7 +668,11 @@ export function PerformanceDialog({
           : isLessonProductKey(prev.productKey, products)
             ? ""
             : prev.productKey;
-      const nextReminders = inferDefaultPaymentReminders(cust, nextKind);
+      const nextProdCfg = nextProd ? products[nextProd] : undefined;
+      const nextReminders = inferDefaultPaymentReminders(cust, nextKind, nextProdCfg, nextProd);
+      const nextSupportsRecurrence = nextProdCfg
+        ? productSupportsRecurrence(nextProdCfg, nextProd)
+        : nextKind === "lesson";
       return {
         ...prev,
         eventKind: nextKind,
@@ -648,9 +682,10 @@ export function PerformanceDialog({
           ? prev.priceIls
           : inferDefaultPrice(cust, nextProd, nextKind, products),
         location: prev.location.trim() ? prev.location : defaultCustomerLocation(cust, nextKind),
+        paymentTerms: nextProdCfg ? productDefaultPaymentTerms(nextProdCfg) : "same_day",
         paymentReminderBefore: nextReminders.before,
         paymentReminderAfter: nextReminders.after,
-        isRecurringWeekly: nextKind === "lesson" ? prev.isRecurringWeekly : false,
+        isRecurringWeekly: nextSupportsRecurrence ? prev.isRecurringWeekly : false,
       };
     });
   };
@@ -665,10 +700,18 @@ export function PerformanceDialog({
       const nextKind: EventKind =
         !isEditing && studentDetected && !prev.productKey ? "lesson" : prev.eventKind;
       const nextProduct = prev.productKey || defaultCustomerProduct(c, products, nextKind);
+      const nextProdCfg = nextProduct ? products[nextProduct] : undefined;
       const nextReminders =
-        !isEditing && nextKind === "lesson"
-          ? inferDefaultPaymentReminders(c, nextKind)
+        !isEditing && (nextKind === "lesson" || Boolean(nextProdCfg))
+          ? inferDefaultPaymentReminders(c, nextKind, nextProdCfg, nextProduct)
           : { before: prev.paymentReminderBefore, after: prev.paymentReminderAfter };
+      const nextPaymentTerms =
+        !isEditing && nextProdCfg && !prev.productKey
+          ? productDefaultPaymentTerms(nextProdCfg)
+          : prev.paymentTerms;
+      const nextSupportsRecurrence = nextProdCfg
+        ? productSupportsRecurrence(nextProdCfg, nextProduct)
+        : nextKind === "lesson";
       return {
         ...prev,
         customerId: c.id,
@@ -682,8 +725,10 @@ export function PerformanceDialog({
         priceIls: prev.priceIls.trim()
           ? prev.priceIls
           : inferDefaultPrice(c, nextProduct, nextKind, products),
+        paymentTerms: nextPaymentTerms,
         paymentReminderBefore: nextReminders.before,
         paymentReminderAfter: nextReminders.after,
+        isRecurringWeekly: nextSupportsRecurrence ? prev.isRecurringWeekly : false,
       };
     });
     setQuickCreateOpen(false);
@@ -956,7 +1001,7 @@ export function PerformanceDialog({
 
     if (
       !isEditing &&
-      isLesson &&
+      supportsRecurrence &&
       form.isRecurringWeekly &&
       form.seriesEndDate.trim() &&
       form.seriesEndDate.trim() < form.eventDate.trim()
@@ -1047,7 +1092,7 @@ export function PerformanceDialog({
             toast(`${baseSaved}${creditNote}`, "success");
           }
         }
-      } else if (isLesson && form.isRecurringWeekly) {
+      } else if (supportsRecurrence && form.isRecurringWeekly) {
         const res = await api<{
           series: RecurringLessonSeries;
           performances: Performance[];
@@ -1217,13 +1262,19 @@ export function PerformanceDialog({
     }
   };
 
-  const dialogHeading = isEditing
-    ? isLesson
-      ? "עריכת שיעור פיתוח קול"
-      : "עריכת הופעה"
-    : isLesson
-      ? "קביעת שיעור פיתוח קול"
-      : "קביעת הופעה חדשה";
+  const selectedProductTitle =
+    form.productKey && form.productKey !== "general" ? selectedProduct?.title?.trim() : "";
+  const dialogHeading = selectedProductTitle
+    ? isEditing
+      ? `עריכת ${selectedProductTitle}`
+      : `קביעת ${selectedProductTitle}`
+    : isEditing
+      ? isLesson
+        ? "עריכת שיעור פיתוח קול"
+        : "עריכת הופעה"
+      : isLesson
+        ? "קביעת שיעור פיתוח קול"
+        : "קביעת הופעה חדשה";
 
   const paymentMeta = PAYMENT_STATUS_META[form.paymentStatus];
   const showDetailsTab = !isEditing || activeTab === "details";
@@ -2004,13 +2055,29 @@ export function PerformanceDialog({
                                 ? "performance"
                                 : form.eventKind;
                           setForm((prev) => {
-                            const kindChanged = !isEditing && nextKind !== prev.eventKind;
-                            const nextReminders = kindChanged
-                              ? inferDefaultPaymentReminders(selectedCustomer ?? undefined, nextKind)
-                              : {
-                                  before: prev.paymentReminderBefore,
-                                  after: prev.paymentReminderAfter,
-                                };
+                            const nextReminders = !isEditing && prod
+                              ? inferDefaultPaymentReminders(
+                                  selectedCustomer ?? undefined,
+                                  nextKind,
+                                  prod,
+                                  nextKey,
+                                )
+                              : !isEditing && nextKind !== prev.eventKind
+                                ? inferDefaultPaymentReminders(
+                                    selectedCustomer ?? undefined,
+                                    nextKind,
+                                  )
+                                : {
+                                    before: prev.paymentReminderBefore,
+                                    after: prev.paymentReminderAfter,
+                                  };
+                            const nextPaymentTerms =
+                              !isEditing && prod
+                                ? productDefaultPaymentTerms(prod)
+                                : prev.paymentTerms;
+                            const nextSupportsRecurrence = prod
+                              ? productSupportsRecurrence(prod, nextKey)
+                              : nextKind === "lesson";
                             return {
                               ...prev,
                               productKey: nextKey,
@@ -2025,8 +2092,12 @@ export function PerformanceDialog({
                                 !prev.priceIls.trim()
                                   ? String(prod.default_price_ils)
                                   : prev.priceIls,
+                              paymentTerms: nextPaymentTerms,
                               paymentReminderBefore: nextReminders.before,
                               paymentReminderAfter: nextReminders.after,
+                              isRecurringWeekly: nextSupportsRecurrence
+                                ? prev.isRecurringWeekly
+                                : false,
                             };
                           });
                         }}
@@ -2071,8 +2142,8 @@ export function PerformanceDialog({
                       )}
                     </div>
 
-                    {/* Weekly repeating option when creating a vocal lesson */}
-                    {!isEditing && isLesson && (
+                    {/* Weekly repeating option when product supports recurrence */}
+                    {!isEditing && supportsRecurrence && (
                       <div className="wide recurring-toggle-box">
                         <label className="perf-optin-check">
                           <input
@@ -2085,7 +2156,7 @@ export function PerformanceDialog({
                               }))
                             }
                           />
-                          <span>שיעור קבוע כל שבוע באותו יום ושעה (מוצג 3 חודשים קדימה)</span>
+                          <span>מפגש קבוע כל שבוע באותו יום ושעה (מוצג 3 חודשים קדימה)</span>
                         </label>
                         {form.isRecurringWeekly && (
                           <label htmlFor={seriesEndDateId} className="recurring-end-field">
@@ -2318,19 +2389,19 @@ export function PerformanceDialog({
               ? "שומר…"
               : isEditing
                 ? "שמור שינויים"
-                : isLesson
-                  ? form.isRecurringWeekly
+                : supportsRecurrence && form.isRecurringWeekly
+                  ? selectedPendingReceipt
+                    ? "קבע סדרה ושייך קבלה"
+                    : willConsumePrepaidCredit
+                      ? "קבע סדרה (ניצול כרטיסייה)"
+                      : "קבע סדרה שבועית"
+                  : isLesson
                     ? selectedPendingReceipt
-                      ? "קבע סדרה ושייך קבלה"
-                      : willConsumePrepaidCredit
-                        ? "קבע סדרה (ניצול כרטיסייה)"
-                        : "קבע סדרה שבועית"
-                    : selectedPendingReceipt
                       ? "קבע שיעור ושייך קבלה"
                       : willConsumePrepaidCredit
                         ? "קבע שיעור (ניצול כרטיסייה)"
                         : "קבע שיעור"
-                  : "קבע הופעה"}
+                    : "קבע הופעה"}
           </button>
         </div>
       </form>

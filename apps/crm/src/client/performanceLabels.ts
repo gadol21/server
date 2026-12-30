@@ -4,6 +4,7 @@ import {
   normalizePaymentTerms,
   PAYMENT_TERMS_LABELS,
 } from "../shared/paymentTerms.js";
+import { productTracksMissingNextEvent } from "../shared/productCapabilities.js";
 import type {
   AppConfigProductSummary,
   Customer,
@@ -94,11 +95,16 @@ export function isStudentMissingNextLesson(
   todayIso: string,
 ): boolean {
   if (customer.status === "irrelevant") return false;
-  if (!isVocalStudent(customer, products)) return false;
+  const tracksByProduct = customer.products.some((k) =>
+    productTracksMissingNextEvent(products[k], k),
+  );
+  const hasCredits = (customer.prepaid_lesson_credits ?? 0) > 0;
+  if (!tracksByProduct && !hasCredits) return false;
   const hasUpcoming = performances.some(
     (p) =>
       p.customer_id === customer.id &&
-      isVocalLessonEvent(p, products) &&
+      (isVocalLessonEvent(p, products) ||
+        (p.product_key ? productTracksMissingNextEvent(products[p.product_key], p.product_key) : false)) &&
       p.status === "scheduled" &&
       p.event_date >= todayIso,
   );

@@ -112,7 +112,7 @@ async function startMockUpstreams(t, state) {
           data: {
             success: true,
             translations: [{ key_code: 'dashboard_section_bistro', translations: { 1: 'ביסטרו' } }],
-            parameters: { IS_BISTRO_RESTAURANT_DISPLAY: '1' },
+            parameters: { IS_BISTRO_RESTAURANT_DISPLAY: '1', ...(state.parameters ?? {}) },
           },
         }),
       );
@@ -291,7 +291,7 @@ test('reuses session_id, access_code, and rotated MyTower cookie across expiry a
     MYTOWER_RESTAURANT_URL: mock.mytowerUrl,
     MYTOWER_COOKIE: 'mt_cookie_1',
     CACHE_MS: '50',
-    SESSION_KEEPALIVE_MS: '0',
+    CLOSED_BACKOFF_MS: '0',
   };
 
   const srv1 = await startServer(t, envBase);
@@ -388,55 +388,87 @@ test('reuses session_id, access_code, and rotated MyTower cookie across expiry a
   assert.equal(mock.lastSeen.menusSession, 'sess_5');
 });
 
-test('keepalive pings R2M session while /login is closed and persists last menu across restarts', async (t) => {
+test('respects operating hours: skips closed login/MyTower, serves persisted menu, suppresses post-close pushes', async (t) => {
+  const israelHour = Number(
+    new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hourCycle: 'h23' }).format(
+      new Date(),
+    ),
+  );
+  const todayIsrael = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
+  // Build a 1-hour closed window guaranteed NOT to contain the current Israel hour.
+  const closedStart = (israelHour + 2) % 23;
+  const closedWindow = {
+    RESTAURANT_OPEN_HOURS: `${String(closedStart).padStart(2, '0')}:00`,
+    RESTAURANT_CLOSE_HOURS: `${String(closedStart + 1).padStart(2, '0')}:00`,
+    EVENING_MENU_AVAILABLE: '0',
+  };
+
   const mockState = {
     expectedMyTowerCookie: 'mt_cookie_1',
     currentAccessCode: 'code_1',
     validAccessCode: 'code_1',
-    currentSessionId: 'sess_keep',
-    validSessionId: 'sess_keep',
+    currentSessionId: 'sess_open',
+    validSessionId: 'sess_open',
     closed: false,
-    dishName: 'מנה ראשונה',
-    menuDate: '2026-12-29',
+    dishName: 'מנת צהריים',
+    menuDate: todayIsrael,
+    parameters: {}, // open initially
   };
   const mock = await startMockUpstreams(t, mockState);
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruti-keepalive-test-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ruti-hours-test-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const vapid = generateVAPIDKeys();
 
-  const envBase = {
+  // 1. Seed a persisted menu while open.
+  const srv1 = await startServer(t, {
     DATA_DIR: dataDir,
     R2M_API_BASE: mock.r2mBase,
     MYTOWER_RESTAURANT_URL: mock.mytowerUrl,
     MYTOWER_COOKIE: 'mt_cookie_1',
-    CACHE_MS: '60000',
-    SESSION_KEEPALIVE_MS: '80',
-  };
-
-  const srv1 = await startServer(t, envBase);
+    CACHE_MS: '50',
+  });
   const r1 = await fetch(`${srv1.base}/api/menu`);
   assert.equal(r1.status, 200);
-  assert.equal(mock.counts.login, 1);
-  assert.equal(mock.counts.menus, 1);
-
-  // Close /login (805) and update the menu dish; keepalive should keep pinging /menus with sess_keep.
-  mockState.closed = true;
-  mockState.dishName = 'תפריט בוקר מוקדם';
-  await new Promise((r) => setTimeout(r, 220));
-  assert.ok(mock.counts.menus >= 2, `expected keepalive pings to /menus, got ${mock.counts.menus}`);
-  assert.equal(mock.counts.login, 1, 'should not re-login while session_id stays valid');
-
-  const r2 = await fetch(`${srv1.base}/api/menu`);
-  assert.equal(r2.status, 200);
-  assert.equal((await r2.json()).sections[0].menu.dishes[0].dish.translations['1'].name, 'תפריט בוקר מוקדם');
-
-  // Even after restart with expired session + closed /login (805), persisted last-menu.json serves 200 stale menu.
+  assert.equal((await r1.json()).sections[0].menu.dishes[0].dish.translations['1'].name, 'מנת צהריים');
   srv1.stop();
   await new Promise((r) => setTimeout(r, 100));
-  mockState.validSessionId = 'different_session';
-  const srv2 = await startServer(t, { ...envBase, SESSION_KEEPALIVE_MS: '0' });
-  const r3 = await fetch(`${srv2.base}/api/menu`);
-  assert.equal(r3.status, 200);
-  assert.equal((await r3.json()).sections[0].menu.dishes[0].dish.translations['1'].name, 'תפריט בוקר מוקדם');
+
+  // 2. Restart outside operating hours with expired session_id and a removed/changed dish on upstream.
+  // Pre-seed subscriptions.json as if morning push already went out with 'מנת צהריים' + 'מנת ערב'.
+  fs.writeFileSync(
+    path.join(dataDir, 'subscriptions.json'),
+    JSON.stringify({ subscriptions: [], lastSent: todayIsrael, menu: { date: todayIsrael, names: ['מנת צהריים', 'מנת ערב'] } }),
+  );
+  mockState.validSessionId = 'expired_session';
+  mockState.parameters = closedWindow;
+  const countsBeforeClosed = { ...mock.counts };
+
+  const srv2 = await startServer(t, {
+    DATA_DIR: dataDir,
+    R2M_API_BASE: mock.r2mBase,
+    MYTOWER_RESTAURANT_URL: mock.mytowerUrl,
+    MYTOWER_COOKIE: 'mt_cookie_1',
+    VAPID_PUBLIC_KEY: vapid.publicKey,
+    VAPID_PRIVATE_KEY: vapid.privateKey,
+    SEND_HOUR: '0',
+    DAILY_CHECK_MS: '40',
+    DAILY_RETRY_MS: '50',
+    POLL_MS: '60',
+    CACHE_MS: '20',
+  });
+
+  // Let pollMenu + maybeSendDaily tick several times outside operating hours.
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(mock.counts.mytower, countsBeforeClosed.mytower, 'must not call MyTower outside operating hours');
+  assert.equal(mock.counts.login, countsBeforeClosed.login, 'must not call R2M /login outside operating hours');
+  assert.equal(srv2.getStdout().includes('change push'), false, 'must not send post-close change push');
+
+  // Visitor /api/menu still succeeds (200) using persisted last-menu.json, without calling MyTower or /login.
+  const r2 = await fetch(`${srv2.base}/api/menu`);
+  assert.equal(r2.status, 200);
+  assert.equal((await r2.json()).sections[0].menu.dishes[0].dish.translations['1'].name, 'מנת צהריים');
+  assert.equal(mock.counts.mytower, countsBeforeClosed.mytower);
+  assert.equal(mock.counts.login, countsBeforeClosed.login);
 });
 
 test('daily push waits through 805 and stale menu dates, then notifies once today menu arrives', async (t) => {
@@ -467,8 +499,8 @@ test('daily push waits through 805 and stale menu dates, then notifies once toda
     SEND_HOUR: '0',
     DAILY_CHECK_MS: '40',
     DAILY_RETRY_MS: '60',
+    CLOSED_BACKOFF_MS: '0',
     CACHE_MS: '20',
-    SESSION_KEEPALIVE_MS: '0',
     POLL_MS: String(60 * 60 * 1000),
   });
 

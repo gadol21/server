@@ -1387,8 +1387,8 @@ describe("Two-way Google Calendar pull sync", () => {
     // Unpaid Income Sheet row date updated
     expect(sheetUpdatedRows).toEqual([{ customer: "נועה לוי", date: "4.3.99" }]);
 
-    // Alert posted in CRM Alerts bar
-    expect(store.notifications.some((n) => n.kind === "calendar_sync" && n.text.includes("נועה לוי"))).toBe(true);
+    // Routine user-initiated Google Calendar edit syncs silently (no notification noise)
+    expect(store.notifications).toHaveLength(0);
 
     // No echo push happened!
     expect(calendar.upsertCalls.length).toBe(upsertsBeforePull);
@@ -1558,8 +1558,71 @@ describe("Two-way Google Calendar pull sync", () => {
     expect(freshCompleted.google_event_id).not.toBe(oldCompletedEventId);
     expect(calendar.events.has(freshCompleted.google_event_id!)).toBe(true);
 
-    // Guardrail warnings posted
+    // Guardrail warnings posted ONLY for blocked deletions (not for clean unpaid/bundle cancellations)
     expect(store.notifications.filter((n) => n.kind === "calendar_warning")).toHaveLength(2);
+    expect(store.notifications.filter((n) => n.kind === "calendar_sync")).toHaveLength(0);
+    expect(store.notifications).toHaveLength(2);
+  });
+
+  it("reschedules an individually paid lesson from Google Calendar silently without in-app or push notifications", async () => {
+    const store = new MiniCalendarStore();
+    const calendar = new FakeGoogleCalendarClient("owner@gmail.com");
+    const pushEvents: ActionRequiredNotificationEvent[] = [];
+    const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler,
+      googleCalendar: calendar,
+      notificationSink: (ev) => {
+        pushEvents.push(ev);
+      },
+    });
+
+    const student = await service.createCustomer({ full_name: "מיכאל בן ארוש" });
+    const paidLesson = (
+      await service.createPerformance({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2099-12-31",
+        event_time: "20:45",
+        duration_minutes: 45,
+        payment_status: "paid",
+        payment_source: "sumit",
+      })
+    ).performance;
+
+    // Simulate the user adjusting the lesson time twice in Google Calendar
+    calendar.pendingRemoteChanges.push({
+      id: paidLesson.google_event_id!,
+      status: "confirmed",
+      updated: "2099-12-30T10:00:00Z",
+      location: "",
+      start: { dateTime: "2099-12-31T19:30:00+02:00" },
+      end: { dateTime: "2099-12-31T20:15:00+02:00" },
+      crmPerformanceId: paidLesson.id,
+    });
+    const first = await service.syncGoogleCalendarNow();
+    expect(first.pulled_updated).toBe(1);
+
+    calendar.pendingRemoteChanges.push({
+      id: paidLesson.google_event_id!,
+      status: "confirmed",
+      updated: "2099-12-30T10:05:00Z",
+      location: "",
+      start: { dateTime: "2099-12-31T19:45:00+02:00" },
+      end: { dateTime: "2099-12-31T20:30:00+02:00" },
+      crmPerformanceId: paidLesson.id,
+    });
+    const second = await service.syncGoogleCalendarNow();
+    expect(second.pulled_updated).toBe(1);
+
+    const fresh = await store.getPerformance(paidLesson.id);
+    expect(fresh.event_time).toBe("19:45");
+    expect(fresh.payment_status).toBe("paid");
+    expect(store.notifications).toHaveLength(0);
+    expect(pushEvents).toHaveLength(0);
   });
 
   it("resolves simultaneous edits via last-write-wins, recovers from 410 syncToken expiry, and pulls before force push", async () => {
@@ -2306,8 +2369,8 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     expect(calendar.upsertCalls).toHaveLength(1);
     expect(calendar.upsertCalls[0]!.existingEventId).toBe("new_lesson_noa");
     expect(calendar.upsertCalls[0]!.input.performanceId).toBe(createdLesson.id);
-    // Calendar sync notification created, no review warning
-    expect(store.notifications.some((n) => n.kind === "calendar_sync")).toBe(true);
+    // Clean auto-import syncs silently (no notification or review warning)
+    expect(store.notifications).toHaveLength(0);
     expect(store.notifications.some((n) => n.kind === "calendar_lesson_review")).toBe(false);
 
     // 3. Personal event edit without summary change does NOT re-call Gemini
@@ -2700,7 +2763,7 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
 
     // Original repeating master event was deleted in Google Calendar to avoid duplicates!
     expect(calendar.deleteCalls).toContain("gcal_weekly_master_1");
-    expect(store.notifications.some((n) => n.kind === "calendar_sync" && n.text.includes("סדרת שיעורים שבועית"))).toBe(true);
+    expect(store.notifications).toHaveLength(0);
     expect(store.notifications.some((n) => n.kind === "calendar_lesson_review")).toBe(false);
 
     // 2. Next pull echoes master cancellation + a child exception (recurringEventId) -> both ignored!

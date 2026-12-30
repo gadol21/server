@@ -769,6 +769,15 @@ function CrmWorkspace() {
     }
   };
 
+  const handleDismissAllNotifications = async () => {
+    try {
+      await api("POST", "/api/notifications/read", {});
+      setNotifications([]);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    }
+  };
+
   const handleRunFollowups = async () => {
     if (runningFollowups) return;
     const nowIso = new Date().toISOString();
@@ -1308,7 +1317,9 @@ function CrmWorkspace() {
             <AlertsBar
               notifications={notifications}
               onDismiss={handleDismissNotification}
+              onDismissAll={handleDismissAllNotifications}
               onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
+              onOpenSumitReceipts={() => setSumitDialogOpen(true)}
             />
 
             {beforePaymentReminders.length > 0 && (

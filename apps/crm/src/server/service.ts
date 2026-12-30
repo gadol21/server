@@ -1450,17 +1450,8 @@ export class CrmService {
           notification_id: null,
           resolved_at: nowIso(this.store.tz),
         });
-        const title = firstPerf
-          ? resolveEventTitle(firstPerf, cfg)
-          : cfg.products[created.series.product_key ?? ""]?.title ?? "שיעור";
-        const endSuffix = created.series.end_date
-          ? ` עד ${formatHebrewDate(created.series.end_date)}`
-          : "";
-        await this.store.notify(
-          created.customer.id,
-          "calendar_sync",
-          `נוצרה סדרת שיעורים שבועית חדשה מיומן Google: ${title} של ${created.customer.full_name} (${this.formatEventSlotHebrew(created.series.start_date, created.series.event_time)}${endSuffix}, ${created.performances.length} שיעורים נקבעו והאירוע החוזר המקורי הוחלף)`,
-        );
+        // Routine successful Google Calendar imports sync silently; notifications are reserved for
+        // items that need manual review/correction or failed to sync.
         return {
           outcome: "auto_created",
           record: saved,
@@ -1534,12 +1525,8 @@ export class CrmService {
           notification_id: null,
           resolved_at: nowIso(this.store.tz),
         });
-        const title = resolveEventTitle(created.performance, cfg);
-        await this.store.notify(
-          created.performance.customer_id,
-          "calendar_sync",
-          `נוצר שיעור חדש מיומן Google: ${title} של ${created.performance.customer_name} (${this.formatEventSlotHebrew(created.performance.event_date, created.performance.event_time)})`,
-        );
+        // Routine successful Google Calendar imports sync silently; notifications are reserved for
+        // items that need manual review/correction or failed to sync.
         return {
           outcome: "auto_created",
           record: saved,
@@ -2072,20 +2059,14 @@ export class CrmService {
         }
 
         // Scheduled/unpaid or bundle-paid scheduled lesson -> cancel in CRM and sync side effects.
-        const wasBundlePaid =
-          perf.payment_status === "paid" && perf.payment_source === "bundle";
+        // Routine user-initiated calendar cancellations sync silently (any Sheet sync error still notifies).
         const canceled = await this.store.updatePerformance(perf.id, { status: "canceled" }, cfg);
         await this.store.updatePerformanceGoogleSync(perf.id, {
           google_event_id: null,
           google_synced_at: null,
         });
-        await this.syncEditedEventToSheet(perf, canceled, cfg);
-        const bundleNote = wasBundlePaid ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
-        await this.store.notify(
-          perf.customer_id,
-          "calendar_sync",
-          `${title} של ${perf.customer_name} (${this.formatEventSlotHebrew(perf.event_date, perf.event_time)}) בוטל ב-CRM בעקבות מחיקה ביומן Google${bundleNote}`,
-        );
+        const cancelSheetWarn = await this.syncEditedEventToSheet(perf, canceled, cfg);
+        if (cancelSheetWarn && !firstWarning) firstWarning = cancelSheetWarn;
         pulledCanceled += 1;
         continue;
       }
@@ -2150,42 +2131,10 @@ export class CrmService {
         await this.store.resetPerformanceBeforePaymentReminder(perf.id);
       }
 
-      await this.syncEditedEventToSheet(perf, next, cfg);
-
-      const changeParts: string[] = [];
-      if (dateChanged || timeChanged) {
-        changeParts.push(
-          `הוזז מ-${this.formatEventSlotHebrew(perf.event_date, perf.event_time)} ל-${this.formatEventSlotHebrew(next.event_date, next.event_time)}`,
-        );
-      } else if (durationChanged) {
-        changeParts.push(`משך עודכן ל-${next.duration_minutes} דקות`);
-      }
-      if (locationChanged) {
-        changeParts.push(nextLocation ? `מיקום עודכן ל"${nextLocation}"` : "המיקום הוסר");
-      }
-      const isProtected = this.isCalendarDeleteProtected(perf);
-      const statusSuffix = isProtected
-        ? perf.status === "completed"
-          ? " (שים לב: האירוע כבר סומן כהתקיים)"
-          : " (שים לב: האירוע כבר שולם)"
-        : "";
-      const changeText = `${title} של ${perf.customer_name} עודכן מיומן Google: ${changeParts.join(" · ")}${statusSuffix}`;
-      const changeNotifId = await this.store.notifyWithId(
-        perf.customer_id,
-        isProtected ? "calendar_warning" : "calendar_sync",
-        changeText,
-      );
-      if (isProtected) {
-        await this.dispatchNotificationSink({
-          notificationId: changeNotifId,
-          kind: "calendar_warning",
-          title: "שינוי ביומן Google לאירוע מוגן",
-          body: changeText,
-          customerId: perf.customer_id,
-          actionUrl: `/?customer=${perf.customer_id}`,
-          tag: `crm-calendar-warning-${perf.id}`,
-        });
-      }
+      // Routine user-initiated calendar edits (including rescheduling paid lessons) sync silently;
+      // notifications are reserved for blocked actions, items needing review, or sync errors.
+      const editSheetWarn = await this.syncEditedEventToSheet(perf, next, cfg);
+      if (editSheetWarn && !firstWarning) firstWarning = editSheetWarn;
       pulledUpdated += 1;
     }
 

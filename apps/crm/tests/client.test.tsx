@@ -203,10 +203,11 @@ describe("React CRM client", () => {
         return jsonResponse(state);
       }
       if (method === "POST" && url === "/api/notifications/read") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { id: number };
+        const body = JSON.parse(String(init?.body ?? "{}")) as { id?: number };
         state = {
           ...state,
-          notifications: state.notifications.filter((n) => n.id !== body.id),
+          notifications:
+            body.id === undefined ? [] : state.notifications.filter((n) => n.id !== body.id),
         };
         return jsonResponse({ ok: true });
       }
@@ -4575,7 +4576,87 @@ describe("React CRM client", () => {
     expect(within(drawer).getByText("טרם שולם")).toBeTruthy();
     expect(within(drawer).getByText(/תזכורת עד/)).toBeTruthy();
   });
+
+  it("collapses multiple notifications into a compact priority-sorted panel with expand and dismiss-all", async () => {
+    const user = userEvent.setup();
+    state.notifications = [
+      {
+        id: 201,
+        customer_id: 1,
+        kind: "followup_sent",
+        text: "נשלח מייל מעקב לדנה כהן",
+        created_at: "2026-12-30T08:00:00",
+        read: false,
+      },
+      {
+        id: 202,
+        customer_id: 2,
+        kind: "calendar_warning",
+        text: "מחיקת שיעור של אורי לוי נחסמה ושוחזרה",
+        created_at: "2026-12-30T08:05:00",
+        read: false,
+      },
+      {
+        id: 203,
+        customer_id: null,
+        kind: "error",
+        text: "שגיאת חיבור ליומן Google",
+        created_at: "2026-12-30T08:10:00",
+        read: false,
+      },
+      {
+        id: 204,
+        customer_id: 1,
+        kind: "sumit_matched",
+        text: "התקבל תשלום מ-Sumit עבור דנה כהן",
+        created_at: "2026-12-30T08:12:00",
+        read: false,
+      },
+    ];
+
+    render(<App />);
+    expect(await screen.findByText("הפקות מוזיקה")).toBeTruthy();
+
+    const alertsSection = screen.getByRole("region", { name: "התראות" });
+    // Collapsed by default: only the highest-priority alert (error) is visible, with count 4 and "הצג עוד 3"
+    expect(within(alertsSection).getByText("שגיאת חיבור ליומן Google")).toBeTruthy();
+    expect(within(alertsSection).queryByText("נשלח מייל מעקב לדנה כהן")).toBeNull();
+    expect(within(alertsSection).queryByText("מחיקת שיעור של אורי לוי נחסמה ושוחזרה")).toBeNull();
+    expect(within(alertsSection).getByText("4")).toBeTruthy();
+
+    // Expanding shows all 4 notifications in priority order (error -> warning -> info)
+    await user.click(within(alertsSection).getByRole("button", { name: /הצג עוד 3/ }));
+    const visibleTexts = Array.from(alertsSection.querySelectorAll(".alert-text")).map(
+      (el) => el.textContent,
+    );
+    expect(visibleTexts).toEqual([
+      "שגיאת חיבור ליומן Google",
+      "מחיקת שיעור של אורי לוי נחסמה ושוחזרה",
+      "נשלח מייל מעקב לדנה כהן",
+      "התקבל תשלום מ-Sumit עבור דנה כהן",
+    ]);
+
+    // Collapsing returns to single top alert
+    await user.click(within(alertsSection).getByRole("button", { name: /כווץ/ }));
+    expect(within(alertsSection).queryByText("נשלח מייל מעקב לדנה כהן")).toBeNull();
+
+    // Clicking "נקה הכל" sends POST /api/notifications/read with {} and clears the entire panel
+    await user.click(within(alertsSection).getByRole("button", { name: "נקה הכל" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "התראות" })).toBeNull();
+    });
+    const clearAllCall = [...fetchMock.mock.calls]
+      .reverse()
+      .find(
+        ([url, init]) =>
+          String(url) === "/api/notifications/read" &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+    expect(clearAllCall).toBeTruthy();
+    expect(JSON.parse(String((clearAllCall![1] as RequestInit).body))).toEqual({});
+  });
 });
+
 
 
 

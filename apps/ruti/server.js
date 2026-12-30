@@ -15,8 +15,8 @@ const MYTOWER_RESTAURANT_URL =
   process.env.MYTOWER_RESTAURANT_URL || 'https://my-wiz.my-tower.co.il/restaurant?pmode=inner';
 const CACHE_MS = Number(process.env.CACHE_MS) || 60_000;
 const DECLARATION_CACHE_MS = Number(process.env.DECLARATION_CACHE_MS) || 60 * 60 * 1000;
-const SESSION_KEEPALIVE_MS =
-  process.env.SESSION_KEEPALIVE_MS !== undefined ? Number(process.env.SESSION_KEEPALIVE_MS) : 10 * 60 * 1000;
+const CLOSED_BACKOFF_MS =
+  process.env.CLOSED_BACKOFF_MS !== undefined ? Number(process.env.CLOSED_BACKOFF_MS) : 15 * 60 * 1000;
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 const AUTH_FILE = path.join(DATA_DIR, 'r2m-auth.json');
@@ -59,6 +59,68 @@ const ts = () => {
 };
 const log = (...args) => console.log(`[${ts()}]`, ...args);
 const logError = (...args) => console.error(`[${ts()}]`, ...args);
+
+const israelNow = () => {
+  const p = israelParts();
+  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour), minute: Number(p.minute) };
+};
+
+class OutsideOperatingHoursError extends Error {
+  constructor(message = 'R2M is outside operating hours') {
+    super(message);
+    this.isClosed = true;
+  }
+}
+
+function parseHHMM(str) {
+  const m = typeof str === 'string' && str.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+// Extracts active [open, close) windows in minutes-from-midnight from generalDeclaration.parameters.
+// Returns null when no schedule parameters are present (e.g. minimal mock upstreams), skipping gating.
+function getOperatingWindows(parameters) {
+  if (!parameters || typeof parameters !== 'object') return null;
+  const candidates = [
+    [
+      parameters.RESTAURANT_OPEN_HOURS,
+      parameters.RESTAURANT_CLOSE_HOURS,
+      parameters.IS_BISTRO_RESTAURANT_DISPLAY !== '0',
+    ],
+    [
+      parameters.GRILL_RESTAURANT_OPEN_HOURS,
+      parameters.GRILL_RESTAURANT_CLOSE_HOURS,
+      parameters.IS_GRILL_RESTAURANT_DISPLAY !== '0',
+    ],
+    [
+      parameters.EVENING_MENU_OPEN_HOURS,
+      parameters.EVENING_MENU_CLOSE_HOURS,
+      parameters.EVENING_MENU_AVAILABLE !== '0',
+    ],
+  ];
+  const hasAnySchedule = candidates.some(([o, c]) => parseHHMM(o) !== null && parseHHMM(c) !== null);
+  if (!hasAnySchedule) return null;
+  const windows = [];
+  for (const [openStr, closeStr, enabled] of candidates) {
+    const open = parseHHMM(openStr);
+    const close = parseHHMM(closeStr);
+    if (enabled && open !== null && close !== null && open < close) {
+      windows.push([open, close]);
+    }
+  }
+  return windows;
+}
+
+function isWithinOperatingHours(parameters, now = israelNow()) {
+  const windows = getOperatingWindows(parameters);
+  if (windows === null) return true;
+  const mins = now.hour * 60 + now.minute;
+  return windows.some(([open, close]) => mins >= open && mins < close);
+}
 
 // The API lists every restaurant's menu under data.menus (it used to be a single data.menu).
 // Each one becomes a section titled with its Hebrew name; restaurants the API flags as not
@@ -256,7 +318,7 @@ async function loginToR2m(accessCode) {
     return {
       ok: false,
       closed: true,
-      error: new Error(`R2M login unavailable (805): ${errContent || 'outside operating hours'}`),
+      error: new OutsideOperatingHoursError(`R2M login unavailable (805): ${errContent || 'outside operating hours'}`),
     };
   }
   return {
@@ -294,7 +356,7 @@ async function requestR2mMenus(sessionId) {
     return {
       ok: false,
       authExpired: false,
-      error: new Error(`R2M menus unavailable (805): ${errContent || 'outside operating hours'}`),
+      error: new OutsideOperatingHoursError(`R2M menus unavailable (805): ${errContent || 'outside operating hours'}`),
     };
   }
   const authExpired =
@@ -312,8 +374,30 @@ async function requestR2mMenus(sessionId) {
   };
 }
 
+let closedBackoffUntil = 0;
+let closedBackoffHour = -1;
+
+function noteClosedBackoff() {
+  if (CLOSED_BACKOFF_MS > 0) {
+    closedBackoffUntil = Date.now() + CLOSED_BACKOFF_MS;
+    closedBackoffHour = israelNow().hour;
+  }
+}
+
+function isInClosedBackoff() {
+  if (!closedBackoffUntil) return false;
+  const { hour } = israelNow();
+  if (hour !== closedBackoffHour || Date.now() >= closedBackoffUntil) {
+    closedBackoffUntil = 0;
+    closedBackoffHour = -1;
+    return false;
+  }
+  return true;
+}
+
 // Reuses session_id first, falls back to cached access_code, and only hits MyTower when both fail.
-async function fetchR2mMenusWithAuth() {
+// Skips login/MyTower refreshes outside operating hours (R2M hard-enforces 805 on /login).
+async function fetchR2mMenusWithAuth(parameters) {
   if (authState.sessionId) {
     const res = await requestR2mMenus(authState.sessionId);
     if (res.ok) return res.menus;
@@ -324,14 +408,25 @@ async function fetchR2mMenusWithAuth() {
     saveAuthState();
   }
 
+  if (!isWithinOperatingHours(parameters)) {
+    throw new OutsideOperatingHoursError('R2M login skipped: outside operating hours');
+  }
+  if (isInClosedBackoff()) {
+    throw new OutsideOperatingHoursError('R2M login unavailable (805): backing off while closed');
+  }
+
   if (authState.accessCode) {
     const loginRes = await loginToR2m(authState.accessCode);
     if (loginRes.ok) {
+      closedBackoffUntil = 0;
       const menuRes = await requestR2mMenus(loginRes.sessionId);
       if (menuRes.ok) return menuRes.menus;
       throw menuRes.error;
     }
-    if (loginRes.closed) throw loginRes.error;
+    if (loginRes.closed) {
+      noteClosedBackoff();
+      throw loginRes.error;
+    }
     log('r2m auth: cached access_code expired, refreshing from MyTower');
     authState.accessCode = null;
     saveAuthState();
@@ -339,7 +434,11 @@ async function fetchR2mMenusWithAuth() {
 
   const freshCode = await refreshAccessCodeFromMyTower();
   const loginRes = await loginToR2m(freshCode);
-  if (!loginRes.ok) throw loginRes.error;
+  if (!loginRes.ok) {
+    if (loginRes.closed) noteClosedBackoff();
+    throw loginRes.error;
+  }
+  closedBackoffUntil = 0;
   const menuRes = await requestR2mMenus(loginRes.sessionId);
   if (!menuRes.ok) throw menuRes.error;
   return menuRes.menus;
@@ -418,7 +517,7 @@ async function getMenu({ fresh = false } = {}) {
     if (declaration?.menus || declaration?.menu) {
       combined = declaration;
     } else {
-      const menus = await fetchR2mMenusWithAuth();
+      const menus = await fetchR2mMenusWithAuth(declaration?.parameters);
       combined = { ...declaration, menus };
     }
     const sections = toSections(combined);
@@ -435,54 +534,17 @@ async function getMenu({ fresh = false } = {}) {
   }
 }
 
-// Periodically pings R2M with the active session_id so the PHP session stays alive across
-// closing hours (allowing /menus reads before 09:00 when /login rejects with 805).
-let keepaliveRunning = false;
-async function keepaliveSession() {
-  if (keepaliveRunning || inflightMenu) return;
-  const hasCreds = Boolean(
-    authState.sessionId || authState.accessCode || Object.keys(authState.mytowerCookies).length,
-  );
-  if (!hasCreds) return;
-  keepaliveRunning = true;
-  try {
-    if (authState.sessionId) {
-      const res = await requestR2mMenus(authState.sessionId);
-      if (res.ok) {
-        const declaration = await getDeclaration({ fresh: false });
-        const sections = toSections({ ...declaration, menus: res.menus });
-        if (sections.length) updateMenuCache(sections);
-        return;
-      }
-      if (!res.authExpired) {
-        logError('r2m keepalive failed:', res.error.message);
-        return;
-      }
-      log('r2m keepalive: session expired, re-authenticating');
-      authState.sessionId = null;
-      delete authState.r2mCookies.PHPSESSID;
-      saveAuthState();
-    }
-    await getMenu({ fresh: true });
-  } catch (err) {
-    logError('r2m keepalive failed:', err.message);
-  } finally {
-    keepaliveRunning = false;
-  }
-}
-
-if (SESSION_KEEPALIVE_MS > 0) {
-  setInterval(() => keepaliveSession(), SESSION_KEEPALIVE_MS).unref();
-}
-
 app.get('/api/menu', async (_req, res) => {
   // Never let the browser or a proxy/CDN (e.g. the Cloudflare tunnel) keep an old menu.
   res.set('Cache-Control', 'no-store');
   try {
     res.json(await getMenu());
   } catch (err) {
+    if (cache.body) {
+      if (!err?.isClosed) logError('menu fetch failed (serving cached):', err.message || err);
+      return res.json(cache.body); // serve stale on failure / outside operating hours
+    }
     logError('menu fetch failed:', err.message || err);
-    if (cache.body) return res.json(cache.body); // serve stale on failure
     res.status(502).json({ error: String(err.message || err) });
   }
 });
@@ -593,20 +655,19 @@ async function sendToAll(payload) {
   return { sent, failed, removed: dead.size };
 }
 
-// Israel's local date and hour. Checking every 30s (instead of one long timer) copes with DST
-// and restarts: if the server was down at 7:00 it still sends later that morning, once.
-const israelNow = () => {
-  const p = israelParts();
-  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
-};
-
 async function checkMenuAndNotify({ fresh = true, source = 'poll' } = {}) {
-  const { date: today, hour } = israelNow();
+  const now = israelNow();
+  const { date: today, hour } = now;
+  const declaration = await getDeclaration({ fresh: false });
+  // Skip background polling and suppress post-close removal notifications outside operating hours.
+  if (!isWithinOperatingHours(declaration?.parameters, now)) return;
+
   let sections;
   try {
     ({ sections } = await getMenu({ fresh }));
   } catch (err) {
-    return logError(`${source} failed:`, err.message);
+    if (!err?.isClosed) logError(`${source} failed:`, err.message);
+    return;
   }
   const names = todaysNames(sections, today);
   if (!names.length) return; // no menu for today (yet)
@@ -650,12 +711,14 @@ async function checkMenuAndNotify({ fresh = true, source = 'poll' } = {}) {
 }
 
 async function maybeSendDaily() {
-  const { date, hour } = israelNow();
+  const now = israelNow();
+  const { date, hour } = now;
   if (hour < SEND_HOUR || state.lastSent === date) return;
-  const now = Date.now();
+  if (declarationCache.data && !isWithinOperatingHours(declarationCache.data.parameters, now)) return;
+  const tsNow = Date.now();
   const hourChanged = hour !== lastDailyAttemptHour;
-  if (!hourChanged && now - lastDailyAttemptAt < DAILY_RETRY_MS) return;
-  lastDailyAttemptAt = now;
+  if (!hourChanged && tsNow - lastDailyAttemptAt < DAILY_RETRY_MS) return;
+  lastDailyAttemptAt = tsNow;
   lastDailyAttemptHour = hour;
   await checkMenuAndNotify({ fresh: false, source: 'daily push' });
 }

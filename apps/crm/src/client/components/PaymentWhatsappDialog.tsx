@@ -1,10 +1,18 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import type {
+  AppConfigProductSummary,
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
+import {
+  buildBalanceRequestMessage,
+  buildBalanceWhatsappUrl,
+  type CustomerMonthlyBalance,
+} from "../customerBalances.js";
 import { fmtCurrencyIls, fmtDayMonth } from "../dateUtils.js";
+import { performanceTitle } from "../performanceLabels.js";
+import type { BalanceRequestInitialScope } from "./CustomerBalancesView.js";
 import { Icon } from "./Icon.js";
 import { ModalDialog } from "./ModalDialog.js";
 import { useToast } from "./Toast.js";
@@ -17,6 +25,13 @@ export type PaymentWhatsappTarget =
   | {
       mode: "payment_reminder";
       reminder: PaymentReminderItem;
+    }
+  | {
+      mode: "balance_request";
+      balance: CustomerMonthlyBalance;
+      initialScope: BalanceRequestInitialScope;
+      products: Record<string, AppConfigProductSummary>;
+      businessName: string;
     };
 
 export interface PaymentWhatsappDialogProps {
@@ -34,6 +49,8 @@ interface ResolvedPaymentPreview {
   initialText: string;
   contextLine: string | null;
 }
+
+type BalanceScopeChoice = "occurred" | "both" | "custom";
 
 function extractWaBaseUrl(url: string | null | undefined): string | null {
   if (!url) return null;
@@ -55,6 +72,8 @@ export function PaymentWhatsappDialog({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [balanceScope, setBalanceScope] = useState<BalanceScopeChoice>("occurred");
+  const [selectedEventIds, setSelectedEventIds] = useState<ReadonlySet<number>>(() => new Set());
 
   const loadPaymentLinkPreview = useCallback(async (performanceId: number) => {
     setLoading(true);
@@ -81,6 +100,41 @@ export function PaymentWhatsappDialog({
     }
   }, []);
 
+  const syncBalancePreview = useCallback(
+    (
+      balanceTarget: Extract<PaymentWhatsappTarget, { mode: "balance_request" }>,
+      nextSelectedIds: ReadonlySet<number>,
+    ) => {
+      const selectedEvents = balanceTarget.balance.events.filter((e) =>
+        nextSelectedIds.has(e.performance.id),
+      );
+      const built = buildBalanceRequestMessage({
+        recipientName: balanceTarget.balance.contactName,
+        selectedEvents,
+        products: balanceTarget.products,
+        businessName: balanceTarget.businessName,
+      });
+      const waUrl = buildBalanceWhatsappUrl(balanceTarget.balance.contactPhone, built.text);
+      const contextParts = [
+        balanceTarget.balance.payerName ? `עבור ${balanceTarget.balance.customerName}` : "",
+        `${selectedEvents.length} ${selectedEvents.length === 1 ? "אירוע נבחר" : "אירועים נבחרו"}`,
+        built.totalAmount > 0 ? `סה״כ ${fmtCurrencyIls(built.totalAmount)}` : "",
+      ].filter(Boolean);
+
+      setPreview({
+        customerId: balanceTarget.balance.customerId,
+        customerName: balanceTarget.balance.contactName,
+        phone: balanceTarget.balance.contactPhone,
+        waBaseUrl: extractWaBaseUrl(waUrl),
+        paymentLink: built.paymentLink,
+        initialText: built.text,
+        contextLine: contextParts.join(" · "),
+      });
+      setMessageText(built.text);
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!target) {
       setPreview(null);
@@ -88,6 +142,24 @@ export function PaymentWhatsappDialog({
       setLoadError(null);
       setLoading(false);
       setSubmitting(false);
+      setSelectedEventIds(new Set());
+      return;
+    }
+
+    if (target.mode === "balance_request") {
+      const initialIds =
+        target.initialScope === "occurred" && target.balance.occurredEvents.length > 0
+          ? new Set(target.balance.occurredEvents.map((e) => e.performance.id))
+          : new Set(target.balance.events.map((e) => e.performance.id));
+      const initialScope: BalanceScopeChoice =
+        target.initialScope === "occurred" && target.balance.occurredEvents.length > 0
+          ? "occurred"
+          : "both";
+      setBalanceScope(initialScope);
+      setSelectedEventIds(initialIds);
+      setLoadError(null);
+      setLoading(false);
+      syncBalancePreview(target, initialIds);
       return;
     }
 
@@ -125,13 +197,49 @@ export function PaymentWhatsappDialog({
     }
 
     void loadPaymentLinkPreview(target.performanceId);
-  }, [target, loadPaymentLinkPreview]);
+  }, [target, loadPaymentLinkPreview, syncBalancePreview]);
+
+  const handleSelectBalanceScope = (scope: "occurred" | "both") => {
+    if (target?.mode !== "balance_request") return;
+    const nextIds =
+      scope === "occurred"
+        ? new Set(target.balance.occurredEvents.map((e) => e.performance.id))
+        : new Set(target.balance.events.map((e) => e.performance.id));
+    setBalanceScope(scope);
+    setSelectedEventIds(nextIds);
+    syncBalancePreview(target, nextIds);
+  };
+
+  const handleToggleBalanceEvent = (eventId: number) => {
+    if (target?.mode !== "balance_request") return;
+    const nextIds = new Set(selectedEventIds);
+    if (nextIds.has(eventId)) {
+      nextIds.delete(eventId);
+    } else {
+      nextIds.add(eventId);
+    }
+    setBalanceScope("custom");
+    setSelectedEventIds(nextIds);
+    syncBalancePreview(target, nextIds);
+  };
+
+  const selectedBalanceTotal = useMemo(() => {
+    if (target?.mode !== "balance_request") return 0;
+    return target.balance.events.reduce(
+      (sum, ev) => (selectedEventIds.has(ev.performance.id) ? sum + (ev.performance.price_ils ?? 0) : sum),
+      0,
+    );
+  }, [selectedEventIds, target]);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!target || !preview || submitting) return;
     const trimmed = messageText.trim();
     if (!trimmed) return;
+    if (target.mode === "balance_request" && selectedEventIds.size === 0) {
+      toast("בחרי לפחות אירוע אחד לכלול בבקשת התשלום", "error");
+      return;
+    }
     if (!preview.waBaseUrl) {
       toast("אין מספר טלפון תקין לפתיחה בוואטסאפ", "error");
       return;
@@ -145,11 +253,17 @@ export function PaymentWhatsappDialog({
       if (target.mode === "payment_link") {
         await api("POST", `/api/performances/${target.performanceId}/payment-link/sent`);
         toast(`הודעת קישור התשלום ל${preview.customerName} נפתחה בוואטסאפ`, "success");
-      } else {
+      } else if (target.mode === "payment_reminder") {
         await api("POST", `/api/payment-reminders/${target.reminder.performance_id}/sent`, {
           phase: target.reminder.phase,
         });
         toast(`תזכורת התשלום ל${preview.customerName} נפתחה בוואטסאפ`, "success");
+      } else {
+        const ids = Array.from(selectedEventIds);
+        await Promise.allSettled(
+          ids.map((perfId) => api("POST", `/api/performances/${perfId}/payment-link/sent`)),
+        );
+        toast(`בקשת התשלום ל${preview.customerName} נפתחה בוואטסאפ`, "success");
       }
       const customerId = preview.customerId;
       onClose();
@@ -164,10 +278,14 @@ export function PaymentWhatsappDialog({
   const heading =
     target?.mode === "payment_reminder"
       ? "תצוגה מקדימה לתזכורת תשלום ב-WhatsApp"
-      : "תצוגה מקדימה לקישור תשלום ב-WhatsApp";
+      : target?.mode === "balance_request"
+        ? "בקשת תשלום מרוכזת ב-WhatsApp"
+        : "תצוגה מקדימה לקישור תשלום ב-WhatsApp";
 
   const hasValidPhone = Boolean(preview?.waBaseUrl);
   const missingPaymentLink = Boolean(preview && !preview.paymentLink.trim());
+  const isBalanceRequest = target?.mode === "balance_request";
+  const balanceSelectionEmpty = isBalanceRequest && selectedEventIds.size === 0;
 
   return (
     <ModalDialog
@@ -240,6 +358,69 @@ export function PaymentWhatsappDialog({
                 </small>
               </div>
 
+              {isBalanceRequest && (
+                <div className="balance-wa-picker">
+                  <div className="balance-wa-scope-row" role="group" aria-label="בחירת היקף בקשת התשלום">
+                    <button
+                      type="button"
+                      className={`filter-chip tabular-nums${balanceScope === "occurred" ? " active" : ""}`}
+                      disabled={target.balance.occurredCount === 0}
+                      onClick={() => handleSelectBalanceScope("occurred")}
+                    >
+                      התקיים בלבד ({fmtCurrencyIls(target.balance.occurredAmount)})
+                    </button>
+                    <button
+                      type="button"
+                      className={`filter-chip tabular-nums${balanceScope === "both" ? " active" : ""}`}
+                      onClick={() => handleSelectBalanceScope("both")}
+                    >
+                      התקיים + צפוי ({fmtCurrencyIls(target.balance.totalAmount)})
+                    </button>
+                  </div>
+
+                  <div className="balance-wa-events" role="group" aria-label="בחירת שיעורים והופעות">
+                    {target.balance.events.map((ev) => {
+                      const p = ev.performance;
+                      const checked = selectedEventIds.has(p.id);
+                      const title = performanceTitle(p, target.products);
+                      return (
+                        <label key={p.id} className="balance-wa-event-row">
+                          <span className="balance-wa-event-main">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleBalanceEvent(p.id)}
+                            />
+                            <span className="balance-wa-event-title">
+                              {title} · <span className="tabular-nums">{fmtDayMonth(p.event_date)}</span>
+                            </span>
+                            <span
+                              className={`balances-pill ${
+                                ev.bucket === "occurred"
+                                  ? ev.isOverdue
+                                    ? "balances-pill-overdue"
+                                    : "balances-pill-occurred"
+                                  : "balances-pill-expected"
+                              }`}
+                            >
+                              {ev.bucket === "occurred" ? "התקיים" : "צפוי"}
+                            </span>
+                            {ev.isPriorMonth && (
+                              <span className="balances-pill balances-pill-neutral">
+                                מחודש קודם
+                              </span>
+                            )}
+                          </span>
+                          <span className="balance-wa-event-price tabular-nums">
+                            {p.price_ils !== null ? fmtCurrencyIls(p.price_ils) : "ללא מחיר"}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {!hasValidPhone && (
                 <div className="payment-wa-alert payment-wa-alert-error" role="alert">
                   <Icon name="alert-triangle" size={16} />
@@ -286,11 +467,23 @@ export function PaymentWhatsappDialog({
             <button
               type="submit"
               form="paymentWhatsappForm"
-              className="wa-primary-btn"
-              disabled={!hasValidPhone || !messageText.trim() || loading || submitting}
+              className="wa-primary-btn tabular-nums"
+              disabled={
+                !hasValidPhone ||
+                !messageText.trim() ||
+                balanceSelectionEmpty ||
+                loading ||
+                submitting
+              }
             >
               <Icon name="whatsapp" size={16} />
-              <span>{submitting ? "פותח…" : "פתח ב-WhatsApp"}</span>
+              <span>
+                {submitting
+                  ? "פותח…"
+                  : isBalanceRequest && selectedBalanceTotal > 0
+                    ? `פתח ב-WhatsApp (${fmtCurrencyIls(selectedBalanceTotal)})`
+                    : "פתח ב-WhatsApp"}
+              </span>
             </button>
           )}
         </div>

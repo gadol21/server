@@ -1,7 +1,7 @@
 import { isValidIsoDate } from "./dateUtils.js";
 import type { NextContactFilter, SortDir, SortKey, TableFilters } from "./filters.js";
 
-export type WorkspaceTab = "today" | "all" | "archive";
+export type WorkspaceTab = "today" | "all" | "balances" | "archive";
 export type AppSection = "customers" | "performances" | "settings";
 export type PerformanceViewMode = "calendar" | "week" | "list";
 export type SettingsSection =
@@ -25,7 +25,7 @@ export interface WorkspaceUrlState {
   perfView?: PerformanceViewMode;
 }
 
-const VALID_TABS = new Set<WorkspaceTab>(["today", "all", "archive"]);
+const VALID_TABS = new Set<WorkspaceTab>(["today", "all", "balances", "archive"]);
 const VALID_SECTIONS = new Set<AppSection>(["customers", "performances", "settings"]);
 const VALID_SETTINGS_TABS = new Set<SettingsSection>([
   "general",
@@ -151,6 +151,14 @@ export function buildWorkspaceUrlSearch(state: WorkspaceUrlState): string {
     }
   }
   if (state.tab && state.tab !== "all") params.set("view", state.tab);
+  if (
+    state.section !== "performances" &&
+    state.section !== "settings" &&
+    state.tab === "balances" &&
+    state.month
+  ) {
+    params.set("month", state.month);
+  }
   if (state.filters.name) params.set("q", state.filters.name);
   if (state.filters.nextContact) params.set("when", state.filters.nextContact);
   if (state.filters.status) params.set("status", state.filters.status);

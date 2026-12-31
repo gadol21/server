@@ -56,3 +56,20 @@ export function resolvePerformanceContact(
     hasPayer: Boolean(payerName || payerPhone || payerEmail),
   };
 }
+
+export function firstName(fullName: string): string {
+  return (fullName || "").trim().split(/\s+/)[0] || "שלום";
+}
+
+/** 050-123-4567 -> 972501234567 (wa.me format). */
+export function normalizePhoneForWa(phone: string): string {
+  let digits = (phone || "").replace(/\D/g, "");
+  if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith("0")) {
+    digits = `972${digits.slice(1)}`;
+  }
+  return digits;
+}
+

@@ -181,6 +181,45 @@ describe("urlState helper", () => {
     expect(invalidTab.section).toBe("settings");
     expect(invalidTab.settingsTab).toBeUndefined();
   });
+
+  it("round-trips balances workspace tab and optional month query param", () => {
+    const baseFilters = {
+      name: "",
+      phone: "",
+      email: "",
+      nextContact: "" as const,
+      status: "",
+      product: "",
+    };
+
+    const search = buildWorkspaceUrlSearch({
+      section: "customers",
+      tab: "balances",
+      month: "2027-02",
+      filters: baseFilters,
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+    });
+    expect(search).toBe("?view=balances&month=2027-02");
+    expect(readWorkspaceUrlState(search)).toMatchObject({
+      tab: "balances",
+      month: "2027-02",
+    });
+
+    const withoutMonth = buildWorkspaceUrlSearch({
+      section: "customers",
+      tab: "balances",
+      filters: baseFilters,
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+    });
+    expect(withoutMonth).toBe("?view=balances");
+    expect(readWorkspaceUrlState(withoutMonth)).toMatchObject({
+      tab: "balances",
+    });
+  });
 });
 
 describe("statusTone helper", () => {

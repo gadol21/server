@@ -44,6 +44,7 @@ import type {
   SettingsResponse,
   StatusConfig,
   SumitAiAction,
+  SumitAiSuggestion,
   SumitReceiptRecord,
   SumitReceiptStatus,
   WhatsappPreviewResponse,
@@ -98,6 +99,7 @@ import {
   findDeterministicReceiptSuggestion,
   NoopReceiptAiCorrelator,
   runReceiptAiCorrelator,
+  selectHighConfidenceAiAutoMatch,
   type IncomingSumitReceipt,
   type ReceiptAiCorrelator,
 } from "./sumitCorrelator.js";
@@ -3497,79 +3499,18 @@ export class CrmService {
         const det = findDeterministicMatch(receipt, customers, openUnpaid);
 
         if (det.matched && det.performance) {
-          const target = det.performance;
-          await this.store.markPerformancePayment(target.id, {
-            payment_status: "paid",
-            payment_source: "sumit",
-            paid_at: receipt.date,
-            sumit_doc_id: receipt.doc_id,
-            sumit_doc_number: receipt.number ?? null,
-          });
-          const desc = buildSheetRowDescriptor(target, cfg);
-          const sheetCustomer = receipt.customer || target.customer_payer_name || target.customer_name;
-          const sheetTab = this.resolveYearTab(receipt.date);
-          const sheetResult = await this.syncPaidEventToSheet(target, cfg, {
-            paidDateIso: receipt.date,
-            source: "sumit",
-            grossAmount: amountShekels,
-            customerOverride: sheetCustomer,
-          });
-          const resolutionNote = sheetResult.warning
-            ? `הותאם אוטומטית (${det.reason}) – אך עדכון האקסל נכשל: ${sheetResult.warning}`
-            : `הותאם אוטומטית (${det.reason})`;
-          await this.store.insertSumitReceipt({
-            doc_id: receipt.doc_id,
-            doc_number: receipt.number ?? null,
-            doc_date: receipt.date,
-            customer_name: receipt.customer,
-            customer_phone: receipt.customer_phone ?? null,
-            customer_email: receipt.customer_email ?? null,
-            description: receipt.description ?? "",
-            total_agorot: receipt.total_agorot,
-            doc_type: receipt.doc_type,
-            is_credit: false,
-            items: receipt.items,
-            status: "auto_matched",
-            matched_customer_id: target.customer_id,
-            matched_performance_ids: [target.id],
-            ai_suggestion: null,
-            resolution_note: resolutionNote,
-            resolution_action: "match_events",
-            bundle_lesson_count: null,
-            sheet_synced_at: sheetResult.ok ? nowIso(this.store.tz) : null,
-            sheet_row_tab: sheetResult.ok ? sheetTab : null,
-            sheet_row_customer: sheetResult.ok ? sheetCustomer : null,
-            sheet_row_date: sheetResult.ok ? desc.date : null,
-            sheet_row_title: sheetResult.ok ? desc.title : null,
-            resolved_at: nowIso(this.store.tz),
-          });
-          const matchedKind = sheetResult.warning ? "error" : "sumit_matched";
-          const matchedText = sheetResult.warning
-            ? `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}) סומנה כשולמה ב-CRM, אך עדכון האקסל נכשל: ${sheetResult.warning}`
-            : `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || target.customer_name}) הותאמה אוטומטית וסומנה כשולמה`;
-          const matchedNotifId = await this.store.notifyWithId(
-            target.customer_id,
-            matchedKind,
-            matchedText,
-          );
-          await this.dispatchNotificationSink({
-            notificationId: matchedNotifId,
-            kind: matchedKind,
-            title: sheetResult.warning
-              ? `שגיאה בעדכון אקסל לקבלה (₪${amountShekels})`
-              : `התקבל תשלום: ₪${amountShekels} · ${receipt.customer || target.customer_name}`,
-            body: matchedText,
-            customerId: target.customer_id,
-            actionUrl: `/?customer=${target.customer_id}`,
-            tag: `crm-sumit-matched-${receipt.doc_id}`,
-            dedupeKey: `sumit_matched:${receipt.doc_id}`,
+          await this.autoMatchSumitReceiptEvents(receipt, [det.performance], cfg, {
+            source: "deterministic",
+            reason: det.reason,
           });
           ingested += 1;
           autoMatched += 1;
           continue;
         }
 
-        // Ambiguous, bundle/כרטיסייה, parent-name variant, or unmatched -> ask Gemini AI and queue for approval.
+        // Ambiguous, bundle/כרטיסייה, parent-name variant, or unmatched -> ask Gemini AI.
+        // If AI returns a high-confidence `match_events` whose event prices sum to the receipt amount,
+        // auto-match without requiring manual approval; otherwise queue for review.
         const { suggestion: aiSuggestion, error: aiError } = await runReceiptAiCorrelator(
           this.aiCorrelator,
           receipt,
@@ -3577,6 +3518,28 @@ export class CrmService {
           openUnpaid,
           cfg,
         );
+        if (
+          aiSuggestion &&
+          aiSuggestion.action === "match_events" &&
+          aiSuggestion.confidence === "high" &&
+          aiSuggestion.performance_ids.length > 0
+        ) {
+          const freshOpenUnpaid = await this.store.listPerformances({ paymentStatus: "unpaid" });
+          const aiAutoMatch = selectHighConfidenceAiAutoMatch(
+            receipt,
+            aiSuggestion,
+            freshOpenUnpaid,
+          );
+          if (aiAutoMatch) {
+            await this.autoMatchSumitReceiptEvents(receipt, aiAutoMatch.performances, cfg, {
+              source: "ai",
+              aiSuggestion,
+            });
+            ingested += 1;
+            autoMatched += 1;
+            continue;
+          }
+        }
         const note = aiError
           ? `הצעת AI לא זמינה (${aiError}) – ניתן להתאים ידנית`
           : "";
@@ -3648,6 +3611,187 @@ export class CrmService {
       refunds,
       errors,
     };
+  }
+
+  private async autoMatchSumitReceiptEvents(
+    receipt: IncomingSumitReceipt,
+    targets: readonly Performance[],
+    cfg: RuntimeConfig,
+    origin:
+      | { source: "deterministic"; reason: string }
+      | { source: "ai"; aiSuggestion: SumitAiSuggestion },
+  ): Promise<void> {
+    const firstTarget = targets[0]!;
+    const amountShekels = Math.abs(receipt.total_agorot) / 100;
+    const receiptLabel = receipt.number ? `#${receipt.number}` : `#${receipt.doc_id}`;
+    const sheetCustomer =
+      receipt.customer || firstTarget.customer_payer_name || firstTarget.customer_name;
+    const sheetTab = this.resolveYearTab(receipt.date);
+    const aiSuggestion = origin.source === "ai" ? origin.aiSuggestion : null;
+
+    let sheetSyncedAt: string | null = null;
+    let sheetWarning: string | undefined;
+    let sheetRowDate: string | null = null;
+    let sheetRowTitle: string | null = null;
+
+    if (targets.length === 1) {
+      const target = firstTarget;
+      await this.store.markPerformancePayment(target.id, {
+        payment_status: "paid",
+        payment_source: "sumit",
+        paid_at: receipt.date,
+        sumit_doc_id: receipt.doc_id,
+        sumit_doc_number: receipt.number ?? null,
+      });
+      const desc = buildSheetRowDescriptor(target, cfg);
+      const sheetResult = await this.syncPaidEventToSheet(target, cfg, {
+        paidDateIso: receipt.date,
+        source: "sumit",
+        grossAmount: amountShekels,
+        customerOverride: sheetCustomer,
+      });
+      if (sheetResult.ok) {
+        sheetSyncedAt = nowIso(this.store.tz);
+        sheetRowDate = desc.date;
+        sheetRowTitle = desc.title;
+      }
+      sheetWarning = sheetResult.warning;
+    } else {
+      await this.store.withTransaction(async (conn) => {
+        for (const target of targets) {
+          await this.store.markPerformancePayment(
+            target.id,
+            {
+              payment_status: "paid",
+              payment_source: "sumit",
+              paid_at: receipt.date,
+              sumit_doc_id: receipt.doc_id,
+              sumit_doc_number: receipt.number ?? null,
+              sheet_consolidated_by_doc_id: receipt.doc_id,
+            },
+            conn,
+          );
+        }
+      });
+
+      const paidDateFormatted = formatSheetDate(receipt.date);
+      const defaultItemTitle =
+        aiSuggestion?.sheet_title?.trim() ||
+        receipt.items.map((i) => i.name).filter(Boolean).join(" + ") ||
+        receipt.description ||
+        "הכנסה מ-Sumit";
+      const consolidatedTitle = (
+        aiSuggestion?.sheet_title?.trim() ||
+        `${defaultItemTitle} (${targets.length} מפגשים – ${firstTarget.customer_name})`
+      ).slice(0, 255);
+
+      if (this.incomeSheet.enabled) {
+        const locators = targets
+          .map((e) => this.locatorOf(e, cfg))
+          .filter((l): l is SheetRowLocator => l !== null);
+        try {
+          await this.incomeSheet.appendPaidRow({
+            tab: sheetTab,
+            receivedText: paidDateFormatted,
+            customer: sheetCustomer,
+            grossAmount: amountShekels,
+            netAmount: amountShekels,
+            receiptIssued: "כן",
+            title: consolidatedTitle,
+            eventDate: paidDateFormatted,
+          });
+          sheetSyncedAt = nowIso(this.store.tz);
+          sheetRowDate = paidDateFormatted;
+          sheetRowTitle = consolidatedTitle;
+          this.sheetSweepBackoffUntilMs = 0;
+        } catch (err) {
+          sheetWarning = await this.recordSheetWarning(
+            firstTarget.customer_id,
+            "כתיבת שורה מאוחדת לאקסל ההכנסות",
+            err,
+          );
+        }
+        if (sheetSyncedAt && locators.length > 0) {
+          try {
+            await this.incomeSheet.deleteMatchingRows(locators);
+          } catch (err) {
+            sheetWarning = await this.recordSheetWarning(
+              firstTarget.customer_id,
+              "הסרת שורות 'טרם' הישנות לאחר איחוד שיעורים (השורה המשולמת נוספה בהצלחה)",
+              err,
+            );
+          }
+        }
+      }
+    }
+
+    let baseNote: string;
+    if (origin.source === "deterministic") {
+      baseNote = `הותאם אוטומטית (${origin.reason})`;
+    } else {
+      const aiReasonSuffix = origin.aiSuggestion.reason.trim()
+        ? `: ${origin.aiSuggestion.reason.trim()}`
+        : "";
+      baseNote =
+        targets.length > 1
+          ? `הותאם אוטומטית ע״י AI ל-${targets.length} מפגשים (ודאות גבוהה${aiReasonSuffix})`
+          : `הותאם אוטומטית ע״י AI (ודאות גבוהה${aiReasonSuffix})`;
+    }
+    const resolutionNote = sheetWarning
+      ? `${baseNote} – אך עדכון האקסל נכשל: ${sheetWarning}`
+      : baseNote;
+
+    await this.store.insertSumitReceipt({
+      doc_id: receipt.doc_id,
+      doc_number: receipt.number ?? null,
+      doc_date: receipt.date,
+      customer_name: receipt.customer,
+      customer_phone: receipt.customer_phone ?? null,
+      customer_email: receipt.customer_email ?? null,
+      description: receipt.description ?? "",
+      total_agorot: receipt.total_agorot,
+      doc_type: receipt.doc_type,
+      is_credit: false,
+      items: receipt.items,
+      status: "auto_matched",
+      matched_customer_id: firstTarget.customer_id,
+      matched_performance_ids: targets.map((t) => t.id),
+      ai_suggestion: aiSuggestion,
+      resolution_note: resolutionNote,
+      resolution_action: "match_events",
+      bundle_lesson_count: null,
+      sheet_synced_at: sheetSyncedAt,
+      sheet_row_tab: sheetSyncedAt ? sheetTab : null,
+      sheet_row_customer: sheetSyncedAt ? sheetCustomer : null,
+      sheet_row_date: sheetSyncedAt ? sheetRowDate : null,
+      sheet_row_title: sheetSyncedAt ? sheetRowTitle : null,
+      resolved_at: nowIso(this.store.tz),
+    });
+
+    const matchedKind = sheetWarning ? "error" : "sumit_matched";
+    const matchOrigin = origin.source === "ai" ? "הותאמה אוטומטית ע״י AI" : "הותאמה אוטומטית";
+    const matchedText = sheetWarning
+      ? `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}) סומנה כשולמה ב-CRM, אך עדכון האקסל נכשל: ${sheetWarning}`
+      : targets.length > 1
+        ? `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || firstTarget.customer_name}) ${matchOrigin} ל-${targets.length} מפגשים וסומנה כשולמה`
+        : `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || firstTarget.customer_name}) ${matchOrigin} וסומנה כשולמה`;
+    const matchedNotifId = await this.store.notifyWithId(
+      firstTarget.customer_id,
+      matchedKind,
+      matchedText,
+    );
+    await this.dispatchNotificationSink({
+      notificationId: matchedNotifId,
+      kind: matchedKind,
+      title: sheetWarning
+        ? `שגיאה בעדכון אקסל לקבלה (₪${amountShekels})`
+        : `התקבל תשלום: ₪${amountShekels} · ${receipt.customer || firstTarget.customer_name}`,
+      body: matchedText,
+      customerId: firstTarget.customer_id,
+      actionUrl: `/?customer=${firstTarget.customer_id}`,
+      tag: `crm-sumit-matched-${receipt.doc_id}`,
+      dedupeKey: `sumit_matched:${receipt.doc_id}`,
+    });
   }
 
   async resolveSumitReceipt(

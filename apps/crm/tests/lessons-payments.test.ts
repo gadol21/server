@@ -53,6 +53,7 @@ import {
   findDeterministicMatch,
   GeminiReceiptAiCorrelator,
   runReceiptAiCorrelator,
+  selectHighConfidenceAiAutoMatch,
   type IncomingSumitReceipt,
   type ReceiptAiCorrelator,
 } from "../src/server/sumitCorrelator.js";
@@ -1355,6 +1356,220 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(desc.customer).toBe("שרה אברהמי");
     expect(desc.date).toBe("12.5.26");
     expect(desc.amount).toBe(200);
+  });
+
+  it("selectHighConfidenceAiAutoMatch auto-matches only high-confidence match_events with exact price sum", () => {
+    const makePerf = (overrides: Partial<Performance> = {}): Performance => ({
+      id: 101,
+      customer_id: 7,
+      customer_name: "תמר ברקת",
+      customer_organization: "",
+      customer_phone: "050-0000000",
+      customer_payer_name: "יעל סהר ברקת",
+      customer_payer_phone: "050-1111111",
+      customer_payer_email: "",
+      product_key: "vocal_lesson",
+      event_kind: "lesson",
+      event_date: "2026-12-31",
+      event_time: "17:00",
+      duration_minutes: 45,
+      location: "",
+      price_ils: 180,
+      status: "scheduled",
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      series_id: null,
+      series_original_date: null,
+      series_exception: false,
+      payment_status: "unpaid",
+      payment_source: "none",
+      created_at: "2026-12-01T10:00:00",
+      updated_at: null,
+      ...overrides,
+    });
+
+    const lesson1 = makePerf({ id: 101, event_date: "2026-12-24", price_ils: 180 });
+    const lesson2 = makePerf({ id: 102, event_date: "2026-12-31", price_ils: 180 });
+    const otherStudentLesson = makePerf({ id: 103, customer_id: 8, event_date: "2026-12-31", price_ils: 180 });
+    const unpricedLesson = makePerf({ id: 104, event_date: "2026-12-31", price_ils: null });
+    const paidLesson = makePerf({ id: 105, event_date: "2026-12-17", price_ils: 180, payment_status: "paid" });
+    const canceledLesson = makePerf({ id: 106, event_date: "2026-12-20", price_ils: 180, status: "canceled" });
+
+    const singleReceipt: IncomingSumitReceipt = {
+      doc_id: 2001,
+      number: 40119,
+      date: "2026-12-31",
+      customer: "יעל סער ברקת",
+      total_agorot: 18000,
+      doc_type: 2,
+      is_credit: false,
+      items: [{ name: "שיעור פיתוח קול פרטי 45 דקות", quantity: 1, total: 180 }],
+    };
+
+    // High confidence + exact single-event amount -> eligible
+    const singleAuto = selectHighConfidenceAiAutoMatch(
+      singleReceipt,
+      {
+        action: "match_events",
+        customer_id: 7,
+        performance_ids: [102],
+        bundle_lesson_count: null,
+        confidence: "high",
+        reason: "התאמה לפי וריאציית כתיב סער/סהר ברקת",
+      },
+      [lesson1, lesson2],
+    );
+    expect(singleAuto?.customer_id).toBe(7);
+    expect(singleAuto?.performances.map((p) => p.id)).toEqual([102]);
+
+    // High confidence + exact multi-event sum (unsorted input IDs sorted chronologically) -> eligible
+    const multiReceipt: IncomingSumitReceipt = { ...singleReceipt, doc_id: 2002, total_agorot: 36000 };
+    const multiAuto = selectHighConfidenceAiAutoMatch(
+      multiReceipt,
+      {
+        action: "match_events",
+        customer_id: null,
+        performance_ids: [102, 101, 102],
+        bundle_lesson_count: null,
+        confidence: "high",
+        reason: "תשלום עבור שני שיעורים",
+      },
+      [lesson2, lesson1],
+    );
+    expect(multiAuto?.customer_id).toBe(7);
+    expect(multiAuto?.performances.map((p) => p.id)).toEqual([101, 102]);
+
+    // Medium/low confidence -> rejected
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        singleReceipt,
+        {
+          action: "match_events",
+          customer_id: 7,
+          performance_ids: [102],
+          bundle_lesson_count: null,
+          confidence: "medium",
+          reason: "אפשרי",
+        },
+        [lesson2],
+      ),
+    ).toBeNull();
+
+    // Non-match_events actions (e.g. prepaid_bundle, append_sheet) -> rejected even when high
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        multiReceipt,
+        {
+          action: "prepaid_bundle",
+          customer_id: 7,
+          performance_ids: [101, 102],
+          bundle_lesson_count: 2,
+          confidence: "high",
+          reason: "כרטיסייה",
+        },
+        [lesson1, lesson2],
+      ),
+    ).toBeNull();
+
+    // Receipt amount mismatch -> rejected
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        { ...singleReceipt, total_agorot: 20000 },
+        {
+          action: "match_events",
+          customer_id: 7,
+          performance_ids: [102],
+          bundle_lesson_count: null,
+          confidence: "high",
+          reason: "סכום שונה",
+        },
+        [lesson2],
+      ),
+    ).toBeNull();
+
+    // Event with null price -> rejected
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        singleReceipt,
+        {
+          action: "match_events",
+          customer_id: 7,
+          performance_ids: [104],
+          bundle_lesson_count: null,
+          confidence: "high",
+          reason: "ללא מחיר",
+        },
+        [unpricedLesson],
+      ),
+    ).toBeNull();
+
+    // Paid, canceled, or unknown event -> rejected
+    for (const badId of [105, 106, 999]) {
+      expect(
+        selectHighConfidenceAiAutoMatch(
+          singleReceipt,
+          {
+            action: "match_events",
+            customer_id: 7,
+            performance_ids: [badId],
+            bundle_lesson_count: null,
+            confidence: "high",
+            reason: "אירוע לא זמין",
+          },
+          [lesson1, paidLesson, canceledLesson],
+        ),
+      ).toBeNull();
+    }
+
+    // Cross-customer events or customer_id mismatch -> rejected
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        multiReceipt,
+        {
+          action: "match_events",
+          customer_id: 7,
+          performance_ids: [102, 103],
+          bundle_lesson_count: null,
+          confidence: "high",
+          reason: "שני לקוחות",
+        },
+        [lesson2, otherStudentLesson],
+      ),
+    ).toBeNull();
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        singleReceipt,
+        {
+          action: "match_events",
+          customer_id: 99,
+          performance_ids: [102],
+          bundle_lesson_count: null,
+          confidence: "high",
+          reason: "לקוח לא תואם",
+        },
+        [lesson2],
+      ),
+    ).toBeNull();
+
+    // Credit note -> rejected
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        { ...singleReceipt, is_credit: true },
+        {
+          action: "match_events",
+          customer_id: 7,
+          performance_ids: [102],
+          bundle_lesson_count: null,
+          confidence: "high",
+          reason: "זיכוי",
+        },
+        [lesson2],
+      ),
+    ).toBeNull();
   });
 });
 
@@ -3827,6 +4042,227 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(remaining.map((p) => p.id)).toEqual([occ1!.id, occ5!.id]);
     expect(remaining.find((p) => p.id === occ1!.id)?.status).toBe("canceled");
     expect(remaining.find((p) => p.id === occ5!.id)?.payment_status).toBe("paid");
+  });
+
+  it("auto-matches high-confidence AI match_events when receipt total equals selected events (single & multi), while keeping medium/mismatched in pending_review", async () => {
+    const today = todayIso();
+    const studentRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "תמר ברקת",
+        phone: "050-5551111",
+        payer_name: "יעל סהר ברקת",
+        payer_phone: "050-5552222",
+        products: ["vocal_lesson"],
+        lesson_default_price_ils: 180,
+      }),
+    });
+    expect(studentRes.status).toBe(201);
+    const { customer: student } = (await studentRes.json()) as { customer: Customer };
+
+    const createLesson = async (offsetDays: number, price = 180): Promise<Performance> => {
+      const res = await app.request("/api/performances", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_id: student.id,
+          event_kind: "lesson",
+          product_key: "vocal_lesson",
+          event_date: shiftIsoDate(today, offsetDays),
+          price_ils: price,
+        }),
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { performance: Performance }).performance;
+    };
+
+    // 1. Single-event high-confidence AI auto-match (spelling variant: סער vs סהר)
+    const l1 = await createLesson(0, 180);
+    nextAiSuggestion = {
+      action: "match_events",
+      customer_id: student.id,
+      performance_ids: [l1.id],
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason: "התאמת שם משלם יעל סער/סהר ברקת לשיעור מהיום",
+    };
+    const ingestSingle = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9701,
+            number: 40701,
+            date: today,
+            customer: "יעל סער ברקת",
+            total_agorot: 18000,
+            doc_type: 2,
+            is_credit: false,
+            items: [{ name: "שיעור פיתוח קול פרטי 45 דקות", quantity: 1, total: 180 }],
+          },
+        ],
+      }),
+    });
+    expect(ingestSingle.status).toBe(200);
+    const singleBody = (await ingestSingle.json()) as {
+      auto_matched: number;
+      pending_review: number;
+    };
+    expect(singleBody.auto_matched).toBe(1);
+    expect(singleBody.pending_review).toBe(0);
+
+    const l1After = await store.getPerformance(l1.id);
+    expect(l1After.payment_status).toBe("paid");
+    expect(l1After.payment_source).toBe("sumit");
+    expect(l1After.sumit_doc_id).toBe(9701);
+
+    const recSingle = await store.getSumitReceipt(9701);
+    expect(recSingle?.status).toBe("auto_matched");
+    expect(recSingle?.matched_customer_id).toBe(student.id);
+    expect(recSingle?.matched_performance_ids).toEqual([l1.id]);
+    expect(recSingle?.ai_suggestion?.confidence).toBe("high");
+    expect(recSingle?.resolution_note).toContain("AI");
+    expect(sheet.rows).toHaveLength(1);
+    expect(sheet.rows[0]?.dateA).toBe(formatSheetDate(today));
+    expect(sheet.rows[0]?.receiptG).toBe("כן");
+
+    // 2. Multi-event high-confidence AI auto-match (two ₪180 lessons = ₪360) -> consolidated sheet row + unassign rollback
+    const l2 = await createLesson(7, 180);
+    const l3 = await createLesson(14, 180);
+    expect(sheet.rows).toHaveLength(3); // 1 paid + 2 "טרם" rows
+
+    nextAiSuggestion = {
+      action: "match_events",
+      customer_id: student.id,
+      performance_ids: [l3.id, l2.id],
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason: "תשלום מאוחד עבור 2 שיעורים של תמר ברקת",
+    };
+    const ingestMulti = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9702,
+            number: 40702,
+            date: today,
+            customer: "יעל סער ברקת",
+            total_agorot: 36000,
+            doc_type: 2,
+            is_credit: false,
+            items: [{ name: "שיעורי פיתוח קול", quantity: 2, total: 360 }],
+          },
+        ],
+      }),
+    });
+    expect(ingestMulti.status).toBe(200);
+    const multiBody = (await ingestMulti.json()) as {
+      auto_matched: number;
+      pending_review: number;
+    };
+    expect(multiBody.auto_matched).toBe(1);
+    expect(multiBody.pending_review).toBe(0);
+
+    const [l2After, l3After] = await Promise.all([
+      store.getPerformance(l2.id),
+      store.getPerformance(l3.id),
+    ]);
+    expect(l2After.payment_status).toBe("paid");
+    expect(l3After.payment_status).toBe("paid");
+    expect(l2After.sheet_consolidated_by_doc_id).toBe(9702);
+    expect(l3After.sheet_consolidated_by_doc_id).toBe(9702);
+
+    const recMulti = await store.getSumitReceipt(9702);
+    expect(recMulti?.status).toBe("auto_matched");
+    expect(recMulti?.matched_performance_ids).toEqual([l2.id, l3.id]);
+    // Both "טרם" rows replaced by 1 consolidated ₪360 paid row -> 2 rows total in Sheet
+    expect(sheet.rows).toHaveLength(2);
+    expect(sheet.rows[1]?.grossD).toBe(360);
+    expect(sheet.rows[1]?.receiptG).toBe("כן");
+
+    // Unassigning the AI multi-event auto-match cleanly reverts both lessons to unpaid
+    const unassignRes = await app.request("/api/sumit/receipts/9702/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(unassignRes.status).toBe(200);
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
+    expect((await store.getPerformance(l3.id)).payment_status).toBe("unpaid");
+    expect((await store.getSumitReceipt(9702))?.status).toBe("pending_review");
+
+    // 3. Medium confidence with matching amount -> MUST stay pending_review
+    nextAiSuggestion = {
+      action: "match_events",
+      customer_id: student.id,
+      performance_ids: [l2.id],
+      bundle_lesson_count: null,
+      confidence: "medium",
+      reason: "סבירות בינונית",
+    };
+    const ingestMedium = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9703,
+            number: 40703,
+            date: today,
+            customer: "יעל סער ברקת",
+            total_agorot: 18000,
+            doc_type: 2,
+            is_credit: false,
+            items: [{ name: "שיעור פיתוח קול פרטי", quantity: 1, total: 180 }],
+          },
+        ],
+      }),
+    });
+    expect(ingestMedium.status).toBe(200);
+    const medBody = (await ingestMedium.json()) as { auto_matched: number; pending_review: number };
+    expect(medBody.auto_matched).toBe(0);
+    expect(medBody.pending_review).toBe(1);
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
+
+    // 4. High confidence with amount mismatch (₪200 receipt vs ₪180 lesson) -> MUST stay pending_review
+    nextAiSuggestion = {
+      action: "match_events",
+      customer_id: student.id,
+      performance_ids: [l2.id],
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason: "התאמה גבוהה אבל סכום שונה",
+    };
+    const ingestMismatch = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9704,
+            number: 40704,
+            date: today,
+            customer: "יעל סער ברקת",
+            total_agorot: 20000,
+            doc_type: 2,
+            is_credit: false,
+            items: [{ name: "שיעור פיתוח קול פרטי", quantity: 1, total: 200 }],
+          },
+        ],
+      }),
+    });
+    expect(ingestMismatch.status).toBe(200);
+    const mismatchBody = (await ingestMismatch.json()) as {
+      auto_matched: number;
+      pending_review: number;
+    };
+    expect(mismatchBody.auto_matched).toBe(0);
+    expect(mismatchBody.pending_review).toBe(1);
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
   });
 });
 

@@ -150,8 +150,10 @@ function defaultCustomerProduct(
   products: Record<string, AppConfigProductSummary>,
 ): string {
   if (!c) return "";
-  const match = c.products.find((k) => k !== "general" && Boolean(products[k]));
-  return match ?? "";
+  const valid = Array.from(
+    new Set(c.products.filter((k) => k !== "general" && Boolean(products[k]))),
+  );
+  return valid.length === 1 ? valid[0]! : "";
 }
 
 function inferDefaultPrice(
@@ -432,6 +434,7 @@ export function PerformanceDialog({
   }, [sumitDocId, sumitDocNumber]);
   const [selectedReceiptDocId, setSelectedReceiptDocId] = useState<number | null>(null);
   const [receiptChoiceTouched, setReceiptChoiceTouched] = useState(false);
+  const productManuallyChosenRef = useRef(false);
 
   const isEditing = performance !== null;
   const selectedProduct = form.productKey ? products[form.productKey] : undefined;
@@ -454,6 +457,7 @@ export function PerformanceDialog({
 
   useEffect(() => {
     if (!open) return;
+    productManuallyChosenRef.current = false;
     const init = buildInitialState(
       performance,
       initialDate,
@@ -647,17 +651,24 @@ export function PerformanceDialog({
       return;
     }
     setForm((prev) => {
-      const nextProduct = prev.productKey || defaultCustomerProduct(c, products);
+      const inferredProduct = defaultCustomerProduct(c, products);
+      const shouldInferProduct = !isEditing && !productManuallyChosenRef.current;
+      const nextProduct = shouldInferProduct ? inferredProduct : prev.productKey;
+      const productChanged = nextProduct !== prev.productKey;
       const nextProdCfg = nextProduct ? products[nextProduct] : undefined;
-      const nextKind: EventKind = nextProdCfg?.kind ?? prev.eventKind;
+      const nextKind: EventKind = nextProdCfg?.kind ?? (shouldInferProduct ? "performance" : prev.eventKind);
       const nextReminders =
         !isEditing && Boolean(nextProdCfg)
           ? inferDefaultPaymentReminders(c, nextKind, nextProdCfg, nextProduct)
-          : { before: prev.paymentReminderBefore, after: prev.paymentReminderAfter };
+          : shouldInferProduct && !nextProdCfg
+            ? { before: false, after: false }
+            : { before: prev.paymentReminderBefore, after: prev.paymentReminderAfter };
       const nextPaymentTerms =
-        !isEditing && nextProdCfg && !prev.productKey
+        !isEditing && nextProdCfg && (!prev.productKey || productChanged)
           ? productDefaultPaymentTerms(nextProdCfg)
-          : prev.paymentTerms;
+          : shouldInferProduct && !nextProdCfg && productChanged
+            ? "same_day"
+            : prev.paymentTerms;
       const nextSupportsRecurrence = nextProdCfg
         ? productSupportsRecurrence(nextProdCfg, nextProduct)
         : false;
@@ -669,12 +680,14 @@ export function PerformanceDialog({
         location: prev.location.trim() ? prev.location : defaultCustomerLocation(c),
         durationMinutes:
           !isEditing &&
-          (c.lesson_default_duration || (!prev.productKey && nextProdCfg?.default_duration_minutes))
+          (c.lesson_default_duration ||
+            ((!prev.productKey || productChanged) && (nextProdCfg?.default_duration_minutes || productChanged)))
             ? inferDefaultDuration(c, nextProduct, products)
             : prev.durationMinutes,
-        priceIls: prev.priceIls.trim()
-          ? prev.priceIls
-          : inferDefaultPrice(c, nextProduct, products),
+        priceIls:
+          prev.priceIls.trim() && !productChanged
+            ? prev.priceIls
+            : inferDefaultPrice(c, nextProduct, products),
         paymentTerms: nextPaymentTerms,
         paymentReminderBefore: nextReminders.before,
         paymentReminderAfter: nextReminders.after,
@@ -902,8 +915,8 @@ export function PerformanceDialog({
       title: "ביטול אירוע",
       message: `לבטל את האירוע עבור ${performance.customer_name}?`,
       details: isSeriesOccurrence
-        ? "רק מופע זה יסומן כ״בוטל״, יוסר מהיומן (ומיומן Google ומאקסל ההכנסות אם טרם שולם), ויישמר בהיסטוריה. שאר המפגשים בסדרה יישארו, ואם שולם מכרטיסייה הזיכוי יוחזר ליתרה."
-        : "האירוע יסומן כ״בוטל״, יוסר מהיומן (ומיומן Google ומאקסל ההכנסות אם טרם שולם), ויישמר בהיסטוריית הלקוח. אם שולם מכרטיסייה הזיכוי יוחזר ליתרה.",
+        ? "רק מופע זה יסומן כ״בוטל״ (ויוסר מיומן Google ומאקסל ההכנסות אם טרם שולם). שאר המפגשים בסדרה יישארו, ואם שולם מכרטיסייה הזיכוי יוחזר ליתרה."
+        : "האירוע יסומן כ״בוטל״ (ויוסר מיומן Google ומאקסל ההכנסות אם טרם שולם). ניתן יהיה לשחזר או למחוק אותו לצמיתות בכל עת, ואם שולם מכרטיסייה הזיכוי יוחזר ליתרה.",
       confirmLabel: "בטל אירוע",
       tone: "danger",
     });
@@ -2014,6 +2027,7 @@ export function PerformanceDialog({
                         name="product_key"
                         value={form.productKey}
                         onChange={(e) => {
+                          productManuallyChosenRef.current = true;
                           const nextKey = e.target.value;
                           const prod = nextKey ? products[nextKey] : undefined;
                           const nextKind: EventKind =
@@ -2116,7 +2130,7 @@ export function PerformanceDialog({
                           {isEditingSeriesOnwards
                             ? "לביטול מופע בודד עברי ל״שיעור זה בלבד״. למחיקת המשך הסדרה השתמשי בכפתור ״מחק שיעור זה ואילך״."
                             : performance.status === "canceled"
-                              ? "האירוע בוטל (נשמר בהיסטוריה וברשימה בלבד, ואינו מופיע ביומן)."
+                              ? "האירוע מסומן כמבוטל — ניתן לשחזר או למחוק אותו לצמיתות."
                               : previewStatus === "completed"
                                 ? "המועד עבר — האירוע מסומן אוטומטית כ״התקיים״."
                                 : "יתעדכן אוטומטית ל״התקיים״ לאחר סיום המועד."}

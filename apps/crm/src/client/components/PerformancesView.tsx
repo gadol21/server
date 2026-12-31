@@ -95,11 +95,7 @@ function matchesFilters(
   statusFilter: PerfStatusFilter,
   queryLower: string,
   products: Record<string, AppConfigProductSummary>,
-  excludeCanceled = false,
 ): boolean {
-  if (excludeCanceled && effectiveStatus === "canceled") {
-    return false;
-  }
   if (statusFilter !== "all" && effectiveStatus !== statusFilter) return false;
   if (productFilter !== "all" && (p.product_key ?? "") !== productFilter) return false;
   if (unpaidOnly && (effectiveStatus === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid")) {
@@ -173,13 +169,6 @@ export function PerformancesView({
         .sort((a, b) => a.title.localeCompare(b.title, "he")),
     [products],
   );
-
-  // Canceled events are excluded from calendar views; reset canceled filter when leaving list view.
-  useEffect(() => {
-    if (viewMode !== "list" && statusFilter === "canceled") {
-      setStatusFilter("all");
-    }
-  }, [viewMode, statusFilter]);
 
   const calendarSyncStats = useMemo(() => {
     let activeCount = 0;
@@ -270,7 +259,6 @@ export function PerformancesView({
           statusFilter,
           queryLower,
           products,
-          true,
         ),
       ),
     [monthPerformancesAll, productFilter, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly],
@@ -309,7 +297,6 @@ export function PerformancesView({
           statusFilter,
           queryLower,
           products,
-          true,
         ),
       ),
     [productFilter, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly, weekPerformancesAll],
@@ -964,7 +951,7 @@ export function PerformancesView({
               onChange={(e) => setStatusFilter(e.target.value as PerfStatusFilter)}
             >
               <option value="all">כל הסטטוסים</option>
-              {PERFORMANCE_STATUSES.filter((st) => viewMode === "list" || st !== "canceled").map((st) => (
+              {PERFORMANCE_STATUSES.map((st) => (
                 <option key={st} value={st}>
                   {PERFORMANCE_STATUS_META[st].label}
                 </option>

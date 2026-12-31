@@ -187,6 +187,17 @@ async function startMockUpstreams(t, state) {
       lastSeen.menusSession = req.headers['x-session-id'] || '';
       lastSeen.menusCookie = req.headers.cookie || '';
       if (!lastSeen.menusSession || lastSeen.menusSession !== state.validSessionId) {
+        if (state.expiredMenusAs803 && lastSeen.menusSession) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              status: 0,
+              data: [],
+              err: { id: '803', content: 'עובד לא מחובר למערכת' },
+            }),
+          );
+          return;
+        }
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -322,8 +333,9 @@ test('reuses session_id, access_code, and rotated MyTower cookie across expiry a
   assert.equal(mock.counts.login, 1);
   assert.equal(mock.counts.menus, 2);
 
-  // 3. When session_id expires, server re-logs in using cached access_code without hitting MyTower.
+  // 3. When session_id expires with HTTP 200 err 803 ("employee not logged in"), server re-logs in using cached access_code without hitting MyTower.
   await new Promise((r) => setTimeout(r, 70));
+  mockState.expiredMenusAs803 = true;
   mockState.currentSessionId = 'sess_2';
   mockState.validSessionId = 'sess_2';
   const r4 = await fetch(`${srv1.base}/api/menu`);
@@ -331,6 +343,7 @@ test('reuses session_id, access_code, and rotated MyTower cookie across expiry a
   assert.equal(mock.counts.mytower, 1);
   assert.equal(mock.counts.login, 2);
   assert.equal(mock.lastSeen.menusSession, 'sess_2');
+  mockState.expiredMenusAs803 = false;
 
   // 4. When both session_id and access_code expire, server refreshes access_code via the rotated MyTower cookie.
   await new Promise((r) => setTimeout(r, 70));

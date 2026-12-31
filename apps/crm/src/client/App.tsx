@@ -45,7 +45,6 @@ import { SettingsView } from "./components/SettingsView.js";
 import type { ManualReceiptPrefill } from "./components/ManualReceiptForm.js";
 import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
-import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
 import {
   computeMonthlyCustomerBalances,
@@ -1499,18 +1498,6 @@ function CrmWorkspace() {
                     }));
                   }}
                 />
-
-                {workspaceTab === "today" && !isGlobalSearchActive && upcomingPerformances.length > 0 && (
-                  <UpcomingPerformancesStrip
-                    performances={upcomingPerformances}
-                    products={config.products}
-                    todayIso={todayIso}
-                    onEditPerformance={(perf) =>
-                      setPerformanceDialog({ open: true, performance: perf })
-                    }
-                    onOpenCalendar={() => setSection("performances")}
-                  />
-                )}
 
                 <main id="tableWrap">
                   {workspaceTab === "balances" ? (

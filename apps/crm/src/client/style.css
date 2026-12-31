@@ -3260,110 +3260,6 @@ dialog.drawer-dialog::backdrop {
   font-weight: 700;
 }
 
-/* Upcoming Performances Strip inside Today Tab */
-.upcoming-perf-strip {
-  background: var(--card);
-  border: 1px solid var(--line-soft);
-  border-radius: 14px;
-  padding: 12px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  box-shadow: var(--shadow-xs);
-}
-.upcoming-perf-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.upcoming-perf-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--ink);
-}
-.upcoming-perf-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px;
-}
-.upcoming-perf-card,
-.upcoming-more-card {
-  text-align: start;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 5px;
-  padding: 10px 12px;
-  border-radius: 11px;
-  border: 1px solid var(--line-soft);
-  background: var(--surface-subtle);
-  color: var(--ink);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.upcoming-perf-card:hover,
-.upcoming-more-card:hover {
-  border-color: var(--accent);
-  background: var(--surface-hover);
-}
-.upcoming-perf-card.is-today {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.upcoming-perf-when {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-}
-.upcoming-date-badge {
-  font-weight: 700;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--card);
-  border: 1px solid var(--line-soft);
-  color: var(--ink);
-}
-.upcoming-date-badge.is-today {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-.upcoming-time { color: var(--muted); font-weight: 600; }
-.upcoming-price {
-  margin-inline-start: auto;
-  font-weight: 700;
-  color: var(--ok-ink);
-}
-.upcoming-perf-who {
-  font-size: 13.5px;
-  line-height: 1.35;
-}
-.upcoming-perf-loc {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.upcoming-more-card {
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  font-weight: 700;
-  color: var(--accent-soft-ink);
-}
-.upcoming-more-sub {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-
 /* Performances Calendar Workspace */
 .perf-workspace {
   display: flex;
@@ -4083,9 +3979,6 @@ dialog.drawer-dialog::backdrop {
     color: var(--accent-soft-ink);
     border-color: var(--accent);
   }
-  .upcoming-perf-grid {
-    grid-template-columns: 1fr;
-  }
   .perf-calendar-desktop { display: none; }
   .perf-calendar-mobile { display: flex; flex-direction: column; gap: 14px; }
   .perf-month-nav { width: 100%; justify-content: space-between; }
@@ -4666,8 +4559,7 @@ dialog.drawer-dialog::backdrop {
 .perf-kind-pill,
 .perf-recurring-pill,
 .perf-pay-pill,
-.perf-terms-pill,
-.upcoming-recurring-tag {
+.perf-terms-pill {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
@@ -4684,8 +4576,7 @@ dialog.drawer-dialog::backdrop {
   background: color-mix(in srgb, var(--meeting) 14%, var(--card));
   color: var(--meeting);
 }
-.perf-recurring-pill,
-.upcoming-recurring-tag {
+.perf-recurring-pill {
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
 }

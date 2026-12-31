@@ -81,11 +81,21 @@ export interface SheetMarkPaidInput {
   eventDate?: string;
 }
 
+export interface SheetPaidRowUpdateInput {
+  /** New event date in D.M.YY format for Col I ("תאריך המופע"). */
+  eventDate: string;
+  /** Optional updated Col H ("שם המופע"); omitted preserves the existing cell. */
+  title?: string;
+  /** Optional updated Col B ("שם הלקוח"); omitted preserves the existing cell. */
+  customer?: string;
+}
+
 export interface IncomeSheetClient {
   readonly enabled: boolean;
   appendUnpaidRow(row: SheetUnpaidRowInput): Promise<void>;
   appendPaidRow(row: SheetPaidRowInput): Promise<void>;
   updateUnpaidRow(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
+  updatePaidRow(locator: SheetRowLocator, next: SheetPaidRowUpdateInput): Promise<boolean>;
   markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean>;
   revertRowToUnpaid(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
   deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number>;
@@ -138,9 +148,40 @@ export function pickTemplateYearTab(
 
 function normCell(v: unknown): string {
   return String(v ?? "")
+    .replace(/[\u200e\u200f\ufeff\u202a-\u202e\u2066-\u2069]/g, "")
     .trim()
     .replace(/\s+/g, " ")
     .toLowerCase();
+}
+
+/**
+ * Canonicalizes Israeli / Google Sheets date cell strings (e.g. "06.04.2026", "6.4.2026",
+ * "06/04/2026", "06.04.26", "2026-04-06") into `D.M.YY` ("6.4.26") so lookups match
+ * even when Google Sheets auto-parses and reformats `USER_ENTERED` date cells.
+ * Non-date text falls back to `normCell(v)`.
+ */
+export function normalizeSheetDateCell(v: unknown): string {
+  const n = normCell(v);
+  if (!n) return "";
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(n);
+  if (iso) {
+    const yy = iso[1]!.slice(-2);
+    const m = Number.parseInt(iso[2]!, 10);
+    const d = Number.parseInt(iso[3]!, 10);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${d}.${m}.${yy}`;
+    }
+  }
+  const dmy = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/.exec(n);
+  if (dmy) {
+    const d = Number.parseInt(dmy[1]!, 10);
+    const m = Number.parseInt(dmy[2]!, 10);
+    const yr = dmy[3]!.length === 4 ? dmy[3]!.slice(-2) : dmy[3]!;
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${d}.${m}.${yr}`;
+    }
+  }
+  return n;
 }
 
 /** Returns true if Col A indicates an unpaid row (`"טרם"` or blank `""`). */
@@ -164,6 +205,8 @@ export function sanitizeSheetText(value: string): string {
 export interface FindDynamicRowOptions {
   /** Only match unpaid rows (Col A is `"טרם"` or blank) so settled rows are never touched. */
   unpaidOnly?: boolean;
+  /** Only match settled/paid rows (Col A is neither `"טרם"` nor blank). */
+  paidOnly?: boolean;
   /** Also allow matching a row whose Col A equals this exact paid text (for idempotent retries). */
   allowPaidText?: string;
 }
@@ -179,9 +222,9 @@ export function findDynamicRowIndex(
   opts: FindDynamicRowOptions = {},
 ): number {
   const targetCustomer = normCell(locator.customer);
-  const targetDate = normCell(locator.date);
+  const targetDate = normalizeSheetDateCell(locator.date);
   const targetTitle = locator.title ? normCell(locator.title) : "";
-  const allowedPaidNorm = opts.allowPaidText ? normCell(opts.allowPaidText) : "";
+  const allowedPaidNorm = opts.allowPaidText ? normalizeSheetDateCell(opts.allowPaidText) : "";
 
   const candidates: number[] = [];
   // Scan rows starting at index 1 (skip header row 0)
@@ -191,11 +234,15 @@ export function findDynamicRowIndex(
     if (opts.unpaidOnly) {
       const colA = r[0];
       const matchesUnpaid = isUnpaidStatusCell(colA);
-      const matchesAllowedPaid = Boolean(allowedPaidNorm && normCell(colA) === allowedPaidNorm);
+      const matchesAllowedPaid = Boolean(
+        allowedPaidNorm && normalizeSheetDateCell(colA) === allowedPaidNorm,
+      );
       if (!matchesUnpaid && !matchesAllowedPaid) continue;
+    } else if (opts.paidOnly) {
+      if (isUnpaidStatusCell(r[0])) continue;
     }
     const colCustomer = normCell(r[1]);
-    const colDate = normCell(r[8]);
+    const colDate = normalizeSheetDateCell(r[8]);
     if (colCustomer === targetCustomer && colDate === targetDate) {
       candidates.push(i);
     }
@@ -239,6 +286,9 @@ export class NoopIncomeSheetClient implements IncomeSheetClient {
   async appendUnpaidRow(): Promise<void> {}
   async appendPaidRow(): Promise<void> {}
   async updateUnpaidRow(): Promise<boolean> {
+    return false;
+  }
+  async updatePaidRow(): Promise<boolean> {
     return false;
   }
   async markRowPaid(): Promise<boolean> {
@@ -888,6 +938,52 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
     });
   }
 
+  /**
+   * Updates Col I (event date) and optionally Col H (title) / Col B (customer) of an already-paid
+   * row in place on `locator.tab` without modifying payment date (Col A), accounting amounts
+   * (Col D/E), receipt status (Col G), formulas, or formatting.
+   */
+  async updatePaidRow(locator: SheetRowLocator, next: SheetPaidRowUpdateInput): Promise<boolean> {
+    return this.withWriteLock(async () => {
+      const tabMeta = await this.getExistingSheetMeta(locator.tab);
+      if (!tabMeta) return false;
+      const rows = await this.readGrid(locator.tab);
+      const idx = findDynamicRowIndex(rows, locator, new Set(), { paidOnly: true });
+      if (idx < 1) return false;
+      const rowNum = idx + 1;
+
+      if (next.title !== undefined) {
+        const range = encodeURIComponent(`${quoteTab(locator.tab)}!H${rowNum}:I${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [[sanitizeSheetText(next.title), sanitizeSheetText(next.eventDate)]],
+          }),
+        });
+      } else {
+        const range = encodeURIComponent(`${quoteTab(locator.tab)}!I${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [[sanitizeSheetText(next.eventDate)]],
+          }),
+        });
+      }
+
+      if (next.customer !== undefined) {
+        const range = encodeURIComponent(`${quoteTab(locator.tab)}!B${rowNum}`);
+        await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+          method: "PUT",
+          body: JSON.stringify({
+            values: [[sanitizeSheetText(next.customer)]],
+          }),
+        });
+      }
+
+      return true;
+    });
+  }
+
   async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean> {
     return this.withWriteLock(async () => {
       if (locator.tab === paid.targetTab) {
@@ -918,7 +1014,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
                 existingRow[5] ?? "",
                 sanitizeSheetText(paid.receiptIssued || (existingRow[6] ?? "")),
                 sanitizeSheetText(existingRow[7] ?? paid.title ?? locator.title ?? ""),
-                sanitizeSheetText(existingRow[8] ?? paid.eventDate ?? locator.date),
+                sanitizeSheetText(paid.eventDate || existingRow[8] || locator.date),
               ],
             ],
           }),
@@ -985,7 +1081,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
                   existingDestRow[7] || existingSourceRow[7] || paid.title || locator.title || "",
                 ),
                 sanitizeSheetText(
-                  existingDestRow[8] || existingSourceRow[8] || paid.eventDate || locator.date,
+                  paid.eventDate || existingDestRow[8] || existingSourceRow[8] || locator.date,
                 ),
               ],
             ],
@@ -1021,7 +1117,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
                   : null,
             receiptIssued: paid.receiptIssued || (existingSourceRow[6] ?? ""),
             title: existingSourceRow[7] || paid.title || locator.title || "",
-            eventDate: existingSourceRow[8] || paid.eventDate || locator.date,
+            eventDate: paid.eventDate || existingSourceRow[8] || locator.date,
             preservedColC: existingSourceRow[2] ?? "",
             preservedColF: existingSourceRow[5] ?? "",
           }),
@@ -1128,7 +1224,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
    * rows or unrelated dates are never deleted.
    */
   async deletePaidRow(locator: SheetRowLocator, opts: { receivedText: string }): Promise<boolean> {
-    const targetReceived = normCell(opts.receivedText);
+    const targetReceived = normalizeSheetDateCell(opts.receivedText);
     if (!targetReceived || isUnpaidStatusCell(targetReceived)) return false;
 
     return this.withWriteLock(async () => {
@@ -1136,16 +1232,16 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
       if (!tabMeta) return false;
       const rows = await this.readGrid(locator.tab);
       const targetCustomer = normCell(locator.customer);
-      const targetDate = normCell(locator.date);
+      const targetDate = normalizeSheetDateCell(locator.date);
       const targetTitle = locator.title ? normCell(locator.title) : "";
 
       const byReceivedCustomerDate: number[] = [];
       const exactTitleCandidates: number[] = [];
       for (let i = 1; i < rows.length; i += 1) {
         const r = rows[i] ?? [];
-        if (normCell(r[0]) !== targetReceived) continue;
+        if (normalizeSheetDateCell(r[0]) !== targetReceived) continue;
         if (normCell(r[1]) !== targetCustomer) continue;
-        if (normCell(r[8]) !== targetDate) continue;
+        if (normalizeSheetDateCell(r[8]) !== targetDate) continue;
         byReceivedCustomerDate.push(i);
         if (targetTitle && normCell(r[7]) === targetTitle) {
           exactTitleCandidates.push(i);

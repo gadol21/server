@@ -359,11 +359,16 @@ async function requestR2mMenus(sessionId) {
       error: new OutsideOperatingHoursError(`R2M menus unavailable (805): ${errContent || 'outside operating hours'}`),
     };
   }
+  // GET /menus takes no parameters other than the session header/cookie, so any status===0
+  // rejection other than 805 (e.g. HTTP 200 err 803 "עובד לא מחובר למערכת" or 801) means our
+  // session is no longer authenticated and needs a fresh login.
   const authExpired =
     r.status === 401 ||
     r.status === 403 ||
     errId === 'session_required' ||
     errId === '801' ||
+    errId === '803' ||
+    (r.ok && json?.status === 0) ||
     /session/i.test(`${errId} ${errContent}`);
   return {
     ok: false,

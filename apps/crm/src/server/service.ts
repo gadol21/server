@@ -82,6 +82,7 @@ import {
   buildSheetRowDescriptor,
   NoopIncomeSheetClient,
   type IncomeSheetClient,
+  type SheetPaidRowUpdateInput,
   type SheetRowLocator,
 } from "./incomeSheet.js";
 import { normalizePhoneForWa, offerEmail, sendMail, whatsappMessage } from "./mailer.js";
@@ -859,6 +860,84 @@ export class CrmService {
     }
   }
 
+  private buildFallbackSheetLocators(
+    prev: Performance,
+    prevDesc: { customer: string; date: string; year: string | null; title: string },
+    primary: SheetRowLocator,
+    allowTabFallback: boolean,
+  ): SheetRowLocator[] {
+    const seen = new Set<string>([
+      `${primary.tab}\0${primary.customer}\0${primary.date}\0${primary.title ?? ""}`,
+    ]);
+    const out: SheetRowLocator[] = [];
+    const pushIfNew = (loc: SheetRowLocator): void => {
+      if (!loc.tab || !loc.customer || !loc.date) return;
+      const key = `${loc.tab}\0${loc.customer}\0${loc.date}\0${loc.title ?? ""}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(loc);
+    };
+
+    if (prevDesc.date !== primary.date) {
+      pushIfNew({
+        tab: primary.tab,
+        customer: primary.customer,
+        date: prevDesc.date,
+        title: primary.title || prevDesc.title,
+      });
+      if (allowTabFallback && prevDesc.year && prevDesc.year !== primary.tab) {
+        pushIfNew({
+          tab: prevDesc.year,
+          customer: primary.customer,
+          date: prevDesc.date,
+          title: primary.title || prevDesc.title,
+        });
+      }
+    }
+    if (prevDesc.customer !== primary.customer) {
+      pushIfNew({ ...primary, customer: prevDesc.customer });
+    }
+    const studentName = prev.customer_name.trim();
+    if (studentName && studentName !== primary.customer && studentName !== prevDesc.customer) {
+      pushIfNew({ ...primary, customer: studentName });
+    }
+    return out;
+  }
+
+  private async syncLinkedSingleReceiptSheetLocator(
+    docId: number,
+    performanceId: number,
+    sync: {
+      sheet_row_tab: string;
+      sheet_row_customer: string;
+      sheet_row_date: string;
+      sheet_row_title: string;
+    },
+  ): Promise<void> {
+    try {
+      const receipt = await this.store.getSumitReceipt(docId);
+      if (!receipt) return;
+      if (
+        receipt.resolution_action !== "match_events" ||
+        receipt.matched_performance_ids.length !== 1 ||
+        receipt.matched_performance_ids[0] !== performanceId
+      ) {
+        return;
+      }
+      await this.store.updateSumitReceiptSheetSync(docId, {
+        sheet_row_tab: sync.sheet_row_tab,
+        sheet_row_customer: sync.sheet_row_customer,
+        sheet_row_date: sync.sheet_row_date,
+        sheet_row_title: sync.sheet_row_title,
+      });
+    } catch (err) {
+      console.warn(
+        `[sheets] failed to update linked receipt sheet locator doc_id=${docId} perf=${performanceId}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
   private async syncEditedEventToSheet(
     prev: Performance,
     next: Performance,
@@ -886,13 +965,21 @@ export class CrmService {
       return undefined;
     }
 
-    // If a previously canceled unpaid event was uncanceled, sync it back as "טרם" if eligible.
-    if (prev.status === "canceled" && !next.sheet_synced_at && (next.payment_status ?? "unpaid") === "unpaid") {
-      return this.syncNewUnpaidEventToSheet(next, cfg);
+    const prevPaymentStatus = prev.payment_status ?? "unpaid";
+    const nextPaymentStatus = next.payment_status ?? "unpaid";
+
+    // Unpaid event not yet synced to Sheet (e.g., uncanceled, or recurring lesson moved into the
+    // 7-day rolling window in-app or via Google Calendar): sync immediately as "טרם" if eligible.
+    if (!locator && !next.sheet_synced_at && nextPaymentStatus === "unpaid") {
+      if (this.isEventEligibleForRollingSheetSync(next)) {
+        return this.syncNewUnpaidEventToSheet(next, cfg);
+      }
+      return undefined;
     }
 
-    // If unpaid synced event was rescheduled or price/title changed, update in place (or move across years).
-    if (locator && (next.payment_status ?? "unpaid") === "unpaid") {
+    // Unpaid synced event (staying unpaid): update in place (or move across calendar year tabs).
+    if (locator && prevPaymentStatus === "unpaid" && nextPaymentStatus === "unpaid") {
+      const prevDesc = buildSheetRowDescriptor(prev, cfg);
       const desc = buildSheetRowDescriptor(next, cfg);
       const targetTab = desc.year || this.resolveYearTab(next.event_date);
       const changed =
@@ -902,15 +989,22 @@ export class CrmService {
         desc.title !== locator.title ||
         next.price_ils !== prev.price_ils;
       if (changed) {
+        const nextRowInput = {
+          tab: targetTab,
+          customer: desc.customer,
+          grossAmount: desc.amount,
+          netAmount: desc.amount,
+          title: desc.title,
+          eventDate: desc.date,
+        };
         try {
-          const updated = await this.incomeSheet.updateUnpaidRow(locator, {
-            tab: targetTab,
-            customer: desc.customer,
-            grossAmount: desc.amount,
-            netAmount: desc.amount,
-            title: desc.title,
-            eventDate: desc.date,
-          });
+          let updated = await this.incomeSheet.updateUnpaidRow(locator, nextRowInput);
+          if (!updated) {
+            for (const alt of this.buildFallbackSheetLocators(prev, prevDesc, locator, true)) {
+              updated = await this.incomeSheet.updateUnpaidRow(alt, nextRowInput);
+              if (updated) break;
+            }
+          }
           if (updated) {
             await this.store.updatePerformanceSheetSync(next.id, {
               sheet_synced_at: nowIso(this.store.tz),
@@ -919,9 +1013,83 @@ export class CrmService {
               sheet_row_date: desc.date,
               sheet_row_title: desc.title,
             });
+            console.log(
+              `[sheets] updated unpaid row perf=${next.id} tab=${locator.tab}->${targetTab} date=${locator.date}->${desc.date}`,
+            );
+          } else {
+            console.warn(
+              `[sheets] unpaid row not found for edit perf=${next.id} tab=${locator.tab} date=${locator.date}->${desc.date}`,
+            );
           }
         } catch (err) {
           return this.recordSheetWarning(next.customer_id, `עדכון שורה של ${next.customer_name}`, err);
+        }
+      }
+      return undefined;
+    }
+
+    // Paid individual synced event (staying paid, non-bundle, non-consolidated):
+    // keep payment year tab & accounting cells intact, but update Col I (event date) and
+    // optionally Col H (title) / Col B (customer) if changed.
+    if (
+      locator &&
+      prevPaymentStatus === "paid" &&
+      nextPaymentStatus === "paid" &&
+      next.payment_source !== "bundle" &&
+      !next.sheet_consolidated_by_doc_id
+    ) {
+      const prevDesc = buildSheetRowDescriptor(prev, cfg);
+      const desc = buildSheetRowDescriptor(next, cfg);
+      const dateChanged = desc.date !== locator.date;
+      const titleChanged = desc.title !== prevDesc.title && desc.title !== locator.title;
+      const customerChanged =
+        next.customer_id !== prev.customer_id && desc.customer !== locator.customer;
+      if (dateChanged || titleChanged || customerChanged) {
+        const paidUpdate: SheetPaidRowUpdateInput = {
+          eventDate: desc.date,
+          ...(titleChanged ? { title: desc.title } : {}),
+          ...(customerChanged ? { customer: desc.customer } : {}),
+        };
+        try {
+          let updated = await this.incomeSheet.updatePaidRow(locator, paidUpdate);
+          if (!updated) {
+            for (const alt of this.buildFallbackSheetLocators(prev, prevDesc, locator, false)) {
+              updated = await this.incomeSheet.updatePaidRow(alt, paidUpdate);
+              if (updated) break;
+            }
+          }
+          if (updated) {
+            const nextCustomer = customerChanged ? desc.customer : locator.customer;
+            const nextTitle = titleChanged ? desc.title : (locator.title || desc.title);
+            await this.store.updatePerformanceSheetSync(next.id, {
+              sheet_synced_at: nowIso(this.store.tz),
+              sheet_row_tab: locator.tab,
+              sheet_row_customer: nextCustomer,
+              sheet_row_date: desc.date,
+              sheet_row_title: nextTitle,
+            });
+            if (next.sumit_doc_id) {
+              await this.syncLinkedSingleReceiptSheetLocator(next.sumit_doc_id, next.id, {
+                sheet_row_tab: locator.tab,
+                sheet_row_customer: nextCustomer,
+                sheet_row_date: desc.date,
+                sheet_row_title: nextTitle,
+              });
+            }
+            console.log(
+              `[sheets] updated paid row perf=${next.id} tab=${locator.tab} date=${locator.date}->${desc.date}`,
+            );
+          } else {
+            console.warn(
+              `[sheets] paid row not found for edit perf=${next.id} tab=${locator.tab} date=${locator.date}->${desc.date}`,
+            );
+          }
+        } catch (err) {
+          return this.recordSheetWarning(
+            next.customer_id,
+            `עדכון תאריך שורה משולמת של ${next.customer_name}`,
+            err,
+          );
         }
       }
     }
@@ -937,6 +1105,7 @@ export class CrmService {
       hasReceipt?: boolean;
       grossAmount?: number | null;
       customerOverride?: string;
+      locatorOverride?: SheetRowLocator | null;
     },
   ): Promise<{ ok: boolean; warning?: string }> {
     if (!this.incomeSheet.enabled) return { ok: false };
@@ -954,7 +1123,7 @@ export class CrmService {
     const receiptIssued = opts.hasReceipt || opts.source === "sumit" ? "כן" : "להנפיק קבלה";
     const amount = opts.grossAmount ?? desc.amount;
     const customer = opts.customerOverride?.trim() || desc.customer;
-    const locator = this.locatorOf(p, cfg);
+    const locator = opts.locatorOverride !== undefined ? opts.locatorOverride : this.locatorOf(p, cfg);
 
     try {
       let updated = false;
@@ -1015,9 +1184,10 @@ export class CrmService {
     if (nextStatus === "paid" && next.payment_source !== "bundle") {
       const source: PaymentSource =
         next.payment_source && next.payment_source !== "none" ? next.payment_source : "manual";
-      const res = await this.syncPaidEventToSheet(prev, cfg, {
+      const res = await this.syncPaidEventToSheet(next, cfg, {
         paidDateIso: next.paid_at || todayIso(this.store.tz),
         source,
+        locatorOverride: this.locatorOf(prev, cfg),
       });
       return res.warning;
     }

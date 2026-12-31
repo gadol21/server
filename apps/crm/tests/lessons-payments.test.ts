@@ -3737,6 +3737,97 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(restorePastRes.status).toBe(200);
     expect(((await restorePastRes.json()) as Performance).status).toBe("completed");
   });
+
+  it("deletes already-canceled unpaid occurrences during cancel-from-date without double-refunding credits or touching prior canceled history", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "איתי כץ",
+        phone: "052-4449988",
+        products: ["vocal_lesson"],
+        prepaid_lesson_credits: 2,
+      }),
+    });
+    expect(custRes.status).toBe(200);
+    const student = (await custRes.json()) as Customer;
+
+    const startDate = shiftIsoDate(todayIso(TZ), 2);
+    const endDate = shiftIsoDate(startDate, 28); // 5 weekly occurrences
+    const seriesRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        start_date: startDate,
+        end_date: endDate,
+        event_time: "17:00",
+        duration_minutes: 45,
+        price_ils: 200,
+      }),
+    });
+    expect(seriesRes.status).toBe(201);
+    const created = (await seriesRes.json()) as {
+      series: RecurringLessonSeries;
+      performances: Performance[];
+    };
+    await service.awaitPendingSeriesSync();
+    expect(created.performances).toHaveLength(5);
+
+    const [occ1, occ2, occ3, occ4, occ5] = created.performances;
+    // occ1 & occ2 consumed the 2 prepaid credits
+    expect(occ1!.payment_source).toBe("bundle");
+    expect(occ2!.payment_source).toBe("bundle");
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(0);
+
+    // Mark occ5 individually paid (manual) and then cancel it -> should stay preserved by cancel-from-date
+    const payOcc5Res = await app.request(`/api/performances/${occ5!.id}/payment`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_status: "paid", payment_source: "manual" }),
+    });
+    expect(payOcc5Res.status).toBe(200);
+
+    // Soft-cancel occ1 (prior), occ2 (anchor), occ3 (unpaid future), and occ5 (individually paid future); leave occ4 scheduled unpaid
+    for (const occ of [occ1!, occ2!, occ3!, occ5!]) {
+      const cancelOccRes = await app.request(`/api/performances/${occ.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "canceled" }),
+      });
+      expect(cancelOccRes.status).toBe(200);
+    }
+    // Canceling occ1 & occ2 refunded both bundle credits (back to 2)
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
+
+    // Delete "this occurrence onwards" starting from already-canceled occ2
+    const cancelSeriesRes = await app.request(
+      `/api/recurring-series/${created.series.id}/cancel-from-date`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from_date: occ2!.event_date }),
+      },
+    );
+    expect(cancelSeriesRes.status).toBe(200);
+    const cancelSeriesBody = (await cancelSeriesRes.json()) as {
+      canceledCount: number;
+      refundedCredits: number;
+    };
+    await service.awaitPendingSeriesSync();
+    await store.ensureSeriesHorizon();
+
+    // occ2 (canceled), occ3 (canceled), occ4 (scheduled unpaid) are all deleted; no double-refund!
+    expect(cancelSeriesBody.canceledCount).toBe(3);
+    expect(cancelSeriesBody.refundedCredits).toBe(0);
+    expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
+
+    const remaining = await store.listPerformances({ customerId: student.id });
+    expect(remaining.map((p) => p.id)).toEqual([occ1!.id, occ5!.id]);
+    expect(remaining.find((p) => p.id === occ1!.id)?.status).toBe("canceled");
+    expect(remaining.find((p) => p.id === occ5!.id)?.payment_status).toBe("paid");
+  });
 });
 
 describe("Pending Sumit receipt matching & lesson settlement schemas", () => {

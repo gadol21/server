@@ -1077,7 +1077,11 @@ describe("React CRM client", () => {
         const seriesId = Number(parts[3]);
         const body = JSON.parse(String(init?.body ?? "{}")) as { from_date: string };
         const toDelete = (state.performances ?? []).filter(
-          (p) => p.series_id === seriesId && p.event_date >= body.from_date && p.status === "scheduled",
+          (p) =>
+            p.series_id === seriesId &&
+            p.event_date >= body.from_date &&
+            ((p.payment_status ?? "unpaid") === "unpaid" ||
+              (p.payment_status === "paid" && p.payment_source === "bundle")),
         );
         const deletedIds = new Set(toDelete.map((p) => p.id));
         state = {

@@ -3523,9 +3523,10 @@ export class CrmStore {
   }
 
   /**
-   * "Cancel/delete this occurrence onwards": ends the series before `fromDate`, deletes all non-canceled
-   * unpaid (and auto-consumed prepaid bundle) occurrences on or after `fromDate`,
-   * refunds canceled bundle credits back to the student, and keeps individually paid and prior history intact.
+   * "Cancel/delete this occurrence onwards": ends the series before `fromDate`, deletes all unpaid
+   * (and auto-consumed prepaid bundle) occurrences on or after `fromDate` (including already-canceled
+   * occurrences), refunds non-canceled bundle credits back to the student, and keeps individually paid
+   * and prior history intact.
    */
   async cancelRecurringSeriesFromDate(
     seriesId: number,
@@ -3561,7 +3562,6 @@ export class CrmStore {
          INNER JOIN leads l ON l.id = p.lead_id
          WHERE p.series_id = ?
            AND p.event_date >= ?
-           AND p.status != 'canceled'
            AND (p.payment_status = 'unpaid' OR (p.payment_status = 'paid' AND p.payment_source = 'bundle'))
          ORDER BY p.event_date ASC`,
         [seriesId, fromDate],
@@ -3571,7 +3571,11 @@ export class CrmStore {
       let refundedCredits = 0;
       for (const row of rows) {
         const perf = rowToPerformance(row);
-        if (perf.payment_status === "paid" && perf.payment_source === "bundle") {
+        if (
+          perf.status !== "canceled" &&
+          perf.payment_status === "paid" &&
+          perf.payment_source === "bundle"
+        ) {
           refundedCredits += 1;
         }
         // Record skip so moved occurrences whose original date predates newEndDate never regenerate.

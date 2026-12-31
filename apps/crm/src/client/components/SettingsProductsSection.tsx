@@ -3,7 +3,17 @@ import {
   PAYMENT_LINK_DURATION_MAX,
   PAYMENT_LINK_DURATION_MIN,
 } from "../../shared/paymentLinks.js";
-import type { ProductConfig } from "../../shared/types.js";
+import { PAYMENT_TERMS_LABELS } from "../../shared/paymentTerms.js";
+import {
+  defaultCapabilitiesForKind,
+  productDefaultPaymentTerms,
+  productDefaultReminderAfter,
+  productDefaultReminderBefore,
+  productSupportsRecurrence,
+  productTracksMissingNextEvent,
+  productUsesPrepaidCredits,
+} from "../../shared/productCapabilities.js";
+import { PAYMENT_TERMS, type PaymentTerms, type ProductConfig } from "../../shared/types.js";
 import { Icon } from "./Icon.js";
 import {
   insertTokenAtSelection,
@@ -25,6 +35,12 @@ export interface ProductFormState {
   default_price_ils: string;
   payment_link: string;
   payment_links_by_duration: DurationPaymentLinkRow[];
+  supports_recurrence: boolean;
+  uses_prepaid_credits: boolean;
+  default_payment_terms: PaymentTerms;
+  default_reminder_before: boolean;
+  default_reminder_after: boolean;
+  track_missing_next_event: boolean;
   summary: string;
   videos: string;
   pdf: string;
@@ -51,6 +67,7 @@ export function makeDurationRowId(): string {
 
 export function productToForm(p: ProductConfig | null): ProductFormState {
   if (!p) {
+    const defaults = defaultCapabilitiesForKind("performance");
     return {
       key: "",
       title: "",
@@ -59,6 +76,7 @@ export function productToForm(p: ProductConfig | null): ProductFormState {
       default_price_ils: "",
       payment_link: "",
       payment_links_by_duration: [],
+      ...defaults,
       summary: "",
       videos: "",
       pdf: "",
@@ -82,6 +100,12 @@ export function productToForm(p: ProductConfig | null): ProductFormState {
     default_price_ils: p.default_price_ils != null ? String(p.default_price_ils) : "",
     payment_link: p.payment_link ?? "",
     payment_links_by_duration: durationRows,
+    supports_recurrence: productSupportsRecurrence(p, p.key),
+    uses_prepaid_credits: productUsesPrepaidCredits(p, p.key),
+    default_payment_terms: productDefaultPaymentTerms(p),
+    default_reminder_before: productDefaultReminderBefore(p, p.key),
+    default_reminder_after: productDefaultReminderAfter(p, p.key),
+    track_missing_next_event: productTracksMissingNextEvent(p, p.key),
     summary: p.summary,
     videos: p.videos.join("\n"),
     pdf: p.pdf,
@@ -110,6 +134,12 @@ export function isProductFormEqual(a: ProductFormState, b: ProductFormState): bo
     a.default_price_ils === b.default_price_ils &&
     a.payment_link === b.payment_link &&
     isDurationRowsEqual(a.payment_links_by_duration, b.payment_links_by_duration) &&
+    a.supports_recurrence === b.supports_recurrence &&
+    a.uses_prepaid_credits === b.uses_prepaid_credits &&
+    a.default_payment_terms === b.default_payment_terms &&
+    a.default_reminder_before === b.default_reminder_before &&
+    a.default_reminder_after === b.default_reminder_after &&
+    a.track_missing_next_event === b.track_missing_next_event &&
     a.summary === b.summary &&
     a.videos === b.videos &&
     a.pdf === b.pdf &&
@@ -326,6 +356,9 @@ export function SettingsProductsSection({
               if (p.default_price_ils != null) metaParts.push(`₪${p.default_price_ils}`);
               if (p.default_duration_minutes != null)
                 metaParts.push(`${p.default_duration_minutes} דק׳`);
+              if (productSupportsRecurrence(p, p.key)) metaParts.push("שבועי");
+              const defTerms = productDefaultPaymentTerms(p);
+              if (defTerms !== "same_day") metaParts.push(PAYMENT_TERMS_LABELS[defTerms]);
               const count = productUsageCounts[p.key] ?? 0;
               if (count > 0) metaParts.push(`${count} לקוחות`);
 
@@ -499,6 +532,113 @@ export function SettingsProductsSection({
                       />
                     </label>
                   </div>
+
+                  <fieldset className="wide duration-links-fieldset">
+                    <legend>התנהגות וברירות מחדל</legend>
+                    <p className="field-hint duration-links-hint">
+                      הגדרות אלה קובעות איך טופס קביעת האירוע והתראות התשלום יתנהגו כשבוחרים שירות זה (למשל גני ילדים עם חזרה שבועית ותשלום בסוף חודש).
+                    </p>
+
+                    <div className="settings-product-grid-2">
+                      <label htmlFor={`${baseId}-default-payment-terms`}>
+                        <span>תנאי תשלום ברירת מחדל</span>
+                        <select
+                          id={`${baseId}-default-payment-terms`}
+                          name="default_payment_terms"
+                          value={productForm.default_payment_terms}
+                          onChange={(e) =>
+                            onUpdateForm((prev) => ({
+                              ...prev,
+                              default_payment_terms: e.target.value as PaymentTerms,
+                            }))
+                          }
+                        >
+                          {PAYMENT_TERMS.map((term) => (
+                            <option key={term} value={term}>
+                              {PAYMENT_TERMS_LABELS[term]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="perf-create-options" style={{ marginTop: 10 }}>
+                      <label className="perf-optin-check">
+                        <input
+                          type="checkbox"
+                          name="supports_recurrence"
+                          checked={productForm.supports_recurrence}
+                          onChange={(e) =>
+                            onUpdateForm((prev) => ({
+                              ...prev,
+                              supports_recurrence: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>אפשר חזרה שבועית (סדרה קבועה)</span>
+                      </label>
+
+                      <label className="perf-optin-check">
+                        <input
+                          type="checkbox"
+                          name="track_missing_next_event"
+                          checked={productForm.track_missing_next_event}
+                          onChange={(e) =>
+                            onUpdateForm((prev) => ({
+                              ...prev,
+                              track_missing_next_event: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>התראה בלוח הלקוחות כשאין מפגש הבא מתוכנן</span>
+                      </label>
+
+                      <label className="perf-optin-check">
+                        <input
+                          type="checkbox"
+                          name="uses_prepaid_credits"
+                          checked={productForm.uses_prepaid_credits}
+                          onChange={(e) =>
+                            onUpdateForm((prev) => ({
+                              ...prev,
+                              uses_prepaid_credits: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>תשלום בכרטיסייה מראש (קיזוז יתרת שיעורים)</span>
+                      </label>
+
+                      <label className="perf-optin-check">
+                        <input
+                          type="checkbox"
+                          name="default_reminder_before"
+                          checked={productForm.default_reminder_before}
+                          onChange={(e) =>
+                            onUpdateForm((prev) => ({
+                              ...prev,
+                              default_reminder_before: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>תזכורת תשלום לפני המפגש (ברירת מחדל)</span>
+                      </label>
+
+                      <label className="perf-optin-check">
+                        <input
+                          type="checkbox"
+                          name="default_reminder_after"
+                          checked={productForm.default_reminder_after}
+                          onChange={(e) =>
+                            onUpdateForm((prev) => ({
+                              ...prev,
+                              default_reminder_after: e.target.checked,
+                            }))
+                          }
+                        />
+                        <span>תזכורת תשלום אחרי מועד התשלום (ברירת מחדל)</span>
+                      </label>
+                    </div>
+                  </fieldset>
 
                   <label className="wide">
                     <span>

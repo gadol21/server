@@ -450,6 +450,12 @@ export class CrmService {
           default_price_ils: p.default_price_ils ?? null,
           payment_link: p.payment_link ?? "",
           payment_links_by_duration: p.payment_links_by_duration ?? {},
+          ...(p.supports_recurrence !== undefined ? { supports_recurrence: p.supports_recurrence } : {}),
+          ...(p.uses_prepaid_credits !== undefined ? { uses_prepaid_credits: p.uses_prepaid_credits } : {}),
+          ...(p.default_payment_terms !== undefined ? { default_payment_terms: p.default_payment_terms } : {}),
+          ...(p.default_reminder_before !== undefined ? { default_reminder_before: p.default_reminder_before } : {}),
+          ...(p.default_reminder_after !== undefined ? { default_reminder_after: p.default_reminder_after } : {}),
+          ...(p.track_missing_next_event !== undefined ? { track_missing_next_event: p.track_missing_next_event } : {}),
         };
       }
     }

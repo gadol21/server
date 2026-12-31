@@ -3,6 +3,7 @@ import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDa
 import { normalizePaymentLinksByDuration } from "../shared/paymentLinks.js";
 import { normalizePaymentTerms } from "../shared/paymentTerms.js";
 import { receiptToPaymentSource } from "../shared/pendingReceipts.js";
+import { productUsesPrepaidCredits } from "../shared/productCapabilities.js";
 import {
   isManualActivityKind,
   MANUAL_RECEIPT_DOC_ID_BASE,
@@ -171,7 +172,13 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     default_duration_minutes INT NULL,
     default_price_ils DECIMAL(12, 2) NULL,
     payment_link VARCHAR(1000) NOT NULL DEFAULT '',
-    payment_links_by_duration_json TEXT NULL
+    payment_links_by_duration_json TEXT NULL,
+    supports_recurrence TINYINT(1) NULL,
+    uses_prepaid_credits TINYINT(1) NULL,
+    default_payment_terms VARCHAR(32) NULL,
+    default_reminder_before TINYINT(1) NULL,
+    default_reminder_after TINYINT(1) NULL,
+    track_missing_next_event TINYINT(1) NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS recurring_lesson_series (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -533,6 +540,12 @@ interface ProductRow extends RowDataPacket {
   default_price_ils?: string | number | null;
   payment_link?: string;
   payment_links_by_duration_json?: string | null;
+  supports_recurrence?: number | null;
+  uses_prepaid_credits?: number | null;
+  default_payment_terms?: string | null;
+  default_reminder_before?: number | null;
+  default_reminder_after?: number | null;
+  track_missing_next_event?: number | null;
 }
 
 interface RecurringSeriesRow extends RowDataPacket {
@@ -826,6 +839,24 @@ function rowToProduct(row: ProductRow): ProductConfig {
     default_price_ils: parseNullableNumber(row.default_price_ils),
     payment_link: row.payment_link ?? "",
     payment_links_by_duration: parsePaymentLinksByDurationJson(row.payment_links_by_duration_json),
+    ...(row.supports_recurrence !== null && row.supports_recurrence !== undefined
+      ? { supports_recurrence: Boolean(row.supports_recurrence) }
+      : {}),
+    ...(row.uses_prepaid_credits !== null && row.uses_prepaid_credits !== undefined
+      ? { uses_prepaid_credits: Boolean(row.uses_prepaid_credits) }
+      : {}),
+    ...(row.default_payment_terms
+      ? { default_payment_terms: normalizePaymentTerms(row.default_payment_terms) }
+      : {}),
+    ...(row.default_reminder_before !== null && row.default_reminder_before !== undefined
+      ? { default_reminder_before: Boolean(row.default_reminder_before) }
+      : {}),
+    ...(row.default_reminder_after !== null && row.default_reminder_after !== undefined
+      ? { default_reminder_after: Boolean(row.default_reminder_after) }
+      : {}),
+    ...(row.track_missing_next_event !== null && row.track_missing_next_event !== undefined
+      ? { track_missing_next_event: Boolean(row.track_missing_next_event) }
+      : {}),
   };
 }
 
@@ -1466,6 +1497,30 @@ export class CrmStore {
         "payment_links_by_duration_json",
         "ALTER TABLE products ADD COLUMN payment_links_by_duration_json TEXT NULL",
       ],
+      [
+        "supports_recurrence",
+        "ALTER TABLE products ADD COLUMN supports_recurrence TINYINT(1) NULL",
+      ],
+      [
+        "uses_prepaid_credits",
+        "ALTER TABLE products ADD COLUMN uses_prepaid_credits TINYINT(1) NULL",
+      ],
+      [
+        "default_payment_terms",
+        "ALTER TABLE products ADD COLUMN default_payment_terms VARCHAR(32) NULL",
+      ],
+      [
+        "default_reminder_before",
+        "ALTER TABLE products ADD COLUMN default_reminder_before TINYINT(1) NULL",
+      ],
+      [
+        "default_reminder_after",
+        "ALTER TABLE products ADD COLUMN default_reminder_after TINYINT(1) NULL",
+      ],
+      [
+        "track_missing_next_event",
+        "ALTER TABLE products ADD COLUMN track_missing_next_event TINYINT(1) NULL",
+      ],
     ]);
   }
 
@@ -1854,7 +1909,9 @@ export class CrmStore {
 
     const [prodRows] = await this.pool.query<ProductRow[]>(
       `SELECT product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
-              kind, default_duration_minutes, default_price_ils, payment_link, payment_links_by_duration_json
+              kind, default_duration_minutes, default_price_ils, payment_link, payment_links_by_duration_json,
+              supports_recurrence, uses_prepaid_credits, default_payment_terms,
+              default_reminder_before, default_reminder_after, track_missing_next_event
        FROM products ORDER BY sort_order ASC, product_key ASC`,
     );
     const products: Record<string, ProductConfig> = {};
@@ -1957,14 +2014,34 @@ export class CrmStore {
       default_price_ils: product.default_price_ils ?? null,
       payment_link: (product.payment_link ?? "").trim(),
       payment_links_by_duration: paymentLinksByDuration,
+      ...(product.supports_recurrence !== undefined
+        ? { supports_recurrence: product.supports_recurrence }
+        : {}),
+      ...(product.uses_prepaid_credits !== undefined
+        ? { uses_prepaid_credits: product.uses_prepaid_credits }
+        : {}),
+      ...(product.default_payment_terms !== undefined
+        ? { default_payment_terms: normalizePaymentTerms(product.default_payment_terms) }
+        : {}),
+      ...(product.default_reminder_before !== undefined
+        ? { default_reminder_before: product.default_reminder_before }
+        : {}),
+      ...(product.default_reminder_after !== undefined
+        ? { default_reminder_after: product.default_reminder_after }
+        : {}),
+      ...(product.track_missing_next_event !== undefined
+        ? { track_missing_next_event: product.track_missing_next_event }
+        : {}),
     };
     const paymentLinksJson =
       Object.keys(paymentLinksByDuration).length > 0 ? JSON.stringify(paymentLinksByDuration) : null;
     await this.pool.execute(
       `INSERT INTO products
         (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
-         kind, default_duration_minutes, default_price_ils, payment_link, payment_links_by_duration_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         kind, default_duration_minutes, default_price_ils, payment_link, payment_links_by_duration_json,
+         supports_recurrence, uses_prepaid_credits, default_payment_terms,
+         default_reminder_before, default_reminder_after, track_missing_next_event)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
         title = VALUES(title),
         summary = VALUES(summary),
@@ -1977,7 +2054,13 @@ export class CrmStore {
         default_duration_minutes = VALUES(default_duration_minutes),
         default_price_ils = VALUES(default_price_ils),
         payment_link = VALUES(payment_link),
-        payment_links_by_duration_json = VALUES(payment_links_by_duration_json)`,
+        payment_links_by_duration_json = VALUES(payment_links_by_duration_json),
+        supports_recurrence = VALUES(supports_recurrence),
+        uses_prepaid_credits = VALUES(uses_prepaid_credits),
+        default_payment_terms = VALUES(default_payment_terms),
+        default_reminder_before = VALUES(default_reminder_before),
+        default_reminder_after = VALUES(default_reminder_after),
+        track_missing_next_event = VALUES(track_missing_next_event)`,
       [
         normalized.key,
         normalized.title,
@@ -1992,6 +2075,24 @@ export class CrmStore {
         normalized.default_price_ils ?? null,
         normalized.payment_link ?? "",
         paymentLinksJson,
+        normalized.supports_recurrence === undefined ? null : normalized.supports_recurrence ? 1 : 0,
+        normalized.uses_prepaid_credits === undefined ? null : normalized.uses_prepaid_credits ? 1 : 0,
+        normalized.default_payment_terms ?? null,
+        normalized.default_reminder_before === undefined
+          ? null
+          : normalized.default_reminder_before
+            ? 1
+            : 0,
+        normalized.default_reminder_after === undefined
+          ? null
+          : normalized.default_reminder_after
+            ? 1
+            : 0,
+        normalized.track_missing_next_event === undefined
+          ? null
+          : normalized.track_missing_next_event
+            ? 1
+            : 0,
       ],
     );
     return normalized;
@@ -2480,9 +2581,13 @@ export class CrmStore {
         sumitDocNumber = lockedReceipt.doc_number;
       }
 
-      // Auto-consume a prepaid bundle credit atomically for newly scheduled vocal lessons when available.
+      // Auto-consume a prepaid bundle credit atomically when the product/event uses prepaid credits.
+      const productCfg = productKey ? cfg.products[productKey] : undefined;
+      const usesPrepaidCredits = productCfg
+        ? productUsesPrepaidCredits(productCfg, productKey)
+        : eventKind === "lesson";
       if (
-        eventKind === "lesson" &&
+        usesPrepaidCredits &&
         paymentStatus === "unpaid" &&
         (data.status ?? "scheduled") !== "canceled"
       ) {
@@ -2838,6 +2943,31 @@ export class CrmStore {
       existingDates.add(r.original_date);
     }
 
+    let seriesEventKind: EventKind = "lesson";
+    let seriesUsesPrepaidCredits = true;
+    if (series.product_key) {
+      const [prodMetaRows] = await conn.query<
+        Array<RowDataPacket & { kind?: string; uses_prepaid_credits?: number | null }>
+      >(
+        "SELECT kind, uses_prepaid_credits FROM products WHERE product_key = ? LIMIT 1",
+        [series.product_key],
+      );
+      const prodMeta = prodMetaRows[0];
+      if (prodMeta) {
+        const prodKind: ProductKind = prodMeta.kind === "lesson" ? "lesson" : "performance";
+        seriesEventKind = prodKind;
+        seriesUsesPrepaidCredits = productUsesPrepaidCredits(
+          {
+            kind: prodKind,
+            ...(prodMeta.uses_prepaid_credits !== null && prodMeta.uses_prepaid_credits !== undefined
+              ? { uses_prepaid_credits: Boolean(prodMeta.uses_prepaid_credits) }
+              : {}),
+          },
+          series.product_key,
+        );
+      }
+    }
+
     const createdIds: number[] = [];
     const createdAt = nowIso(this.tz);
     const today = todayIso(this.tz);
@@ -2859,7 +2989,10 @@ export class CrmStore {
           sumitDocId = pendingReceiptForFirst.doc_id;
           sumitDocNumber = pendingReceiptForFirst.doc_number;
           pendingReceiptForFirst = null;
-        } else if (await this.consumeOnePrepaidCredit(series.customer_id, conn)) {
+        } else if (
+          seriesUsesPrepaidCredits &&
+          (await this.consumeOnePrepaidCredit(series.customer_id, conn))
+        ) {
           paymentStatus = "paid";
           paymentSource = "bundle";
           paidAt = today;
@@ -2884,10 +3017,11 @@ export class CrmStore {
              payment_reminders_enabled, payment_reminder_before_enabled, payment_reminder_after_enabled,
              payment_status, payment_source, payment_terms, paid_at, sumit_doc_id, sumit_doc_number,
              sheet_consolidated_by_doc_id, created_at, updated_at)
-           VALUES (?, ?, 'lesson', ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           [
             series.customer_id,
             series.product_key,
+            seriesEventKind,
             cursor,
             series.event_time,
             series.duration_minutes,

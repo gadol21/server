@@ -320,6 +320,29 @@ export const productSchema = z.object({
     .describe(
       "Optional map of duration in minutes (e.g. {'45': 'https://...', '60': 'https://...'}) to Sumit payment page URLs. Overrides payment_link when a lesson or event matches that duration.",
     ),
+  supports_recurrence: z
+    .boolean()
+    .optional()
+    .describe("Whether events of this product can be scheduled as weekly recurring series."),
+  uses_prepaid_credits: z
+    .boolean()
+    .optional()
+    .describe("Whether events of this product consume prepaid lesson bundle credits."),
+  default_payment_terms: paymentTermsSchema
+    .optional()
+    .describe("Default payment terms for new events of this product (e.g. 'same_day', 'end_of_month', 'net_30')."),
+  default_reminder_before: z
+    .boolean()
+    .optional()
+    .describe("Default setting for sending payment reminder before the event."),
+  default_reminder_after: z
+    .boolean()
+    .optional()
+    .describe("Default setting for sending payment reminder after the payment due date."),
+  track_missing_next_event: z
+    .boolean()
+    .optional()
+    .describe("Whether to flag active customers of this product when they have no upcoming scheduled event."),
 });
 
 export const sendOfferEmailSchema = z.object({

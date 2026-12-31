@@ -18,6 +18,7 @@ export interface CustomerBalanceEvent {
   performance: Performance;
   bucket: BalanceEventBucket;
   isOverdue: boolean;
+  isPriorMonth: boolean;
   dueDate: string;
 }
 
@@ -38,6 +39,8 @@ export interface CustomerMonthlyBalance {
   overdueAmount: number;
   overdueCount: number;
   withinTermsAmount: number;
+  priorMonthAmount: number;
+  priorMonthCount: number;
   expectedAmount: number;
   expectedCount: number;
   totalAmount: number;
@@ -53,6 +56,8 @@ export interface BalancesTotals {
   overdueAmount: number;
   overdueCount: number;
   withinTermsAmount: number;
+  priorMonthAmount: number;
+  priorMonthCount: number;
   expectedAmount: number;
   expectedCount: number;
   totalAmount: number;
@@ -60,17 +65,10 @@ export interface BalancesTotals {
   customerCount: number;
 }
 
-export interface PriorMonthsUnpaidSummary {
-  amount: number;
-  count: number;
-  latestMonthIso: string | null;
-}
-
 export interface MonthlyBalancesSummary {
   monthIso: string;
   rows: CustomerMonthlyBalance[];
   totals: BalancesTotals;
-  priorMonthsUnpaid: PriorMonthsUnpaidSummary;
 }
 
 function compareBalanceEvents(a: CustomerBalanceEvent, b: CustomerBalanceEvent): number {
@@ -105,6 +103,8 @@ export function summarizeBalanceRows(rows: readonly CustomerMonthlyBalance[]): B
   let overdueAmount = 0;
   let overdueCount = 0;
   let withinTermsAmount = 0;
+  let priorMonthAmount = 0;
+  let priorMonthCount = 0;
   let expectedAmount = 0;
   let expectedCount = 0;
   let totalAmount = 0;
@@ -116,6 +116,8 @@ export function summarizeBalanceRows(rows: readonly CustomerMonthlyBalance[]): B
     overdueAmount += row.overdueAmount;
     overdueCount += row.overdueCount;
     withinTermsAmount += row.withinTermsAmount;
+    priorMonthAmount += row.priorMonthAmount;
+    priorMonthCount += row.priorMonthCount;
     expectedAmount += row.expectedAmount;
     expectedCount += row.expectedCount;
     totalAmount += row.totalAmount;
@@ -128,6 +130,8 @@ export function summarizeBalanceRows(rows: readonly CustomerMonthlyBalance[]): B
     overdueAmount,
     overdueCount,
     withinTermsAmount,
+    priorMonthAmount,
+    priorMonthCount,
     expectedAmount,
     expectedCount,
     totalAmount,
@@ -137,9 +141,9 @@ export function summarizeBalanceRows(rows: readonly CustomerMonthlyBalance[]): B
 }
 
 /**
- * Computes per-customer unpaid balances for a single calendar month (`YYYY-MM`),
- * split into `occurred` ("התקיים") and `expected` ("צפוי").
- * Also summarizes unpaid events from earlier months so users can spot carryover balances.
+ * Computes per-customer unpaid balances through the end of a selected calendar month (`YYYY-MM`),
+ * including any unpaid events from previous months, split into `occurred` ("התקיים") and
+ * `expected` ("צפוי").
  */
 export function computeMonthlyCustomerBalances(
   customers: readonly Customer[],
@@ -156,26 +160,16 @@ export function computeMonthlyCustomerBalances(
 
   const monthStartIso = `${monthIso}-01`;
   const grouped = new Map<number, CustomerBalanceEvent[]>();
-  let priorAmount = 0;
-  let priorCount = 0;
-  let priorLatestMonthIso: string | null = null;
 
   for (const p of performances) {
     if (p.status === "canceled") continue;
     if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
 
-    if (p.event_date < monthStartIso) {
-      priorCount += 1;
-      priorAmount += p.price_ils ?? 0;
-      const evMonth = p.event_date.slice(0, 7);
-      if (!priorLatestMonthIso || evMonth > priorLatestMonthIso) {
-        priorLatestMonthIso = evMonth;
-      }
-      continue;
-    }
+    // Include everything unpaid up through the end of `monthIso`; exclude later months.
+    const eventMonth = p.event_date.slice(0, 7);
+    if (eventMonth > monthIso) continue;
 
-    if (!p.event_date.startsWith(monthIso)) continue;
-
+    const isPriorMonth = p.event_date < monthStartIso;
     const ended = hasLessonEnded(p, now, todayIso);
     const bucket: BalanceEventBucket = ended ? "occurred" : "expected";
     const isOverdue = ended && isUnpaidOverdueEvent(p, now, todayIso);
@@ -185,6 +179,7 @@ export function computeMonthlyCustomerBalances(
       performance: p,
       bucket,
       isOverdue,
+      isPriorMonth,
       dueDate,
     };
     const existing = grouped.get(p.customer_id);
@@ -206,6 +201,8 @@ export function computeMonthlyCustomerBalances(
     let occurredCount = 0;
     let overdueAmount = 0;
     let overdueCount = 0;
+    let priorMonthAmount = 0;
+    let priorMonthCount = 0;
     let expectedAmount = 0;
     let expectedCount = 0;
     let missingPriceCount = 0;
@@ -221,6 +218,11 @@ export function computeMonthlyCustomerBalances(
         missingPriceCount += 1;
       }
       const numericPrice = price ?? 0;
+
+      if (item.isPriorMonth) {
+        priorMonthAmount += numericPrice;
+        priorMonthCount += 1;
+      }
 
       if (isVocalLessonEvent(p, products)) {
         hasLessonEvents = true;
@@ -273,6 +275,8 @@ export function computeMonthlyCustomerBalances(
       overdueAmount,
       overdueCount,
       withinTermsAmount: Math.max(0, occurredAmount - overdueAmount),
+      priorMonthAmount,
+      priorMonthCount,
       expectedAmount,
       expectedCount,
       totalAmount: occurredAmount + expectedAmount,
@@ -294,11 +298,6 @@ export function computeMonthlyCustomerBalances(
     monthIso,
     rows,
     totals: summarizeBalanceRows(rows),
-    priorMonthsUnpaid: {
-      amount: priorAmount,
-      count: priorCount,
-      latestMonthIso: priorLatestMonthIso,
-    },
   };
 }
 
@@ -409,6 +408,7 @@ export function buildBalanceRequestMessage(options: {
   const itemNounPlural = allLessons ? "השיעורים" : allPerformances ? "ההופעות" : "האירועים";
   const itemNounSingular = allLessons ? "השיעור" : allPerformances ? "ההופעה" : "האירוע";
 
+  const hasPriorMonths = selectedEvents.some((e) => e.isPriorMonth);
   let intro: string;
   if (occurred.length > 0 && expected.length === 0) {
     intro =
@@ -416,7 +416,9 @@ export function buildBalanceRequestMessage(options: {
         ? `מזכירה לגבי הסדרת התשלום עבור ${itemNounSingular} שהתקיים:`
         : `מזכירה לגבי הסדרת התשלום עבור ${occurred.length} ${itemNounPlural} שהתקיימו:`;
   } else if (occurred.length > 0 && expected.length > 0) {
-    intro = `שולחת פירוט לתשלום מרוכז (${itemNounPlural} שהתקיימו והצפויים החודש):`;
+    intro = hasPriorMonths
+      ? `שולחת פירוט לתשלום מרוכז (${itemNounPlural} שהתקיימו והצפויים עד סוף החודש):`
+      : `שולחת פירוט לתשלום מרוכז (${itemNounPlural} שהתקיימו והצפויים החודש):`;
   } else {
     intro =
       expected.length === 1

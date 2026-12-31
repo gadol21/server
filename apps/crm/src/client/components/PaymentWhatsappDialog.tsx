@@ -405,6 +405,11 @@ export function PaymentWhatsappDialog({
                             >
                               {ev.bucket === "occurred" ? "התקיים" : "צפוי"}
                             </span>
+                            {ev.isPriorMonth && (
+                              <span className="balances-pill balances-pill-neutral">
+                                מחודש קודם
+                              </span>
+                            )}
                           </span>
                           <span className="balance-wa-event-price tabular-nums">
                             {p.price_ils !== null ? fmtCurrencyIls(p.price_ils) : "ללא מחיר"}

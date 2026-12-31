@@ -85,7 +85,7 @@ afterEach(() => {
 });
 
 describe("customerBalances calculations", () => {
-  it("splits unpaid monthly events into התקיים (occurred) and צפוי (expected), ignoring paid/canceled and tracking prior months", () => {
+  it("includes unpaid events from previous months alongside the selected month, split into התקיים and צפוי while excluding future months", () => {
     const now = new Date(2027, 0, 15, 19, 0, 0); // 2027-01-15 19:00
     const todayIso = "2027-01-15";
 
@@ -100,10 +100,11 @@ describe("customerBalances calculations", () => {
         payer_phone: "054-7721044",
       }),
       makeCustomer({ id: 3, full_name: "תמר לוי", phone: "053-6120987" }),
+      makeCustomer({ id: 4, full_name: "עומר דוד", phone: "050-9998888" }),
     ];
 
     const performances: Performance[] = [
-      // Prior month unpaid carryover for Noa
+      // Prior month unpaid carryover for Noa (included in January!)
       makePerf({ id: 10, customer_id: 1, customer_name: "נועה כהן", event_date: "2026-12-28", price_ils: 220 }),
       // January occurred + overdue for Noa
       makePerf({ id: 11, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-01-06", price_ils: 220 }),
@@ -115,7 +116,7 @@ describe("customerBalances calculations", () => {
       makePerf({ id: 14, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-01-18", price_ils: 220, status: "canceled" }),
       // January expected future lesson for Noa
       makePerf({ id: 15, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-01-22", price_ils: 220 }),
-      // February expected lesson (excluded from single January view)
+      // February expected lesson (excluded from January view)
       makePerf({ id: 16, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-02-05", price_ils: 220 }),
       // January occurred under net_30 terms (within terms, NOT overdue) + expected show for Yael
       makePerf({
@@ -146,6 +147,14 @@ describe("customerBalances calculations", () => {
         event_date: "2027-01-25",
         price_ils: null,
       }),
+      // Prior-month-only unpaid event for Omer (no events in January, still included!)
+      makePerf({
+        id: 41,
+        customer_id: 4,
+        customer_name: "עומר דוד",
+        event_date: "2026-11-18",
+        price_ils: 300,
+      }),
     ];
 
     const summary = computeMonthlyCustomerBalances(
@@ -157,52 +166,60 @@ describe("customerBalances calculations", () => {
       todayIso,
     );
 
-    expect(summary.priorMonthsUnpaid).toEqual({
-      amount: 220,
-      count: 1,
-      latestMonthIso: "2026-12",
-    });
-
-    // Sorted by occurredAmount desc: Yael (3500), Noa (440), Tamar (0)
-    expect(summary.rows.map((r) => r.customerId)).toEqual([2, 1, 3]);
+    // Sorted by occurredAmount desc: Yael (3500), Noa (660 incl Dec), Omer (300 from Nov), Tamar (0)
+    expect(summary.rows.map((r) => r.customerId)).toEqual([2, 1, 4, 3]);
 
     const yael = summary.rows[0]!;
     expect(yael.occurredAmount).toBe(3500);
     expect(yael.overdueAmount).toBe(0);
     expect(yael.withinTermsAmount).toBe(3500);
+    expect(yael.priorMonthCount).toBe(0);
     expect(yael.expectedAmount).toBe(3800);
     expect(yael.totalAmount).toBe(7300);
     expect(yael.contactName).toBe("מחלקת כספים");
     expect(yael.contactPhone).toBe("054-7721044");
 
     const noa = summary.rows[1]!;
-    expect(noa.occurredAmount).toBe(440);
-    expect(noa.occurredCount).toBe(2);
-    expect(noa.overdueAmount).toBe(440);
+    expect(noa.occurredAmount).toBe(660);
+    expect(noa.occurredCount).toBe(3);
+    expect(noa.overdueAmount).toBe(660);
+    expect(noa.priorMonthCount).toBe(1);
+    expect(noa.priorMonthAmount).toBe(220);
     expect(noa.expectedAmount).toBe(220);
     expect(noa.expectedCount).toBe(1);
-    expect(noa.totalAmount).toBe(660);
+    expect(noa.totalAmount).toBe(880);
+    expect(noa.events[0]!.isPriorMonth).toBe(true);
+    expect(noa.events[1]!.isPriorMonth).toBe(false);
 
-    const tamar = summary.rows[2]!;
+    const omer = summary.rows[2]!;
+    expect(omer.occurredAmount).toBe(300);
+    expect(omer.expectedAmount).toBe(0);
+    expect(omer.priorMonthCount).toBe(1);
+    expect(omer.priorMonthAmount).toBe(300);
+    expect(omer.totalAmount).toBe(300);
+
+    const tamar = summary.rows[3]!;
     expect(tamar.occurredAmount).toBe(0);
     expect(tamar.expectedCount).toBe(1);
     expect(tamar.missingPriceCount).toBe(1);
 
     expect(summary.totals).toEqual({
-      occurredAmount: 3940,
-      occurredCount: 3,
-      overdueAmount: 440,
-      overdueCount: 2,
+      occurredAmount: 4460,
+      occurredCount: 5,
+      overdueAmount: 960,
+      overdueCount: 4,
       withinTermsAmount: 3500,
+      priorMonthAmount: 520,
+      priorMonthCount: 2,
       expectedAmount: 4020,
       expectedCount: 3,
-      totalAmount: 7960,
+      totalAmount: 8480,
       missingPriceCount: 1,
-      customerCount: 3,
+      customerCount: 4,
     });
 
     // Audience and search filters
-    expect(filterCustomerBalanceRows(summary.rows, "", "students", PRODUCTS).map((r) => r.customerId)).toEqual([1, 3]);
+    expect(filterCustomerBalanceRows(summary.rows, "", "students", PRODUCTS).map((r) => r.customerId)).toEqual([1, 4, 3]);
     expect(filterCustomerBalanceRows(summary.rows, "", "performances", PRODUCTS).map((r) => r.customerId)).toEqual([2]);
     expect(filterCustomerBalanceRows(summary.rows, "גבעתיים", "all", PRODUCTS).map((r) => r.customerId)).toEqual([2]);
     expect(filterCustomerBalanceRows(summary.rows, "7721044", "all", PRODUCTS).map((r) => r.customerId)).toEqual([2]);
@@ -212,7 +229,7 @@ describe("customerBalances calculations", () => {
     const now = new Date(2027, 0, 15, 19, 0, 0);
     const customers = [makeCustomer({ id: 1, full_name: "נועה כהן", payer_name: "רינת כהן" })];
     const performances = [
-      makePerf({ id: 11, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-01-06", duration_minutes: 45, price_ils: 220 }),
+      makePerf({ id: 10, customer_id: 1, customer_name: "נועה כהן", event_date: "2026-12-28", duration_minutes: 45, price_ils: 220 }),
       makePerf({ id: 12, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-01-22", duration_minutes: 45, price_ils: 220 }),
     ];
     const summary = computeMonthlyCustomerBalances(customers, performances, PRODUCTS, "2027-01", now, "2027-01-15");
@@ -229,7 +246,7 @@ describe("customerBalances calculations", () => {
     expect(combined.totalAmount).toBe(440);
     expect(combined.paymentLink).toBe("https://app.sumit.co.il/pay/vocal-45");
     expect(combined.text).toContain("היי רינת,");
-    expect(combined.text).toContain("06/01");
+    expect(combined.text).toContain("28/12");
     expect(combined.text).toContain("22/01");
     expect(combined.text).toContain("סה״כ לתשלום: ₪440");
     expect(combined.text).toContain("https://app.sumit.co.il/pay/vocal-45");
@@ -237,11 +254,11 @@ describe("customerBalances calculations", () => {
 });
 
 describe("CustomerBalancesView and PaymentWhatsappDialog (balance_request)", () => {
-  it("renders summary cards, expands customer breakdown, and triggers combined payment request", () => {
+  it("renders summary cards with prior-month carryover, expands customer breakdown, and triggers combined payment request", () => {
     const now = new Date(2027, 0, 15, 19, 0, 0);
     const customers = [makeCustomer({ id: 1, full_name: "נועה כהן", phone: "052-4189230" })];
     const performances = [
-      makePerf({ id: 11, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-01-06", price_ils: 220 }),
+      makePerf({ id: 10, customer_id: 1, customer_name: "נועה כהן", event_date: "2026-12-28", price_ils: 220 }),
       makePerf({ id: 12, customer_id: 1, customer_name: "נועה כהן", event_date: "2027-01-22", price_ils: 220 }),
     ];
     const summary = computeMonthlyCustomerBalances(customers, performances, PRODUCTS, "2027-01", now, "2027-01-15");
@@ -256,7 +273,6 @@ describe("CustomerBalancesView and PaymentWhatsappDialog (balance_request)", () 
         rows={summary.rows}
         totals={summary.totals}
         totalInMonth={summary.rows.length}
-        priorMonthsUnpaid={summary.priorMonthsUnpaid}
         products={PRODUCTS}
         onChangeMonth={vi.fn()}
         onClearFilters={vi.fn()}
@@ -269,17 +285,19 @@ describe("CustomerBalancesView and PaymentWhatsappDialog (balance_request)", () 
     expect(screen.getByText("התקיים (טרם שולם)")).toBeTruthy();
     expect(screen.getByText("צפוי (מתוכנן)")).toBeTruthy();
     expect(screen.getByText("סה״כ צפי גבייה")).toBeTruthy();
+    expect(screen.getByText("כולל מחודש קודם")).toBeTruthy();
 
     // Expand customer row
     const toggleBtn = screen.getByRole("button", { expanded: false });
     fireEvent.click(toggleBtn);
     expect(screen.getByText(/פירוט אירועים פתוחים/)).toBeTruthy();
+    expect(screen.getByText("מחודש קודם")).toBeTruthy();
 
-    // Click "בקש סה״כ החודש" inside expanded panel
-    fireEvent.click(screen.getByRole("button", { name: /בקש סה״כ החודש/ }));
+    // Click "בקש סה״כ" inside expanded panel
+    fireEvent.click(screen.getByRole("button", { name: /בקש סה״כ/ }));
     expect(onRequestPayment).toHaveBeenCalledWith(summary.rows[0], "both");
 
-    // Mark first event paid
+    // Mark first event (prior-month) paid
     const markPaidBtns = screen.getAllByRole("button", { name: /סמן כשולם/ });
     fireEvent.click(markPaidBtns[0]!);
     expect(onMarkPaid).toHaveBeenCalledWith(performances[0]);

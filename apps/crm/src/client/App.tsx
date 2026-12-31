@@ -1517,7 +1517,6 @@ function CrmWorkspace() {
                       rows={visibleBalanceRows}
                       totals={visibleBalanceTotals}
                       totalInMonth={monthlyBalancesSummary.rows.length}
-                      priorMonthsUnpaid={monthlyBalancesSummary.priorMonthsUnpaid}
                       products={config.products}
                       hasFilters={Boolean(filters.name.trim() || balancesAudience !== "all")}
                       loading={initialLoading}

@@ -3,7 +3,6 @@ import type { AppConfigProductSummary, Performance } from "../../shared/types.js
 import type {
   BalancesTotals,
   CustomerMonthlyBalance,
-  PriorMonthsUnpaidSummary,
 } from "../customerBalances.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, fmtMonthYearHebrew, shiftMonthIso } from "../dateUtils.js";
 import {
@@ -20,7 +19,6 @@ export interface CustomerBalancesViewProps {
   rows: readonly CustomerMonthlyBalance[];
   totals: BalancesTotals;
   totalInMonth: number;
-  priorMonthsUnpaid: PriorMonthsUnpaidSummary;
   products: Record<string, AppConfigProductSummary>;
   hasFilters?: boolean;
   loading?: boolean;
@@ -40,7 +38,6 @@ export function CustomerBalancesView({
   rows,
   totals,
   totalInMonth,
-  priorMonthsUnpaid,
   products,
   hasFilters = false,
   loading = false,
@@ -98,42 +95,31 @@ export function CustomerBalancesView({
   }
 
   const monthLabel = fmtMonthYearHebrew(monthIso);
-  const occurredSubtext =
-    totals.occurredCount === 0
-      ? "אין סכומים פתוחים על אירועים שהתקיימו החודש"
-      : totals.overdueAmount > 0 && totals.withinTermsAmount > 0
-        ? `מתוכם ${fmtCurrencyIls(totals.overdueAmount)} חלף מועד · ${fmtCurrencyIls(totals.withinTermsAmount)} בתנאי תשלום`
-        : totals.overdueAmount > 0
-          ? "מועד התשלום חלף"
-          : "במסגרת תנאי התשלום (טרם באיחור)";
+  const occurredSubParts: string[] = [];
+  if (totals.occurredCount === 0) {
+    occurredSubParts.push("אין סכומים פתוחים על אירועים שהתקיימו");
+  } else {
+    if (totals.overdueAmount > 0 && totals.withinTermsAmount > 0) {
+      occurredSubParts.push(
+        `מתוכם ${fmtCurrencyIls(totals.overdueAmount)} חלף מועד · ${fmtCurrencyIls(totals.withinTermsAmount)} בתנאי תשלום`,
+      );
+    } else if (totals.overdueAmount > 0) {
+      occurredSubParts.push("מועד התשלום חלף");
+    } else {
+      occurredSubParts.push("במסגרת תנאי התשלום (טרם באיחור)");
+    }
+    if (totals.priorMonthCount > 0) {
+      occurredSubParts.push(
+        totals.priorMonthAmount > 0
+          ? `כולל ${fmtCurrencyIls(totals.priorMonthAmount)} מחודשים קודמים`
+          : `כולל ${totals.priorMonthCount} מחודשים קודמים`,
+      );
+    }
+  }
+  const occurredSubtext = occurredSubParts.join(" · ");
 
   return (
     <section className="balances-workspace" aria-label={`יתרות לתשלום – ${monthLabel}`}>
-      {priorMonthsUnpaid.count > 0 && priorMonthsUnpaid.latestMonthIso && (
-        <div className="balances-carryover-bar" role="status">
-          <div className="balances-carryover-text">
-            <Icon name="info" size={15} />
-            <span className="tabular-nums">
-              יש גם{" "}
-              <strong>
-                {priorMonthsUnpaid.amount > 0
-                  ? fmtCurrencyIls(priorMonthsUnpaid.amount)
-                  : `${priorMonthsUnpaid.count} אירועים`}
-              </strong>{" "}
-              ({priorMonthsUnpaid.count} {priorMonthsUnpaid.count === 1 ? "אירוע" : "אירועים"}) שטרם
-              שולמו מחודשים קודמים.
-            </span>
-          </div>
-          <button
-            type="button"
-            className="link-inline balances-carryover-btn"
-            onClick={() => onChangeMonth(priorMonthsUnpaid.latestMonthIso!)}
-          >
-            צפה ב-{fmtMonthYearHebrew(priorMonthsUnpaid.latestMonthIso)}
-          </button>
-        </div>
-      )}
-
       {/* 3-Card Business-Wide Monthly Summary Strip */}
       <div className="balances-kpi-grid" aria-label="סיכום יתרות חודשי">
         <div className="balances-kpi-card">
@@ -184,7 +170,7 @@ export function CustomerBalancesView({
             {fmtCurrencyIls(totals.expectedAmount)}
           </div>
           <div className="balances-kpi-sub">
-            שיעורים והופעות מתוכננים ל-{monthLabel} שטרם שולמו מראש
+            שיעורים והופעות מתוכננים עד סוף {monthLabel} שטרם שולמו מראש
           </div>
         </div>
 
@@ -199,7 +185,8 @@ export function CustomerBalancesView({
             {fmtCurrencyIls(totals.totalAmount)}
           </div>
           <div className="balances-kpi-sub tabular-nums">
-            התקיים + צפוי ל-{monthLabel}
+            עד סוף {monthLabel}
+            {totals.priorMonthCount > 0 ? " (כולל יתרות קודמות)" : ""}
             {totals.missingPriceCount > 0
               ? ` · ${totals.missingPriceCount} ללא מחיר`
               : ""}
@@ -223,9 +210,9 @@ export function CustomerBalancesView({
             <div className="empty-icon empty-icon-ok">
               <Icon name="check-circle" size={28} />
             </div>
-            <div className="empty-title">אין יתרות פתוחות ל-{monthLabel}</div>
+            <div className="empty-title">אין יתרות פתוחות עד סוף {monthLabel}</div>
             <p className="empty-sub">
-              כל השיעורים וההופעות בחודש זה כבר שולמו, או שטרם נקבעו אירועים פתוחים לחודש זה.
+              כל השיעורים וההופעות עד סוף חודש זה כבר שולמו, או שטרם נקבעו אירועים פתוחים.
             </p>
             <div className="empty-actions">
               <button
@@ -303,6 +290,18 @@ export function CustomerBalancesView({
                           <div className="balances-customer-title-line">
                             <span className="balances-customer-name">{row.customerName}</span>
                             <span className="show-pill">{typeBadge}</span>
+                            {row.priorMonthCount > 0 && (
+                              <span
+                                className="show-pill show-pill-warn tabular-nums"
+                                title={
+                                  row.priorMonthAmount > 0
+                                    ? `כולל ${fmtCurrencyIls(row.priorMonthAmount)} מחודשים קודמים`
+                                    : `כולל ${row.priorMonthCount} אירועים מחודשים קודמים`
+                                }
+                              >
+                                כולל מחודש קודם
+                              </span>
+                            )}
                             {row.prepaidCredits > 0 && (
                               <span className="show-pill show-pill-credit tabular-nums">
                                 כרטיסייה: {row.prepaidCredits}
@@ -391,7 +390,7 @@ export function CustomerBalancesView({
                     <div id={detailId} className="balances-row-detail">
                       <div className="balances-detail-head">
                         <span className="balances-detail-title">
-                          פירוט אירועים פתוחים ל-{monthLabel} ({row.events.length})
+                          פירוט אירועים פתוחים עד סוף {monthLabel} ({row.events.length})
                         </span>
                       </div>
 
@@ -420,6 +419,11 @@ export function CustomerBalancesView({
                                 <span className={`balances-pill ${bucketPillClass}`}>
                                   {bucketLabel}
                                 </span>
+                                {item.isPriorMonth && (
+                                  <span className="balances-pill balances-pill-neutral">
+                                    מחודש קודם
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   className="link-inline balances-event-title"
@@ -499,7 +503,7 @@ export function CustomerBalancesView({
                               <Icon name="whatsapp" size={14} />
                               <span>
                                 {row.occurredCount > 0
-                                  ? `בקש סה״כ החודש (${fmtCurrencyIls(row.totalAmount)})`
+                                  ? `בקש סה״כ (${fmtCurrencyIls(row.totalAmount)})`
                                   : `בקש תשלום מראש (${fmtCurrencyIls(row.expectedAmount)})`}
                               </span>
                             </button>

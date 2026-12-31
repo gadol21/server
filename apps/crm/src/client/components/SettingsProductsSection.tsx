@@ -535,7 +535,7 @@ export function SettingsProductsSection({
                             }))
                           }
                         />
-                        <span>תשלום בכרטיסייה מראש (קיזוז יתרת שיעורים)</span>
+                        <span>תשלום בכרטיסייה מראש (קיזוז יתרת זיכויים)</span>
                       </label>
 
                       <label className="perf-optin-check">
@@ -755,7 +755,7 @@ export function SettingsProductsSection({
                       name="summary"
                       rows={3}
                       className="template-textarea"
-                      placeholder="משפט או שניים שמתארים את המופע, הסדנה או השיעור (משולב אוטומטית בתבניות ההודעה)."
+                      placeholder="משפט או שניים שמתארים את השירות (משולב אוטומטית בתבניות ההודעה)."
                       value={productForm.summary}
                       onChange={(e) =>
                         onUpdateForm((prev) => ({ ...prev, summary: e.target.value }))

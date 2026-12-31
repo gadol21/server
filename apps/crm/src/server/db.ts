@@ -2129,14 +2129,14 @@ export class CrmStore {
       [productKey],
     );
     if (perfRows.length > 0) {
-      throw new ApiError("לא ניתן למחוק מוצר שמשויך להופעות או שיעורים קיימים", 409);
+      throw new ApiError("לא ניתן למחוק שירות שמשויך לאירועים קיימים", 409);
     }
     const [seriesRows] = await this.pool.query<Array<RowDataPacket & { id: number }>>(
       "SELECT id FROM recurring_lesson_series WHERE product_key = ? LIMIT 1",
       [productKey],
     );
     if (seriesRows.length > 0) {
-      throw new ApiError("לא ניתן למחוק מוצר שמשויך לסדרת שיעורים קיימת", 409);
+      throw new ApiError("לא ניתן למחוק שירות שמשויך לסדרת אירועים קיימת", 409);
     }
     const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM products WHERE product_key = ?", [
       productKey,
@@ -2546,7 +2546,7 @@ export class CrmStore {
       throw new ApiError("הקבלה כבר טופלה בעבר – לא ניתן לשייך שוב", 409);
     }
     if (receipt.is_credit || receipt.total_agorot <= 0) {
-      throw new ApiError("לא ניתן לשייך זיכוי מ-Sumit לשיעור", 400);
+      throw new ApiError("לא ניתן לשייך זיכוי מ-Sumit לאירוע", 400);
     }
     return receipt;
   }
@@ -2745,8 +2745,8 @@ export class CrmStore {
             matched_performance_ids: [insertedId],
             resolution_note:
               mode === "auto_matched"
-                ? "הותאם אוטומטית בעת קביעת שיעור"
-                : "שויך ושולם בעת קביעת שיעור",
+                ? "הותאם אוטומטית בעת קביעת אירוע"
+                : "שויך ושולם בעת קביעת אירוע",
             resolution_action: "match_events",
             bundle_lesson_count: null,
             sheet_synced_at: null,
@@ -3039,7 +3039,7 @@ export class CrmStore {
       [seriesId],
     );
     const row = rows[0];
-    if (!row) throw new ApiError("סדרת השיעורים לא נמצאה", 404);
+    if (!row) throw new ApiError("סדרת האירועים לא נמצאה", 404);
     return rowToRecurringSeries(row);
   }
 
@@ -3332,8 +3332,8 @@ export class CrmStore {
             matched_performance_ids: [firstPerf.id],
             resolution_note:
               mode === "auto_matched"
-                ? "הותאם אוטומטית בעת קביעת סדרת שיעורים"
-                : "שויך ושולם בעת קביעת סדרת שיעורים",
+                ? "הותאם אוטומטית בעת קביעת סדרת אירועים"
+                : "שויך ושולם בעת קביעת סדרת אירועים",
             resolution_action: "match_events",
             bundle_lesson_count: null,
             sheet_synced_at: null,

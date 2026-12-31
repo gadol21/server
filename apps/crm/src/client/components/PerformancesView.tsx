@@ -479,7 +479,7 @@ export function PerformancesView({
 
   if (loading) {
     return (
-      <section className="perf-workspace" aria-label="יומן הופעות ושיעורים">
+      <section className="perf-workspace" aria-label="יומן אירועים">
         <div className="agenda-skeleton" aria-busy="true" aria-label="טוען יומן">
           {[0, 1, 2].map((i) => (
             <div key={i} className="agenda-skeleton-row">
@@ -494,10 +494,10 @@ export function PerformancesView({
 
   if (loadError) {
     return (
-      <section className="perf-workspace" aria-label="יומן הופעות ושיעורים">
+      <section className="perf-workspace" aria-label="יומן אירועים">
         <div className="load-error-card" role="alert">
           <Icon name="alert-triangle" size={24} />
-          <div className="empty-title">לא ניתן לטעון את יומן ההופעות והשיעורים</div>
+          <div className="empty-title">לא ניתן לטעון את יומן האירועים</div>
           <p className="empty-sub">{loadError}</p>
           {onRetryLoad && (
             <button type="button" className="primary" onClick={onRetryLoad}>
@@ -883,7 +883,7 @@ export function PerformancesView({
 
         <div className="search-wrap perf-search-wrap">
           <label htmlFor="perfSearchInput" className="visually-hidden">
-            חיפוש הופעות ושיעורים לפי תלמיד, לקוח, מופע או מיקום
+            חיפוש אירועים לפי לקוח, שירות או מיקום
           </label>
           <span className="search-icon" aria-hidden="true">
             <Icon name="search" size={15} />
@@ -892,7 +892,7 @@ export function PerformancesView({
             ref={resolvedSearchRef}
             id="perfSearchInput"
             type="search"
-            placeholder="חיפוש לפי תלמיד/ה, לקוח, מופע או מיקום…"
+            placeholder="חיפוש לפי לקוח, שירות או מיקום…"
             autoComplete="off"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -1190,9 +1190,9 @@ export function PerformancesView({
               {mobileShownPerformances.length === 0 ? (
                 <div className="empty-state-card">
                   <div className="empty-title">
-                    {selectedDayIso ? "אין הופעות או שיעורים בתאריך זה" : "אין הופעות או שיעורים בחודש זה"}
+                    {selectedDayIso ? "אין אירועים בתאריך זה" : "אין אירועים בחודש זה"}
                   </div>
-                  <p className="empty-sub">אפשר לקבוע הופעה או שיעור ישירות ללוח ולשייך ללקוח או תלמיד.</p>
+                  <p className="empty-sub">אפשר לקבוע אירוע ישירות ללוח ולשייך ללקוח.</p>
                 </div>
               ) : (
                 <div className="perf-list-cards">
@@ -1224,14 +1224,14 @@ export function PerformancesView({
           <div className="empty-icon">
             <Icon name="music" size={28} />
           </div>
-          <div className="empty-title">עדיין לא נקבעו הופעות או שיעורים</div>
+          <div className="empty-title">עדיין לא נקבעו אירועים</div>
           <p className="empty-sub">
-            הוסיפי הופעה או שיעור פיתוח קול (חד-פעמי או שבועי קבוע) — והם יופיעו בלוח, בכרטיס איש הקשר ובאקסל ההכנסות.
+            הוסיפי אירוע (חד-פעמי או שבועי קבוע) — והוא יופיע בלוח, בכרטיס הלקוח ובאקסל ההכנסות.
           </p>
           <div className="empty-actions">
             <button type="button" className="primary" onClick={() => onCreatePerformance()}>
               <Icon name="plus" size={16} />
-              <span>הופעה / שיעור חדש</span>
+              <span>אירוע חדש</span>
             </button>
           </div>
         </div>

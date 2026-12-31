@@ -3742,7 +3742,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect((await store.getPerformance(l1.id)).payment_status).toBe("unpaid");
     expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
     expect(
-      sheet.rowsIn("2026").some((r) => r.titleH.includes("כרטיסיית 4 שיעורי פיתוח קול")),
+      sheet.rowsIn("2026").some((r) => r.titleH.includes("כרטיסיית 4 אירועים")),
     ).toBe(false);
 
     // 7. Resolve as append_sheet, then unassign -> appended paid row is deleted from Sheet!

@@ -192,7 +192,7 @@ export function CustomerBalancesView({
               {fmtCurrencyIls(totals.expectedAmount)}
             </div>
             <div className="balances-kpi-sub">
-              שיעורים והופעות מתוכננים עד סוף {monthLabel} שטרם שולמו מראש
+              אירועים מתוכננים עד סוף {monthLabel} שטרם שולמו מראש
             </div>
           </div>
 
@@ -244,7 +244,7 @@ export function CustomerBalancesView({
             </div>
             <div className="empty-title">אין יתרות פתוחות עד סוף {monthLabel}</div>
             <p className="empty-sub">
-              כל השיעורים וההופעות עד סוף חודש זה כבר שולמו, או שטרם נקבעו אירועים פתוחים.
+              כל האירועים עד סוף חודש זה כבר שולמו, או שטרם נקבעו אירועים פתוחים.
             </p>
             <div className="empty-actions">
               <button
@@ -269,7 +269,7 @@ export function CustomerBalancesView({
       ) : (
         <div className="balances-ledger-card" role="region" aria-label="פירוט יתרות לפי לקוח">
           <div className="balances-ledger-head" aria-hidden="true">
-            <div className="balances-col-customer">לקוח / תלמיד</div>
+            <div className="balances-col-customer">לקוח</div>
             <div className="balances-col-metric">התקיים</div>
             <div className="balances-col-metric">צפוי</div>
             <div className="balances-col-metric">סה״כ פתוח</div>
@@ -282,12 +282,15 @@ export function CustomerBalancesView({
               const detailId = `${baseId}-balance-detail-${row.customerId}`;
               const defaultScope: BalanceRequestInitialScope =
                 row.occurredCount > 0 ? "occurred" : "both";
+              const distinctTitles = Array.from(
+                new Set(row.events.map((ev) => performanceTitle(ev.performance, products)).filter(Boolean)),
+              );
               const typeBadge =
-                row.hasLessonEvents && row.hasPerformanceEvents
-                  ? "שיעורים והופעות"
-                  : row.isStudent || row.hasLessonEvents
-                    ? "תלמיד/ה"
-                    : "הופעה";
+                distinctTitles.length === 1
+                  ? distinctTitles[0]!
+                  : distinctTitles.length > 1
+                    ? `${distinctTitles[0]!} +${distinctTitles.length - 1}`
+                    : null;
               const occurredMeta =
                 row.occurredCount === 0
                   ? "—"
@@ -321,7 +324,7 @@ export function CustomerBalancesView({
                         <div className="balances-customer-info">
                           <div className="balances-customer-title-line">
                             <span className="balances-customer-name">{row.customerName}</span>
-                            <span className="show-pill">{typeBadge}</span>
+                            {typeBadge && <span className="show-pill">{typeBadge}</span>}
                             {row.priorMonthCount > 0 && (
                               <span
                                 className="show-pill show-pill-warn tabular-nums"

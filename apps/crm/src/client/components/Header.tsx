@@ -129,7 +129,7 @@ export function Header({
                 aria-current={section === "customers" ? "page" : undefined}
                 onClick={() => onSelectSection("customers")}
               >
-                <span>לקוחות ותלמידים</span>
+                <span>לקוחות</span>
               </button>
               <button
                 id="navPerformancesBtn"
@@ -139,7 +139,7 @@ export function Header({
                 onClick={() => onSelectSection("performances")}
               >
                 <Icon name="calendar-days" size={14} />
-                <span>הופעות ושיעורים</span>
+                <span>אירועים</span>
                 {upcomingPerformancesCount > 0 && (
                   <span className="section-nav-count tabular-nums">
                     {upcomingPerformancesCount}
@@ -285,7 +285,7 @@ export function Header({
                   onClick={() => handleMenuAction(onOpenImport)}
                 >
                   <Icon name="file-up" size={16} />
-                  <span>ייבוא לקוחות ותלמידים מקובץ / גיליון</span>
+                  <span>ייבוא לקוחות מקובץ / גיליון</span>
                 </button>
                 <button
                   id="settingsBtn"
@@ -295,7 +295,7 @@ export function Header({
                   onClick={() => handleMenuAction(onOpenSettings)}
                 >
                   <Icon name="settings" size={16} />
-                  <span>הגדרות עסק, מופעים, שיעורים ותבניות</span>
+                  <span>הגדרות עסק, שירותים ותבניות</span>
                 </button>
                 {onOpenNotifications && (
                   <button
@@ -345,7 +345,7 @@ export function Header({
             aria-current={section === "customers" ? "page" : undefined}
             onClick={() => onSelectSection("customers")}
           >
-            <span>לקוחות ותלמידים</span>
+            <span>לקוחות</span>
           </button>
           <button
             type="button"
@@ -354,7 +354,7 @@ export function Header({
             onClick={() => onSelectSection("performances")}
           >
             <Icon name="calendar-days" size={15} />
-            <span>הופעות ושיעורים</span>
+            <span>אירועים</span>
             {upcomingPerformancesCount > 0 && (
               <span className="section-nav-count tabular-nums">
                 {upcomingPerformancesCount}
@@ -378,7 +378,7 @@ export function Header({
               <span>
                 {selectedPerformanceDate
                   ? `קבע אירוע ל-${fmtDayMonth(selectedPerformanceDate)}`
-                  : "הופעה / שיעור חדש"}
+                  : "אירוע חדש"}
               </span>
             </button>
           ) : (
@@ -389,7 +389,7 @@ export function Header({
               onClick={onNewCustomer}
             >
               <Icon name="plus" size={18} />
-              <span>לקוח / תלמיד חדש</span>
+              <span>לקוח חדש</span>
             </button>
           )}
         </div>

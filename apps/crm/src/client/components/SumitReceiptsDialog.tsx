@@ -112,7 +112,7 @@ function defaultReassignDraft(
           ),
         );
 
-  const noteBundleMatch = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*שיעורים\)/);
+  const noteBundleMatch = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*(?:שיעורים|מפגשים|אירועים)\)/);
   const parsedBundleCount =
     receipt.bundle_lesson_count ??
     (noteBundleMatch?.[1] ? Number.parseInt(noteBundleMatch[1], 10) : null) ??
@@ -256,7 +256,7 @@ function ReceiptAssignmentForm({
         <div className="sumit-reassign-hint">
           <Icon name="info" size={14} />
           <span>
-            שמירת שיוך חדש תבטל את השיוך הקודם ותעדכן את השיעורים וגיליון ההכנסות בהתאם.
+            שמירת שיוך חדש תבטל את השיוך הקודם ותעדכן את האירועים וגיליון ההכנסות בהתאם.
           </span>
         </div>
       )}
@@ -264,7 +264,7 @@ function ReceiptAssignmentForm({
       <div className="sumit-action-radios" role="radiogroup" aria-label="פעולה לקבלה">
         {(
           [
-            ["match_events", "התאם לאירוע/שיעורים"],
+            ["match_events", "התאם לאירועים"],
             ["prepaid_bundle", "כרטיסייה (מראש)"],
             ["append_sheet", "שורה חדשה באקסל"],
           ] as const
@@ -287,7 +287,7 @@ function ReceiptAssignmentForm({
           <CustomerCombobox
             customers={customers}
             value={draft.customerId}
-            label="לקוח / תלמיד"
+            label="לקוח"
             allOptionLabel="כל הלקוחות עם אירועים פתוחים"
             priorityCustomerIds={priorityCustomerIds}
             disabled={isBusy}
@@ -301,7 +301,7 @@ function ReceiptAssignmentForm({
 
           {draft.action === "prepaid_bundle" && (
             <div className="sumit-field-stack">
-              <label htmlFor={bundleInputId}>מספר שיעורים בכרטיסייה</label>
+              <label htmlFor={bundleInputId}>מספר אירועים בכרטיסייה</label>
               <input
                 id={bundleInputId}
                 type="number"
@@ -320,8 +320,8 @@ function ReceiptAssignmentForm({
               <div className="sumit-checklist-header">
                 <span className="field-hint">
                   {draft.action === "prepaid_bundle"
-                    ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
-                    : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תסגור את כולם ותאחד לשורה אחת באקסל):"}
+                    ? "אירועים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
+                    : "בחר אירוע או מספר אירועים להתאמה (בחירה של יותר מ-1 תסגור את כולם ותאחד לשורה אחת באקסל):"}
                 </span>
                 {draft.action === "match_events" && draft.performanceIds.length > 0 && (
                   <div className="sumit-checklist-quick-actions">
@@ -344,8 +344,8 @@ function ReceiptAssignmentForm({
                 >
                   <span>
                     {selectedEvents.length === 1
-                      ? "נבחר מפגש 1"
-                      : `נבחרו ${selectedEvents.length} מפגשים`}
+                      ? "נבחר אירוע 1"
+                      : `נבחרו ${selectedEvents.length} אירועים`}
                     {selectedHasPrices ? ` · סה״כ ${fmtCurrencyIls(selectedTotalIls)}` : ""}
                   </span>
                   {selectedMatchesReceipt && (
@@ -359,7 +359,7 @@ function ReceiptAssignmentForm({
                   <Icon name="search" size={13} />
                   <input
                     type="search"
-                    placeholder="סנן שיעורים לפי שם, תאריך או סכום…"
+                    placeholder="סנן אירועים לפי שם, תאריך או סכום…"
                     aria-label="סינון רשימת אירועים פתוחים"
                     value={eventSearch}
                     onChange={(e) => onEventSearchChange(e.target.value)}
@@ -415,8 +415,8 @@ function ReceiptAssignmentForm({
           ) : (
             <p className="field-hint">
               {draft.action === "prepaid_bundle"
-                ? `אין שיעורים פתוחים כרגע — כל ${Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)} השיעורים יישמרו כיתרת כרטיסייה לשיעורים הבאים.`
-                : "אין אירועים או שיעורים פתוחים שטרם שולמו עבור הבחירה הנוכחית. בחרי לקוח אחר או 'שורה חדשה באקסל'."}
+                ? `אין אירועים פתוחים כרגע — כל ${Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)} הזיכויים יישמרו כיתרת כרטיסייה לאירועים הבאים.`
+                : "אין אירועים פתוחים שטרם שולמו עבור הבחירה הנוכחית. בחרי לקוח אחר או 'שורה חדשה באקסל'."}
             </p>
           )}
         </div>
@@ -454,7 +454,7 @@ function ReceiptAssignmentForm({
                   שים לב: סכום הקבלה ({fmtCurrencyIls(mismatch.receiptAmountIls)}) שונה{" "}
                   {mismatch.selectedCount === 1
                     ? `ממחיר האירוע שנבחר (${fmtCurrencyIls(mismatch.selectedSumIls)})`
-                    : `מסכום ${mismatch.selectedCount} השיעורים/אירועים שנבחרו (${fmtCurrencyIls(mismatch.selectedSumIls)})`}
+                    : `מסכום ${mismatch.selectedCount} האירועים שנבחרו (${fmtCurrencyIls(mismatch.selectedSumIls)})`}
                   . עדיין ניתן לשמור.
                 </span>
               </div>
@@ -807,11 +807,11 @@ export function SumitReceiptsDialog({
       (mode === "reassign" ? defaultReassignDraft(receipt, performances) : defaultDraft(receipt));
     const action = overrideAction ?? draft.action;
     if (action === "match_events" && draft.performanceIds.length === 0) {
-      toast("יש לבחור לפחות אירוע או שיעור אחד להתאמה", "error");
+      toast("יש לבחור לפחות אירוע אחד להתאמה", "error");
       return;
     }
     if (action === "prepaid_bundle" && !draft.customerId) {
-      toast("יש לבחור תלמיד/ה עבור כרטיסייה", "error");
+      toast("יש לבחור לקוח עבור כרטיסייה", "error");
       return;
     }
     if (action === "ignore" && receipt.status !== "refund_notice") {
@@ -825,8 +825,8 @@ export function SumitReceiptsDialog({
             : `להעביר את קבלה ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) להיסטוריה ללא שיוך?`,
         details:
           mode === "reassign"
-            ? "השיעורים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם."
-            : "הקבלה לא תסמן אף שיעור כשולם ולא תתווסף לאקסל ההכנסות.",
+            ? "האירועים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם."
+            : "הקבלה לא תסמן אף אירוע כשולם ולא תתווסף לאקסל ההכנסות.",
         confirmLabel: "כן, התעלם מקבלה",
         cancelLabel: "חזור",
         tone: "danger",
@@ -903,10 +903,10 @@ export function SumitReceiptsDialog({
         "השורה שנוספה לאקסל ההכנסות תוסר אוטומטית (במידה ונמצאה), והקבלה תחזור לממתינות לאישור.";
     } else if (isBundle) {
       details =
-        "השיעורים שסומנו כשולמו דרך כרטיסייה זו יוחזרו לסטטוס 'לא שולם', יתרת הכרטיסייה תעודכן בהתאם וגיליון ההכנסות יעודכן.";
+        "האירועים שסומנו כשולמו דרך כרטיסייה זו יוחזרו לסטטוס 'לא שולם', יתרת הכרטיסייה תעודכן בהתאם וגיליון ההכנסות יעודכן.";
     } else {
       details =
-        "השיעורים או האירועים המשויכים יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם.";
+        "האירועים המשויכים יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם.";
     }
 
     const ok = await confirm({
@@ -1013,7 +1013,7 @@ export function SumitReceiptsDialog({
       title: "למחוק את הקבלה הידנית?",
       message: `למחוק לצמיתות את הקבלה הידנית ${label} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)})?`,
       details: isResolved
-        ? "השיעורים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם', יתרת כרטיסייה (אם קיימת) תעודכן והשורה באקסל ההכנסות תעודכן בהתאם."
+        ? "האירועים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם', יתרת כרטיסייה (אם קיימת) תעודכן והשורה באקסל ההכנסות תעודכן בהתאם."
         : "הקבלה תוסר מרשימת הקבלות. פעולה זו אינה הפיכה.",
       confirmLabel: "כן, מחק קבלה",
       cancelLabel: "ביטול",
@@ -1066,7 +1066,7 @@ export function SumitReceiptsDialog({
               <span>קבלות והתאמה לאקסל הכנסות</span>
             </h2>
             <p className="modal-sub">
-              ניהול קבלות מ-Sumit ותיעוד קבלות ידניות/פיזיות (מזומן), כולל התאמה לשיעורים,
+              ניהול קבלות מ-Sumit ותיעוד קבלות ידניות/פיזיות (מזומן), כולל התאמה לאירועים,
               כרטיסיות ואקסל הכנסות.
               {!incomeSheetConfigured && " (גיליון ההכנסות טרם חובר)"}
             </p>
@@ -1244,7 +1244,7 @@ export function SumitReceiptsDialog({
 
                       {r.status === "refund_notice" ? (
                         <div className="sumit-refund-actions">
-                          <p className="muted-note">זיכוי דורש טיפול ידני באקסל ובתלמיד.</p>
+                          <p className="muted-note">זיכוי דורש טיפול ידני באקסל ובלקוח.</p>
                           <button
                             type="button"
                             className="ghost btn-sm"
@@ -1397,7 +1397,7 @@ export function SumitReceiptsDialog({
                                   <span>
                                     {displayPerfs.length === 1
                                       ? `משויך ל: ${displayPerfs[0]!.customer_name} · ${fmtDateFull(displayPerfs[0]!.event_date)}${displayPerfs[0]!.event_time ? ` ${displayPerfs[0]!.event_time}` : ""}`
-                                      : `משויך ל-${displayPerfs.length} שיעורים: ${displayPerfs
+                                      : `משויך ל-${displayPerfs.length} אירועים: ${displayPerfs
                                           .slice(0, 3)
                                           .map(
                                             (p) =>

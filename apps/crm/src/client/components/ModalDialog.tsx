@@ -1,4 +1,5 @@
 import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
+import { registerOpenModal, unregisterOpenModal } from "../modalStack.js";
 
 export interface ModalDialogProps {
   id?: string;
@@ -45,6 +46,10 @@ export function ModalDialog({
           dlg.setAttribute("open", "");
         }
       }
+      registerOpenModal(dlg);
+      return () => {
+        unregisterOpenModal(dlg);
+      };
     } else if (dlg.open) {
       if (typeof dlg.close === "function") {
         dlg.close();
@@ -52,6 +57,7 @@ export function ModalDialog({
         dlg.removeAttribute("open");
       }
     }
+    unregisterOpenModal(dlg);
   }, [open]);
 
   const handlePointerDown = (e: PointerEvent<HTMLDialogElement>) => {
@@ -85,6 +91,7 @@ export function ModalDialog({
         }
       }}
       onClose={() => {
+        if (ref.current) unregisterOpenModal(ref.current);
         if (open) onClose();
       }}
     >

@@ -5,9 +5,12 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type FocusEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
+import { getTopOpenModal, subscribeOpenModals } from "../modalStack.js";
 import { Icon } from "./Icon.js";
 
 export type ToastVariant = "default" | "success" | "error";
@@ -45,6 +48,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const toastRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | undefined>(undefined);
   const priorFocusRef = useRef<HTMLElement | null>(null);
+  const activeModalDialog = useSyncExternalStore(
+    subscribeOpenModals,
+    getTopOpenModal,
+    () => null,
+  );
+  const portalTarget =
+    activeModalDialog && activeModalDialog.isConnected ? activeModalDialog : null;
 
   const scheduleHide = useCallback((variant: ToastVariant, hasAction: boolean) => {
     window.clearTimeout(timerRef.current);
@@ -108,7 +118,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         // Ignore
       }
     }
-  }, [toastState.visible, toastState.nonce]);
+  }, [toastState.visible, toastState.nonce, portalTarget]);
 
   useEffect(() => {
     return () => {
@@ -164,49 +174,59 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     typeof HTMLElement !== "undefined" &&
     typeof (HTMLElement.prototype as { showPopover?: unknown }).showPopover === "function";
 
+  const isVisibleError = toastState.visible && toastState.variant === "error";
+
+  const toastElement = (
+    <div
+      ref={toastRef}
+      id="toast"
+      popover={supportsPopover ? "manual" : undefined}
+      role={isVisibleError ? "alert" : "status"}
+      aria-live={isVisibleError ? "assertive" : "polite"}
+      aria-atomic="true"
+      className={className || undefined}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onFocusCapture={handleFocusCapture}
+      onBlurCapture={handleBlurCapture}
+    >
+      {toastState.variant === "success" && (
+        <Icon name="check-circle" size={16} className="toast-icon" />
+      )}
+      {toastState.variant === "error" && (
+        <Icon name="alert-triangle" size={16} className="toast-icon toast-icon-error" />
+      )}
+      {toastState.text && <span className="toast-text">{toastState.text}</span>}
+      {toastState.visible && toastState.action && (
+        <button
+          type="button"
+          className="toast-action"
+          onClick={handleActionClick}
+        >
+          {toastState.action.label}
+        </button>
+      )}
+      {toastState.visible && (
+        <button
+          type="button"
+          className="toast-close"
+          aria-label="סגור הודעה"
+          popoverTarget={supportsPopover ? "toast" : undefined}
+          popoverTargetAction={supportsPopover ? "hide" : undefined}
+          onClick={dismiss}
+        >
+          <Icon name="x" size={14} />
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <ToastContext.Provider value={showToast}>
       {children}
-      <div
-        ref={toastRef}
-        id="toast"
-        popover={supportsPopover ? "manual" : undefined}
-        role={toastState.variant === "error" ? "alert" : "status"}
-        aria-live={toastState.variant === "error" ? "assertive" : "polite"}
-        aria-atomic="true"
-        className={className || undefined}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-        onFocusCapture={handleFocusCapture}
-        onBlurCapture={handleBlurCapture}
-      >
-        {toastState.variant === "success" && (
-          <Icon name="check-circle" size={16} className="toast-icon" />
-        )}
-        {toastState.variant === "error" && (
-          <Icon name="alert-triangle" size={16} className="toast-icon toast-icon-error" />
-        )}
-        {toastState.text && <span className="toast-text">{toastState.text}</span>}
-        {toastState.visible && toastState.action && (
-          <button
-            type="button"
-            className="toast-action"
-            onClick={handleActionClick}
-          >
-            {toastState.action.label}
-          </button>
-        )}
-        {toastState.visible && (
-          <button
-            type="button"
-            className="toast-close"
-            aria-label="סגור הודעה"
-            onClick={dismiss}
-          >
-            <Icon name="x" size={14} />
-          </button>
-        )}
-      </div>
+      {portalTarget ? createPortal(toastElement, portalTarget) : toastElement}
     </ToastContext.Provider>
   );
 }

@@ -3085,7 +3085,15 @@ describe("React CRM client", () => {
       ),
     ).toBe(false);
 
-    // Filling payer_phone clears the error and allows saving
+    // Error toast mounts inside the open modal drawer (so it is not inert) and its X button dismisses it
+    const errorToast = document.getElementById("toast")!;
+    expect(drawer.contains(errorToast)).toBe(true);
+    expect(errorToast.classList.contains("show")).toBe(true);
+    await user.click(within(errorToast).getByRole("button", { name: "סגור הודעה" }));
+    expect(errorToast.classList.contains("show")).toBe(false);
+    expect(drawer.hasAttribute("open")).toBe(true);
+
+    // Filling payer_phone clears the inline error and allows saving
     await user.type(payerPhoneInput, "054-9998877");
     expect(within(drawer).queryByRole("alert")).toBeNull();
     await user.clear(payerEmailInput);

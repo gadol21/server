@@ -1034,7 +1034,7 @@ export function ManualReceiptForm({
               {visibleEvents.length === 0 ? (
                 <p className="field-hint">לא נמצאו אירועים תואמים לסינון.</p>
               ) : (
-                <>
+                <div className="sumit-event-checklist-rows">
                   {visibleEvents.map((ev) => {
                     const isFuture = ev.event_date > referenceDateIso;
                     return (
@@ -1069,7 +1069,7 @@ export function ManualReceiptForm({
                       הצג עוד {hiddenFutureCount} אירועים עתידיים
                     </button>
                   )}
-                </>
+                </div>
               )}
             </div>
           ) : (

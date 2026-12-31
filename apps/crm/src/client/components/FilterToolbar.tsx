@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { StatusConfig } from "../../shared/types.js";
+import { fmtMonthYearHebrew, shiftMonthIso } from "../dateUtils.js";
 import { NO_PRODUCT_FILTER, type SortDir, type SortKey, type TableFilters } from "../filters.js";
 import type { WorkspaceTab } from "../urlState.js";
 import { Icon } from "./Icon.js";
@@ -11,6 +12,9 @@ export interface FilterToolbarProps {
   dueCount: number;
   unpaidVocalStudentsCount?: number;
   activeCount: number;
+  balancesCount?: number;
+  balancesMonth?: string;
+  currentMonth?: string;
   archivedCount: number;
   missingNextLessonCount?: number;
   noProductsCount?: number;
@@ -26,6 +30,7 @@ export interface FilterToolbarProps {
   archivedSearchMatchesCount?: number;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
+  onChangeBalancesMonth?: (monthIso: string) => void;
   onChangeAudienceFilter?: (next: AudienceFilter) => void;
   onChangeFilters: (next: TableFilters) => void;
   onClearFilters: () => void;
@@ -36,6 +41,7 @@ export interface FilterToolbarProps {
 const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; shortLabel: string }> = [
   { id: "today", label: "להיום", shortLabel: "להיום" },
   { id: "all", label: "כל הלקוחות", shortLabel: "פעילים" },
+  { id: "balances", label: "יתרות", shortLabel: "יתרות" },
   { id: "archive", label: "ארכיון", shortLabel: "ארכיון" },
 ];
 
@@ -44,6 +50,9 @@ export function FilterToolbar({
   dueCount,
   unpaidVocalStudentsCount = 0,
   activeCount,
+  balancesCount = 0,
+  balancesMonth = "",
+  currentMonth = "",
   archivedCount,
   missingNextLessonCount = 0,
   noProductsCount = 0,
@@ -59,6 +68,7 @@ export function FilterToolbar({
   archivedSearchMatchesCount = 0,
   searchInputRef,
   onSelectWorkspaceTab,
+  onChangeBalancesMonth,
   onChangeAudienceFilter,
   onChangeFilters,
   onClearFilters,
@@ -117,9 +127,13 @@ export function FilterToolbar({
       : products[filters.product]?.title ?? filters.product
     : null;
 
+  const isBalancesTab = workspaceTab === "balances";
+  const balancesMonthLabel = balancesMonth ? fmtMonthYearHebrew(balancesMonth) : "";
+
   const countForTab = (tab: WorkspaceTab) => {
     if (tab === "today") return dueCount;
     if (tab === "all") return activeCount;
+    if (tab === "balances") return balancesCount;
     return archivedCount;
   };
 
@@ -148,7 +162,11 @@ export function FilterToolbar({
         : "כל הכבוד! סיימת את כל הפניות להיום"
       : workspaceTab === "all"
         ? `כל הלקוחות והתלמידים הפעילים (${activeCount})`
-        : `ארכיון / לא רלוונטי (${archivedCount})`;
+        : workspaceTab === "balances"
+          ? balancesMonthLabel
+            ? `יתרות לתשלום – ${balancesMonthLabel}`
+            : "יתרות לתשלום"
+          : `ארכיון / לא רלוונטי (${archivedCount})`;
 
   const headingSubtitle =
     workspaceTab === "today"
@@ -159,11 +177,14 @@ export function FilterToolbar({
         : "מרוכז לפי דחיפות — עם תקציר השיחה האחרונה ודחייה בקליק אחד."
       : workspaceTab === "all"
         ? "לקוחות הופעות ותלמידי פיתוח קול פעילים. רשומות לא רלוונטיות שמורות בנפרד בארכיון."
-        : "רשומות שהושתקו כדי לשמור על שולחן עבודה נקי. תמיד אפשר להחזיר לטיפול.";
+        : workspaceTab === "balances"
+          ? "סכומים פתוחים לפי לקוח — מה שכבר התקיים ומה שצפוי החודש (לא כולל אירועים ששולמו)."
+          : "רשומות שהושתקו כדי לשמור על שולחן עבודה נקי. תמיד אפשר להחזיר לטיפול.";
 
   const showArchiveMatchesHint =
     Boolean(filters.name.trim()) &&
     workspaceTab !== "archive" &&
+    workspaceTab !== "balances" &&
     archivedSearchMatchesCount > 0;
 
   return (
@@ -243,7 +264,7 @@ export function FilterToolbar({
           )}
         </div>
 
-        {workspaceTab === "all" && onChangeAudienceFilter && (
+        {(workspaceTab === "all" || isBalancesTab) && onChangeAudienceFilter && (
           <div
             className="audience-seg-group"
             role="group"
@@ -306,58 +327,95 @@ export function FilterToolbar({
             >
               תלמידי פיתוח קול
             </button>
-            <button
-              type="button"
-              className={
-                audienceFilter === "missing_next_lesson" && !isNoProductFilter
-                  ? "filter-chip active filter-chip-warn"
-                  : "filter-chip filter-chip-warn"
-              }
-              aria-pressed={audienceFilter === "missing_next_lesson" && !isNoProductFilter}
-              onClick={() => {
-                const next =
-                  audienceFilter === "missing_next_lesson" && !isNoProductFilter
-                    ? "all"
-                    : "missing_next_lesson";
-                onChangeAudienceFilter(next);
-                if (isNoProductFilter) {
-                  onChangeFilters({ ...filters, product: "" });
-                }
-              }}
-            >
-              <span>ללא שיעור הבא</span>
-              {missingNextLessonCount > 0 && (
-                <span className="chip-count tabular-nums">{missingNextLessonCount}</span>
-              )}
-            </button>
-            {(noProductsCount > 0 || isNoProductFilter) && (
-              <button
-                type="button"
-                className={
-                  isNoProductFilter
-                    ? "filter-chip active filter-chip-warn"
-                    : "filter-chip filter-chip-warn"
-                }
-                aria-pressed={isNoProductFilter}
-                onClick={() => {
-                  if (isNoProductFilter) {
-                    onChangeFilters({ ...filters, product: "" });
-                  } else {
-                    onChangeAudienceFilter("all");
-                    onChangeFilters({ ...filters, product: NO_PRODUCT_FILTER });
+            {workspaceTab === "all" && (
+              <>
+                <button
+                  type="button"
+                  className={
+                    audienceFilter === "missing_next_lesson" && !isNoProductFilter
+                      ? "filter-chip active filter-chip-warn"
+                      : "filter-chip filter-chip-warn"
                   }
-                }}
-              >
-                <span>ללא מוצר</span>
-                {noProductsCount > 0 && (
-                  <span className="chip-count tabular-nums">{noProductsCount}</span>
+                  aria-pressed={audienceFilter === "missing_next_lesson" && !isNoProductFilter}
+                  onClick={() => {
+                    const next =
+                      audienceFilter === "missing_next_lesson" && !isNoProductFilter
+                        ? "all"
+                        : "missing_next_lesson";
+                    onChangeAudienceFilter(next);
+                    if (isNoProductFilter) {
+                      onChangeFilters({ ...filters, product: "" });
+                    }
+                  }}
+                >
+                  <span>ללא שיעור הבא</span>
+                  {missingNextLessonCount > 0 && (
+                    <span className="chip-count tabular-nums">{missingNextLessonCount}</span>
+                  )}
+                </button>
+                {(noProductsCount > 0 || isNoProductFilter) && (
+                  <button
+                    type="button"
+                    className={
+                      isNoProductFilter
+                        ? "filter-chip active filter-chip-warn"
+                        : "filter-chip filter-chip-warn"
+                    }
+                    aria-pressed={isNoProductFilter}
+                    onClick={() => {
+                      if (isNoProductFilter) {
+                        onChangeFilters({ ...filters, product: "" });
+                      } else {
+                        onChangeAudienceFilter("all");
+                        onChangeFilters({ ...filters, product: NO_PRODUCT_FILTER });
+                      }
+                    }}
+                  >
+                    <span>ללא מוצר</span>
+                    {noProductsCount > 0 && (
+                      <span className="chip-count tabular-nums">{noProductsCount}</span>
+                    )}
+                  </button>
                 )}
-              </button>
+              </>
             )}
           </div>
         )}
 
         <div className="workspace-meta-controls">
+          {isBalancesTab && balancesMonth && onChangeBalancesMonth && (
+            <div className="balances-month-nav" role="group" aria-label="בחירת חודש ליתרות">
+              <button
+                type="button"
+                className="ghost icon-btn balances-month-btn"
+                aria-label="חודש קודם"
+                title="חודש קודם"
+                onClick={() => onChangeBalancesMonth(shiftMonthIso(balancesMonth, -1))}
+              >
+                <Icon name="chevron-right" size={16} />
+              </button>
+              <span className="balances-month-label tabular-nums">{balancesMonthLabel}</span>
+              <button
+                type="button"
+                className="ghost icon-btn balances-month-btn"
+                aria-label="חודש הבא"
+                title="חודש הבא"
+                onClick={() => onChangeBalancesMonth(shiftMonthIso(balancesMonth, 1))}
+              >
+                <Icon name="chevron-left" size={16} />
+              </button>
+              {currentMonth && balancesMonth !== currentMonth && (
+                <button
+                  type="button"
+                  className="ghost btn-sm balances-month-today-btn"
+                  onClick={() => onChangeBalancesMonth(currentMonth)}
+                >
+                  החודש
+                </button>
+              )}
+            </div>
+          )}
+
           {workspaceTab === "all" && (
             <div className="more-filters-wrap" ref={moreFiltersRef}>
               <button
@@ -468,23 +526,25 @@ export function FilterToolbar({
             </div>
           )}
 
-          <label className="compact-select-wrap" htmlFor="sortSelect">
-            <span className="visually-hidden">מיון רשימה</span>
-            <select
-              id="sortSelect"
-              aria-label="מיון רשימה"
-              value={sortValue}
-              onChange={(e) => {
-                const [k, d] = e.target.value.split(":") as [SortKey, SortDir];
-                onChangeSort(k, d);
-              }}
-            >
-              <option value="next_contact_date:asc">מיון: דחוף ביותר קודם</option>
-              <option value="next_contact_date:desc">מיון: תאריך קשר (רחוק קודם)</option>
-              <option value="full_name:asc">מיון: שם א–ת</option>
-              <option value="created_at:desc">מיון: נוספו לאחרונה</option>
-            </select>
-          </label>
+          {!isBalancesTab && (
+            <label className="compact-select-wrap" htmlFor="sortSelect">
+              <span className="visually-hidden">מיון רשימה</span>
+              <select
+                id="sortSelect"
+                aria-label="מיון רשימה"
+                value={sortValue}
+                onChange={(e) => {
+                  const [k, d] = e.target.value.split(":") as [SortKey, SortDir];
+                  onChangeSort(k, d);
+                }}
+              >
+                <option value="next_contact_date:asc">מיון: דחוף ביותר קודם</option>
+                <option value="next_contact_date:desc">מיון: תאריך קשר (רחוק קודם)</option>
+                <option value="full_name:asc">מיון: שם א–ת</option>
+                <option value="created_at:desc">מיון: נוספו לאחרונה</option>
+              </select>
+            </label>
+          )}
 
           {hasFilters && (
             <button

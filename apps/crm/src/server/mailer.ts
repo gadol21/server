@@ -1,6 +1,9 @@
 import nodemailer from "nodemailer";
+import { firstName, normalizePhoneForWa } from "../shared/contact.js";
 import type { Customer, MessageMode, ProductConfig, RuntimeConfig } from "../shared/types.js";
 import type { SmtpConfig } from "./config.js";
+
+export { firstName, normalizePhoneForWa };
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => {
@@ -21,9 +24,6 @@ function escapeHtml(text: string): string {
   });
 }
 
-export function firstName(fullName: string): string {
-  return (fullName || "").trim().split(" ")[0] || "שלום";
-}
 
 export function buildLinks(product: ProductConfig): string {
   const lines = product.videos.filter(Boolean).map((v) => `🎬 סרטון: ${v}`);
@@ -89,18 +89,6 @@ export function renderTemplate(
   return template.replace(/\{(\w+)\}/g, (match, key: string) =>
     key in values ? (values[key] ?? match) : match,
   );
-}
-
-/** 050-123-4567 -> 972501234567 (wa.me format). */
-export function normalizePhoneForWa(phone: string): string {
-  let digits = (phone || "").replace(/\D/g, "");
-  if (digits.startsWith("00")) {
-    digits = digits.slice(2);
-  }
-  if (digits.startsWith("0")) {
-    digits = `972${digits.slice(1)}`;
-  }
-  return digits;
 }
 
 export function whatsappMessage(

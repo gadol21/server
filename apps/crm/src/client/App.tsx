@@ -23,6 +23,7 @@ import { AuthRequiredError, api, getErrorMessage } from "./api.js";
 import { AlertsBar } from "./components/AlertsBar.js";
 import { CalendarLessonImportsDialog } from "./components/CalendarLessonImportsDialog.js";
 import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog.js";
+import { CustomerBalancesView } from "./components/CustomerBalancesView.js";
 import { CustomerDrawer } from "./components/CustomerDrawer.js";
 import { CustomerEditDialog } from "./components/CustomerEditDialog.js";
 import { CustomerTable } from "./components/CustomerTable.js";
@@ -46,6 +47,12 @@ import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
 import { UpcomingPerformancesStrip } from "./components/UpcomingPerformancesStrip.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
+import {
+  computeMonthlyCustomerBalances,
+  filterCustomerBalanceRows,
+  summarizeBalanceRows,
+  type BalancesAudienceFilter,
+} from "./customerBalances.js";
 import {
   addLocalDaysIso,
   currentMonthIso,
@@ -167,6 +174,12 @@ function CrmWorkspace() {
   const [section, setSection] = useState<AppSection>(() => initialUrl.section ?? "customers");
   const [calendarMonth, setCalendarMonth] = useState<string>(
     () => initialUrl.month ?? currentMonthIso(localTodayIso()),
+  );
+  const [balancesMonth, setBalancesMonth] = useState<string>(
+    () =>
+      initialUrl.tab === "balances" && initialUrl.month
+        ? initialUrl.month
+        : currentMonthIso(localTodayIso()),
   );
   const [calendarWeekStart, setCalendarWeekStart] = useState<string>(() =>
     startOfWeekSundayIso(initialUrl.week ?? localTodayIso()),
@@ -295,6 +308,9 @@ function CrmWorkspace() {
         } else {
           setSection("customers");
           if (urlState.tab) setWorkspaceTab(urlState.tab);
+          if (urlState.tab === "balances" && urlState.month) {
+            setBalancesMonth(urlState.month);
+          }
           setDrawerCustomerId(urlState.drawerCustomerId);
           setSumitDialogOpen(params.has("sumitReview"));
           setCalendarLessonsDialogOpen(params.has("calendarReview"));
@@ -385,10 +401,11 @@ function CrmWorkspace() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const currentWeekStart = startOfWeekSundayIso(todayIso);
+    const activeMonth = section === "performances" ? calendarMonth : balancesMonth;
     const nextSearch = buildWorkspaceUrlSearch({
       section,
       settingsTab: section === "settings" ? settingsTab : undefined,
-      month: calendarMonth !== currentMonthIso(todayIso) ? calendarMonth : undefined,
+      month: activeMonth !== currentMonthIso(todayIso) ? activeMonth : undefined,
       week: calendarWeekStart !== currentWeekStart ? calendarWeekStart : undefined,
       perfView,
       tab: workspaceTab,
@@ -405,6 +422,7 @@ function CrmWorkspace() {
     section,
     settingsTab,
     calendarMonth,
+    balancesMonth,
     calendarWeekStart,
     todayIso,
     perfView,
@@ -688,6 +706,38 @@ function CrmWorkspace() {
     todayUrgencyDateByCustomerId,
   ]);
 
+  const monthlyBalancesSummary = useMemo(
+    () =>
+      computeMonthlyCustomerBalances(
+        customers,
+        performances,
+        config.products,
+        balancesMonth,
+        nowDate,
+        todayIso,
+      ),
+    [customers, performances, config.products, balancesMonth, nowDate, todayIso],
+  );
+
+  const balancesAudience: BalancesAudienceFilter =
+    audienceFilter === "students" || audienceFilter === "performances" ? audienceFilter : "all";
+
+  const visibleBalanceRows = useMemo(
+    () =>
+      filterCustomerBalanceRows(
+        monthlyBalancesSummary.rows,
+        filters.name,
+        balancesAudience,
+        config.products,
+      ),
+    [monthlyBalancesSummary.rows, filters.name, balancesAudience, config.products],
+  );
+
+  const visibleBalanceTotals = useMemo(
+    () => summarizeBalanceRows(visibleBalanceRows),
+    [visibleBalanceRows],
+  );
+
   const drawerCustomer = useMemo(
     () =>
       drawerCustomerId !== null
@@ -696,35 +746,40 @@ function CrmWorkspace() {
     [customers, drawerCustomerId],
   );
 
-  const drawerIndex = useMemo(
+  const drawerNavCustomerIds = useMemo(
     () =>
-      drawerCustomerId !== null
-        ? visibleCustomers.findIndex((c) => c.id === drawerCustomerId)
-        : -1,
-    [drawerCustomerId, visibleCustomers],
+      workspaceTab === "balances"
+        ? visibleBalanceRows.map((row) => row.customerId)
+        : visibleCustomers.map((c) => c.id),
+    [visibleBalanceRows, visibleCustomers, workspaceTab],
+  );
+
+  const drawerIndex = useMemo(
+    () => (drawerCustomerId !== null ? drawerNavCustomerIds.indexOf(drawerCustomerId) : -1),
+    [drawerCustomerId, drawerNavCustomerIds],
   );
 
   const drawerPosition = useMemo(
     () =>
-      drawerIndex >= 0 && visibleCustomers.length > 1
-        ? { index: drawerIndex, total: visibleCustomers.length }
+      drawerIndex >= 0 && drawerNavCustomerIds.length > 1
+        ? { index: drawerIndex, total: drawerNavCustomerIds.length }
         : null,
-    [drawerIndex, visibleCustomers.length],
+    [drawerIndex, drawerNavCustomerIds.length],
   );
 
   const handleNavigatePrev = useCallback(() => {
     if (drawerIndex > 0) {
-      const prev = visibleCustomers[drawerIndex - 1];
-      if (prev) setDrawerCustomerId(prev.id);
+      const prevId = drawerNavCustomerIds[drawerIndex - 1];
+      if (prevId !== undefined) setDrawerCustomerId(prevId);
     }
-  }, [drawerIndex, visibleCustomers]);
+  }, [drawerIndex, drawerNavCustomerIds]);
 
   const handleNavigateNext = useCallback(() => {
-    if (drawerIndex >= 0 && drawerIndex < visibleCustomers.length - 1) {
-      const next = visibleCustomers[drawerIndex + 1];
-      if (next) setDrawerCustomerId(next.id);
+    if (drawerIndex >= 0 && drawerIndex < drawerNavCustomerIds.length - 1) {
+      const nextId = drawerNavCustomerIds[drawerIndex + 1];
+      if (nextId !== undefined) setDrawerCustomerId(nextId);
     }
-  }, [drawerIndex, visibleCustomers]);
+  }, [drawerIndex, drawerNavCustomerIds]);
 
   const statusUsageCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -746,7 +801,12 @@ function CrmWorkspace() {
 
   const handleSelectWorkspaceTab = (nextTab: WorkspaceTab) => {
     setWorkspaceTab(nextTab);
-    if (nextTab !== "all") {
+    if (nextTab === "balances") {
+      setAudienceFilter((prev) =>
+        prev === "students" || prev === "performances" ? prev : "all",
+      );
+      setFilters((prev) => ({ ...prev, status: "", product: "", nextContact: "" }));
+    } else if (nextTab !== "all") {
       setAudienceFilter("all");
       setFilters((prev) => ({ ...prev, status: "", product: "", nextContact: "" }));
     }
@@ -755,7 +815,7 @@ function CrmWorkspace() {
   const handleClearFilters = () => {
     setAudienceFilter("all");
     setFilters(EMPTY_FILTERS);
-    if (workspaceTab !== "all") {
+    if (workspaceTab !== "all" && workspaceTab !== "balances") {
       setWorkspaceTab("all");
     }
   };
@@ -1394,6 +1454,9 @@ function CrmWorkspace() {
                   dueCount={dueCustomers.length}
                   unpaidVocalStudentsCount={unpaidVocalStudentsCount}
                   activeCount={activeCustomers.length}
+                  balancesCount={monthlyBalancesSummary.rows.length}
+                  balancesMonth={balancesMonth}
+                  currentMonth={currentMonthIso(todayIso)}
                   archivedCount={archivedCustomers.length}
                   missingNextLessonCount={missingNextLessonCount}
                   noProductsCount={noProductsCount}
@@ -1403,12 +1466,21 @@ function CrmWorkspace() {
                   products={config.products}
                   sortKey={sortKey}
                   sortDir={sortDir}
-                  shownCount={visibleCustomers.length}
-                  totalInTab={tabCohort.length}
+                  shownCount={
+                    workspaceTab === "balances"
+                      ? visibleBalanceRows.length
+                      : visibleCustomers.length
+                  }
+                  totalInTab={
+                    workspaceTab === "balances"
+                      ? monthlyBalancesSummary.rows.length
+                      : tabCohort.length
+                  }
                   isGlobalSearchActive={isGlobalSearchActive}
                   archivedSearchMatchesCount={archivedSearchMatchesCount}
                   searchInputRef={searchInputRef}
                   onSelectWorkspaceTab={handleSelectWorkspaceTab}
+                  onChangeBalancesMonth={setBalancesMonth}
                   onChangeAudienceFilter={setAudienceFilter}
                   onChangeFilters={setFilters}
                   onClearFilters={handleClearFilters}
@@ -1439,64 +1511,100 @@ function CrmWorkspace() {
                 )}
 
                 <main id="tableWrap">
-                  <CustomerTable
-                    customers={visibleCustomers}
-                    performances={performances}
-                    unpaidLessonsByCustomerId={unpaidLessonsByCustomerId}
-                    afterPaymentReminderByPerfId={afterPaymentReminderByPerfId}
-                    pendingReceiptsByCustomerId={pendingReceiptsByCustomerId}
-                    totalCount={customers.length}
-                    activeCount={activeCustomers.length}
-                    workspaceTab={workspaceTab}
-                    hasFilters={Boolean(
-                      filters.name.trim() ||
-                        audienceFilter !== "all" ||
-                        (workspaceTab === "all" &&
-                          (filters.nextContact || filters.status || filters.product)),
-                    )}
-                    statuses={config.statuses}
-                    products={config.products}
-                    todayIso={todayIso}
-                    loading={initialLoading}
-                    loadError={loadError}
-                    updatingStatusId={updatingStatusId}
-                    snoozingId={snoozingId}
-                    snoozingUnpaidCustomerId={snoozingUnpaidCustomerId}
-                    markingPaidId={markingPaidId}
-                    onRetryLoad={() => {
-                      setInitialLoading(true);
-                      setLoadError(null);
-                      void load(true);
-                    }}
-                    onOpenCustomer={(id) => setDrawerCustomerId(id)}
-                    onStatusChange={(id, status) => void handleStatusChange(id, status)}
-                    onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
-                    onSnoozeUnpaidEvents={(customerId, events, preset, until) =>
-                      void handleSnoozeUnpaidEvents(customerId, events, preset, until)
-                    }
-                    onMarkLessonPaid={(lesson) => void handleMarkLessonPaid(lesson)}
-                    onOpenPaymentLink={(performanceId) => {
-                      const pendingAfterReminder = afterPaymentReminderByPerfId.get(performanceId);
-                      if (pendingAfterReminder) {
-                        setPaymentWhatsappTarget({
-                          mode: "payment_reminder",
-                          reminder: pendingAfterReminder,
-                        });
-                      } else {
-                        setPaymentWhatsappTarget({ mode: "payment_link", performanceId });
+                  {workspaceTab === "balances" ? (
+                    <CustomerBalancesView
+                      monthIso={balancesMonth}
+                      rows={visibleBalanceRows}
+                      totals={visibleBalanceTotals}
+                      totalInMonth={monthlyBalancesSummary.rows.length}
+                      priorMonthsUnpaid={monthlyBalancesSummary.priorMonthsUnpaid}
+                      products={config.products}
+                      hasFilters={Boolean(filters.name.trim() || balancesAudience !== "all")}
+                      loading={initialLoading}
+                      loadError={loadError}
+                      markingPaidId={markingPaidId}
+                      onRetryLoad={() => {
+                        setInitialLoading(true);
+                        setLoadError(null);
+                        void load(true);
+                      }}
+                      onChangeMonth={setBalancesMonth}
+                      onClearFilters={handleClearFilters}
+                      onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                      onEditPerformance={(perf) =>
+                        setPerformanceDialog({ open: true, performance: perf })
                       }
-                    }}
-                    onEditPerformance={(perf) =>
-                      setPerformanceDialog({ open: true, performance: perf })
-                    }
-                    onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
-                    onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
-                    onScheduleLesson={(customerId) => handleOpenLessonForCustomer(customerId)}
-                    onCreateCustomer={() => setCreateDialogOpen(true)}
-                    onOpenImport={() => setImportOpen(true)}
-                    onClearFilters={handleClearFilters}
-                    onSelectWorkspaceTab={handleSelectWorkspaceTab}
-                  />
+                      onMarkPaid={(perf) => void handleMarkLessonPaid(perf)}
+                      onRequestPayment={(balance, initialScope) =>
+                        setPaymentWhatsappTarget({
+                          mode: "balance_request",
+                          balance,
+                          initialScope,
+                          products: config.products,
+                          businessName: config.business_name,
+                        })
+                      }
+                    />
+                  ) : (
+                    <CustomerTable
+                      customers={visibleCustomers}
+                      performances={performances}
+                      unpaidLessonsByCustomerId={unpaidLessonsByCustomerId}
+                      afterPaymentReminderByPerfId={afterPaymentReminderByPerfId}
+                      pendingReceiptsByCustomerId={pendingReceiptsByCustomerId}
+                      totalCount={customers.length}
+                      activeCount={activeCustomers.length}
+                      workspaceTab={workspaceTab}
+                      hasFilters={Boolean(
+                        filters.name.trim() ||
+                          audienceFilter !== "all" ||
+                          (workspaceTab === "all" &&
+                            (filters.nextContact || filters.status || filters.product)),
+                      )}
+                      statuses={config.statuses}
+                      products={config.products}
+                      todayIso={todayIso}
+                      loading={initialLoading}
+                      loadError={loadError}
+                      updatingStatusId={updatingStatusId}
+                      snoozingId={snoozingId}
+                      snoozingUnpaidCustomerId={snoozingUnpaidCustomerId}
+                      markingPaidId={markingPaidId}
+                      onRetryLoad={() => {
+                        setInitialLoading(true);
+                        setLoadError(null);
+                        void load(true);
+                      }}
+                      onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                      onStatusChange={(id, status) => void handleStatusChange(id, status)}
+                      onSnoozeCustomer={(id, days) => void handleSnoozeCustomer(id, days)}
+                      onSnoozeUnpaidEvents={(customerId, events, preset, until) =>
+                        void handleSnoozeUnpaidEvents(customerId, events, preset, until)
+                      }
+                      onMarkLessonPaid={(lesson) => void handleMarkLessonPaid(lesson)}
+                      onOpenPaymentLink={(performanceId) => {
+                        const pendingAfterReminder = afterPaymentReminderByPerfId.get(performanceId);
+                        if (pendingAfterReminder) {
+                          setPaymentWhatsappTarget({
+                            mode: "payment_reminder",
+                            reminder: pendingAfterReminder,
+                          });
+                        } else {
+                          setPaymentWhatsappTarget({ mode: "payment_link", performanceId });
+                        }
+                      }}
+                      onEditPerformance={(perf) =>
+                        setPerformanceDialog({ open: true, performance: perf })
+                      }
+                      onOpenWhatsappPreview={(id) => void handleOpenWhatsappPreview(id)}
+                      onOpenEmailPreview={(id) => void handleOpenEmailPreview(id)}
+                      onScheduleLesson={(customerId) => handleOpenLessonForCustomer(customerId)}
+                      onCreateCustomer={() => setCreateDialogOpen(true)}
+                      onOpenImport={() => setImportOpen(true)}
+                      onClearFilters={handleClearFilters}
+                      onSelectWorkspaceTab={handleSelectWorkspaceTab}
+                    />
+                  )}
                 </main>
               </>
             )}

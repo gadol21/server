@@ -1,0 +1,462 @@
+import { firstName, normalizePhoneForWa, resolveCustomerContact } from "../shared/contact.js";
+import { resolveProductPaymentLink } from "../shared/paymentLinks.js";
+import type { AppConfigProductSummary, Customer, Performance } from "../shared/types.js";
+import { fmtCurrencyIls, fmtDayMonth, localTodayIso } from "./dateUtils.js";
+import {
+  computePaymentDueDate,
+  hasLessonEnded,
+  isUnpaidOverdueEvent,
+  isVocalLessonEvent,
+  isVocalStudent,
+  performanceTitle,
+} from "./performanceLabels.js";
+
+export type BalanceEventBucket = "occurred" | "expected";
+export type BalancesAudienceFilter = "all" | "students" | "performances";
+
+export interface CustomerBalanceEvent {
+  performance: Performance;
+  bucket: BalanceEventBucket;
+  isOverdue: boolean;
+  dueDate: string;
+}
+
+export interface CustomerMonthlyBalance {
+  customerId: number;
+  customer: Customer | null;
+  customerName: string;
+  subtitle: string;
+  payerName: string;
+  contactName: string;
+  contactPhone: string;
+  isStudent: boolean;
+  hasLessonEvents: boolean;
+  hasPerformanceEvents: boolean;
+  prepaidCredits: number;
+  occurredAmount: number;
+  occurredCount: number;
+  overdueAmount: number;
+  overdueCount: number;
+  withinTermsAmount: number;
+  expectedAmount: number;
+  expectedCount: number;
+  totalAmount: number;
+  missingPriceCount: number;
+  events: CustomerBalanceEvent[];
+  occurredEvents: CustomerBalanceEvent[];
+  expectedEvents: CustomerBalanceEvent[];
+}
+
+export interface BalancesTotals {
+  occurredAmount: number;
+  occurredCount: number;
+  overdueAmount: number;
+  overdueCount: number;
+  withinTermsAmount: number;
+  expectedAmount: number;
+  expectedCount: number;
+  totalAmount: number;
+  missingPriceCount: number;
+  customerCount: number;
+}
+
+export interface PriorMonthsUnpaidSummary {
+  amount: number;
+  count: number;
+  latestMonthIso: string | null;
+}
+
+export interface MonthlyBalancesSummary {
+  monthIso: string;
+  rows: CustomerMonthlyBalance[];
+  totals: BalancesTotals;
+  priorMonthsUnpaid: PriorMonthsUnpaidSummary;
+}
+
+function compareBalanceEvents(a: CustomerBalanceEvent, b: CustomerBalanceEvent): number {
+  return (
+    a.performance.event_date.localeCompare(b.performance.event_date) ||
+    (a.performance.event_time ?? "99:99").localeCompare(b.performance.event_time ?? "99:99") ||
+    a.performance.id - b.performance.id
+  );
+}
+
+function buildSubtitle(customer: Customer | null, samplePerformance: Performance): string {
+  const parts = customer
+    ? [customer.organization, customer.city, customer.role]
+    : [samplePerformance.customer_organization];
+  const unique: string[] = [];
+  for (const raw of parts) {
+    const trimmed = (raw ?? "").trim();
+    if (trimmed && !unique.includes(trimmed)) {
+      unique.push(trimmed);
+    }
+  }
+  const payer = (customer?.payer_name ?? samplePerformance.customer_payer_name ?? "").trim();
+  if (payer) {
+    unique.unshift(`משלם: ${payer}`);
+  }
+  return unique.join(" · ");
+}
+
+export function summarizeBalanceRows(rows: readonly CustomerMonthlyBalance[]): BalancesTotals {
+  let occurredAmount = 0;
+  let occurredCount = 0;
+  let overdueAmount = 0;
+  let overdueCount = 0;
+  let withinTermsAmount = 0;
+  let expectedAmount = 0;
+  let expectedCount = 0;
+  let totalAmount = 0;
+  let missingPriceCount = 0;
+
+  for (const row of rows) {
+    occurredAmount += row.occurredAmount;
+    occurredCount += row.occurredCount;
+    overdueAmount += row.overdueAmount;
+    overdueCount += row.overdueCount;
+    withinTermsAmount += row.withinTermsAmount;
+    expectedAmount += row.expectedAmount;
+    expectedCount += row.expectedCount;
+    totalAmount += row.totalAmount;
+    missingPriceCount += row.missingPriceCount;
+  }
+
+  return {
+    occurredAmount,
+    occurredCount,
+    overdueAmount,
+    overdueCount,
+    withinTermsAmount,
+    expectedAmount,
+    expectedCount,
+    totalAmount,
+    missingPriceCount,
+    customerCount: rows.length,
+  };
+}
+
+/**
+ * Computes per-customer unpaid balances for a single calendar month (`YYYY-MM`),
+ * split into `occurred` ("התקיים") and `expected` ("צפוי").
+ * Also summarizes unpaid events from earlier months so users can spot carryover balances.
+ */
+export function computeMonthlyCustomerBalances(
+  customers: readonly Customer[],
+  performances: readonly Performance[],
+  products: Record<string, AppConfigProductSummary>,
+  monthIso: string,
+  now: Date = new Date(),
+  todayIso: string = localTodayIso(now),
+): MonthlyBalancesSummary {
+  const customerById = new Map<number, Customer>();
+  for (const c of customers) {
+    customerById.set(c.id, c);
+  }
+
+  const monthStartIso = `${monthIso}-01`;
+  const grouped = new Map<number, CustomerBalanceEvent[]>();
+  let priorAmount = 0;
+  let priorCount = 0;
+  let priorLatestMonthIso: string | null = null;
+
+  for (const p of performances) {
+    if (p.status === "canceled") continue;
+    if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
+
+    if (p.event_date < monthStartIso) {
+      priorCount += 1;
+      priorAmount += p.price_ils ?? 0;
+      const evMonth = p.event_date.slice(0, 7);
+      if (!priorLatestMonthIso || evMonth > priorLatestMonthIso) {
+        priorLatestMonthIso = evMonth;
+      }
+      continue;
+    }
+
+    if (!p.event_date.startsWith(monthIso)) continue;
+
+    const ended = hasLessonEnded(p, now, todayIso);
+    const bucket: BalanceEventBucket = ended ? "occurred" : "expected";
+    const isOverdue = ended && isUnpaidOverdueEvent(p, now, todayIso);
+    const dueDate = computePaymentDueDate(p.event_date, p.payment_terms);
+
+    const entry: CustomerBalanceEvent = {
+      performance: p,
+      bucket,
+      isOverdue,
+      dueDate,
+    };
+    const existing = grouped.get(p.customer_id);
+    if (existing) {
+      existing.push(entry);
+    } else {
+      grouped.set(p.customer_id, [entry]);
+    }
+  }
+
+  const rows: CustomerMonthlyBalance[] = [];
+
+  for (const [customerId, events] of grouped.entries()) {
+    events.sort(compareBalanceEvents);
+    const customer = customerById.get(customerId) ?? null;
+    const sample = events[0]!.performance;
+
+    let occurredAmount = 0;
+    let occurredCount = 0;
+    let overdueAmount = 0;
+    let overdueCount = 0;
+    let expectedAmount = 0;
+    let expectedCount = 0;
+    let missingPriceCount = 0;
+    let hasLessonEvents = false;
+    let hasPerformanceEvents = false;
+    const occurredEvents: CustomerBalanceEvent[] = [];
+    const expectedEvents: CustomerBalanceEvent[] = [];
+
+    for (const item of events) {
+      const p = item.performance;
+      const price = p.price_ils;
+      if (price === null || price === undefined) {
+        missingPriceCount += 1;
+      }
+      const numericPrice = price ?? 0;
+
+      if (isVocalLessonEvent(p, products)) {
+        hasLessonEvents = true;
+      } else {
+        hasPerformanceEvents = true;
+      }
+
+      if (item.bucket === "occurred") {
+        occurredAmount += numericPrice;
+        occurredCount += 1;
+        occurredEvents.push(item);
+        if (item.isOverdue) {
+          overdueAmount += numericPrice;
+          overdueCount += 1;
+        }
+      } else {
+        expectedAmount += numericPrice;
+        expectedCount += 1;
+        expectedEvents.push(item);
+      }
+    }
+
+    const contact = customer
+      ? resolveCustomerContact(customer)
+      : {
+          name: (sample.customer_payer_name ?? "").trim() || sample.customer_name,
+          phone: (sample.customer_payer_phone ?? "").trim() || sample.customer_phone,
+          email: (sample.customer_payer_email ?? "").trim(),
+          hasPayer: Boolean(sample.customer_payer_name?.trim() || sample.customer_payer_phone?.trim()),
+        };
+
+    const isStudent = customer
+      ? isVocalStudent(customer, products)
+      : hasLessonEvents && !hasPerformanceEvents;
+
+    rows.push({
+      customerId,
+      customer,
+      customerName: customer?.full_name ?? sample.customer_name,
+      subtitle: buildSubtitle(customer, sample),
+      payerName: (customer?.payer_name ?? sample.customer_payer_name ?? "").trim(),
+      contactName: contact.name,
+      contactPhone: contact.phone,
+      isStudent,
+      hasLessonEvents,
+      hasPerformanceEvents,
+      prepaidCredits: customer?.prepaid_lesson_credits ?? 0,
+      occurredAmount,
+      occurredCount,
+      overdueAmount,
+      overdueCount,
+      withinTermsAmount: Math.max(0, occurredAmount - overdueAmount),
+      expectedAmount,
+      expectedCount,
+      totalAmount: occurredAmount + expectedAmount,
+      missingPriceCount,
+      events,
+      occurredEvents,
+      expectedEvents,
+    });
+  }
+
+  rows.sort(
+    (a, b) =>
+      b.occurredAmount - a.occurredAmount ||
+      b.totalAmount - a.totalAmount ||
+      a.customerName.localeCompare(b.customerName, "he"),
+  );
+
+  return {
+    monthIso,
+    rows,
+    totals: summarizeBalanceRows(rows),
+    priorMonthsUnpaid: {
+      amount: priorAmount,
+      count: priorCount,
+      latestMonthIso: priorLatestMonthIso,
+    },
+  };
+}
+
+export function filterCustomerBalanceRows(
+  rows: readonly CustomerMonthlyBalance[],
+  query: string,
+  audience: BalancesAudienceFilter,
+  products: Record<string, AppConfigProductSummary>,
+): CustomerMonthlyBalance[] {
+  const q = query.trim().toLowerCase();
+  const qDigits = q.replace(/\D/g, "");
+
+  return rows.filter((row) => {
+    if (audience === "students" && !row.isStudent && !row.hasLessonEvents) {
+      return false;
+    }
+    if (audience === "performances" && !row.hasPerformanceEvents && row.isStudent) {
+      return false;
+    }
+
+    if (!q) return true;
+
+    const eventTitles = row.events.map((e) => performanceTitle(e.performance, products)).join(" ");
+    const hay = [
+      row.customerName,
+      row.payerName,
+      row.subtitle,
+      row.customer?.email ?? "",
+      row.customer?.payer_email ?? "",
+      row.customer?.notes ?? "",
+      eventTitles,
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    if (hay.includes(q)) return true;
+
+    if (qDigits) {
+      const phones = [row.contactPhone, row.customer?.phone ?? "", row.customer?.payer_phone ?? ""];
+      if (phones.some((ph) => ph.replace(/\D/g, "").includes(qDigits))) {
+        return true;
+      }
+    }
+
+    return false;
+  });
+}
+
+/**
+ * Resolves a shared Sumit payment link across selected balance events.
+ * Returns the link only when a single unambiguous link applies to the selection.
+ */
+export function resolveBalancePaymentLink(
+  events: readonly CustomerBalanceEvent[],
+  products: Record<string, AppConfigProductSummary>,
+): string {
+  const links = new Set<string>();
+  const lessonProducts = Object.values(products).filter((p) => p.kind === "lesson");
+
+  for (const { performance } of events) {
+    let resolved = "";
+    if (performance.product_key && products[performance.product_key]) {
+      resolved = resolveProductPaymentLink(
+        products[performance.product_key],
+        performance.duration_minutes,
+      ).link;
+    }
+    if (!resolved && performance.event_kind === "lesson") {
+      for (const lp of lessonProducts) {
+        const candidate = resolveProductPaymentLink(lp, performance.duration_minutes).link;
+        if (candidate) {
+          resolved = candidate;
+          break;
+        }
+      }
+    }
+    if (resolved) {
+      links.add(resolved);
+    }
+  }
+
+  return links.size === 1 ? Array.from(links)[0]! : "";
+}
+
+export function buildBalanceWhatsappUrl(phone: string, text: string): string | null {
+  const digits = normalizePhoneForWa(phone);
+  if (!digits) return null;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
+export function buildBalanceRequestMessage(options: {
+  recipientName: string;
+  selectedEvents: readonly CustomerBalanceEvent[];
+  products: Record<string, AppConfigProductSummary>;
+  businessName?: string;
+}): { text: string; totalAmount: number; paymentLink: string; hasMissingPrices: boolean } {
+  const { recipientName, selectedEvents, products, businessName } = options;
+  const greetingName = firstName(recipientName);
+  const occurred = selectedEvents.filter((e) => e.bucket === "occurred");
+  const expected = selectedEvents.filter((e) => e.bucket === "expected");
+  const allLessons =
+    selectedEvents.length > 0 &&
+    selectedEvents.every((e) => isVocalLessonEvent(e.performance, products));
+  const allPerformances =
+    selectedEvents.length > 0 &&
+    selectedEvents.every((e) => !isVocalLessonEvent(e.performance, products));
+
+  const itemNounPlural = allLessons ? "השיעורים" : allPerformances ? "ההופעות" : "האירועים";
+  const itemNounSingular = allLessons ? "השיעור" : allPerformances ? "ההופעה" : "האירוע";
+
+  let intro: string;
+  if (occurred.length > 0 && expected.length === 0) {
+    intro =
+      occurred.length === 1
+        ? `מזכירה לגבי הסדרת התשלום עבור ${itemNounSingular} שהתקיים:`
+        : `מזכירה לגבי הסדרת התשלום עבור ${occurred.length} ${itemNounPlural} שהתקיימו:`;
+  } else if (occurred.length > 0 && expected.length > 0) {
+    intro = `שולחת פירוט לתשלום מרוכז (${itemNounPlural} שהתקיימו והצפויים החודש):`;
+  } else {
+    intro =
+      expected.length === 1
+        ? `שולחת פירוט להסדרת תשלום מראש עבור ${itemNounSingular} הקרוב:`
+        : `שולחת פירוט להסדרת תשלום מראש עבור ${expected.length} ${itemNounPlural} המתוכננים החודש:`;
+  }
+
+  let totalAmount = 0;
+  let hasMissingPrices = false;
+  const bulletLines = selectedEvents.map(({ performance }) => {
+    const title = performanceTitle(performance, products);
+    const dateStr = fmtDayMonth(performance.event_date);
+    if (performance.price_ils !== null && performance.price_ils !== undefined) {
+      totalAmount += performance.price_ils;
+      return `• ${title} (${dateStr}) — ${fmtCurrencyIls(performance.price_ils)}`;
+    }
+    hasMissingPrices = true;
+    return `• ${title} (${dateStr})`;
+  });
+
+  const paymentLink = resolveBalancePaymentLink(selectedEvents, products);
+  const lines: string[] = [`היי ${greetingName},`, "", intro, ...bulletLines];
+
+  if (totalAmount > 0) {
+    lines.push("", `סה״כ לתשלום: ${fmtCurrencyIls(totalAmount)}`);
+  }
+  if (paymentLink) {
+    lines.push(`קישור לתשלום: ${paymentLink}`);
+  }
+  const cleanBiz = (businessName ?? "").trim();
+  if (cleanBiz && cleanBiz !== "CRM לקוחות") {
+    lines.push("", `תודה רבה,`, cleanBiz);
+  } else {
+    lines.push("", "תודה רבה!");
+  }
+
+  return {
+    text: lines.join("\n"),
+    totalAmount,
+    paymentLink,
+    hasMissingPrices,
+  };
+}

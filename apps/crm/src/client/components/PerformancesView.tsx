@@ -4,6 +4,7 @@ import {
   type AppConfigProductSummary,
   type Performance,
   type PerformanceStatus,
+  type RecurringLessonSeries,
 } from "../../shared/types.js";
 import {
   addLocalDaysIso,
@@ -37,6 +38,7 @@ import { WeeklyCalendarView } from "./WeeklyCalendarView.js";
 
 export interface PerformancesViewProps {
   performances: readonly Performance[];
+  recurringSeries?: readonly RecurringLessonSeries[];
   products: Record<string, AppConfigProductSummary>;
   todayIso: string;
   nowDate?: Date;
@@ -122,6 +124,7 @@ function matchesFilters(
 
 export function PerformancesView({
   performances,
+  recurringSeries = [],
   products,
   todayIso,
   nowDate,
@@ -148,6 +151,13 @@ export function PerformancesView({
   onOpenCalendarLessons,
 }: PerformancesViewProps) {
   const refNow = nowDate ?? new Date();
+  const seriesIntervalById = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const s of recurringSeries) {
+      map.set(s.id, s.interval_weeks === 2 ? 2 : 1);
+    }
+    return map;
+  }, [recurringSeries]);
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
   const [productFilter, setProductFilter] = useState<string>("all");
   const [unpaidOnly, setUnpaidOnly] = useState(false);
@@ -529,11 +539,17 @@ export function PerformancesView({
               {p.event_time && <span className="perf-card-time">{p.event_time}</span>}
             </span>
             <div className="perf-card-pills">
-              {p.series_id && (
-                <span className="perf-recurring-pill" title="מפגש שבועי קבוע">
-                  שבועי
-                </span>
-              )}
+              {p.series_id && (() => {
+                const isBiweekly = seriesIntervalById.get(p.series_id) === 2;
+                return (
+                  <span
+                    className="perf-recurring-pill"
+                    title={isBiweekly ? "מפגש קבוע פעם בשבועיים" : "מפגש שבועי קבוע"}
+                  >
+                    {isBiweekly ? "פעם בשבועיים" : "שבועי"}
+                  </span>
+                );
+              })()}
               <span className={`perf-status-pill ${statusMeta.toneClass}`}>{statusMeta.label}</span>
               {p.status !== "canceled" && (
                 <span className={`perf-pay-pill ${payMeta.toneClass}`}>{payMeta.label}</span>
@@ -1226,7 +1242,7 @@ export function PerformancesView({
           </div>
           <div className="empty-title">עדיין לא נקבעו אירועים</div>
           <p className="empty-sub">
-            הוסיפי אירוע (חד-פעמי או שבועי קבוע) — והוא יופיע בלוח, בכרטיס הלקוח ובאקסל ההכנסות.
+            הוסיפי אירוע (חד-פעמי, שבועי או פעם בשבועיים) — והוא יופיע בלוח, בכרטיס הלקוח ובאקסל ההכנסות.
           </p>
           <div className="empty-actions">
             <button type="button" className="primary" onClick={() => onCreatePerformance()}>

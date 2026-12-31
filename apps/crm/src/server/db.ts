@@ -13,6 +13,7 @@ import {
 import {
   isManualActivityKind,
   MANUAL_RECEIPT_DOC_ID_BASE,
+  normalizeRecurrenceIntervalWeeks,
   type ActivityKind,
   type BusinessSettings,
   type CalendarLessonExtraction,
@@ -43,6 +44,7 @@ import {
   type PushNotificationPreferences,
   type PushSubscriptionSummary,
   type ReceiptSource,
+  type RecurrenceIntervalWeeks,
   type RecurringLessonSeries,
   type RuntimeConfig,
   type StatusConfig,
@@ -200,6 +202,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     lead_id BIGINT NOT NULL,
     product_key VARCHAR(64) NULL,
     weekday TINYINT NOT NULL,
+    interval_weeks TINYINT NOT NULL DEFAULT 1,
+    anchor_date VARCHAR(20) NULL,
     event_time VARCHAR(10) NULL,
     duration_minutes INT NOT NULL DEFAULT 45,
     location VARCHAR(255) NOT NULL DEFAULT '',
@@ -569,6 +573,8 @@ interface RecurringSeriesRow extends RowDataPacket {
   customer_name: string;
   product_key: string | null;
   weekday: number;
+  interval_weeks?: number;
+  anchor_date?: string | null;
   event_time: string | null;
   duration_minutes: number;
   location: string;
@@ -891,6 +897,8 @@ function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
     customer_name: row.customer_name ?? "",
     product_key: row.product_key ?? null,
     weekday: Number(row.weekday),
+    interval_weeks: normalizeRecurrenceIntervalWeeks(row.interval_weeks),
+    anchor_date: row.anchor_date ?? null,
     event_time: row.event_time ?? null,
     duration_minutes: Number(row.duration_minutes) || 45,
     location: row.location ?? "",
@@ -1296,6 +1304,7 @@ export interface RecurringSeriesCreateData {
   start_date: string;
   end_date?: string | null;
   weekday?: number;
+  interval_weeks?: RecurrenceIntervalWeeks;
   event_time?: string | null;
   duration_minutes?: number;
   location?: string;
@@ -1314,6 +1323,7 @@ export interface RecurringSeriesUpdateFromDateData {
   target_date?: string;
   product_key?: string | null;
   weekday?: number;
+  interval_weeks?: RecurrenceIntervalWeeks;
   event_time?: string | null;
   duration_minutes?: number;
   location?: string;
@@ -1596,6 +1606,8 @@ export class CrmStore {
   private async ensureRecurringSeriesColumns(): Promise<void> {
     const existing = await this.ensureColumns("recurring_lesson_series", [
       ["payment_terms", "ALTER TABLE recurring_lesson_series ADD COLUMN payment_terms VARCHAR(32) NOT NULL DEFAULT 'same_day'"],
+      ["interval_weeks", "ALTER TABLE recurring_lesson_series ADD COLUMN interval_weeks TINYINT NOT NULL DEFAULT 1"],
+      ["anchor_date", "ALTER TABLE recurring_lesson_series ADD COLUMN anchor_date VARCHAR(20) NULL"],
     ]);
     if (!existing.has("payment_reminder_before_enabled")) {
       await this.pool.query(
@@ -3043,7 +3055,7 @@ export class CrmStore {
     return rowToRecurringSeries(row);
   }
 
-  /** Materializes weekly occurrences for one series up to `horizonEndIso` (~3 months ahead). */
+  /** Materializes recurring occurrences (weekly or biweekly) for one series up to `horizonEndIso` (~3 months ahead). */
   private async materializeSeriesInConn(
     series: RecurringLessonSeries,
     horizonStartIso: string,
@@ -3061,10 +3073,22 @@ export class CrmStore {
       series.start_date > horizonStartIso ? series.start_date : horizonStartIso;
     if (effectiveStart > effectiveEnd) return [];
 
-    // Align first occurrence date on or after effectiveStart matching series.weekday.
-    const startDow = isoWeekday(effectiveStart);
-    const offset = (series.weekday - startDow + 7) % 7;
-    let cursor = shiftIsoDate(effectiveStart, offset);
+    const intervalWeeks = normalizeRecurrenceIntervalWeeks(series.interval_weeks);
+    const stepDays = intervalWeeks * 7;
+
+    // Anchor cadence to anchor_date (if updated by a date/interval shift) or the first matching
+    // weekday on/after start_date so biweekly parity never drifts across rolling horizon runs.
+    const rawAnchor = series.anchor_date
+      ? series.anchor_date
+      : shiftIsoDate(series.start_date, (series.weekday - isoWeekday(series.start_date) + 7) % 7);
+    const anchorOffset = (series.weekday - isoWeekday(rawAnchor) + 7) % 7;
+    const anchorDate = shiftIsoDate(rawAnchor, anchorOffset);
+
+    const diffFromAnchor = daysBetweenIso(anchorDate, effectiveStart);
+    let cursor =
+      diffFromAnchor <= 0
+        ? anchorDate
+        : shiftIsoDate(anchorDate, Math.ceil(diffFromAnchor / stepDays) * stepDays);
     if (cursor > effectiveEnd) return [];
 
     const [existingRows] = await conn.query<
@@ -3202,7 +3226,7 @@ export class CrmStore {
         createdIds.push(Number(res.insertId));
         existingDates.add(cursor);
       }
-      cursor = shiftIsoDate(cursor, 7);
+      cursor = shiftIsoDate(cursor, stepDays);
     }
 
     const created: Performance[] = [];
@@ -3257,12 +3281,11 @@ export class CrmStore {
       throw new ApiError("תאריך הסיום חייב להיות אחרי תאריך ההתחלה", 400);
     }
     const weekday = data.weekday !== undefined ? data.weekday : isoWeekday(data.start_date);
-    if (data.end_date) {
-      const firstOffset = (weekday - isoWeekday(data.start_date) + 7) % 7;
-      const firstDate = shiftIsoDate(data.start_date, firstOffset);
-      if (firstDate > data.end_date) {
-        throw new ApiError("לא נמצא אף תאריך תואם בין תאריך ההתחלה לתאריך הסיום שנבחרו", 400);
-      }
+    const intervalWeeks = normalizeRecurrenceIntervalWeeks(data.interval_weeks);
+    const firstOffset = (weekday - isoWeekday(data.start_date) + 7) % 7;
+    const firstDate = shiftIsoDate(data.start_date, firstOffset);
+    if (data.end_date && firstDate > data.end_date) {
+      throw new ApiError("לא נמצא אף תאריך תואם בין תאריך ההתחלה לתאריך הסיום שנבחרו", 400);
     }
     const horizonEnd = shiftIsoDate(todayIso(this.tz), 92);
 
@@ -3283,15 +3306,17 @@ export class CrmStore {
       const createdAt = nowIso(this.tz);
       const [res] = await conn.execute<ResultSetHeader>(
         `INSERT INTO recurring_lesson_series
-          (lead_id, product_key, weekday, event_time, duration_minutes, location, price_ils,
-           start_date, end_date, notes, payment_terms, payment_reminders_enabled,
+          (lead_id, product_key, weekday, interval_weeks, anchor_date, event_time, duration_minutes,
+           location, price_ils, start_date, end_date, notes, payment_terms, payment_reminders_enabled,
            payment_reminder_before_enabled, payment_reminder_after_enabled,
            active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL)`,
         [
           data.customer_id,
           productKey,
           weekday,
+          intervalWeeks,
+          firstDate,
           data.event_time ?? null,
           data.duration_minutes ?? 45,
           data.location ?? "",
@@ -3384,6 +3409,22 @@ export class CrmStore {
         nextWeekday = data.weekday;
       }
 
+      const prevIntervalWeeks = normalizeRecurrenceIntervalWeeks(current.interval_weeks);
+      const nextIntervalWeeks =
+        data.interval_weeks !== undefined
+          ? normalizeRecurrenceIntervalWeeks(data.interval_weeks)
+          : prevIntervalWeeks;
+      const intervalChanged = nextIntervalWeeks !== prevIntervalWeeks;
+      const shiftedAnchorDate = data.target_date
+        ? data.target_date
+        : dayDelta !== 0
+          ? shiftIsoDate(fromDate, dayDelta)
+          : fromDate;
+      const nextAnchorDate =
+        dayDelta !== 0 || intervalChanged || nextWeekday !== current.weekday
+          ? shiftedAnchorDate
+          : (current.anchor_date ?? null);
+
       const nextTime = data.event_time !== undefined ? data.event_time : current.event_time;
       const nextDuration = data.duration_minutes ?? current.duration_minutes;
       const nextLocation = data.location !== undefined ? data.location : current.location;
@@ -3410,7 +3451,8 @@ export class CrmStore {
       const updatedAt = nowIso(this.tz);
       await conn.execute(
         `UPDATE recurring_lesson_series
-         SET product_key = ?, weekday = ?, event_time = ?, duration_minutes = ?,
+         SET product_key = ?, weekday = ?, interval_weeks = ?, anchor_date = ?,
+             event_time = ?, duration_minutes = ?,
              location = ?, price_ils = ?, start_date = ?, end_date = ?, notes = ?,
              payment_terms = ?, payment_reminders_enabled = ?, payment_reminder_before_enabled = ?,
              payment_reminder_after_enabled = ?, updated_at = ?
@@ -3418,6 +3460,8 @@ export class CrmStore {
         [
           nextProductKey,
           nextWeekday,
+          nextIntervalWeeks,
+          nextAnchorDate,
           nextTime,
           nextDuration,
           nextLocation,
@@ -3477,6 +3521,17 @@ export class CrmStore {
           continue;
         }
 
+        // When changing cadence (e.g. weekly -> biweekly), drop future unpaid occurrences that no longer
+        // fall on the new cadence anchored at shiftedAnchorDate without inserting skips so reverting works.
+        if (intervalChanged) {
+          const deltaFromAnchor = daysBetweenIso(shiftedAnchorDate, shiftedDate);
+          if (deltaFromAnchor < 0 || deltaFromAnchor % (nextIntervalWeeks * 7) !== 0) {
+            await conn.execute("DELETE FROM performances WHERE id = ?", [prev.id]);
+            removedPerformances.push(prev);
+            continue;
+          }
+        }
+
         const nextOccStatus = computeAutoEventStatus(
           {
             event_date: shiftedDate,
@@ -3521,10 +3576,12 @@ export class CrmStore {
       const horizonEnd = shiftIsoDate(todayIso(this.tz), 92);
       const materializeStart =
         data.target_date && data.target_date < fromDate ? data.target_date : fromDate;
+      const effectiveHorizonEnd =
+        materializeStart > horizonEnd ? shiftIsoDate(materializeStart, 92) : horizonEnd;
       const newlyMaterialized = await this.materializeSeriesInConn(
         series,
         materializeStart,
-        horizonEnd,
+        effectiveHorizonEnd,
         conn,
       );
       const updatedPerformances: Performance[] = [...newlyMaterialized];

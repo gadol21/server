@@ -14,6 +14,7 @@ import {
   PAYMENT_TERMS,
   PERFORMANCE_STATUSES,
   PRODUCT_KINDS,
+  type RecurrenceIntervalWeeks,
 } from "../shared/types.js";
 import { ApiError } from "./db.js";
 
@@ -563,6 +564,13 @@ export const updatePaymentSchema = z.object({
   paid_at: nullableIsoDateSchema.optional().describe("Date paid (YYYY-MM-DD); defaults to today when marking paid."),
 });
 
+export const recurrenceIntervalWeeksSchema = z.coerce
+  .number({ message: "תדירות חזרה לא תקינה (1 או 2 שבועות)" })
+  .int()
+  .refine((v): v is RecurrenceIntervalWeeks => v === 1 || v === 2, {
+    message: "תדירות חזרה חייבת להיות 1 (כל שבוע) או 2 (פעם בשבועיים)",
+  });
+
 export const createRecurringSeriesSchema = z.object({
   customer_id: z.coerce
     .number({ message: "יש לבחור לקוח" })
@@ -581,7 +589,10 @@ export const createRecurringSeriesSchema = z.object({
     .max(6, "יום בשבוע לא תקין (0-6)")
     .optional()
     .describe("Weekday 0 (Sunday) .. 6 (Saturday); defaults to start_date weekday."),
-  event_time: nullableEventTimeSchema.optional().describe("Weekly event time (HH:MM)."),
+  interval_weeks: recurrenceIntervalWeeksSchema
+    .default(1)
+    .describe("Recurrence interval in weeks: 1 = weekly (default), 2 = every two weeks (biweekly)."),
+  event_time: nullableEventTimeSchema.optional().describe("Recurring event time (HH:MM)."),
   duration_minutes: z.coerce
     .number({ message: "משך אירוע לא תקין" })
     .int()
@@ -627,6 +638,9 @@ export const updateRecurringSeriesFromDateSchema = z.object({
     .min(0, "יום בשבוע לא תקין (0-6)")
     .max(6, "יום בשבוע לא תקין (0-6)")
     .optional(),
+  interval_weeks: recurrenceIntervalWeeksSchema
+    .optional()
+    .describe("Optional new recurrence interval in weeks from this date onward (1 = weekly, 2 = biweekly)."),
   event_time: nullableEventTimeSchema.optional(),
   duration_minutes: z.coerce
     .number({ message: "משך אירוע לא תקין" })
@@ -858,6 +872,7 @@ export const approveCalendarLessonImportSchema = z.object({
   notes: trimmedString.max(5000, "ההערה ארוכה מדי").default(""),
   activate_customer: z.boolean().default(true),
   create_recurring_weekly: z.boolean().default(false),
+  recurrence_interval_weeks: recurrenceIntervalWeeksSchema.optional(),
   series_end_date: nullableIsoDateSchema.optional(),
   payment_reminder_before_enabled: z.boolean().optional(),
   payment_reminder_after_enabled: z.boolean().optional(),

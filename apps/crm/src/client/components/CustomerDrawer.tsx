@@ -1069,7 +1069,7 @@ export function CustomerDrawer({
                     </div>
                   )}
 
-                  {/* Active weekly recurring series for this customer */}
+                  {/* Active recurring series for this customer */}
                   {recurringSeries.filter((s) => s.active).length > 0 && (
                     <div className="read-block">
                       <span className="read-block-title">מערכת אירועים קבועה</span>
@@ -1078,7 +1078,9 @@ export function CustomerDrawer({
                           .filter((s) => s.active)
                           .map((s) => (
                             <span key={s.id} className="show-pill show-pill-credit tabular-nums">
-                              כל יום {HEBREW_WEEKDAYS_SHORT[s.weekday] ?? s.weekday}
+                              {s.interval_weeks === 2
+                                ? `פעם בשבועיים · יום ${HEBREW_WEEKDAYS_SHORT[s.weekday] ?? s.weekday}`
+                                : `כל יום ${HEBREW_WEEKDAYS_SHORT[s.weekday] ?? s.weekday}`}
                               {s.event_time ? ` ב-${s.event_time}` : ""}
                               {s.price_ils !== null ? ` · ${fmtCurrencyIls(s.price_ils)}` : ""}
                             </span>

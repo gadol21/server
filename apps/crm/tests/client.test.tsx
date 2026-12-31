@@ -1116,6 +1116,105 @@ describe("React CRM client", () => {
         };
         return jsonResponse({ ok: true });
       }
+      if (method === "POST" && url === "/api/recurring-series") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          customer_id: number;
+          product_key?: string | null;
+          start_date: string;
+          end_date?: string | null;
+          interval_weeks?: 1 | 2;
+          event_time?: string | null;
+          duration_minutes?: number;
+          location?: string;
+          price_ils?: number | null;
+          notes?: string;
+        };
+        const cust = state.customers.find((c) => c.id === body.customer_id);
+        const seriesId = 900 + (state.recurring_series?.length ?? 0) + 1;
+        const intervalWeeks: 1 | 2 = body.interval_weeks === 2 ? 2 : 1;
+        const [y, m, d] = body.start_date.split("-").map(Number);
+        const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+        const series = {
+          id: seriesId,
+          customer_id: body.customer_id,
+          customer_name: cust?.full_name ?? "",
+          product_key: body.product_key ?? "vocal_lesson",
+          weekday,
+          interval_weeks: intervalWeeks,
+          event_time: body.event_time ?? null,
+          duration_minutes: body.duration_minutes ?? 45,
+          location: body.location ?? "",
+          price_ils: body.price_ils ?? null,
+          start_date: body.start_date,
+          end_date: body.end_date ?? null,
+          notes: body.notes ?? "",
+          payment_reminders_enabled: true,
+          active: true,
+          created_at: "2026-12-15T12:00:00",
+          updated_at: null,
+        };
+        const perf: Performance = {
+          id: 9000 + seriesId,
+          customer_id: body.customer_id,
+          customer_name: cust?.full_name ?? "",
+          customer_organization: cust?.organization ?? "",
+          customer_phone: cust?.phone ?? "",
+          product_key: series.product_key,
+          event_kind: "lesson",
+          event_date: body.start_date,
+          event_time: series.event_time,
+          duration_minutes: series.duration_minutes,
+          location: series.location,
+          price_ils: series.price_ils,
+          status: "scheduled",
+          notes: series.notes,
+          google_event_id: null,
+          google_synced_at: null,
+          reminder_sent_at: null,
+          thank_you_sent_at: null,
+          skip_automations: false,
+          series_id: seriesId,
+          series_original_date: body.start_date,
+          series_exception: false,
+          payment_status: "unpaid",
+          payment_source: "none",
+          created_at: "2026-12-15T12:00:00",
+          updated_at: null,
+        };
+        state = {
+          ...state,
+          recurring_series: [...(state.recurring_series ?? []), series],
+          performances: [...(state.performances ?? []), perf],
+        };
+        return jsonResponse({ series, performances: [perf], customer: cust ?? state.customers[0] }, 201);
+      }
+      if (method === "PUT" && /^\/api\/recurring-series\/\d+\/from-date$/.test(url)) {
+        const seriesId = Number(url.split("/")[3]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          interval_weeks?: 1 | 2;
+          event_time?: string | null;
+          price_ils?: number | null;
+        };
+        let updatedSeries = (state.recurring_series ?? []).find((s) => s.id === seriesId);
+        if (updatedSeries) {
+          updatedSeries = {
+            ...updatedSeries,
+            ...(body.interval_weeks !== undefined ? { interval_weeks: body.interval_weeks } : {}),
+            ...(body.event_time !== undefined ? { event_time: body.event_time } : {}),
+            ...(body.price_ils !== undefined ? { price_ils: body.price_ils } : {}),
+          };
+          state = {
+            ...state,
+            recurring_series: (state.recurring_series ?? []).map((s) =>
+              s.id === seriesId ? updatedSeries! : s,
+            ),
+          };
+        }
+        return jsonResponse({
+          series: updatedSeries ?? { id: seriesId, interval_weeks: body.interval_weeks ?? 1 },
+          updatedCount: 1,
+        });
+      }
       if (method === "POST" && /^\/api\/recurring-series\/\d+\/cancel-from-date$/.test(url)) {
         const parts = url.split("/");
         const seriesId = Number(parts[3]);
@@ -4003,7 +4102,7 @@ describe("React CRM client", () => {
 
     // Weekly recurring checkbox is pre-checked and end date is prefilled from UNTIL
     const recCheck = within(dlg).getByRole("checkbox", {
-      name: "קבע כסדרת אירועים שבועית קבועה",
+      name: "קבע כסדרת אירועים קבועה",
     }) as HTMLInputElement;
     expect(recCheck.checked).toBe(true);
     const endDateInput = within(dlg).getByLabelText("עד תאריך (אופציונלי)") as HTMLInputElement;
@@ -4026,6 +4125,7 @@ describe("React CRM client", () => {
     expect(approveCall).toBeTruthy();
     const sentPayload = JSON.parse(String(approveCall![1]?.body ?? "{}")) as Record<string, unknown>;
     expect(sentPayload.create_recurring_weekly).toBe(true);
+    expect(sentPayload.recurrence_interval_weeks).toBe(1);
     expect(sentPayload.series_end_date).toBe("2027-03-31");
     expect(sentPayload.price_ils).toBe(200);
   });
@@ -4299,18 +4399,21 @@ describe("React CRM client", () => {
       within(perfDlg).getByRole("button", { name: "קבע אירוע (ניצול כרטיסייה)" }),
     ).toBeTruthy();
 
-    // Toggling weekly recurring updates the bundle consumption message & submit button
-    const recurringCheck = within(perfDlg).getByRole("checkbox", {
-      name: /מפגש קבוע כל שבוע/,
+    // Selecting weekly recurring updates the bundle consumption message & submit button
+    const weeklyRadio = within(perfDlg).getByRole("radio", {
+      name: "כל שבוע",
     }) as HTMLInputElement;
-    await user.click(recurringCheck);
+    const oneTimeRadio = within(perfDlg).getByRole("radio", {
+      name: "חד-פעמי",
+    }) as HTMLInputElement;
+    await user.click(weeklyRadio);
     expect(
       within(perfDlg).getByText(/3 המפגשים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה/),
     ).toBeTruthy();
     expect(
       within(perfDlg).getByRole("button", { name: "קבע סדרה (ניצול כרטיסייה)" }),
     ).toBeTruthy();
-    await user.click(recurringCheck);
+    await user.click(oneTimeRadio);
 
     // Explicitly selecting the pending receipt switches credit hint to inactive ("לא תנוצל")
     const settleCheck = within(perfDlg).getByRole("checkbox", {
@@ -4534,11 +4637,11 @@ describe("React CRM client", () => {
     expect(beforeCheck.disabled).toBe(true);
     expect(beforeCheck.checked).toBe(false);
 
-    // Toggle weekly recurring and submit -> sends payment_terms: "end_of_month" to /api/recurring-series
-    const recurringCheck = within(perfDlg).getByRole("checkbox", {
-      name: /מפגש קבוע כל שבוע/,
+    // Select weekly recurring and submit -> sends payment_terms: "end_of_month" and interval_weeks: 1 to /api/recurring-series
+    const weeklyRadio = within(perfDlg).getByRole("radio", {
+      name: "כל שבוע",
     }) as HTMLInputElement;
-    await user.click(recurringCheck);
+    await user.click(weeklyRadio);
     await user.click(within(perfDlg).getByRole("button", { name: "קבע סדרה שבועית" }));
 
     await waitFor(() => {
@@ -4553,6 +4656,7 @@ describe("React CRM client", () => {
       >;
       expect(payload.payment_terms).toBe("end_of_month");
       expect(payload.payment_reminder_before_enabled).toBe(false);
+      expect(payload.interval_weeks).toBe(1);
     });
   });
 
@@ -5437,6 +5541,105 @@ describe("React CRM client", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     await waitFor(() => {
       expect(document.activeElement).toBe(snoozeTrigger);
+    });
+  });
+
+  it("supports creating, displaying, and editing biweekly recurring events (פעם בשבועיים)", async () => {
+    const user = userEvent.setup();
+    state.config = {
+      ...state.config,
+      products: {
+        ...state.config.products,
+        vocal_lesson: {
+          title: "שיעור פיתוח קול",
+          kind: "lesson",
+          default_duration_minutes: 45,
+          default_price_ils: 220,
+          supports_recurrence: true,
+        },
+      },
+    };
+    state.customers = [
+      makeCustomer({
+        id: 81,
+        full_name: "אורי שחר",
+        phone: "054-7778899",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: null,
+        lesson_default_duration: 45,
+        lesson_default_price_ils: 220,
+      }),
+    ];
+    state.performances = [];
+    state.recurring_series = [];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. Open customer drawer and schedule a new biweekly recurring event
+    await user.click(document.getElementById("tab-all")!);
+    await user.click(screen.getByRole("button", { name: "אורי שחר" }));
+    const drawer = document.getElementById("customerDrawer") as HTMLElement;
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
+
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    const biweeklyRadio = within(perfDlg).getByRole("radio", {
+      name: "פעם בשבועיים",
+    }) as HTMLInputElement;
+    await user.click(biweeklyRadio);
+    expect(biweeklyRadio.checked).toBe(true);
+    expect(within(perfDlg).getByText(/מפגש קבוע פעם בשבועיים/)).toBeTruthy();
+
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע סדרה דו-שבועית" }));
+
+    await waitFor(() => {
+      const seriesCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "/api/recurring-series" && (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(seriesCall).toBeTruthy();
+      const payload = JSON.parse(String((seriesCall![1] as RequestInit).body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      expect(payload.interval_weeks).toBe(2);
+    });
+
+    // 2. CustomerDrawer displays the biweekly recurring series summary
+    await waitFor(() => {
+      expect(within(drawer).getByText(/פעם בשבועיים · יום/)).toBeTruthy();
+    });
+    await user.click(within(drawer).getByRole("button", { name: "סגור כרטיס לקוח" }));
+
+    // 3. PerformancesView list displays the "פעם בשבועיים" pill
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await user.click(document.getElementById("perfViewListBtn")!);
+    expect(await screen.findByText("פעם בשבועיים")).toBeTruthy();
+
+    // 4. Editing the biweekly occurrence shows the biweekly legend and allows switching to weekly from this occurrence onwards
+    const card = document.querySelector(".perf-list-card") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: /פרטים ועריכה|ערוך/ }));
+    const editDlg = document.getElementById("performanceDlg") as HTMLElement;
+    expect(within(editDlg).getByText(/מפגש קבוע \(פעם בשבועיים\)/)).toBeTruthy();
+
+    await user.click(within(editDlg).getByRole("radio", { name: /מפגש זה ואילך/ }));
+    const editWeeklyRadio = within(editDlg).getByRole("radio", { name: "כל שבוע" });
+    await user.click(editWeeklyRadio);
+    await user.click(within(editDlg).getByRole("button", { name: "שמור שינויים" }));
+
+    await waitFor(() => {
+      const updateCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          /^\/api\/recurring-series\/\d+\/from-date$/.test(String(url)) &&
+          (init as RequestInit | undefined)?.method === "PUT",
+      );
+      expect(updateCall).toBeTruthy();
+      const payload = JSON.parse(String((updateCall![1] as RequestInit).body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      expect(payload.interval_weeks).toBe(1);
     });
   });
 });

@@ -3,6 +3,7 @@ import type {
   CalendarLessonMissingField,
   Customer,
   Performance,
+  RecurrenceIntervalWeeks,
   RecurringLessonSeries,
   RuntimeConfig,
 } from "../shared/types.js";
@@ -365,7 +366,12 @@ export function createCalendarLessonExtractor(
 
 export type ParsedWeeklyRecurrence =
   | { kind: "none" }
-  | { kind: "weekly"; weekday: number; end_date: string | null }
+  | {
+      kind: "weekly";
+      weekday: number;
+      interval_weeks: RecurrenceIntervalWeeks;
+      end_date: string | null;
+    }
   | { kind: "unsupported"; reason: string };
 
 const RRULE_WEEKDAY_MAP: Record<string, number> = {
@@ -413,9 +419,9 @@ function parseRruleUntilDate(raw: string, timeZone: string): string | null {
 /**
  * Classifies Google Calendar `recurrence` lines:
  * - `"none"` for non-recurring events
- * - `"weekly"` for trivial weekly rules (`FREQ=WEEKLY`, `INTERVAL=1`/omitted, single weekday matching
- *   `startDate`, optional `UNTIL`/`COUNT`, and no `EXDATE`/`RDATE` overrides)
- * - `"unsupported"` for non-trivial recurrence rules (biweekly, monthly, multi-day, EXDATE, etc.)
+ * - `"weekly"` for weekly (`INTERVAL=1`/omitted) or biweekly (`INTERVAL=2`) rules (`FREQ=WEEKLY`,
+ *   single weekday matching `startDate`, optional `UNTIL`/`COUNT`, and no `EXDATE`/`RDATE` overrides)
+ * - `"unsupported"` for non-trivial recurrence rules (every 3+ weeks, monthly, multi-day, EXDATE, etc.)
  */
 export function parseWeeklyRecurrenceRule(
   recurrence: readonly string[] | null | undefined,
@@ -460,11 +466,18 @@ export function parseWeeklyRecurrenceRule(
   }
 
   const rawInterval = parts.get("INTERVAL");
-  if (rawInterval !== undefined && rawInterval !== "1") {
-    return {
-      kind: "unsupported",
-      reason: `מרווח חזרה של כל ${rawInterval} שבועות דורש אישור ידני`,
-    };
+  let intervalWeeks: RecurrenceIntervalWeeks = 1;
+  if (rawInterval !== undefined) {
+    if (rawInterval === "1") {
+      intervalWeeks = 1;
+    } else if (rawInterval === "2") {
+      intervalWeeks = 2;
+    } else {
+      return {
+        kind: "unsupported",
+        reason: `מרווח חזרה של כל ${rawInterval} שבועות דורש אישור ידני`,
+      };
+    }
   }
 
   const startWeekday = startDate && isValidIsoDate(startDate) ? isoWeekday(startDate) : null;
@@ -516,10 +529,10 @@ export function parseWeeklyRecurrenceRule(
     if (count < 2 || count > 500 || !startDate) {
       return { kind: "unsupported", reason: `מספר המופעים (${count}) דורש בדיקה ידנית` };
     }
-    endDate = shiftIsoDate(startDate, (count - 1) * 7);
+    endDate = shiftIsoDate(startDate, (count - 1) * 7 * intervalWeeks);
   }
 
-  return { kind: "weekly", weekday, end_date: endDate };
+  return { kind: "weekly", weekday, interval_weeks: intervalWeeks, end_date: endDate };
 }
 
 export type CalendarLessonEvaluation =
@@ -660,6 +673,9 @@ export function evaluateCalendarLessonExtraction(params: {
     price_ils: resolvedPrice,
     location: resolvedLocation,
     is_recurring_weekly: parsedRecurrence.kind === "weekly",
+    ...(parsedRecurrence.kind === "weekly"
+      ? { recurrence_interval_weeks: parsedRecurrence.interval_weeks }
+      : {}),
     series_end_date: parsedRecurrence.kind === "weekly" ? parsedRecurrence.end_date : null,
   };
 
@@ -692,7 +708,7 @@ export function evaluateCalendarLessonExtraction(params: {
     recurrenceWarning = parsedRecurrence.reason;
   }
 
-  // Duplicate guard: avoid double-booking if an active event or active weekly series already exists.
+  // Duplicate guard: avoid double-booking if an active event or active recurring series already exists.
   if (matchedCustomer && resolvedDate && resolvedTime) {
     const hasDuplicatePerf = existingPerformances.some(
       (p) =>
@@ -738,6 +754,7 @@ export function evaluateCalendarLessonExtraction(params: {
         start_date: resolvedDate!,
         end_date: parsedRecurrence.end_date,
         weekday: parsedRecurrence.weekday,
+        interval_weeks: parsedRecurrence.interval_weeks,
         event_time: resolvedTime!,
         duration_minutes: clampedDuration,
         location: resolvedLocation,
@@ -776,7 +793,7 @@ export const MISSING_FIELD_LABELS_HE: Record<CalendarLessonMissingField, string>
   product_key: "חסר סוג שירות",
   price_ils: "חסר מחיר לאירוע",
   ambiguous_event: "נדרש אישור שהאירוע שייך לעסק",
-  recurring_event: "תבנית חזרה לא שבועית מהיומן",
+  recurring_event: "תבנית חזרה לא נתמכת מהיומן",
   duplicate_lesson: "כבר קיים אירוע או סדרה ללקוח במועד זה",
   ai_error: "חילוץ הנתונים באמצעות AI נכשל",
   create_failed: "יצירת האירוע ב-CRM נכשלה",

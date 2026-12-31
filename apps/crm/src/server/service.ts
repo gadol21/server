@@ -39,6 +39,7 @@ import type {
   Performance,
   ProductConfig,
   ProductKind,
+  RecurrenceIntervalWeeks,
   RecurringLessonSeries,
   RuntimeConfig,
   SettingsResponse,
@@ -283,6 +284,7 @@ export interface ApproveCalendarLessonImportData {
   payment_reminder_after_enabled?: boolean;
   payment_terms?: PaymentTerms;
   create_recurring_weekly?: boolean;
+  recurrence_interval_weeks?: RecurrenceIntervalWeeks;
   series_end_date?: string | null;
 }
 
@@ -2514,6 +2516,9 @@ export class CrmService {
             product_key: productKey,
             start_date: data.event_date,
             end_date: seriesEndDate,
+            ...(data.recurrence_interval_weeks !== undefined
+              ? { interval_weeks: data.recurrence_interval_weeks }
+              : {}),
             event_time: data.event_time,
             duration_minutes: data.duration_minutes ?? fallbackDuration,
             location: data.location ?? "",

@@ -1694,6 +1694,7 @@ function CrmWorkspace() {
         onClearInitialManualPrefill={() => setManualReceiptPrefill(null)}
         sumitSyncConfigured={Boolean(config.sumit_sync_configured)}
         incomeSheetConfigured={Boolean(config.income_sheet_configured)}
+        geminiConfigured={Boolean(config.gemini_configured)}
         onClose={() => {
           setSumitDialogOpen(false);
           setManualReceiptPrefill(null);

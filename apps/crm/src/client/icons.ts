@@ -65,7 +65,8 @@ export type IconName =
   | "smartphone"
   | "wifi-off"
   | "share"
-  | "rotate-ccw";
+  | "rotate-ccw"
+  | "sparkles";
 
 export type SvgPrimitive =
   | { tag: "path"; d: string; fill?: string }
@@ -535,6 +536,20 @@ export const ICONS: Record<IconName, IconSpec> = {
     shapes: [
       { tag: "path", d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" },
       { tag: "path", d: "M3 3v5h5" },
+    ],
+  },
+  sparkles: {
+    viewBox: "0 0 24 24",
+    mode: "stroke",
+    shapes: [
+      {
+        tag: "path",
+        d: "M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z",
+      },
+      { tag: "path", d: "M5 3v4" },
+      { tag: "path", d: "M19 17v4" },
+      { tag: "path", d: "M3 5h4" },
+      { tag: "path", d: "M17 19h4" },
     ],
   },
 };

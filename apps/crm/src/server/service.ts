@@ -27,6 +27,7 @@ import type {
   EmailPreviewResponse,
   GoogleCalendarSyncResult,
   ManualPaymentMethod,
+  ManualReceiptSuggestionResponse,
   MessageLogEntry,
   NotificationItem,
   NotificationKind,
@@ -94,6 +95,7 @@ import {
 import { KEY_RE } from "./schemas.js";
 import {
   findDeterministicMatch,
+  findDeterministicReceiptSuggestion,
   NoopReceiptAiCorrelator,
   runReceiptAiCorrelator,
   type IncomingSumitReceipt,
@@ -4537,6 +4539,126 @@ export class CrmService {
     return formatted;
   }
 
+  /**
+   * Suggests matching CRM lessons/events (or bundle/sheet action) for a manual receipt draft
+   * using the same deterministic + Gemini AI correlation pipeline used for Sumit receipts.
+   */
+  async suggestManualReceiptMatch(input: {
+    doc_date: string;
+    amount_ils: number;
+    customer_id?: number | null;
+    customer_name?: string;
+    description?: string;
+    payment_method?: ManualPaymentMethod;
+  }): Promise<ManualReceiptSuggestionResponse> {
+    const totalAgorot = Math.round(input.amount_ils * 100);
+    if (!Number.isFinite(totalAgorot) || totalAgorot <= 0) {
+      throw new ApiError("הסכום חייב להיות גדול מ-0", 400);
+    }
+
+    const [cfg, customers, openUnpaid] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.listCustomers(),
+      this.store.listPerformances({ paymentStatus: "unpaid" }),
+    ]);
+
+    const explicitCustomerId = input.customer_id ?? null;
+    const customerRecord =
+      explicitCustomerId !== null
+        ? customers.find((c) => c.id === explicitCustomerId) ?? null
+        : null;
+    const explicitName = (input.customer_name ?? "").trim();
+    const resolvedCustomerName =
+      explicitName ||
+      (customerRecord
+        ? (customerRecord.payer_name || "").trim() || customerRecord.full_name.trim()
+        : "");
+    const description = (input.description ?? "").trim();
+
+    const syntheticReceipt: IncomingSumitReceipt = {
+      doc_id: 0,
+      number: null,
+      date: input.doc_date,
+      customer: resolvedCustomerName,
+      customer_phone: customerRecord ? (customerRecord.payer_phone || customerRecord.phone || null) : null,
+      customer_email: customerRecord ? (customerRecord.payer_email || customerRecord.email || null) : null,
+      description,
+      total_agorot: totalAgorot,
+      doc_type: 2,
+      is_credit: false,
+      items: description ? [{ name: description, quantity: 1, total: totalAgorot / 100 }] : [],
+    };
+
+    const detSuggestion = findDeterministicReceiptSuggestion(
+      syntheticReceipt,
+      customers,
+      openUnpaid,
+      { explicitCustomerId },
+    );
+    if (detSuggestion && detSuggestion.confidence === "high") {
+      console.log(
+        `[receipt-suggest] deterministic high-confidence match customer_id=${detSuggestion.customer_id} events=${detSuggestion.performance_ids.length} amount_ils=${input.amount_ils}`,
+      );
+      return {
+        suggestion: detSuggestion,
+        source: "deterministic",
+      };
+    }
+
+    // Scope AI candidates to the explicitly selected customer when provided so AI never picks a different customer.
+    const aiCustomers = customerRecord ? [customerRecord] : customers;
+    const aiOpenEvents = customerRecord
+      ? openUnpaid.filter((e) => e.customer_id === customerRecord.id)
+      : openUnpaid;
+
+    const { suggestion: aiSuggestion, error: aiError } = await runReceiptAiCorrelator(
+      this.aiCorrelator,
+      syntheticReceipt,
+      aiCustomers,
+      aiOpenEvents,
+      cfg,
+    );
+
+    if (aiSuggestion) {
+      const normalizedAiSuggestion =
+        customerRecord && aiSuggestion.customer_id === null
+          ? { ...aiSuggestion, customer_id: customerRecord.id }
+          : aiSuggestion;
+      console.log(
+        `[receipt-suggest] ai match action=${normalizedAiSuggestion.action} confidence=${normalizedAiSuggestion.confidence} events=${normalizedAiSuggestion.performance_ids.length}`,
+      );
+      return {
+        suggestion: normalizedAiSuggestion,
+        source: "ai",
+      };
+    }
+
+    if (detSuggestion) {
+      console.log(
+        `[receipt-suggest] deterministic fallback match customer_id=${detSuggestion.customer_id} events=${detSuggestion.performance_ids.length}`,
+      );
+      return {
+        suggestion: detSuggestion,
+        source: "deterministic",
+        ...(aiError ? { warning: aiError } : {}),
+      };
+    }
+
+    if (aiError) {
+      console.warn("[receipt-suggest] AI correlation failed:", aiError);
+      return {
+        suggestion: null,
+        source: "none",
+        warning: aiError,
+      };
+    }
+
+    return {
+      suggestion: null,
+      source: "none",
+    };
+  }
+
   async createManualReceipt(input: {
     doc_date: string;
     amount_ils: number;
@@ -4619,6 +4741,26 @@ export class CrmService {
       ? [{ name: description, quantity: 1, total: totalAgorot / 100 }]
       : [];
 
+    let pendingSuggestion: SumitReceiptRecord["ai_suggestion"] = null;
+    if (action === "pending") {
+      try {
+        const suggested = await this.suggestManualReceiptMatch({
+          doc_date: input.doc_date,
+          amount_ils: input.amount_ils,
+          customer_id: customerId,
+          customer_name: resolvedCustomerName,
+          description,
+          payment_method: paymentMethod,
+        });
+        pendingSuggestion = suggested.suggestion;
+      } catch (err) {
+        console.warn(
+          "[receipt] best-effort suggestion for pending manual receipt failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+
     const created = await this.store.insertManualReceipt({
       doc_number: input.doc_number ?? null,
       doc_date: input.doc_date,
@@ -4632,9 +4774,9 @@ export class CrmService {
       items,
       payment_method: paymentMethod,
       status: "pending_review",
-      matched_customer_id: customerId,
-      matched_performance_ids: [],
-      ai_suggestion: null,
+      matched_customer_id: customerId ?? pendingSuggestion?.customer_id ?? null,
+      matched_performance_ids: pendingSuggestion?.performance_ids ?? [],
+      ai_suggestion: pendingSuggestion,
       resolution_note: action === "pending" ? "קבלה ידנית – ממתינה לשיוך" : "",
       sheet_synced_at: null,
       resolved_at: null,

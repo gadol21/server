@@ -242,6 +242,14 @@ export interface SumitAiSuggestion {
   sheet_title?: string;
 }
 
+export type ManualReceiptSuggestionSource = "deterministic" | "ai" | "none";
+
+export interface ManualReceiptSuggestionResponse {
+  suggestion: SumitAiSuggestion | null;
+  source: ManualReceiptSuggestionSource;
+  warning?: string;
+}
+
 export const RECEIPT_SOURCES = ["sumit", "manual"] as const;
 export type ReceiptSource = (typeof RECEIPT_SOURCES)[number];
 

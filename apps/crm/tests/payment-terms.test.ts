@@ -11,6 +11,10 @@ import {
   PAYMENT_REMINDER_SNOOZE_LABELS,
   PAYMENT_TERMS_LABELS,
 } from "../src/shared/paymentTerms.js";
+import {
+  sliceReceiptEventsForDisplay,
+  sortEventsForReceiptMatching,
+} from "../src/shared/pendingReceipts.js";
 import type { Customer, Performance, RuntimeConfig } from "../src/shared/types.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import { computePendingPaymentReminders } from "../src/server/messaging.js";
@@ -18,13 +22,17 @@ import {
   createPerformanceSchema,
   createRecurringSeriesSchema,
   snoozePaymentReminderSchema,
+  suggestManualReceiptSchema,
   updatePerformanceSchema,
   updateRecurringSeriesFromDateSchema,
 } from "../src/server/schemas.js";
+import { CrmService, type CrmStorePort } from "../src/server/service.js";
 import {
   findDeterministicMatch,
+  findDeterministicReceiptSuggestion,
   GeminiReceiptAiCorrelator,
   type IncomingSumitReceipt,
+  type ReceiptAiCorrelator,
 } from "../src/server/sumitCorrelator.js";
 
 function buildRuntimeConfig(): RuntimeConfig {
@@ -429,5 +437,305 @@ describe("payment terms calculation & overdue alerting", () => {
     const dayOfReminders = computePendingPaymentReminders([beforeSnoozedToDay], cfg, "2026-05-12");
     expect(dayOfReminders).toHaveLength(1);
     expect(dayOfReminders[0]?.phase).toBe("before");
+  });
+
+  it("sorts receipt matching events chronologically (passed first) and never hides passed events behind future occurrences", () => {
+    const pastDates = [
+      "2026-12-03",
+      "2026-12-08",
+      "2026-12-10",
+      "2026-12-15",
+      "2026-12-17",
+      "2026-12-22",
+      "2026-12-24",
+      "2026-12-29",
+    ];
+    const futureDates = Array.from({ length: 30 }, (_, idx) => {
+      const dt = new Date(Date.UTC(2027, 0, 5 + idx * 3));
+      const y = dt.getUTCFullYear();
+      const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(dt.getUTCDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    });
+    // Shuffle input order (future mixed with past)
+    const unsorted = [
+      ...futureDates.slice(0, 15).map((d, i) => makePerf({ id: 200 + i, event_date: d })),
+      ...pastDates.slice().reverse().map((d, i) => makePerf({ id: 100 + i, event_date: d })),
+      ...futureDates.slice(15).map((d, i) => makePerf({ id: 300 + i, event_date: d })),
+    ];
+
+    const sorted = sortEventsForReceiptMatching(unsorted);
+    expect(sorted.slice(0, pastDates.length).map((e) => e.event_date)).toEqual(pastDates);
+    expect(sorted.slice(pastDates.length).map((e) => e.event_date)).toEqual(futureDates);
+
+    // Pinned IDs stay at top in chronological order
+    const pinnedSorted = sortEventsForReceiptMatching(unsorted, { pinnedIds: new Set([205, 102]) });
+    expect(pinnedSorted.slice(0, 2).map((e) => e.id)).toEqual([102, 205]);
+
+    // Display slicing never cuts off passed events even when there are >30 total events
+    const sliced = sliceReceiptEventsForDisplay(sorted, {
+      referenceDateIso: "2026-12-31",
+      showAll: false,
+      minVisible: 25,
+      minFutureBuffer: 5,
+    });
+    expect(sliced.pastCount).toBe(pastDates.length);
+    expect(sliced.visible.slice(0, pastDates.length).map((e) => e.event_date)).toEqual(pastDates);
+    expect(sliced.hiddenCount).toBe(unsorted.length - 25);
+
+    const expanded = sliceReceiptEventsForDisplay(sorted, {
+      referenceDateIso: "2026-12-31",
+      showAll: true,
+      minVisible: 25,
+      minFutureBuffer: 5,
+    });
+    expect(expanded.visible).toHaveLength(unsorted.length);
+    expect(expanded.hiddenCount).toBe(0);
+  });
+
+  it("suggests multi-lesson monthly settlements deterministically and validates suggestManualReceiptSchema", () => {
+    const customer = makeCustomer({ id: 10, full_name: "אילן בלום" });
+    const decLessons = [
+      "2026-12-03",
+      "2026-12-08",
+      "2026-12-10",
+      "2026-12-15",
+      "2026-12-17",
+      "2026-12-22",
+      "2026-12-24",
+      "2026-12-29",
+    ].map((date, idx) =>
+      makePerf({
+        id: 400 + idx,
+        customer_id: 10,
+        customer_name: "אילן בלום",
+        event_date: date,
+        price_ils: 200,
+        payment_terms: "end_of_month",
+      }),
+    );
+    const futureLessons = ["2027-01-05", "2027-01-07", "2027-01-12"].map((date, idx) =>
+      makePerf({
+        id: 500 + idx,
+        customer_id: 10,
+        customer_name: "אילן בלום",
+        event_date: date,
+        price_ils: 200,
+        payment_terms: "end_of_month",
+      }),
+    );
+
+    const allEvents = [...futureLessons, ...decLessons];
+
+    // 1. All 8 passed lessons sum to ₪1,600 -> high-confidence match excluding future lessons
+    const fullMonth = findDeterministicReceiptSuggestion(
+      {
+        doc_id: 0,
+        date: "2026-12-31",
+        customer: "אילן בלום",
+        total_agorot: 160000,
+        doc_type: 2,
+        is_credit: false,
+        description: "",
+        items: [],
+      },
+      [customer],
+      allEvents,
+      { explicitCustomerId: 10 },
+    );
+    expect(fullMonth?.action).toBe("match_events");
+    expect(fullMonth?.confidence).toBe("high");
+    expect(fullMonth?.performance_ids).toEqual(decLessons.map((e) => e.id));
+
+    // 1b. Receipt dated Dec 26 (before Dec 29 lesson happens) for full December total (₪1,600) still matches all 8 December lessons
+    const earlyMonthEnd = findDeterministicReceiptSuggestion(
+      {
+        doc_id: 0,
+        date: "2026-12-26",
+        customer: "אילן בלום",
+        total_agorot: 160000,
+        doc_type: 2,
+        is_credit: false,
+        description: "",
+        items: [],
+      },
+      [customer],
+      allEvents,
+      { explicitCustomerId: 10 },
+    );
+    expect(earlyMonthEnd?.action).toBe("match_events");
+    expect(earlyMonthEnd?.confidence).toBe("high");
+    expect(earlyMonthEnd?.performance_ids).toEqual(decLessons.map((e) => e.id));
+
+    // 2. Partial payment (₪600) falls back to chronological oldest 3 FIFO lessons at medium confidence
+    const fifoPartial = findDeterministicReceiptSuggestion(
+      {
+        doc_id: 0,
+        date: "2026-12-31",
+        customer: "אילן בלום",
+        total_agorot: 60000,
+        doc_type: 2,
+        is_credit: false,
+        description: "",
+        items: [],
+      },
+      [customer],
+      allEvents,
+      { explicitCustomerId: 10 },
+    );
+    expect(fifoPartial?.action).toBe("match_events");
+    expect(fifoPartial?.confidence).toBe("medium");
+    expect(fifoPartial?.performance_ids).toEqual([400, 401, 402]);
+
+    // 3. Bundle description defers to AI instead of matching past lessons deterministically
+    const bundleText = findDeterministicReceiptSuggestion(
+      {
+        doc_id: 0,
+        date: "2026-12-31",
+        customer: "אילן בלום",
+        total_agorot: 160000,
+        doc_type: 2,
+        is_credit: false,
+        description: "כרטיסייה 8 שיעורים",
+        items: [{ name: "כרטיסייה 8 שיעורים", quantity: 1, total: 1600 }],
+      },
+      [customer],
+      allEvents,
+      { explicitCustomerId: 10 },
+    );
+    expect(bundleText).toBeNull();
+
+    // 4. Schema validation
+    const parsed = suggestManualReceiptSchema.parse({
+      doc_date: "2026-12-31",
+      amount_ils: "1600",
+      customer_id: 10,
+      description: "חוג גנים דצמבר",
+    });
+    expect(parsed.amount_ils).toBe(1600);
+    expect(parsed.customer_id).toBe(10);
+    expect(parsed.payment_method).toBe("cash");
+    expect(
+      suggestManualReceiptSchema.safeParse({
+        doc_date: "2026-12-31",
+        amount_ils: 0,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("orchestrates deterministic matching and Gemini AI fallback in CrmService.suggestManualReceiptMatch", async () => {
+    const cfg = buildRuntimeConfig();
+    const customer = makeCustomer({ id: 10, full_name: "אילן בלום" });
+    const otherCustomer = makeCustomer({ id: 11, full_name: "תלמיד אחר" });
+    const decLessons = ["2026-12-03", "2026-12-10", "2026-12-17", "2026-12-24"].map(
+      (date, idx) =>
+        makePerf({
+          id: 700 + idx,
+          customer_id: 10,
+          customer_name: "אילן בלום",
+          event_date: date,
+          price_ils: 200,
+          payment_terms: "end_of_month",
+        }),
+    );
+    const otherEvent = makePerf({
+      id: 799,
+      customer_id: 11,
+      customer_name: "תלמיד אחר",
+      event_date: "2026-12-29",
+      price_ils: 750,
+    });
+
+    let aiCalls = 0;
+    let lastAiCustomerIds: number[] = [];
+    let aiShouldError = false;
+    const fakeAi: ReceiptAiCorrelator = {
+      async suggest() {
+        return null;
+      },
+      async suggestWithDiagnostics(_receipt, customers, openEvents) {
+        aiCalls += 1;
+        lastAiCustomerIds = customers.map((c) => c.id);
+        if (aiShouldError) {
+          return { suggestion: null, error: "Gemini timeout" };
+        }
+        return {
+          suggestion: {
+            action: "match_events",
+            customer_id: customers[0]?.id ?? null,
+            performance_ids: openEvents.slice(0, 4).map((e) => e.id),
+            bundle_lesson_count: null,
+            confidence: "high",
+            reason: "הנחה חודשית על 4 שיעורי דצמבר",
+          },
+          error: null,
+        };
+      },
+    };
+
+    const stubStore = {
+      tz: "Asia/Jerusalem",
+      async loadRuntimeConfig() {
+        return cfg;
+      },
+      async listCustomers() {
+        return [customer, otherCustomer];
+      },
+      async listPerformances() {
+        return [...decLessons, otherEvent];
+      },
+    } as unknown as CrmStorePort;
+
+    const service = new CrmService({
+      store: stubStore,
+      smtp: {
+        host: "",
+        port: 587,
+        security: "starttls",
+        user: "",
+        password: "",
+        from_email: "",
+        reply_to: "",
+      },
+      scheduler: { async runNow() {} },
+      aiCorrelator: fakeAi,
+    });
+
+    // 1. Exact sum (4 × ₪200 = ₪800) resolves deterministically without invoking AI
+    const detRes = await service.suggestManualReceiptMatch({
+      doc_date: "2026-12-31",
+      amount_ils: 800,
+      customer_id: 10,
+      payment_method: "cash",
+    });
+    expect(detRes.source).toBe("deterministic");
+    expect(detRes.suggestion?.performance_ids).toEqual([700, 701, 702, 703]);
+    expect(aiCalls).toBe(0);
+
+    // 2. Discounted monthly flat rate (₪750 != ₪800) invokes AI scoped strictly to selected customer 10
+    const aiRes = await service.suggestManualReceiptMatch({
+      doc_date: "2026-12-31",
+      amount_ils: 750,
+      customer_id: 10,
+      description: "חוג גנים דצמבר",
+      payment_method: "bank_transfer",
+    });
+    expect(aiCalls).toBe(1);
+    expect(lastAiCustomerIds).toEqual([10]);
+    expect(aiRes.source).toBe("ai");
+    expect(aiRes.suggestion?.performance_ids).toEqual([700, 701, 702, 703]);
+    expect(aiRes.suggestion?.reason).toContain("4 שיעורי דצמבר");
+
+    // 3. When AI fails on a partial payment (₪400 = oldest 2 FIFO lessons), falls back to deterministic FIFO with warning
+    aiShouldError = true;
+    const fallbackRes = await service.suggestManualReceiptMatch({
+      doc_date: "2026-12-31",
+      amount_ils: 400,
+      customer_id: 10,
+      payment_method: "cash",
+    });
+    expect(fallbackRes.source).toBe("deterministic");
+    expect(fallbackRes.suggestion?.performance_ids).toEqual([700, 701]);
+    expect(fallbackRes.warning).toBe("Gemini timeout");
   });
 });

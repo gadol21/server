@@ -1,5 +1,8 @@
 import { computePaymentDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
-import { looksLikeBundleReceiptContent } from "../shared/pendingReceipts.js";
+import {
+  looksLikeBundleReceiptContent,
+  sortEventsForReceiptMatching,
+} from "../shared/pendingReceipts.js";
 import type {
   Customer,
   Performance,
@@ -218,6 +221,188 @@ export function findDeterministicMatch(
   };
 }
 
+function sumPositivePrices(events: readonly Performance[]): number | null {
+  if (events.length === 0) return null;
+  let total = 0;
+  for (const ev of events) {
+    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) {
+      return null;
+    }
+    total += ev.price_ils;
+  }
+  return total;
+}
+
+function previousMonthPrefix(isoDate: string): string | null {
+  const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(isoDate.trim());
+  if (!m) return null;
+  let year = Number.parseInt(m[1]!, 10);
+  let month = Number.parseInt(m[2]!, 10) - 1;
+  if (month <= 0) {
+    month = 12;
+    year -= 1;
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+}
+
+function formatIlsInline(amount: number): string {
+  const rounded = Math.round(amount * 100) / 100;
+  return `₪${Number.isInteger(rounded) ? rounded.toLocaleString("he-IL") : rounded.toFixed(2)}`;
+}
+
+/**
+ * Produces an interactive deterministic match suggestion for a manual receipt (always reviewed by
+ * the user before saving). Handles 1:1 exact matches via `findDeterministicMatch` as well as
+ * multi-lesson postpaid settlements (all passed unpaid lessons, same/previous month unpaid lessons,
+ * or oldest chronological FIFO prefix summing to the receipt amount).
+ */
+export function findDeterministicReceiptSuggestion(
+  receipt: IncomingSumitReceipt,
+  customers: readonly Customer[],
+  openUnpaidEvents: readonly Performance[],
+  opts: {
+    explicitCustomerId?: number | null;
+  } = {},
+): SumitAiSuggestion | null {
+  if (receipt.is_credit || receipt.total_agorot <= 0) return null;
+  if (looksLikeBundleReceipt(receipt)) return null;
+
+  const explicitCustomer =
+    opts.explicitCustomerId !== undefined && opts.explicitCustomerId !== null
+      ? customers.find((c) => c.id === opts.explicitCustomerId) ?? null
+      : null;
+
+  const scopedCustomers = explicitCustomer ? [explicitCustomer] : customers;
+  const scopedEvents = openUnpaidEvents.filter(
+    (e) =>
+      e.status !== "canceled" &&
+      (e.payment_status ?? "unpaid") === "unpaid" &&
+      (!explicitCustomer || e.customer_id === explicitCustomer.id),
+  );
+
+  // 1. Exact 1:1 deterministic match
+  const det = findDeterministicMatch(receipt, scopedCustomers, scopedEvents);
+  if (det.matched && det.performance) {
+    const ev = det.performance;
+    const kindLabel = ev.event_kind === "lesson" ? "שיעור" : "אירוע";
+    return {
+      action: "match_events",
+      customer_id: ev.customer_id,
+      performance_ids: [ev.id],
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason: `התאמה מדויקת ל${kindLabel} מתאריך ${ev.event_date} (${formatIlsInline(ev.price_ils ?? receipt.total_agorot / 100)})`,
+    };
+  }
+
+  // 2. Multi-event / postpaid settlement match for a single resolved customer
+  const targetCustomer =
+    explicitCustomer ??
+    (det.customer_id !== null ? customers.find((c) => c.id === det.customer_id) ?? null : null);
+  if (!targetCustomer) return null;
+
+  const receiptShekels = receipt.total_agorot / 100;
+  const matchesAmount = (sum: number | null): boolean =>
+    sum !== null && Math.abs(sum - receiptShekels) <= 0.5;
+
+  const customerAllOpen = sortEventsForReceiptMatching(
+    scopedEvents.filter((e) => e.customer_id === targetCustomer.id),
+  );
+  if (customerAllOpen.length === 0) return null;
+
+  const customerPastEvents = customerAllOpen.filter((e) => e.event_date <= receipt.date);
+
+  // 2a. All passed/up-to-date unpaid events sum exactly to the receipt amount
+  const allPastSum = sumPositivePrices(customerPastEvents);
+  if (matchesAmount(allPastSum)) {
+    const count = customerPastEvents.length;
+    return {
+      action: "match_events",
+      customer_id: targetCustomer.id,
+      performance_ids: customerPastEvents.map((e) => e.id),
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason:
+        count === 1
+          ? `נמצא מפגש פתוח אחד עד תאריך הקבלה (${customerPastEvents[0]!.event_date}) התואם בדיוק לסכום (${formatIlsInline(receiptShekels)})`
+          : `נמצאו ${count} מפגשים פתוחים עד תאריך הקבלה שסכומם תואם בדיוק לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
+    };
+  }
+
+  const hasDescriptionHint = Boolean(receipt.description && receipt.description.trim().length > 0);
+
+  // 2b. Full calendar month of the receipt (including any remaining lessons later in that same month)
+  // — handles monthly payments received a few days before month-end.
+  const docMonth = receipt.date.slice(0, 7);
+  const fullMonthEvents = customerAllOpen.filter((e) => e.event_date.startsWith(docMonth));
+  if (fullMonthEvents.length > 0 && matchesAmount(sumPositivePrices(fullMonthEvents))) {
+    return {
+      action: "match_events",
+      customer_id: targetCustomer.id,
+      performance_ids: fullMonthEvents.map((e) => e.id),
+      bundle_lesson_count: null,
+      confidence: hasDescriptionHint ? "medium" : "high",
+      reason: `נמצאו ${fullMonthEvents.length} מפגשים פתוחים בחודש ${docMonth} שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
+    };
+  }
+
+  const sameMonthPastEvents = customerPastEvents.filter((e) => e.event_date.startsWith(docMonth));
+  if (
+    sameMonthPastEvents.length > 0 &&
+    sameMonthPastEvents.length !== fullMonthEvents.length &&
+    matchesAmount(sumPositivePrices(sameMonthPastEvents))
+  ) {
+    return {
+      action: "match_events",
+      customer_id: targetCustomer.id,
+      performance_ids: sameMonthPastEvents.map((e) => e.id),
+      bundle_lesson_count: null,
+      confidence: hasDescriptionHint ? "medium" : "high",
+      reason: `נמצאו ${sameMonthPastEvents.length} מפגשים פתוחים מחודש ${docMonth} עד תאריך הקבלה שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
+    };
+  }
+
+  const dayOfMonth = Number.parseInt(receipt.date.slice(8, 10), 10);
+  if (Number.isFinite(dayOfMonth) && dayOfMonth <= 15) {
+    const prevMonth = previousMonthPrefix(receipt.date);
+    if (prevMonth) {
+      const prevMonthEvents = customerPastEvents.filter((e) => e.event_date.startsWith(prevMonth));
+      if (prevMonthEvents.length > 0 && matchesAmount(sumPositivePrices(prevMonthEvents))) {
+        return {
+          action: "match_events",
+          customer_id: targetCustomer.id,
+          performance_ids: prevMonthEvents.map((e) => e.id),
+          bundle_lesson_count: null,
+          confidence: hasDescriptionHint ? "medium" : "high",
+          reason: `נמצאו ${prevMonthEvents.length} מפגשים פתוחים מחודש ${prevMonth} שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
+        };
+      }
+    }
+  }
+
+  // 2c. Oldest chronological FIFO prefix summing to the receipt amount (medium confidence so AI can inspect description if configured)
+  const fifoPrefix: Performance[] = [];
+  let runningSum = 0;
+  for (const ev of customerPastEvents) {
+    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) break;
+    runningSum += ev.price_ils;
+    fifoPrefix.push(ev);
+    if (Math.abs(runningSum - receiptShekels) <= 0.5) {
+      return {
+        action: "match_events",
+        customer_id: targetCustomer.id,
+        performance_ids: fifoPrefix.map((e) => e.id),
+        bundle_lesson_count: null,
+        confidence: "medium",
+        reason: `נבחרו ${fifoPrefix.length} המפגשים הפתוחים המוקדמים ביותר שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
+      };
+    }
+    if (runningSum > receiptShekels + 0.5) break;
+  }
+
+  return null;
+}
+
 export interface ReceiptAiCorrelationOutcome {
   suggestion: SumitAiSuggestion | null;
   error: string | null;
@@ -326,27 +511,33 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
     openUnpaidEvents: readonly Performance[],
     runtimeCfg: RuntimeConfig,
   ): Promise<ReceiptAiCorrelationOutcome> {
-    const distanceToReceipt = (e: Performance): number => {
-      const evDiff = Math.abs(daysBetweenIso(e.event_date, receipt.date));
-      const terms = normalizePaymentTerms(e.payment_terms);
-      if (terms === "same_day") return evDiff;
-      const dueDiff = Math.abs(daysBetweenIso(computePaymentDueDate(e.event_date, terms), receipt.date));
-      return Math.min(evDiff, dueDiff);
-    };
-
-    const eligibleEvents = openUnpaidEvents
-      .filter((e) => e.status !== "canceled" && (e.payment_status ?? "unpaid") === "unpaid")
-      .sort((a, b) => distanceToReceipt(a) - distanceToReceipt(b));
-    const openCustomerIds = new Set(eligibleEvents.map((e) => e.customer_id));
+    const openEvents = openUnpaidEvents.filter(
+      (e) => e.status !== "canceled" && (e.payment_status ?? "unpaid") === "unpaid",
+    );
+    const openCustomerIds = new Set(openEvents.map((e) => e.customer_id));
     const receiptTokens = nameTokens(`${receipt.customer} ${receipt.description ?? ""}`);
 
-    // Prioritize matching/relevant customers and closest-date unpaid events so older records aren't cut off.
+    const customerScores = new Map<number, number>();
+    for (const c of customers) {
+      customerScores.set(c.id, scoreCustomerRelevance(c, receipt, receiptTokens, openCustomerIds));
+    }
+
+    // Prioritize matching customers and passed/up-to-receipt-date events chronologically ahead of
+    // future scheduled occurrences so older unpaid lessons are never crowded out of the prompt.
+    const eligibleEvents = [...openEvents].sort((a, b) => {
+      const aStrongMatch = (customerScores.get(a.customer_id) ?? 0) >= 40 ? 1 : 0;
+      const bStrongMatch = (customerScores.get(b.customer_id) ?? 0) >= 40 ? 1 : 0;
+      if (aStrongMatch !== bStrongMatch) return bStrongMatch - aStrongMatch;
+      const aPast = a.event_date <= receipt.date ? 1 : 0;
+      const bPast = b.event_date <= receipt.date ? 1 : 0;
+      if (aPast !== bPast) return bPast - aPast;
+      const dateCmp = a.event_date.localeCompare(b.event_date);
+      if (dateCmp !== 0) return dateCmp;
+      return (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99") || a.id - b.id;
+    });
+
     const candidateCustomers = [...customers]
-      .sort(
-        (a, b) =>
-          scoreCustomerRelevance(b, receipt, receiptTokens, openCustomerIds) -
-          scoreCustomerRelevance(a, receipt, receiptTokens, openCustomerIds),
-      )
+      .sort((a, b) => (customerScores.get(b.id) ?? 0) - (customerScores.get(a.id) ?? 0))
       .slice(0, 80)
       .map((c) => ({
         id: c.id,

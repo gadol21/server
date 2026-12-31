@@ -307,3 +307,72 @@ export function assessReceiptEventsAmountMismatch(
     differenceIls: diff,
   };
 }
+
+/**
+ * Orders open unpaid events for receipt correlation strictly by chronological event date
+ * (oldest first), naturally placing passed/up-to-date events ahead of future scheduled ones
+ * without interleaving future dates by proximity. Optional `pinnedIds` (e.g. events currently
+ * linked to a receipt being reassigned) stay at the top in chronological order.
+ */
+export function sortEventsForReceiptMatching<
+  T extends Pick<Performance, "id" | "event_date" | "event_time">,
+>(
+  events: readonly T[],
+  opts: {
+    pinnedIds?: ReadonlySet<number>;
+  } = {},
+): T[] {
+  const pinned = opts.pinnedIds;
+  return [...events].sort((a, b) => {
+    if (pinned && pinned.size > 0) {
+      const aPinned = pinned.has(a.id) ? 1 : 0;
+      const bPinned = pinned.has(b.id) ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+    }
+    const dateCmp = a.event_date.localeCompare(b.event_date);
+    if (dateCmp !== 0) return dateCmp;
+    const timeCmp = (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99");
+    if (timeCmp !== 0) return timeCmp;
+    return a.id - b.id;
+  });
+}
+
+/**
+ * Slices a sorted receipt event list for initial display without ever cutting off passed/up-to-date
+ * events (`event_date <= referenceDateIso`).
+ */
+export function sliceReceiptEventsForDisplay<
+  T extends Pick<Performance, "event_date">,
+>(
+  sortedEvents: readonly T[],
+  opts: {
+    referenceDateIso: string;
+    showAll: boolean;
+    minVisible?: number;
+    minFutureBuffer?: number;
+  },
+): { visible: T[]; hiddenCount: number; pastCount: number } {
+  let pastCount = 0;
+  let lastPastIndex = -1;
+  for (let i = 0; i < sortedEvents.length; i += 1) {
+    if (sortedEvents[i]!.event_date <= opts.referenceDateIso) {
+      pastCount += 1;
+      lastPastIndex = i;
+    }
+  }
+  if (opts.showAll) {
+    return { visible: [...sortedEvents], hiddenCount: 0, pastCount };
+  }
+  const minVisible = opts.minVisible ?? 30;
+  const minFutureBuffer = opts.minFutureBuffer ?? 5;
+  const limit = Math.max(minVisible, lastPastIndex + 1 + minFutureBuffer);
+  if (sortedEvents.length <= limit) {
+    return { visible: [...sortedEvents], hiddenCount: 0, pastCount };
+  }
+  return {
+    visible: sortedEvents.slice(0, limit),
+    hiddenCount: sortedEvents.length - limit,
+    pastCount,
+  };
+}
+

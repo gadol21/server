@@ -4,9 +4,12 @@ import {
   formatReceiptNumberLabel,
   formatReceiptPaymentMethodLabel,
   isManualReceipt,
+  sliceReceiptEventsForDisplay,
+  sortEventsForReceiptMatching,
 } from "../../shared/pendingReceipts.js";
 import type {
   Customer,
+  ManualReceiptSuggestionResponse,
   Performance,
   SumitAiAction,
   SumitReceiptRecord,
@@ -14,7 +17,6 @@ import type {
 import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull } from "../dateUtils.js";
 import {
-  computePaymentDueDate,
   isDeferredPaymentTerms,
   PAYMENT_TERMS_LABELS,
 } from "../performanceLabels.js";
@@ -25,6 +27,7 @@ import {
   ManualReceiptForm,
   type ManualReceiptPrefill,
   type ManualReceiptSubmitPayload,
+  type ManualReceiptSuggestPayload,
 } from "./ManualReceiptForm.js";
 import { ModalDialog } from "./ModalDialog.js";
 import { useToast } from "./Toast.js";
@@ -38,6 +41,7 @@ export interface SumitReceiptsDialogProps {
   onClearInitialManualPrefill?: () => void;
   sumitSyncConfigured: boolean;
   incomeSheetConfigured: boolean;
+  geminiConfigured?: boolean;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }
@@ -188,7 +192,7 @@ function ReceiptAssignmentForm({
   panelId,
 }: ReceiptAssignmentFormProps) {
   const fieldPrefix = useId();
-  const docDateMs = Date.parse(`${receipt.doc_date}T00:00:00Z`) || 0;
+  const [showAllEvents, setShowAllEvents] = useState(false);
   const receiptAmountIls = Math.abs(receipt.total_agorot) / 100;
 
   const priorityCustomerIds = useMemo(
@@ -200,20 +204,8 @@ function ReceiptAssignmentForm({
     const base = draft.customerId
       ? selectableEvents.filter((e) => e.customer_id === draft.customerId)
       : selectableEvents;
-    const distanceMs = (ev: Performance): number => {
-      const evDiff = Math.abs((Date.parse(`${ev.event_date}T00:00:00Z`) || 0) - docDateMs);
-      if (!isDeferredPaymentTerms(ev.payment_terms)) return evDiff;
-      const dueIso = computePaymentDueDate(ev.event_date, ev.payment_terms);
-      const dueDiff = Math.abs((Date.parse(`${dueIso}T00:00:00Z`) || 0) - docDateMs);
-      return Math.min(evDiff, dueDiff);
-    };
-    return [...base].sort((a, b) => {
-      const aAssigned = currentlyAssignedIds?.has(a.id) ? 1 : 0;
-      const bAssigned = currentlyAssignedIds?.has(b.id) ? 1 : 0;
-      if (aAssigned !== bAssigned) return bAssigned - aAssigned;
-      return distanceMs(a) - distanceMs(b) || a.event_date.localeCompare(b.event_date);
-    });
-  }, [currentlyAssignedIds, docDateMs, draft.customerId, selectableEvents]);
+    return sortEventsForReceiptMatching(base, { pinnedIds: currentlyAssignedIds });
+  }, [currentlyAssignedIds, draft.customerId, selectableEvents]);
 
   const evSearch = eventSearch.trim().toLowerCase();
   const searchedEvents = useMemo(
@@ -228,18 +220,17 @@ function ReceiptAssignmentForm({
     [candidateEvents, evSearch],
   );
 
-  const filteredEvents = evSearch ? searchedEvents : searchedEvents.slice(0, 30);
-  const isTruncatedList = !evSearch && searchedEvents.length > 30;
-  const showEventSearch = candidateEvents.length > 6;
-  const pastOrDueCandidateIds = useMemo(
+  const { visible: filteredEvents, hiddenCount: hiddenFutureCount } = useMemo(
     () =>
-      draft.customerId
-        ? candidateEvents
-            .filter((ev) => ev.event_date <= receipt.doc_date)
-            .map((ev) => ev.id)
-        : [],
-    [candidateEvents, draft.customerId, receipt.doc_date],
+      sliceReceiptEventsForDisplay(searchedEvents, {
+        referenceDateIso: receipt.doc_date,
+        showAll: showAllEvents || Boolean(evSearch),
+        minVisible: 30,
+        minFutureBuffer: 5,
+      }),
+    [evSearch, receipt.doc_date, searchedEvents, showAllEvents],
   );
+  const showEventSearch = candidateEvents.length > 6;
   const selectedEvents = useMemo(() => {
     const idSet = new Set(draft.performanceIds);
     return candidateEvents.filter((ev) => idSet.has(ev.id));
@@ -332,26 +323,16 @@ function ReceiptAssignmentForm({
                     ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
                     : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תסגור את כולם ותאחד לשורה אחת באקסל):"}
                 </span>
-                {draft.action === "match_events" && pastOrDueCandidateIds.length >= 2 && (
+                {draft.action === "match_events" && draft.performanceIds.length > 0 && (
                   <div className="sumit-checklist-quick-actions">
                     <button
                       type="button"
-                      className="ghost compact-btn"
+                      className="ghost compact-btn muted-btn"
                       disabled={isBusy}
-                      onClick={() => onUpdateDraft({ performanceIds: pastOrDueCandidateIds })}
+                      onClick={() => onUpdateDraft({ performanceIds: [] })}
                     >
-                      בחר {pastOrDueCandidateIds.length} מפגשים עד תאריך הקבלה
+                      נקה בחירה
                     </button>
-                    {draft.performanceIds.length > 0 && (
-                      <button
-                        type="button"
-                        className="ghost compact-btn muted-btn"
-                        disabled={isBusy}
-                        onClick={() => onUpdateDraft({ performanceIds: [] })}
-                      >
-                        נקה בחירה
-                      </button>
-                    )}
                   </div>
                 )}
               </div>
@@ -386,41 +367,49 @@ function ReceiptAssignmentForm({
                 </div>
               )}
 
-              {isTruncatedList && (
-                <span className="field-hint">
-                  מוצגים 30 האירועים הקרובים ביותר לתאריך הקבלה — בחרי לקוח/תלמיד או חפשי למעלה לצמצום
-                </span>
-              )}
-
               {filteredEvents.length === 0 ? (
                 <p className="field-hint">לא נמצאו אירועים תואמים לסינון.</p>
               ) : (
-                filteredEvents.map((ev) => {
-                  const isCurrent = Boolean(currentlyAssignedIds?.has(ev.id));
-                  return (
-                    <label key={ev.id} className="check-row">
-                      <input
-                        type="checkbox"
-                        disabled={isBusy}
-                        checked={draft.performanceIds.includes(ev.id)}
-                        onChange={() => onTogglePerformance(ev.id)}
-                      />
-                      <span className="tabular-nums">
-                        {ev.customer_name} · {fmtDateFull(ev.event_date)}
-                        {ev.event_time ? ` ${ev.event_time}` : ""}
-                        {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
-                        {isDeferredPaymentTerms(ev.payment_terms) && (
-                          <span className="perf-terms-pill sumit-terms-tag">
-                            {PAYMENT_TERMS_LABELS[ev.payment_terms!]}
-                          </span>
-                        )}
-                        {isCurrent && (
-                          <span className="sumit-current-tag">משויך כרגע</span>
-                        )}
-                      </span>
-                    </label>
-                  );
-                })
+                <>
+                  {filteredEvents.map((ev) => {
+                    const isCurrent = Boolean(currentlyAssignedIds?.has(ev.id));
+                    const isFuture = ev.event_date > receipt.doc_date;
+                    return (
+                      <label key={ev.id} className="check-row">
+                        <input
+                          type="checkbox"
+                          disabled={isBusy}
+                          checked={draft.performanceIds.includes(ev.id)}
+                          onChange={() => onTogglePerformance(ev.id)}
+                        />
+                        <span className="tabular-nums">
+                          {ev.customer_name} · {fmtDateFull(ev.event_date)}
+                          {ev.event_time ? ` ${ev.event_time}` : ""}
+                          {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
+                          {isDeferredPaymentTerms(ev.payment_terms) && (
+                            <span className="perf-terms-pill sumit-terms-tag">
+                              {PAYMENT_TERMS_LABELS[ev.payment_terms!]}
+                            </span>
+                          )}
+                          {isFuture && <span className="sumit-future-tag">עתידי</span>}
+                          {isCurrent && (
+                            <span className="sumit-current-tag">משויך כרגע</span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {hiddenFutureCount > 0 && (
+                    <button
+                      type="button"
+                      className="ghost compact-btn sumit-checklist-expand-btn"
+                      disabled={isBusy}
+                      onClick={() => setShowAllEvents(true)}
+                    >
+                      הצג עוד {hiddenFutureCount} אירועים עתידיים
+                    </button>
+                  )}
+                </>
               )}
             </div>
           ) : (
@@ -564,6 +553,7 @@ export function SumitReceiptsDialog({
   onClearInitialManualPrefill,
   sumitSyncConfigured,
   incomeSheetConfigured,
+  geminiConfigured = false,
   onClose,
   onChanged,
 }: SumitReceiptsDialogProps) {
@@ -1009,6 +999,12 @@ export function SumitReceiptsDialog({
     }
   };
 
+  const handleSuggestManualReceipt = async (
+    payload: ManualReceiptSuggestPayload,
+  ): Promise<ManualReceiptSuggestionResponse> => {
+    return api<ManualReceiptSuggestionResponse>("POST", "/api/sumit/receipts/manual/suggest", payload);
+  };
+
   const handleDeleteManualReceipt = async (receipt: SumitReceiptRecord) => {
     const amountIls = Math.abs(receipt.total_agorot) / 100;
     const label = formatReceiptNumberLabel(receipt);
@@ -1168,6 +1164,7 @@ export function SumitReceiptsDialog({
               customers={customers}
               openUnpaidEvents={openUnpaidEvents}
               incomeSheetConfigured={incomeSheetConfigured}
+              geminiConfigured={geminiConfigured}
               prefill={initialManualPrefill}
               submitting={creatingManual}
               onCancel={() => {
@@ -1175,6 +1172,7 @@ export function SumitReceiptsDialog({
                 onClearInitialManualPrefill?.();
               }}
               onSubmit={handleCreateManualReceipt}
+              onSuggest={handleSuggestManualReceipt}
             />
           ) : loading ? (
             <p className="muted-note">טוען קבלות…</p>

@@ -806,6 +806,36 @@ export const createManualReceiptSchema = z.object({
     .describe("Optional resolution note."),
 });
 
+export const suggestManualReceiptSchema = z.object({
+  doc_date: requiredIsoDateSchema.describe("Receipt date (YYYY-MM-DD)."),
+  amount_ils: z.coerce
+    .number({ message: "יש להזין סכום תקין בשקלים" })
+    .refine((n) => Number.isFinite(n) && n > 0 && n <= 10_000_000, "הסכום חייב להיות גדול מ-0")
+    .describe("Receipt amount in ILS (must be > 0)."),
+  customer_id: z
+    .preprocess(
+      (val) => (val === "" || val === null || val === undefined ? null : val),
+      z.coerce
+        .number({ message: "מזהה לקוח/תלמיד לא תקין" })
+        .int()
+        .positive("מזהה לקוח/תלמיד לא תקין")
+        .nullable(),
+    )
+    .optional()
+    .describe("Optional CRM customer/student ID."),
+  customer_name: trimmedString
+    .max(255, "שם הלקוח ארוך מדי")
+    .default("")
+    .describe("Optional customer or payer name."),
+  description: trimmedString
+    .max(1000, "התיאור ארוך מדי")
+    .default("")
+    .describe("Optional receipt description or item note."),
+  payment_method: manualPaymentMethodSchema
+    .default("cash")
+    .describe("Payment method."),
+});
+
 export const approveCalendarLessonImportSchema = z.object({
   customer_id: z.coerce
     .number({ message: "יש לבחור תלמיד/ה" })

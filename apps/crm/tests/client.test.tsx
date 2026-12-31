@@ -857,6 +857,37 @@ describe("React CRM client", () => {
         };
         return jsonResponse(updated);
       }
+      if (method === "POST" && url === "/api/sumit/receipts/manual/suggest") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          doc_date: string;
+          amount_ils: number;
+          customer_id?: number | null;
+        };
+        const matchingPast = (state.performances ?? [])
+          .filter(
+            (p) =>
+              p.status !== "canceled" &&
+              (p.payment_status ?? "unpaid") === "unpaid" &&
+              (!body.customer_id || p.customer_id === body.customer_id) &&
+              p.event_date <= body.doc_date,
+          )
+          .sort((a, b) => a.event_date.localeCompare(b.event_date));
+        const sum = matchingPast.reduce((acc, p) => acc + (p.price_ils ?? 0), 0);
+        if (matchingPast.length > 0 && Math.abs(sum - body.amount_ils) <= 0.5) {
+          return jsonResponse({
+            source: "deterministic",
+            suggestion: {
+              action: "match_events",
+              customer_id: matchingPast[0]!.customer_id,
+              performance_ids: matchingPast.map((p) => p.id),
+              bundle_lesson_count: null,
+              confidence: "high",
+              reason: `נמצאו ${matchingPast.length} מפגשים פתוחים עד תאריך הקבלה שסכומם תואם בדיוק לסכום הקבלה (₪${body.amount_ils})`,
+            },
+          });
+        }
+        return jsonResponse({ suggestion: null, source: "none" });
+      }
       if (method === "POST" && url === "/api/sumit/receipts/manual") {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
           doc_date: string;
@@ -4384,11 +4415,15 @@ describe("React CRM client", () => {
     await user.click(screen.getByRole("button", { name: /קבלות לאישור/ }));
     const sumitDlg = await screen.findByRole("dialog", { name: /קבלות והתאמה לאקסל הכנסות/ });
 
-    // Click quick-select to choose all 4 April lessons up to receipt date
-    const quickBtn = within(sumitDlg).getByRole("button", {
-      name: "בחר 4 מפגשים עד תאריך הקבלה",
-    });
-    await user.click(quickBtn);
+    // Past-only quick-select button should not be shown
+    expect(within(sumitDlg).queryByRole("button", { name: /מפגשים עד תאריך הקבלה/ })).toBeNull();
+
+    // Select all 4 April lessons directly from the chronological checklist
+    const checkboxes = within(sumitDlg).getAllByRole("checkbox");
+    expect(checkboxes.length).toBeGreaterThanOrEqual(4);
+    for (let i = 0; i < 4; i += 1) {
+      await user.click(checkboxes[i]!);
+    }
 
     expect(within(sumitDlg).getByText(/נבחרו 4 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
     expect(within(sumitDlg).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
@@ -4956,6 +4991,147 @@ describe("React CRM client", () => {
     expect(perfDlg.hasAttribute("open")).toBe(true);
     expect(document.getElementById("performanceStatusBadge")?.textContent).toBe("התקיים");
     expect(within(perfDlg).getByText(/המועד עבר/)).toBeTruthy();
+  });
+
+  it("orders manual receipt events chronologically (passed first without hiding behind future lessons) and runs auto-match suggestions", async () => {
+    const user = userEvent.setup();
+    state.config = {
+      ...state.config,
+      sumit_sync_configured: true,
+      gemini_configured: true,
+    };
+    state.customers = [
+      makeCustomer({
+        id: 81,
+        full_name: "אילן בלום",
+        phone: "054-459-1965",
+        status: "active",
+        products: ["vocal_lesson"],
+      }),
+    ];
+
+    const pastDates = ["2026-12-03", "2026-12-10", "2026-12-17", "2026-12-24", "2026-12-29"];
+    const futureDates = Array.from({ length: 26 }, (_, idx) => {
+      const dt = new Date(Date.UTC(2027, 0, 5 + idx * 3));
+      const y = dt.getUTCFullYear();
+      const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(dt.getUTCDate()).padStart(2, "0");
+      return `${y}-${m}-${d}`;
+    });
+    state.performances = [
+      ...futureDates.map((date, idx) => ({
+        id: 900 + idx,
+        customer_id: 81,
+        customer_name: "אילן בלום",
+        customer_organization: "",
+        customer_phone: "054-459-1965",
+        product_key: "vocal_lesson",
+        event_kind: "lesson" as const,
+        event_date: date,
+        event_time: "10:00",
+        duration_minutes: 45,
+        location: "גן",
+        price_ils: 200,
+        status: "scheduled" as const,
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        series_id: 15,
+        payment_status: "unpaid" as const,
+        payment_source: "none" as const,
+        payment_terms: "end_of_month" as const,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      })),
+      ...pastDates.map((date, idx) => ({
+        id: 800 + idx,
+        customer_id: 81,
+        customer_name: "אילן בלום",
+        customer_organization: "",
+        customer_phone: "054-459-1965",
+        product_key: "vocal_lesson",
+        event_kind: "lesson" as const,
+        event_date: date,
+        event_time: "10:00",
+        duration_minutes: 45,
+        location: "גן",
+        price_ils: 200,
+        status: "completed" as const,
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        series_id: 15,
+        payment_status: "unpaid" as const,
+        payment_source: "none" as const,
+        payment_terms: "end_of_month" as const,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      })),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("manageMenuBtn")!);
+    await user.click(document.getElementById("sumitReceiptsBtn")!);
+    await user.click(document.getElementById("addManualReceiptBtn")!);
+
+    const form = document.getElementById("manualReceiptForm")!;
+    expect(form).toBeTruthy();
+
+    // Set receipt date to 2026-12-31 and amount to 1000 (5 × ₪200)
+    const dateInput = form.querySelector('input[name="doc_date"]') as HTMLInputElement;
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-12-31");
+    const amountInput = form.querySelector('input[name="amount_ils"]') as HTMLInputElement;
+    await user.clear(amountInput);
+    await user.type(amountInput, "1000");
+
+    // Select customer אילן בלום
+    const customerInput = within(form).getByRole("combobox", { name: /לקוח \/ תלמיד/ });
+    await user.click(customerInput);
+    await user.click(within(form).getByRole("option", { name: /אילן בלום/ }));
+
+    // Past-only quick-select button should not be shown
+    expect(within(form).queryByRole("button", { name: /מפגשים עד תאריך הקבלה/ })).toBeNull();
+
+    // All 5 past lessons must appear first in chronological order (oldest -> newest), ahead of future lessons
+    const checklistRows = Array.from(form.querySelectorAll(".sumit-event-checklist .check-row"));
+    expect(checklistRows.length).toBeGreaterThanOrEqual(25);
+    expect(checklistRows[0]!.textContent).toContain("03/12/2026");
+    expect(checklistRows[1]!.textContent).toContain("10/12/2026");
+    expect(checklistRows[2]!.textContent).toContain("17/12/2026");
+    expect(checklistRows[3]!.textContent).toContain("24/12/2026");
+    expect(checklistRows[4]!.textContent).toContain("29/12/2026");
+    expect(checklistRows[5]!.textContent).toContain("05/01/2027");
+    expect(checklistRows[5]!.textContent).toContain("עתידי");
+
+    // Remaining future lessons can be expanded via button
+    const expandBtn = within(form).getByRole("button", { name: /הצג עוד 6 אירועים עתידיים/ });
+    await user.click(expandBtn);
+    expect(form.querySelectorAll(".sumit-event-checklist .check-row").length).toBe(31);
+
+    // Click auto-match button -> calls /api/sumit/receipts/manual/suggest, checks all 5 past lessons, and shows reason banner
+    const suggestBtn = document.getElementById("suggestManualReceiptBtn")!;
+    expect(suggestBtn.textContent).toContain("הצע התאמה אוטומטית (AI)");
+    await user.click(suggestBtn);
+
+    await waitFor(() => {
+      expect(within(form).getByText(/נמצאו 5 מפגשים פתוחים עד תאריך הקבלה/)).toBeTruthy();
+    });
+    expect(within(form).getByText(/נבחרו 5 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
+    expect(within(form).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
+
+    const checkedBoxes = Array.from(
+      form.querySelectorAll<HTMLInputElement>('.sumit-event-checklist input[type="checkbox"]'),
+    ).filter((cb) => cb.checked);
+    expect(checkedBoxes).toHaveLength(5);
   });
 });
 

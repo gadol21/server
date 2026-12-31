@@ -3173,12 +3173,15 @@ export class CrmStore {
         const prev = rowToPerformance(row);
         const shiftedDate = dayDelta !== 0 ? shiftIsoDate(prev.event_date, dayDelta) : prev.event_date;
 
-        // If new end_date truncates this occurrence, cancel it.
+        // If new end_date truncates this occurrence, delete it (and record a skip so it never regenerates).
         if (nextEndDate && shiftedDate > nextEndDate) {
-          await conn.execute(
-            "UPDATE performances SET status = 'canceled', updated_at = ? WHERE id = ?",
-            [updatedAt, prev.id],
-          );
+          if (prev.series_id && prev.series_original_date) {
+            await conn.execute(
+              "INSERT IGNORE INTO recurring_series_skips (series_id, original_date) VALUES (?, ?)",
+              [prev.series_id, prev.series_original_date],
+            );
+          }
+          await conn.execute("DELETE FROM performances WHERE id = ?", [prev.id]);
           removedPerformances.push(prev);
           continue;
         }
@@ -3231,7 +3234,7 @@ export class CrmStore {
   }
 
   /**
-   * "Cancel this occurrence onwards": ends the series before `fromDate`, cancels all future
+   * "Cancel/delete this occurrence onwards": ends the series before `fromDate`, deletes all future
    * unpaid (and auto-consumed prepaid bundle) scheduled occurrences on or after `fromDate`,
    * refunds canceled bundle credits back to the student, and keeps individually paid/completed history intact.
    */
@@ -3281,25 +3284,15 @@ export class CrmStore {
         const perf = rowToPerformance(row);
         if (perf.payment_status === "paid" && perf.payment_source === "bundle") {
           refundedCredits += 1;
+        }
+        // Record skip so moved occurrences whose original date predates newEndDate never regenerate.
+        if (perf.series_id && perf.series_original_date) {
           await conn.execute(
-            `UPDATE performances
-             SET status = 'canceled',
-                 payment_status = 'unpaid',
-                 payment_source = 'none',
-                 paid_at = NULL,
-                 sumit_doc_id = NULL,
-                 sumit_doc_number = NULL,
-                 sheet_consolidated_by_doc_id = NULL,
-                 updated_at = ?
-             WHERE id = ?`,
-            [updatedAt, row.id],
-          );
-        } else {
-          await conn.execute(
-            "UPDATE performances SET status = 'canceled', updated_at = ? WHERE id = ?",
-            [updatedAt, row.id],
+            "INSERT IGNORE INTO recurring_series_skips (series_id, original_date) VALUES (?, ?)",
+            [perf.series_id, perf.series_original_date],
           );
         }
+        await conn.execute("DELETE FROM performances WHERE id = ?", [row.id]);
         canceledPerformances.push(perf);
       }
 

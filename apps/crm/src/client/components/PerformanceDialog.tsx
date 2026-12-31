@@ -642,6 +642,7 @@ export function PerformanceDialog({
       return {
         ...prev,
         eventKind: nextKind,
+        status: !isEditing && nextKind === "lesson" && prev.status === "canceled" ? "scheduled" : prev.status,
         productKey: nextProd,
         durationMinutes: inferDefaultDuration(cust, nextProd, nextKind, products),
         priceIls: prev.priceIls.trim()
@@ -673,6 +674,7 @@ export function PerformanceDialog({
         ...prev,
         customerId: c.id,
         eventKind: nextKind,
+        status: !isEditing && nextKind === "lesson" && prev.status === "canceled" ? "scheduled" : prev.status,
         productKey: nextProduct,
         location: prev.location.trim() ? prev.location : defaultCustomerLocation(c, nextKind),
         durationMinutes:
@@ -877,14 +879,42 @@ export function PerformanceDialog({
     }
   };
 
-  const handleCancelSeriesOnwards = async () => {
+  const executeDeleteSinglePerformance = async () => {
+    if (!performance) return;
+    setDeleting(true);
+    try {
+      const res = await api<{
+        ok: boolean;
+        sheet_warning?: string;
+        calendar_warning?: string;
+        refunded_credit?: boolean;
+      }>("DELETE", `/api/performances/${performance.id}`);
+      const targetCustomerId = performance.customer_id;
+      onClose();
+      const baseDeleted = isLesson ? "השיעור נמחק" : "ההופעה נמחקה";
+      const creditNote = res.refunded_credit ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
+      const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
+      if (syncWarning) {
+        toast(`${baseDeleted}${creditNote}, אך ${syncWarning}`, "error");
+      } else {
+        toast(`${baseDeleted}${creditNote}`, "success");
+      }
+      await onSaved(targetCustomerId);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleDeleteSeriesOnwards = async () => {
     if (!performance?.series_id || deleting || saving) return;
     const ok = await confirm({
-      title: "ביטול שיעור זה ואילך",
-      message: `לבטל את כל השיעורים של ${performance.customer_name} מתאריך ${fmtDateWithWeekday(performance.event_date)} ואילך?`,
+      title: "מחיקת שיעור זה ואילך",
+      message: `למחוק את כל השיעורים של ${performance.customer_name} מתאריך ${fmtDateWithWeekday(performance.event_date)} ואילך?`,
       details:
-        "שיעורים שכבר התקיימו או שולמו פרטנית יישמרו. שיעורים עתידיים שטרם שולמו יבוטלו (ויוסרו מאקסל ההכנסות ומיומן Google), ושיעורים ששולמו מכרטיסייה יוחזרו ליתרת התלמיד/ה.",
-      confirmLabel: "בטל משיעור זה ואילך",
+        "שיעורים שכבר התקיימו או שולמו פרטנית יישמרו. שיעורים עתידיים שטרם שולמו יימחקו לצמיתות (ויוסרו מאקסל ההכנסות ומיומן Google), ושיעורים ששולמו מכרטיסייה יוחזרו ליתרת התלמיד/ה.",
+      confirmLabel: "מחק שיעור זה ואילך",
       tone: "danger",
     });
     if (!ok) return;
@@ -907,9 +937,9 @@ export function PerformanceDialog({
           : "";
       const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
       if (syncWarning) {
-        toast(`הסדרה בוטלה משיעור זה ואילך${creditNote}, אך ${syncWarning}`, "error");
+        toast(`השיעורים נמחקו משיעור זה ואילך${creditNote}, אך ${syncWarning}`, "error");
       } else {
-        toast(`הסדרה בוטלה משיעור זה ואילך${creditNote}`, "success");
+        toast(`השיעורים נמחקו משיעור זה ואילך${creditNote}`, "success");
       }
       await onSaved(targetCustomerId);
     } catch (err) {
@@ -948,6 +978,28 @@ export function PerformanceDialog({
     }
     if (pErr) {
       setActiveTab("details");
+      return;
+    }
+
+    // Canceling a single lesson deletes it permanently instead of leaving a canceled stub.
+    if (
+      isEditing &&
+      performance &&
+      isLesson &&
+      !(performance.series_id && form.seriesEditScope === "onwards") &&
+      form.status === "canceled"
+    ) {
+      const ok = await confirm({
+        title: "ביטול ומחיקת שיעור",
+        message: `לבטל ולמחוק את השיעור של ${performance.customer_name}?`,
+        details: isSeriesOccurrence
+          ? "ביטול השיעור ימחק רק מופע זה לצמיתות (שאר השיעורים בסדרה יישארו)."
+          : "ביטול השיעור ימחק אותו לצמיתות מהלוח ומציר הזמן.",
+        confirmLabel: "מחק שיעור",
+        tone: "danger",
+      });
+      if (!ok) return;
+      await executeDeleteSinglePerformance();
       return;
     }
 
@@ -1191,30 +1243,7 @@ export function PerformanceDialog({
       tone: "danger",
     });
     if (!ok) return;
-    setDeleting(true);
-    try {
-      const res = await api<{
-        ok: boolean;
-        sheet_warning?: string;
-        calendar_warning?: string;
-        refunded_credit?: boolean;
-      }>("DELETE", `/api/performances/${performance.id}`);
-      const targetCustomerId = performance.customer_id;
-      onClose();
-      const baseDeleted = isLesson ? "השיעור נמחק" : "ההופעה נמחקה";
-      const creditNote = res.refunded_credit ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
-      const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
-      if (syncWarning) {
-        toast(`${baseDeleted}${creditNote}, אך ${syncWarning}`, "error");
-      } else {
-        toast(`${baseDeleted}${creditNote}`, "success");
-      }
-      await onSaved(targetCustomerId);
-    } catch (err) {
-      toast(getErrorMessage(err), "error");
-    } finally {
-      setDeleting(false);
-    }
+    await executeDeleteSinglePerformance();
   };
 
   const dialogHeading = isEditing
@@ -1389,11 +1418,11 @@ export function PerformanceDialog({
                 {/* Series edit scope banner when editing a weekly repeating lesson */}
                 {isEditing && isSeriesOccurrence && (
                   <fieldset className="form-section series-scope-box">
-                    <legend>שיעור קבוע שבועי – היקף העריכה</legend>
+                    <legend>שיעור קבוע שבועי – היקף העריכה והמחיקה</legend>
                     <div
                       className="series-scope-radios"
                       role="radiogroup"
-                      aria-label="היקף עריכת שיעור קבוע"
+                      aria-label="היקף עריכת ומחיקת שיעור קבוע"
                     >
                       <label className="radio-pill">
                         <input
@@ -2045,7 +2074,9 @@ export function PerformanceDialog({
                     <div className="field-group">
                       <span className="field-label-text">סטטוס</span>
                       <div className="perf-status-group" role="radiogroup" aria-label="סטטוס האירוע">
-                        {PERFORMANCE_STATUSES.map((st) => {
+                        {PERFORMANCE_STATUSES.filter((st) =>
+                          !isEditing && isLesson ? st !== "canceled" : true,
+                        ).map((st) => {
                           const meta = PERFORMANCE_STATUS_META[st];
                           const active = form.status === st;
                           return (
@@ -2065,8 +2096,14 @@ export function PerformanceDialog({
                       </div>
                       {isEditingSeriesOnwards && (
                         <span className="field-hint">
-                          שינוי סטטוס זמין ב״שיעור זה בלבד״ (לביטול המשך הסדרה השתמשי בכפתור ״בטל
-                          משיעור זה ואילך״).
+                          שינוי סטטוס זמין ב״שיעור זה בלבד״ (למחיקת המשך הסדרה השתמשי בכפתור ״מחק
+                          שיעור זה ואילך״).
+                        </span>
+                      )}
+                      {isEditing && isLesson && !isEditingSeriesOnwards && form.status === "canceled" && (
+                        <span className="field-hint">
+                          שמירה בסטטוס ״בוטל״ תמחק את השיעור לצמיתות מהלוח (ויוחזר זיכוי כרטיסייה אם
+                          רלוונטי).
                         </span>
                       )}
                     </div>
@@ -2280,28 +2317,22 @@ export function PerformanceDialog({
               id="deletePerformanceBtn"
               className="danger-subtle"
               disabled={saving || deleting}
-              onClick={() => void handleDelete()}
+              onClick={() =>
+                void (isEditingSeriesOnwards ? handleDeleteSeriesOnwards() : handleDelete())
+              }
             >
               <Icon name="trash" size={14} />
               <span>
                 {deleting
                   ? "מוחק…"
-                  : isSeriesOccurrence
-                    ? "מחק שיעור זה"
-                    : isLesson
-                      ? "מחק שיעור"
-                      : "מחק הופעה"}
+                  : isEditingSeriesOnwards
+                    ? "מחק שיעור זה ואילך"
+                    : isSeriesOccurrence
+                      ? "מחק שיעור זה"
+                      : isLesson
+                        ? "מחק שיעור"
+                        : "מחק הופעה"}
               </span>
-            </button>
-          )}
-          {isEditing && isSeriesOccurrence && (
-            <button
-              type="button"
-              className="danger-subtle"
-              disabled={saving || deleting}
-              onClick={() => void handleCancelSeriesOnwards()}
-            >
-              <span>בטל משיעור זה ואילך</span>
             </button>
           )}
           <div className="spacer" />

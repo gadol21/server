@@ -130,9 +130,9 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
   server.registerTool(
     "cancel_recurring_lesson_series_from_date",
     {
-      title: "Cancel Recurring Lesson Series (This Occurrence Onwards)",
+      title: "Delete Recurring Lesson Series (This Occurrence Onwards)",
       description:
-        "Cancel a weekly vocal lesson series starting from from_date onward and remove any unpaid synced rows from the Income Google Sheet.",
+        "End a weekly vocal lesson series before from_date, permanently delete all future unpaid or bundle-paid occurrences from from_date onward (refunding bundle credits and preserving paid/completed history), and remove them from the Income Google Sheet and Google Calendar.",
       inputSchema: cancelSeriesFromDateInputSchema,
       annotations: {
         readOnlyHint: false,

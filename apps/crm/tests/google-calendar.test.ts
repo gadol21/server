@@ -390,6 +390,15 @@ class MiniCalendarStore implements CrmStorePort {
     const idx = this.performances.findIndex((x) => x.id === id);
     if (idx === -1) throw new ApiError("אירוע לא נמצא", 404);
     const [removed] = this.performances.splice(idx, 1);
+    if (
+      removed &&
+      removed.status !== "canceled" &&
+      removed.payment_status === "paid" &&
+      removed.payment_source === "bundle"
+    ) {
+      const c = this.customers.get(removed.customer_id);
+      if (c) c.prepaid_lesson_credits = (c.prepaid_lesson_credits ?? 0) + 1;
+    }
     return this.hydrate(removed!);
   }
   async listRecurringSeries(customerId?: number): Promise<RecurringLessonSeries[]> {
@@ -475,8 +484,6 @@ class MiniCalendarStore implements CrmStorePort {
     for (const p of this.performances) {
       if (p.series_id === seriesId && p.event_date >= fromDate && p.status === "scheduled") {
         if (data.end_date && p.event_date > data.end_date) {
-          p.status = "canceled";
-          p.updated_at = nowIso(this.tz);
           removedPerformances.push(this.hydrate(p));
         } else {
           previousSnapshots.set(p.id, this.hydrate(p));
@@ -487,6 +494,10 @@ class MiniCalendarStore implements CrmStorePort {
         }
       }
     }
+    if (removedPerformances.length > 0) {
+      const removedIds = new Set(removedPerformances.map((p) => p.id));
+      this.performances = this.performances.filter((p) => !removedIds.has(p.id));
+    }
     return { series: s, updatedPerformances, previousSnapshots, removedPerformances };
   }
   async cancelRecurringSeriesFromDate(seriesId: number, fromDate: string) {
@@ -494,10 +505,12 @@ class MiniCalendarStore implements CrmStorePort {
     const canceledPerformances: Performance[] = [];
     for (const p of this.performances) {
       if (p.series_id === seriesId && p.event_date >= fromDate && p.status === "scheduled") {
-        p.status = "canceled";
-        p.updated_at = nowIso(this.tz);
         canceledPerformances.push(this.hydrate(p));
       }
+    }
+    if (canceledPerformances.length > 0) {
+      const deletedIds = new Set(canceledPerformances.map((p) => p.id));
+      this.performances = this.performances.filter((p) => !deletedIds.has(p.id));
     }
     return { series: s, canceledPerformances, refundedCredits: 0 };
   }
@@ -1051,10 +1064,13 @@ describe("CrmService & REST API Google Calendar sync lifecycle", () => {
       expect(calendar!.events.has(p.google_event_id!)).toBe(true);
     }
 
-    // Cancel series from 2nd occurrence -> removes 2nd & 3rd from Google Calendar, keeps 1st
+    // Cancel series from 2nd occurrence -> deletes 2nd & 3rd from CRM & Google Calendar, keeps 1st
     const secondDate = seriesRes.performances[1]!.event_date;
     const cancelRes = await service.cancelRecurringSeriesFromDate(seriesRes.series.id, secondDate);
     expect(cancelRes.canceledCount).toBe(2);
+    expect(store.performances.some((p) => p.id === seriesRes.performances[0]!.id)).toBe(true);
+    expect(store.performances.some((p) => p.id === seriesRes.performances[1]!.id)).toBe(false);
+    expect(store.performances.some((p) => p.id === seriesRes.performances[2]!.id)).toBe(false);
     expect(calendar!.events.has(seriesRes.performances[0]!.google_event_id!)).toBe(true);
     expect(calendar!.events.has(seriesRes.performances[1]!.google_event_id!)).toBe(false);
     expect(calendar!.events.has(seriesRes.performances[2]!.google_event_id!)).toBe(false);
@@ -1539,10 +1555,8 @@ describe("Two-way Google Calendar pull sync", () => {
     expect(freshUnpaid.google_event_id).toBeNull();
     expect(deletedSheetLocators.length).toBe(1);
 
-    // Bundle-paid lesson canceled + 1 credit refunded back to student
-    const freshBundle = await store.getPerformance(bundleLesson.id);
-    expect(freshBundle.status).toBe("canceled");
-    expect(freshBundle.google_event_id).toBeNull();
+    // Bundle-paid lesson deleted + 1 credit refunded back to student
+    await expect(store.getPerformance(bundleLesson.id)).rejects.toThrow();
     expect((await store.getCustomer(c.id)).prepaid_lesson_credits).toBe(1);
 
     // Individually paid & completed events kept intact and IMMEDIATELY recreated in Google Calendar

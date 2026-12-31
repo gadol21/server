@@ -854,9 +854,12 @@ class InMemoryCrmStore implements CrmStorePort {
         p.status === "scheduled" &&
         (p.payment_status ?? "unpaid") === "unpaid"
       ) {
-        p.status = "canceled";
         canceledPerformances.push(this.withCustomerInfo(p));
       }
+    }
+    if (canceledPerformances.length > 0) {
+      const deletedIds = new Set(canceledPerformances.map((p) => p.id));
+      this.performances = this.performances.filter((p) => !deletedIds.has(p.id));
     }
     return { series: { ...found }, canceledPerformances, refundedCredits: 0 };
   }

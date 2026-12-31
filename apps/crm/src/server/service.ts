@@ -2058,7 +2058,31 @@ export class CrmService {
           continue;
         }
 
-        // Scheduled/unpaid or bundle-paid scheduled lesson -> cancel in CRM and sync side effects.
+        if (perf.event_kind === "lesson") {
+          // Scheduled/unpaid or bundle-paid scheduled lesson -> delete in CRM (refunds bundle credit & records series skip).
+          await this.store.deletePerformance(perf.id);
+          const locator = this.locatorOf(perf, cfg);
+          if (
+            this.incomeSheet.enabled &&
+            locator &&
+            (perf.payment_status ?? "unpaid") === "unpaid"
+          ) {
+            try {
+              await this.incomeSheet.deleteMatchingRows([locator]);
+            } catch (err) {
+              const cancelSheetWarn = await this.recordSheetWarning(
+                perf.customer_id,
+                `הסרת שיעור שנמחק מיומן Google (${perf.customer_name})`,
+                err,
+              );
+              if (cancelSheetWarn && !firstWarning) firstWarning = cancelSheetWarn;
+            }
+          }
+          pulledCanceled += 1;
+          continue;
+        }
+
+        // Scheduled/unpaid performance -> cancel in CRM and sync side effects.
         // Routine user-initiated calendar cancellations sync silently (any Sheet sync error still notifies).
         const canceled = await this.store.updatePerformance(perf.id, { status: "canceled" }, cfg);
         await this.store.updatePerformanceGoogleSync(perf.id, {
@@ -2822,12 +2846,41 @@ export class CrmService {
     id: number,
     data: PerformanceUpdateData,
   ): Promise<
-    Performance & { sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }
+    Performance & {
+      sheet_warning?: string;
+      calendar_warning?: string;
+      refunded_credit?: boolean;
+      deleted?: boolean;
+    }
   > {
     const [cfg, prev] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.getPerformance(id),
     ]);
+    const effectiveKind = data.event_kind ?? prev.event_kind;
+    if (effectiveKind === "lesson" && data.status === "canceled") {
+      const delRes = await this.deletePerformance(id);
+      return {
+        ...prev,
+        status: "canceled",
+        ...(delRes.refunded_credit
+          ? {
+              payment_status: "unpaid" as const,
+              payment_source: "none" as const,
+              paid_at: null,
+              sumit_doc_id: null,
+              sumit_doc_number: null,
+              sheet_consolidated_by_doc_id: null,
+            }
+          : {}),
+        google_event_id: null,
+        google_synced_at: null,
+        deleted: true,
+        ...(delRes.sheet_warning ? { sheet_warning: delRes.sheet_warning } : {}),
+        ...(delRes.calendar_warning ? { calendar_warning: delRes.calendar_warning } : {}),
+        ...(delRes.refunded_credit ? { refunded_credit: true } : {}),
+      };
+    }
     const next = await this.store.updatePerformance(id, data, cfg);
     const refundedCredit =
       (prev.payment_status ?? "unpaid") === "paid" &&
@@ -3025,17 +3078,6 @@ export class CrmService {
       if (locators.length > 0) {
         try {
           await this.incomeSheet.deleteMatchingRows(locators);
-          for (const p of removedPerformances) {
-            if (p.sheet_synced_at) {
-              await this.store.updatePerformanceSheetSync(p.id, {
-                sheet_synced_at: null,
-                sheet_row_tab: null,
-                sheet_row_customer: null,
-                sheet_row_date: null,
-                sheet_row_title: null,
-              });
-            }
-          }
         } catch (err) {
           const w = await this.recordSheetWarning(series.customer_id, "הסרת שיעורים שקוצרו בסדרה", err);
           if (!sheetWarning) sheetWarning = w;
@@ -3059,9 +3101,13 @@ export class CrmService {
     if (this.googleCalendar.enabled) {
       for (const p of removedPerformances) {
         if (p.google_event_id) {
-          const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
-          if (res.warning && !calendarWarning) {
-            calendarWarning = res.warning;
+          const w = await this.deleteCalendarEventById(
+            p.google_event_id,
+            series.customer_id,
+            `הסרת שיעור שקוצר בסדרה (${series.customer_name})`,
+          );
+          if (w && !calendarWarning) {
+            calendarWarning = w;
             break;
           }
         }
@@ -3107,21 +3153,10 @@ export class CrmService {
       if (locators.length > 0) {
         try {
           await this.incomeSheet.deleteMatchingRows(locators);
-          for (const p of canceledPerformances) {
-            if (p.sheet_synced_at && (p.payment_status ?? "unpaid") === "unpaid") {
-              await this.store.updatePerformanceSheetSync(p.id, {
-                sheet_synced_at: null,
-                sheet_row_tab: null,
-                sheet_row_customer: null,
-                sheet_row_date: null,
-                sheet_row_title: null,
-              });
-            }
-          }
         } catch (err) {
           sheetWarning = await this.recordSheetWarning(
             series.customer_id,
-            `הסרת שיעורים מבוטלים של ${series.customer_name}`,
+            `הסרת שיעורים שנמחקו של ${series.customer_name}`,
             err,
           );
         }
@@ -3131,9 +3166,13 @@ export class CrmService {
     if (this.googleCalendar.enabled && canceledPerformances.length > 0) {
       for (const p of canceledPerformances) {
         if (p.google_event_id) {
-          const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
-          if (res.warning && !calendarWarning) {
-            calendarWarning = res.warning;
+          const w = await this.deleteCalendarEventById(
+            p.google_event_id,
+            series.customer_id,
+            `הסרת שיעור שנמחק בסדרה (${series.customer_name})`,
+          );
+          if (w && !calendarWarning) {
+            calendarWarning = w;
             break;
           }
         }

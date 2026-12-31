@@ -191,6 +191,29 @@ export type CrmStorePort = Pick<
 
 const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
 const REPEATING_SHEET_ROLLING_DAYS = 7;
+const SERIES_CALENDAR_CONCURRENCY = 4;
+
+/** Runs an async worker over `items` with at most `concurrency` in-flight promises. */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  const workers = Array.from({ length: limit }, async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      results[current] = await fn(items[current]!, current);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 const SHEET_SWEEP_BACKOFF_MS = 5 * 60_000;
 const CALENDAR_SWEEP_BACKOFF_MS = 5 * 60_000;
 const MAX_NEW_CALENDAR_EVENTS_PER_PULL = 15;
@@ -343,6 +366,34 @@ export class CrmService {
   private readonly calendarSafetyPullIntervalMs: number;
   private readonly calendarWebhookDebounceMs: number;
   private readonly sheetSyncInFlight = new Set<number>();
+  private readonly pendingSeriesSyncTasks = new Set<Promise<void>>();
+
+  private enqueueSeriesBackgroundSync(label: string, task: () => Promise<void>): void {
+    const startedAt = Date.now();
+    console.log(`[series-sync] Starting background sync: ${label}`);
+    let promise: Promise<void>;
+    promise = task()
+      .then(() => {
+        console.log(`[series-sync] Completed background sync: ${label} (${Date.now() - startedAt}ms)`);
+      })
+      .catch((err) => {
+        console.error(
+          `[series-sync] Background sync failed: ${label} (${Date.now() - startedAt}ms)`,
+          err instanceof Error ? err.message : String(err),
+        );
+      })
+      .finally(() => {
+        this.pendingSeriesSyncTasks.delete(promise);
+      });
+    this.pendingSeriesSyncTasks.add(promise);
+  }
+
+  /** Waits for any in-flight background recurring-series sync tasks (useful for tests/shutdown). */
+  async awaitPendingSeriesSync(): Promise<void> {
+    while (this.pendingSeriesSyncTasks.size > 0) {
+      await Promise.all([...this.pendingSeriesSyncTasks]);
+    }
+  }
   private readonly calendarSyncInFlight = new Set<number>();
   private readonly resolvingReceiptIds = new Set<number>();
   private readonly resolvingCalendarImportIds = new Set<number>();
@@ -2953,6 +3004,7 @@ export class CrmService {
 
   async createRecurringSeries(
     data: RecurringSeriesCreateData,
+    options?: { syncInBackground?: boolean },
   ): Promise<{
     series: RecurringLessonSeries;
     performances: Performance[];
@@ -2988,9 +3040,8 @@ export class CrmService {
       }
     }
 
-    const { result, settledReceipt, sheetWarning } = await this.withReceiptResolutionLock(
-      targetReceiptDocId,
-      async () => {
+    const { result, settledReceipt, sheetWarning: receiptSheetWarning } =
+      await this.withReceiptResolutionLock(targetReceiptDocId, async () => {
         const created = await this.store.createRecurringSeries(
           {
             ...data,
@@ -3013,33 +3064,57 @@ export class CrmService {
           finalReceipt = settled.receipt;
           if (settled.sheetWarning) warning = settled.sheetWarning;
         }
+        return { result: created, settledReceipt: finalReceipt, sheetWarning: warning };
+      });
 
-        if (this.incomeSheet.enabled) {
-          const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
-          for (const p of created.performances) {
-            if (p.event_date <= rollingEnd && (p.payment_status ?? "unpaid") === "unpaid") {
-              const w = await this.syncNewUnpaidEventToSheet(p, cfg);
-              if (w && !warning) {
-                warning = w;
-                break;
-              }
+    const runSync = async (): Promise<{
+      sheetWarning?: string;
+      calendarWarning?: string;
+    }> => {
+      let sWarning = receiptSheetWarning;
+      if (this.incomeSheet.enabled) {
+        const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
+        for (const p of result.performances) {
+          if (p.event_date <= rollingEnd && (p.payment_status ?? "unpaid") === "unpaid") {
+            const w = await this.syncNewUnpaidEventToSheet(p, cfg);
+            if (w && !sWarning) {
+              sWarning = w;
+              break;
             }
           }
         }
-        return { result: created, settledReceipt: finalReceipt, sheetWarning: warning };
-      },
-    );
-
-    let calendarWarning: string | undefined;
-    if (this.googleCalendar.enabled) {
-      for (const p of result.performances) {
-        const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
-        if (res.warning && !calendarWarning) {
-          calendarWarning = res.warning;
-          break;
-        }
       }
+      let cWarning: string | undefined;
+      if (this.googleCalendar.enabled && result.performances.length > 0) {
+        const calResults = await mapWithConcurrency(
+          result.performances,
+          SERIES_CALENDAR_CONCURRENCY,
+          (p) => this.syncPerformanceToGoogleCalendar(p, cfg),
+        );
+        cWarning = calResults.find((r) => Boolean(r.warning))?.warning;
+      }
+      return { sheetWarning: sWarning, calendarWarning: cWarning };
+    };
+
+    if (options?.syncInBackground) {
+      if (this.incomeSheet.enabled || this.googleCalendar.enabled) {
+        this.enqueueSeriesBackgroundSync(
+          `create series #${result.series.id} (${result.performances.length} occurrences)`,
+          async () => {
+            await runSync();
+          },
+        );
+      }
+      return {
+        series: result.series,
+        performances: result.performances,
+        customer: result.customer,
+        ...(settledReceipt ? { settled_receipt: settledReceipt } : {}),
+        ...(receiptSheetWarning ? { sheet_warning: receiptSheetWarning } : {}),
+      };
     }
+
+    const { sheetWarning, calendarWarning } = await runSync();
     const freshPerformances =
       this.googleCalendar.enabled || this.incomeSheet.enabled
         ? await Promise.all(result.performances.map((p) => this.store.getPerformance(p.id)))
@@ -3058,6 +3133,7 @@ export class CrmService {
     seriesId: number,
     fromDate: string,
     data: RecurringSeriesUpdateFromDateData,
+    options?: { syncInBackground?: boolean },
   ): Promise<{
     series: RecurringLessonSeries;
     updatedCount: number;
@@ -3068,67 +3144,97 @@ export class CrmService {
     const { series, updatedPerformances, previousSnapshots, removedPerformances } =
       await this.store.updateRecurringSeriesFromDate(seriesId, fromDate, data, cfg);
 
-    let sheetWarning: string | undefined;
-    for (const next of updatedPerformances) {
-      const prev = previousSnapshots.get(next.id);
-      if (prev) {
-        const w = await this.syncEditedEventToSheet(prev, next, cfg);
-        if (w && !sheetWarning) sheetWarning = w;
-      }
-    }
-    if (this.incomeSheet.enabled && removedPerformances.length > 0) {
-      const locators = removedPerformances
-        .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
-        .map((p) => this.locatorOf(p, cfg))
-        .filter((l): l is SheetRowLocator => l !== null);
-      if (locators.length > 0) {
-        try {
-          await this.incomeSheet.deleteMatchingRows(locators);
-        } catch (err) {
-          const w = await this.recordSheetWarning(series.customer_id, "הסרת שיעורים שקוצרו בסדרה", err);
-          if (!sheetWarning) sheetWarning = w;
+    const runSync = async (): Promise<{
+      sheetWarning?: string;
+      calendarWarning?: string;
+    }> => {
+      let sWarning: string | undefined;
+      for (const next of updatedPerformances) {
+        const prev = previousSnapshots.get(next.id);
+        if (prev) {
+          const w = await this.syncEditedEventToSheet(prev, next, cfg);
+          if (w && !sWarning) sWarning = w;
         }
       }
-    }
-    if (this.incomeSheet.enabled && !sheetWarning) {
-      const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
-      for (const p of updatedPerformances) {
-        if (!p.sheet_synced_at && p.event_date <= rollingEnd && (p.payment_status ?? "unpaid") === "unpaid") {
-          const w = await this.syncNewUnpaidEventToSheet(p, cfg);
-          if (w && !sheetWarning) {
-            sheetWarning = w;
-            break;
+      if (this.incomeSheet.enabled && removedPerformances.length > 0) {
+        const locators = removedPerformances
+          .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
+          .map((p) => this.locatorOf(p, cfg))
+          .filter((l): l is SheetRowLocator => l !== null);
+        if (locators.length > 0) {
+          try {
+            await this.incomeSheet.deleteMatchingRows(locators);
+          } catch (err) {
+            const w = await this.recordSheetWarning(
+              series.customer_id,
+              "הסרת שיעורים שקוצרו בסדרה",
+              err,
+            );
+            if (!sWarning) sWarning = w;
           }
         }
       }
-    }
-
-    let calendarWarning: string | undefined;
-    if (this.googleCalendar.enabled) {
-      for (const p of removedPerformances) {
-        if (p.google_event_id) {
-          const w = await this.deleteCalendarEventById(
-            p.google_event_id,
-            series.customer_id,
-            `הסרת שיעור שקוצר בסדרה (${series.customer_name})`,
-          );
-          if (w && !calendarWarning) {
-            calendarWarning = w;
-            break;
-          }
-        }
-      }
-      if (!calendarWarning) {
+      if (this.incomeSheet.enabled && !sWarning) {
+        const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
         for (const p of updatedPerformances) {
-          const res = await this.syncPerformanceToGoogleCalendar(p, cfg);
-          if (res.warning && !calendarWarning) {
-            calendarWarning = res.warning;
-            break;
+          if (
+            !p.sheet_synced_at &&
+            p.event_date <= rollingEnd &&
+            (p.payment_status ?? "unpaid") === "unpaid"
+          ) {
+            const w = await this.syncNewUnpaidEventToSheet(p, cfg);
+            if (w && !sWarning) {
+              sWarning = w;
+              break;
+            }
           }
         }
       }
+
+      let cWarning: string | undefined;
+      if (this.googleCalendar.enabled) {
+        const toDelete = removedPerformances.filter((p) => Boolean(p.google_event_id));
+        if (toDelete.length > 0) {
+          const deleteWarnings = await mapWithConcurrency(
+            toDelete,
+            SERIES_CALENDAR_CONCURRENCY,
+            (p) =>
+              this.deleteCalendarEventById(
+                p.google_event_id!,
+                series.customer_id,
+                `הסרת שיעור שקוצר בסדרה (${series.customer_name})`,
+              ),
+          );
+          cWarning = deleteWarnings.find((w): w is string => Boolean(w));
+        }
+        if (!cWarning && updatedPerformances.length > 0) {
+          const calResults = await mapWithConcurrency(
+            updatedPerformances,
+            SERIES_CALENDAR_CONCURRENCY,
+            (p) => this.syncPerformanceToGoogleCalendar(p, cfg),
+          );
+          cWarning = calResults.find((r) => Boolean(r.warning))?.warning;
+        }
+      }
+      return { sheetWarning: sWarning, calendarWarning: cWarning };
+    };
+
+    if (options?.syncInBackground) {
+      if (this.incomeSheet.enabled || this.googleCalendar.enabled) {
+        this.enqueueSeriesBackgroundSync(
+          `update series #${series.id} (${updatedPerformances.length} updated, ${removedPerformances.length} removed)`,
+          async () => {
+            await runSync();
+          },
+        );
+      }
+      return {
+        series,
+        updatedCount: updatedPerformances.length,
+      };
     }
 
+    const { sheetWarning, calendarWarning } = await runSync();
     return {
       series,
       updatedCount: updatedPerformances.length,
@@ -3140,6 +3246,7 @@ export class CrmService {
   async cancelRecurringSeriesFromDate(
     seriesId: number,
     fromDate: string,
+    options?: { syncInBackground?: boolean },
   ): Promise<{
     series: RecurringLessonSeries;
     canceledCount: number;
@@ -3150,40 +3257,66 @@ export class CrmService {
     const cfg = await this.store.loadRuntimeConfig();
     const { series, canceledPerformances, refundedCredits } =
       await this.store.cancelRecurringSeriesFromDate(seriesId, fromDate);
-    let sheetWarning: string | undefined;
-    if (this.incomeSheet.enabled && canceledPerformances.length > 0) {
-      const locators = canceledPerformances
-        .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
-        .map((p) => this.locatorOf(p, cfg))
-        .filter((l): l is SheetRowLocator => l !== null);
-      if (locators.length > 0) {
-        try {
-          await this.incomeSheet.deleteMatchingRows(locators);
-        } catch (err) {
-          sheetWarning = await this.recordSheetWarning(
-            series.customer_id,
-            `הסרת שיעורים שנמחקו של ${series.customer_name}`,
-            err,
-          );
-        }
-      }
-    }
-    let calendarWarning: string | undefined;
-    if (this.googleCalendar.enabled && canceledPerformances.length > 0) {
-      for (const p of canceledPerformances) {
-        if (p.google_event_id) {
-          const w = await this.deleteCalendarEventById(
-            p.google_event_id,
-            series.customer_id,
-            `הסרת שיעור שנמחק בסדרה (${series.customer_name})`,
-          );
-          if (w && !calendarWarning) {
-            calendarWarning = w;
-            break;
+
+    const runSync = async (): Promise<{
+      sheetWarning?: string;
+      calendarWarning?: string;
+    }> => {
+      let sWarning: string | undefined;
+      if (this.incomeSheet.enabled && canceledPerformances.length > 0) {
+        const locators = canceledPerformances
+          .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
+          .map((p) => this.locatorOf(p, cfg))
+          .filter((l): l is SheetRowLocator => l !== null);
+        if (locators.length > 0) {
+          try {
+            await this.incomeSheet.deleteMatchingRows(locators);
+          } catch (err) {
+            sWarning = await this.recordSheetWarning(
+              series.customer_id,
+              `הסרת שיעורים שנמחקו של ${series.customer_name}`,
+              err,
+            );
           }
         }
       }
+      let cWarning: string | undefined;
+      if (this.googleCalendar.enabled && canceledPerformances.length > 0) {
+        const toDelete = canceledPerformances.filter((p) => Boolean(p.google_event_id));
+        if (toDelete.length > 0) {
+          const deleteWarnings = await mapWithConcurrency(
+            toDelete,
+            SERIES_CALENDAR_CONCURRENCY,
+            (p) =>
+              this.deleteCalendarEventById(
+                p.google_event_id!,
+                series.customer_id,
+                `הסרת שיעור שנמחק בסדרה (${series.customer_name})`,
+              ),
+          );
+          cWarning = deleteWarnings.find((w): w is string => Boolean(w));
+        }
+      }
+      return { sheetWarning: sWarning, calendarWarning: cWarning };
+    };
+
+    if (options?.syncInBackground) {
+      if (this.incomeSheet.enabled || this.googleCalendar.enabled) {
+        this.enqueueSeriesBackgroundSync(
+          `cancel series #${series.id} (${canceledPerformances.length} removed)`,
+          async () => {
+            await runSync();
+          },
+        );
+      }
+      return {
+        series,
+        canceledCount: canceledPerformances.length,
+        refundedCredits,
+      };
     }
+
+    const { sheetWarning, calendarWarning } = await runSync();
     return {
       series,
       canceledCount: canceledPerformances.length,

@@ -1417,6 +1417,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
   });
 
   beforeEach(async () => {
+    await service.awaitPendingSeriesSync();
     sheet.reset();
     nextAiSuggestion = null;
     nextAiError = null;
@@ -1477,6 +1478,9 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     // Materialized ~3 months ahead (~13 weekly occurrences)
     expect(created.performances.length).toBeGreaterThanOrEqual(12);
 
+    // Wait for background Google Sheets sync triggered by the HTTP route
+    await service.awaitPendingSeriesSync();
+
     // Only occurrences within 7 days were synced to the Income Sheet as unpaid "טרם"
     expect(sheet.rows).toHaveLength(1);
     expect(sheet.rows[0]?.dateA).toBe("טרם");
@@ -1508,6 +1512,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       }),
     });
     expect(onwardsRes.status).toBe(200);
+    await service.awaitPendingSeriesSync();
 
     // Verify occ1 and occ3 updated to 18:00 / 220, while custom exception occ2 preserved 19:30 / 250
     const allPerfs = await store.listPerformances({ customerId: student.id });
@@ -1540,6 +1545,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       },
     );
     expect(cancelRes.status).toBe(200);
+    await service.awaitPendingSeriesSync();
     await store.ensureSeriesHorizon();
     const afterCancel = await store.listPerformances({ customerId: student.id });
     expect(afterCancel.find((p) => p.id === occ1.id)?.status).toBe("scheduled");

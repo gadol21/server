@@ -502,7 +502,7 @@ export function createApp({
       throw new ApiError("JSON לא תקין");
     });
     const data = createRecurringSeriesSchema.parse(body);
-    return c.json(await service.createRecurringSeries(data), 201);
+    return c.json(await service.createRecurringSeries(data, { syncInBackground: true }), 201);
   });
 
   app.put("/api/recurring-series/:id/from-date", async (c) => {
@@ -511,7 +511,11 @@ export function createApp({
       throw new ApiError("JSON לא תקין");
     });
     const { from_date, ...updates } = updateRecurringSeriesFromDateSchema.parse(body);
-    return c.json(await service.updateRecurringSeriesFromDate(seriesId, from_date, updates));
+    return c.json(
+      await service.updateRecurringSeriesFromDate(seriesId, from_date, updates, {
+        syncInBackground: true,
+      }),
+    );
   });
 
   app.post("/api/recurring-series/:id/cancel-from-date", async (c) => {
@@ -520,7 +524,11 @@ export function createApp({
       throw new ApiError("JSON לא תקין");
     });
     const { from_date } = cancelRecurringSeriesFromDateSchema.parse(body);
-    return c.json(await service.cancelRecurringSeriesFromDate(seriesId, from_date));
+    return c.json(
+      await service.cancelRecurringSeriesFromDate(seriesId, from_date, {
+        syncInBackground: true,
+      }),
+    );
   });
 
   // ------------------------------------------------------- payment reminders

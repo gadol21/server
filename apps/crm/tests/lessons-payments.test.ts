@@ -1530,7 +1530,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(sheet.rows[0]?.receiptG).toBe("להנפיק קבלה");
     expect(sheet.rows[0]?.boldRed).toBe(false);
 
-    // Cancel series from occ1 onwards -> occ1 is already paid so it stays scheduled/paid, future unpaid occs canceled
+    // Cancel series from occ1 onwards -> occ1 is already paid so it stays scheduled/paid, future unpaid occs deleted
     const cancelRes = await app.request(
       `/api/recurring-series/${created.series.id}/cancel-from-date`,
       {
@@ -1540,9 +1540,12 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       },
     );
     expect(cancelRes.status).toBe(200);
+    await store.ensureSeriesHorizon();
     const afterCancel = await store.listPerformances({ customerId: student.id });
     expect(afterCancel.find((p) => p.id === occ1.id)?.status).toBe("scheduled");
-    expect(afterCancel.find((p) => p.id === occ3.id)?.status).toBe("canceled");
+    expect(afterCancel.find((p) => p.id === occ2.id)).toBeUndefined();
+    expect(afterCancel.find((p) => p.id === occ3.id)).toBeUndefined();
+    expect(afterCancel).toHaveLength(1);
     // Paid sheet row for occ1 is preserved!
     expect(sheet.rows).toHaveLength(1);
   });
@@ -1974,22 +1977,27 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(l1.payment_source).toBe("bundle");
     expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
 
-    // Cancel l1 -> refunds +1 credit (back to 3), resets payment_status to unpaid so double-refund cannot happen
+    // Cancel l1 -> deletes lesson AND refunds +1 credit (back to 3), so double-refund cannot happen
     const cancelL1Res = await app.request(`/api/performances/${l1.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "canceled" }),
     });
     expect(cancelL1Res.status).toBe(200);
-    const canceledL1 = (await cancelL1Res.json()) as Performance & { refunded_credit?: boolean };
+    const canceledL1 = (await cancelL1Res.json()) as Performance & {
+      refunded_credit?: boolean;
+      deleted?: boolean;
+    };
+    expect(canceledL1.deleted).toBe(true);
     expect(canceledL1.refunded_credit).toBe(true);
     expect(canceledL1.payment_status).toBe("unpaid");
     expect(canceledL1.payment_source).toBe("none");
     expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
+    expect((await store.listPerformances({ customerId: student.id })).find((p) => p.id === l1.id)).toBeUndefined();
 
-    // Deleting already-canceled l1 must NOT double-refund!
+    // Deleting already-deleted l1 returns 404 and must NOT double-refund!
     const delCanceledRes = await app.request(`/api/performances/${l1.id}`, { method: "DELETE" });
-    expect(delCanceledRes.status).toBe(200);
+    expect(delCanceledRes.status).toBe(404);
     expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
 
     // 2. Create l2 (consumes 1 -> 2 left) and delete directly -> refunds +1 (back to 3)
@@ -2040,7 +2048,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(sheet.rows[0]?.dateA).toBe("טרם");
 
     // 4. Create weekly series while student has 3 credits -> first 3 occurrences consume bundle credits;
-    //    cancel-from-date cancels them AND refunds all 3 credits!
+    //    cancel-from-date deletes all 4 AND refunds all 3 credits!
     const seriesRes = await app.request("/api/recurring-series", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2077,6 +2085,10 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(cancelSeriesBody.canceledCount).toBe(4);
     expect(cancelSeriesBody.refundedCredits).toBe(3);
     expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
+    const remainingSeriesLessons = (await store.listPerformances({ customerId: student.id })).filter(
+      (p) => p.series_id === createdSeries.series.id,
+    );
+    expect(remainingSeriesLessons).toHaveLength(0);
   });
 
   it("handles full Sheet transition matrix (paid->unpaid cross-year revert, unpaid->waived->unpaid, deleteCustomer unpaid cleanup)", async () => {

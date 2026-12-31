@@ -1072,6 +1072,40 @@ describe("React CRM client", () => {
         };
         return jsonResponse({ ok: true });
       }
+      if (method === "POST" && /^\/api\/recurring-series\/\d+\/cancel-from-date$/.test(url)) {
+        const parts = url.split("/");
+        const seriesId = Number(parts[3]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as { from_date: string };
+        const toDelete = (state.performances ?? []).filter(
+          (p) => p.series_id === seriesId && p.event_date >= body.from_date && p.status === "scheduled",
+        );
+        const deletedIds = new Set(toDelete.map((p) => p.id));
+        state = {
+          ...state,
+          performances: (state.performances ?? []).filter((p) => !deletedIds.has(p.id)),
+        };
+        return jsonResponse({
+          series: {
+            id: seriesId,
+            customer_id: toDelete[0]?.customer_id ?? 1,
+            customer_name: toDelete[0]?.customer_name ?? "",
+            product_key: "vocal_lesson",
+            weekday: 0,
+            event_time: "17:00",
+            duration_minutes: 45,
+            location: "",
+            price_ils: 200,
+            start_date: body.from_date,
+            end_date: body.from_date,
+            notes: "",
+            active: false,
+            created_at: "2026-12-01T10:00:00",
+            updated_at: "2026-12-15T12:15:00",
+          },
+          canceledCount: toDelete.length,
+          refundedCredits: 0,
+        });
+      }
       return jsonResponse({ error: `Unhandled ${method} ${url}` }, 404);
     });
 
@@ -4654,6 +4688,183 @@ describe("React CRM client", () => {
       );
     expect(clearAllCall).toBeTruthy();
     expect(JSON.parse(String((clearAllCall![1] as RequestInit).body))).toEqual({});
+  });
+
+  it("unifies the recurring lesson delete button with the 'this lesson onwards' scope and deletes a lesson when canceled", async () => {
+    const user = userEvent.setup();
+    const today = new Date();
+    const fmt = (offsetDays: number) => {
+      const d = new Date(today.getTime() + offsetDays * 86_400_000);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    };
+    const date1 = fmt(1);
+    const date2 = fmt(8);
+    const date3 = fmt(15);
+
+    state.performances = [
+      {
+        id: 501,
+        customer_id: 2,
+        customer_name: "אורי לוי",
+        customer_phone: "052-5556677",
+        customer_organization: "",
+        event_kind: "lesson",
+        event_date: date1,
+        event_time: "17:00",
+        duration_minutes: 45,
+        product_key: "vocal_lesson",
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        series_id: 77,
+        series_original_date: date1,
+        series_exception: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        paid_at: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 502,
+        customer_id: 2,
+        customer_name: "אורי לוי",
+        customer_phone: "052-5556677",
+        customer_organization: "",
+        event_kind: "lesson",
+        event_date: date2,
+        event_time: "17:00",
+        duration_minutes: 45,
+        product_key: "vocal_lesson",
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        series_id: 77,
+        series_original_date: date2,
+        series_exception: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        paid_at: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
+      {
+        id: 503,
+        customer_id: 2,
+        customer_name: "אורי לוי",
+        customer_phone: "052-5556677",
+        customer_organization: "",
+        event_kind: "lesson",
+        event_date: date3,
+        event_time: "17:00",
+        duration_minutes: 45,
+        product_key: "vocal_lesson",
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        series_id: 77,
+        series_original_date: date3,
+        series_exception: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        paid_at: null,
+        created_at: "2026-12-01T10:00:00",
+        updated_at: null,
+      },
+    ];
+
+    render(<App />);
+    expect(await screen.findByText("הפקות מוזיקה")).toBeTruthy();
+
+    // Navigate to Performances/Lessons list view and open the 2nd recurring lesson
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await user.click(document.getElementById("perfViewListBtn")!);
+    const editButtons = await screen.findAllByRole("button", { name: "ערוך" });
+    expect(editButtons.length).toBe(3);
+    await user.click(editButtons[1]!);
+
+    const perfDlg = document.getElementById("performanceDlg")!;
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+
+    // Only ONE delete button exists ("מחק שיעור זה"); no redundant second cancel-series button
+    const deleteBtn = document.getElementById("deletePerformanceBtn")!;
+    expect(deleteBtn.textContent).toContain("מחק שיעור זה");
+    expect(within(perfDlg).queryByRole("button", { name: /בטל משיעור זה ואילך/ })).toBeNull();
+    expect(perfDlg.querySelectorAll(".dlg-actions .danger-subtle").length).toBe(1);
+
+    // Selecting "שיעור זה ואילך" transforms the single delete button into "מחק שיעור זה ואילך"
+    await user.click(within(perfDlg).getByLabelText(/שיעור זה ואילך/));
+    expect(deleteBtn.textContent).toContain("מחק שיעור זה ואילך");
+    expect(perfDlg.querySelectorAll(".dlg-actions .danger-subtle").length).toBe(1);
+
+    // Clicking the unified delete button confirms and calls cancel-from-date to delete occ #2 & #3
+    await user.click(deleteBtn);
+    const confirmDlg = document.getElementById("confirmDlg")!;
+    expect(confirmDlg.hasAttribute("open")).toBe(true);
+    await user.click(within(confirmDlg).getByRole("button", { name: "מחק שיעור זה ואילך" }));
+
+    await waitFor(() => {
+      expect(state.performances?.length).toBe(1);
+    });
+    expect(state.performances?.[0]?.id).toBe(501);
+    const cancelSeriesCall = [...fetchMock.mock.calls]
+      .reverse()
+      .find(
+        ([url, init]) =>
+          String(url) === "/api/recurring-series/77/cancel-from-date" &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+    expect(cancelSeriesCall).toBeTruthy();
+    expect(JSON.parse(String((cancelSeriesCall![1] as RequestInit).body))).toEqual({
+      from_date: date2,
+    });
+
+    // Now edit the remaining lesson (#501), choose status "בוטל", and save -> confirms & DELETEs it
+    const remainingEditBtns = await screen.findAllByRole("button", { name: "ערוך" });
+    expect(remainingEditBtns.length).toBe(1);
+    await user.click(remainingEditBtns[0]!);
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+
+    const statusGroup = within(perfDlg).getByRole("radiogroup", { name: "סטטוס האירוע" });
+    await user.click(within(statusGroup).getByRole("radio", { name: "בוטל" }));
+    expect(within(perfDlg).getByText(/תמחק את השיעור לצמיתות/)).toBeTruthy();
+
+    await user.click(within(perfDlg).getByRole("button", { name: "שמור שינויים" }));
+    expect(confirmDlg.hasAttribute("open")).toBe(true);
+    await user.click(within(confirmDlg).getByRole("button", { name: "מחק שיעור" }));
+
+    await waitFor(() => {
+      expect(state.performances?.length).toBe(0);
+    });
+    const deleteSingleCall = [...fetchMock.mock.calls]
+      .reverse()
+      .find(
+        ([url, init]) =>
+          String(url) === "/api/performances/501" &&
+          (init as RequestInit | undefined)?.method === "DELETE",
+      );
+    expect(deleteSingleCall).toBeTruthy();
   });
 });
 

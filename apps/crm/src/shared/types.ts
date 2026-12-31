@@ -141,6 +141,9 @@ export interface Performance {
   paid_at?: string | null;
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
+  payment_request_doc_id?: number | null;
+  payment_request_doc_number?: number | null;
+  payment_request_issued_at?: string | null;
   payment_link_sent_at?: string | null;
   payment_reminder_before_sent_at?: string | null;
   payment_reminder_after_sent_at?: string | null;
@@ -270,6 +273,9 @@ export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
  * Sumit document IDs while remaining valid positive integers across all API/MCP endpoints.
  */
 export const MANUAL_RECEIPT_DOC_ID_BASE = 900_000_000_000_000;
+
+/** Sumit DocumentType enum value for דרישת תשלום (PaymentRequest). */
+export const SUMIT_DOC_TYPE_PAYMENT_REQUEST = 13 as const;
 
 export interface SumitReceiptRecord {
   doc_id: number;

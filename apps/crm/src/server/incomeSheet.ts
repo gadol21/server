@@ -74,6 +74,8 @@ export interface SheetMarkPaidInput {
   targetTab: string;
   receivedText: string;
   receiptIssued: string;
+  /** Optional Col F ("הנפקתי דרישת תשלום?") override; omitted preserves the existing cell. */
+  paymentRequestIssued?: string;
   grossAmount?: number | null;
   netAmount?: number | null;
   customer?: string;
@@ -96,6 +98,7 @@ export interface IncomeSheetClient {
   appendPaidRow(row: SheetPaidRowInput): Promise<void>;
   updateUnpaidRow(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
   updatePaidRow(locator: SheetRowLocator, next: SheetPaidRowUpdateInput): Promise<boolean>;
+  setPaymentRequestIssued(locator: SheetRowLocator, issued: string): Promise<boolean>;
   markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean>;
   revertRowToUnpaid(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
   deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number>;
@@ -289,6 +292,9 @@ export class NoopIncomeSheetClient implements IncomeSheetClient {
     return false;
   }
   async updatePaidRow(): Promise<boolean> {
+    return false;
+  }
+  async setPaymentRequestIssued(): Promise<boolean> {
     return false;
   }
   async markRowPaid(): Promise<boolean> {
@@ -984,6 +990,32 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
     });
   }
 
+  /**
+   * Updates only Col F ("הנפקתי דרישת תשלום?") on the matching row (preferring an unpaid row,
+   * falling back to any matching row) without modifying payment status, amounts, formulas, or formatting.
+   */
+  async setPaymentRequestIssued(locator: SheetRowLocator, issued: string): Promise<boolean> {
+    return this.withWriteLock(async () => {
+      const tabMeta = await this.getExistingSheetMeta(locator.tab);
+      if (!tabMeta) return false;
+      const rows = await this.readGrid(locator.tab);
+      let idx = findDynamicRowIndex(rows, locator, new Set(), { unpaidOnly: true });
+      if (idx < 1) {
+        idx = findDynamicRowIndex(rows, locator);
+      }
+      if (idx < 1) return false;
+      const rowNum = idx + 1;
+      const range = encodeURIComponent(`${quoteTab(locator.tab)}!F${rowNum}`);
+      await this.sheetsRequest(`/values/${range}?valueInputOption=USER_ENTERED`, {
+        method: "PUT",
+        body: JSON.stringify({
+          values: [[sanitizeSheetText(issued)]],
+        }),
+      });
+      return true;
+    });
+  }
+
   async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean> {
     return this.withWriteLock(async () => {
       if (locator.tab === paid.targetTab) {
@@ -1011,7 +1043,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
                 paid.netAmount !== undefined && paid.netAmount !== null
                   ? paid.netAmount
                   : (existingRow[4] ?? ""),
-                existingRow[5] ?? "",
+                paid.paymentRequestIssued || (existingRow[5] ?? ""),
                 sanitizeSheetText(paid.receiptIssued || (existingRow[6] ?? "")),
                 sanitizeSheetText(existingRow[7] ?? paid.title ?? locator.title ?? ""),
                 sanitizeSheetText(paid.eventDate || existingRow[8] || locator.date),
@@ -1073,7 +1105,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
                 paid.netAmount !== undefined && paid.netAmount !== null
                   ? paid.netAmount
                   : (existingDestRow[4] ?? existingSourceRow[4] ?? ""),
-                existingDestRow[5] || existingSourceRow[5] || "",
+                paid.paymentRequestIssued || existingDestRow[5] || existingSourceRow[5] || "",
                 sanitizeSheetText(
                   paid.receiptIssued || existingDestRow[6] || existingSourceRow[6] || "",
                 ),
@@ -1119,7 +1151,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
             title: existingSourceRow[7] || paid.title || locator.title || "",
             eventDate: paid.eventDate || existingSourceRow[8] || locator.date,
             preservedColC: existingSourceRow[2] ?? "",
-            preservedColF: existingSourceRow[5] ?? "",
+            preservedColF: paid.paymentRequestIssued || (existingSourceRow[5] ?? ""),
           }),
           false,
         );

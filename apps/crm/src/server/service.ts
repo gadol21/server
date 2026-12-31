@@ -11,6 +11,7 @@ import {
   findPendingReceiptsForCustomer,
   formatReceiptNumberLabel,
   isManualReceipt,
+  isPaymentRequestDoc,
   receiptToPaymentSource,
 } from "../shared/pendingReceipts.js";
 import type {
@@ -154,6 +155,7 @@ export type CrmStorePort = Pick<
   | "updateRecurringSeriesFromDate"
   | "cancelRecurringSeriesFromDate"
   | "markPerformancePayment"
+  | "markPerformancePaymentRequest"
   | "markPerformancePaymentLinkSent"
   | "markPerformanceReminderSent"
   | "dismissPerformanceReminder"
@@ -182,6 +184,7 @@ export type CrmStorePort = Pick<
   | "listPendingSumitReceipts"
   | "getMaxSumitDocId"
   | "listPerformancesBySumitDocId"
+  | "listPerformancesByPaymentRequestDocId"
   | "insertSumitReceipt"
   | "insertManualReceipt"
   | "deleteManualReceipt"
@@ -847,6 +850,7 @@ export class CrmService {
         netAmount: desc.amount,
         title: desc.title,
         eventDate: desc.date,
+        ...(fresh.payment_request_doc_id ? { preservedColF: "כן" } : {}),
       });
       await this.store.updatePerformanceSheetSync(fresh.id, {
         sheet_synced_at: nowIso(this.store.tz),
@@ -1129,6 +1133,8 @@ export class CrmService {
     const customer = opts.customerOverride?.trim() || desc.customer;
     const locator = opts.locatorOverride !== undefined ? opts.locatorOverride : this.locatorOf(p, cfg);
 
+    const paymentRequestIssued = p.payment_request_doc_id ? "כן" : undefined;
+
     try {
       let updated = false;
       if (locator) {
@@ -1136,6 +1142,7 @@ export class CrmService {
           targetTab,
           receivedText,
           receiptIssued,
+          paymentRequestIssued,
           grossAmount: amount,
           netAmount: amount,
           customer,
@@ -1153,6 +1160,7 @@ export class CrmService {
           receiptIssued,
           title: desc.title,
           eventDate: desc.date,
+          ...(paymentRequestIssued ? { preservedColF: paymentRequestIssued } : {}),
         });
       }
       await this.store.updatePerformanceSheetSync(p.id, {
@@ -1168,6 +1176,83 @@ export class CrmService {
       const warning = await this.recordSheetWarning(
         p.customer_id,
         `סימון תשלום עבור ${p.customer_name}`,
+        err,
+      );
+      return { ok: false, warning };
+    }
+  }
+
+  private async syncPaymentRequestIssuedToSheet(
+    p: Performance,
+    cfg: RuntimeConfig,
+    issued: "כן" | "",
+    opts: { throwOnError?: boolean } = {},
+  ): Promise<{
+    ok: boolean;
+    warning?: string;
+    sheetSync?: {
+      sheet_synced_at: string;
+      sheet_row_tab: string;
+      sheet_row_customer: string;
+      sheet_row_date: string;
+      sheet_row_title: string;
+    };
+  }> {
+    if (!this.incomeSheet.enabled) return { ok: false };
+    const desc = buildSheetRowDescriptor(p, cfg);
+    const primary = this.locatorOf(p, cfg);
+    const locators: SheetRowLocator[] = primary
+      ? [primary, ...this.buildFallbackSheetLocators(p, desc, primary, true)]
+      : [];
+
+    try {
+      let updated = false;
+      for (const loc of locators) {
+        if (await this.incomeSheet.setPaymentRequestIssued(loc, issued)) {
+          updated = true;
+          break;
+        }
+      }
+      if (
+        !updated &&
+        issued === "כן" &&
+        p.status !== "canceled" &&
+        (p.payment_status ?? "unpaid") === "unpaid" &&
+        !p.sheet_consolidated_by_doc_id
+      ) {
+        // Row was not yet in the Sheet (e.g. future recurring lesson >7d out or unsynced): append it with Col F = "כן".
+        const tab = desc.year || this.resolveYearTab(p.event_date);
+        await this.incomeSheet.appendUnpaidRow({
+          tab,
+          customer: desc.customer,
+          grossAmount: desc.amount,
+          netAmount: desc.amount,
+          title: desc.title,
+          eventDate: desc.date,
+          preservedColF: "כן",
+        });
+        const sheetSync = {
+          sheet_synced_at: nowIso(this.store.tz),
+          sheet_row_tab: tab,
+          sheet_row_customer: desc.customer,
+          sheet_row_date: desc.date,
+          sheet_row_title: desc.title,
+        };
+        await this.store.updatePerformanceSheetSync(p.id, sheetSync);
+        this.sheetSweepBackoffUntilMs = 0;
+        return { ok: true, sheetSync };
+      }
+      if (updated) {
+        this.sheetSweepBackoffUntilMs = 0;
+      }
+      return { ok: updated };
+    } catch (err) {
+      if (opts.throwOnError) throw err;
+      const warning = await this.recordSheetWarning(
+        p.customer_id,
+        issued === "כן"
+          ? `סימון דרישת תשלום באקסל עבור ${p.customer_name}`
+          : `ניקוי סימון דרישת תשלום באקסל עבור ${p.customer_name}`,
         err,
       );
       return { ok: false, warning };
@@ -3672,21 +3757,29 @@ export class CrmService {
           continue;
         }
 
+        const paymentRequest = isPaymentRequestDoc(receipt);
         const openUnpaid = await this.store.listPerformances({ paymentStatus: "unpaid" });
         const det = findDeterministicMatch(receipt, customers, openUnpaid);
 
         if (det.matched && det.performance) {
-          await this.autoMatchSumitReceiptEvents(receipt, [det.performance], cfg, {
-            source: "deterministic",
-            reason: det.reason,
-          });
+          if (paymentRequest) {
+            await this.autoMatchSumitPaymentRequestEvents(receipt, [det.performance], cfg, {
+              source: "deterministic",
+              reason: det.reason,
+            });
+          } else {
+            await this.autoMatchSumitReceiptEvents(receipt, [det.performance], cfg, {
+              source: "deterministic",
+              reason: det.reason,
+            });
+          }
           ingested += 1;
           autoMatched += 1;
           continue;
         }
 
         // Ambiguous, bundle/כרטיסייה, parent-name variant, or unmatched -> ask Gemini AI.
-        // If AI returns a high-confidence `match_events` whose event prices sum to the receipt amount,
+        // If AI returns a high-confidence `match_events` whose event prices sum to the document amount,
         // auto-match without requiring manual approval; otherwise queue for review.
         const { suggestion: aiSuggestion, error: aiError } = await runReceiptAiCorrelator(
           this.aiCorrelator,
@@ -3708,10 +3801,17 @@ export class CrmService {
             freshOpenUnpaid,
           );
           if (aiAutoMatch) {
-            await this.autoMatchSumitReceiptEvents(receipt, aiAutoMatch.performances, cfg, {
-              source: "ai",
-              aiSuggestion,
-            });
+            if (paymentRequest) {
+              await this.autoMatchSumitPaymentRequestEvents(receipt, aiAutoMatch.performances, cfg, {
+                source: "ai",
+                aiSuggestion,
+              });
+            } else {
+              await this.autoMatchSumitReceiptEvents(receipt, aiAutoMatch.performances, cfg, {
+                source: "ai",
+                aiSuggestion,
+              });
+            }
             ingested += 1;
             autoMatched += 1;
             continue;
@@ -3740,7 +3840,9 @@ export class CrmService {
           sheet_synced_at: null,
           resolved_at: null,
         });
-        const reviewText = `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || "לקוח"}) ממתינה לאישור התאמה`;
+        const reviewText = paymentRequest
+          ? `דרישת תשלום ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || "לקוח"}) ממתינה לבחירת התאמה`
+          : `קבלה ${receiptLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || "לקוח"}) ממתינה לאישור התאמה`;
         const reviewNotifId = await this.store.notifyWithId(
           aiSuggestion?.customer_id ?? det.customer_id,
           "sumit_review",
@@ -3749,7 +3851,9 @@ export class CrmService {
         await this.dispatchNotificationSink({
           notificationId: reviewNotifId,
           kind: "sumit_review",
-          title: `קבלה לאישור מ-Sumit (₪${amountShekels})`,
+          title: paymentRequest
+            ? `דרישת תשלום לאישור מ-Sumit (₪${amountShekels})`
+            : `קבלה לאישור מ-Sumit (₪${amountShekels})`,
           body: reviewText,
           customerId: aiSuggestion?.customer_id ?? det.customer_id,
           actionUrl: "/?sumitReview=1",
@@ -3765,13 +3869,16 @@ export class CrmService {
           continue;
         }
         errors += 1;
-        console.error(`[sumit] failed to ingest receipt doc_id=${receipt.doc_id}:`, msg);
-        const errText = `קליטת קבלת Sumit #${receipt.number ?? receipt.doc_id} נכשלה: ${msg}`;
+        console.error(`[sumit] failed to ingest doc_id=${receipt.doc_id}:`, msg);
+        const docKindLabel = isPaymentRequestDoc(receipt) ? "דרישת תשלום" : "קבלת";
+        const errText = `קליטת ${docKindLabel} Sumit #${receipt.number ?? receipt.doc_id} נכשלה: ${msg}`;
         await this.store.notifyOnceIfUnread(null, "error", errText).catch(() => {});
         await this.dispatchNotificationSink({
           notificationId: 0,
           kind: "error",
-          title: "שגיאה בקליטת קבלה מ-Sumit",
+          title: isPaymentRequestDoc(receipt)
+            ? "שגיאה בקליטת דרישת תשלום מ-Sumit"
+            : "שגיאה בקליטת קבלה מ-Sumit",
           body: errText,
           customerId: null,
           actionUrl: "/?sumitReview=1",
@@ -3788,6 +3895,115 @@ export class CrmService {
       refunds,
       errors,
     };
+  }
+
+  private async autoMatchSumitPaymentRequestEvents(
+    receipt: IncomingSumitReceipt,
+    targets: readonly Performance[],
+    cfg: RuntimeConfig,
+    origin:
+      | { source: "deterministic"; reason: string }
+      | { source: "ai"; aiSuggestion: SumitAiSuggestion },
+  ): Promise<void> {
+    const firstTarget = targets[0]!;
+    const amountShekels = Math.abs(receipt.total_agorot) / 100;
+    const docLabel = receipt.number ? `#${receipt.number}` : `#${receipt.doc_id}`;
+    const aiSuggestion = origin.source === "ai" ? origin.aiSuggestion : null;
+
+    await this.store.withTransaction(async (conn) => {
+      for (const target of targets) {
+        await this.store.markPerformancePaymentRequest(
+          target.id,
+          {
+            payment_request_doc_id: receipt.doc_id,
+            payment_request_doc_number: receipt.number ?? null,
+            payment_request_issued_at: receipt.date,
+          },
+          conn,
+        );
+      }
+    });
+
+    const sheetWarnings: string[] = [];
+    let anySheetSynced = false;
+    for (const target of targets) {
+      const sheetRes = await this.syncPaymentRequestIssuedToSheet(target, cfg, "כן");
+      if (sheetRes.ok) anySheetSynced = true;
+      if (sheetRes.warning) sheetWarnings.push(sheetRes.warning);
+    }
+    const sheetSyncedAt = anySheetSynced ? nowIso(this.store.tz) : null;
+    const sheetWarning = sheetWarnings.length > 0 ? sheetWarnings.join(" · ") : undefined;
+
+    let baseNote: string;
+    if (origin.source === "deterministic") {
+      baseNote = `דרישת תשלום הותאמה אוטומטית (${origin.reason})`;
+    } else {
+      const aiReasonSuffix = origin.aiSuggestion.reason.trim()
+        ? `: ${origin.aiSuggestion.reason.trim()}`
+        : "";
+      baseNote =
+        targets.length > 1
+          ? `דרישת תשלום הותאמה אוטומטית ע״י AI ל-${targets.length} מפגשים (ודאות גבוהה${aiReasonSuffix})`
+          : `דרישת תשלום הותאמה אוטומטית ע״י AI (ודאות גבוהה${aiReasonSuffix})`;
+    }
+    const resolutionNote = sheetWarning
+      ? `${baseNote} – אך עדכון האקסל נכשל: ${sheetWarning}`
+      : baseNote;
+
+    const firstDesc = buildSheetRowDescriptor(firstTarget, cfg);
+    const firstTab = firstTarget.sheet_row_tab || firstDesc.year || this.resolveYearTab(firstTarget.event_date);
+
+    await this.store.insertSumitReceipt({
+      doc_id: receipt.doc_id,
+      doc_number: receipt.number ?? null,
+      doc_date: receipt.date,
+      customer_name: receipt.customer,
+      customer_phone: receipt.customer_phone ?? null,
+      customer_email: receipt.customer_email ?? null,
+      description: receipt.description ?? "",
+      total_agorot: receipt.total_agorot,
+      doc_type: receipt.doc_type,
+      is_credit: false,
+      items: receipt.items,
+      status: "auto_matched",
+      matched_customer_id: firstTarget.customer_id,
+      matched_performance_ids: targets.map((t) => t.id),
+      ai_suggestion: aiSuggestion,
+      resolution_note: resolutionNote,
+      resolution_action: "match_events",
+      bundle_lesson_count: null,
+      sheet_synced_at: sheetSyncedAt,
+      sheet_row_tab: sheetSyncedAt ? firstTab : null,
+      sheet_row_customer: sheetSyncedAt ? (firstTarget.sheet_row_customer || firstDesc.customer) : null,
+      sheet_row_date: sheetSyncedAt ? (firstTarget.sheet_row_date || firstDesc.date) : null,
+      sheet_row_title: sheetSyncedAt ? (firstTarget.sheet_row_title || firstDesc.title) : null,
+      resolved_at: nowIso(this.store.tz),
+    });
+
+    const matchedKind = sheetWarning ? "error" : "sumit_matched";
+    const matchOrigin = origin.source === "ai" ? "הותאמה אוטומטית ע״י AI" : "הותאמה אוטומטית";
+    const matchedText = sheetWarning
+      ? `דרישת תשלום ${docLabel} מ-Sumit (₪${amountShekels}) קושרה ב-CRM, אך עדכון האקסל נכשל: ${sheetWarning}`
+      : targets.length > 1
+        ? `דרישת תשלום ${docLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || firstTarget.customer_name}) ${matchOrigin} ל-${targets.length} מפגשים וסומנה 'כן' באקסל`
+        : `דרישת תשלום ${docLabel} מ-Sumit (₪${amountShekels}, ${receipt.customer || firstTarget.customer_name}) ${matchOrigin} וסומנה 'כן' באקסל`;
+    const matchedNotifId = await this.store.notifyWithId(
+      firstTarget.customer_id,
+      matchedKind,
+      matchedText,
+    );
+    await this.dispatchNotificationSink({
+      notificationId: matchedNotifId,
+      kind: matchedKind,
+      title: sheetWarning
+        ? `שגיאה בעדכון אקסל לדרישת תשלום (₪${amountShekels})`
+        : `דרישת תשלום סומנה: ₪${amountShekels} · ${receipt.customer || firstTarget.customer_name}`,
+      body: matchedText,
+      customerId: firstTarget.customer_id,
+      actionUrl: `/?customer=${firstTarget.customer_id}`,
+      tag: `crm-sumit-matched-${receipt.doc_id}`,
+      dedupeKey: `sumit_matched:${receipt.doc_id}`,
+    });
   }
 
   private async autoMatchSumitReceiptEvents(
@@ -3861,6 +4077,7 @@ export class CrmService {
         aiSuggestion?.sheet_title?.trim() ||
         `${defaultItemTitle} (${targets.length} מפגשים – ${firstTarget.customer_name})`
       ).slice(0, 255);
+      const hasPaymentRequest = targets.some((t) => Boolean(t.payment_request_doc_id));
 
       if (this.incomeSheet.enabled) {
         const locators = targets
@@ -3876,6 +4093,7 @@ export class CrmService {
             receiptIssued: "כן",
             title: consolidatedTitle,
             eventDate: paidDateFormatted,
+            ...(hasPaymentRequest ? { preservedColF: "כן" } : {}),
           });
           sheetSyncedAt = nowIso(this.store.tz);
           sheetRowDate = paidDateFormatted;
@@ -4015,6 +4233,9 @@ export class CrmService {
     if (receipt.status === "refund_notice" && input.action !== "ignore") {
       throw new ApiError("זיכוי מ-Sumit דורש טיפול ידני – ניתן רק לסמן כטופל", 400);
     }
+    if (isPaymentRequestDoc(receipt)) {
+      return this.resolveSumitPaymentRequestLocked(docId, receipt, cfg, input);
+    }
 
     const amountShekels = Math.abs(receipt.total_agorot) / 100;
     const paidDateFormatted = formatSheetDate(receipt.doc_date);
@@ -4137,6 +4358,7 @@ export class CrmService {
                 targetTab: receiptTab,
                 receivedText: sheetReceivedText,
                 receiptIssued: "כן",
+                paymentRequestIssued: single.payment_request_doc_id ? "כן" : undefined,
                 grossAmount: amountShekels,
                 netAmount: amountShekels,
                 customer,
@@ -4154,6 +4376,7 @@ export class CrmService {
                 receiptIssued: "כן",
                 title: desc.title,
                 eventDate: desc.date,
+                ...(single.payment_request_doc_id ? { preservedColF: "כן" } : {}),
               });
             }
             sheetSyncedAt = nowIso(this.store.tz);
@@ -4232,6 +4455,7 @@ export class CrmService {
         `${defaultItemTitle} (${events.length} מפגשים – ${firstEvent.customer_name})`;
 
       if (this.incomeSheet.enabled) {
+        const hasPaymentRequest = events.some((e) => Boolean(e.payment_request_doc_id));
         try {
           await this.incomeSheet.appendPaidRow({
             tab: receiptTab,
@@ -4242,6 +4466,7 @@ export class CrmService {
             receiptIssued: "כן",
             title: consolidatedTitle,
             eventDate: paidDateFormatted,
+            ...(hasPaymentRequest ? { preservedColF: "כן" } : {}),
           });
           sheetSyncedAt = nowIso(this.store.tz);
         } catch (err) {
@@ -4434,6 +4659,200 @@ export class CrmService {
     return sheetWarning ? { ...resolved, sheet_warning: sheetWarning } : resolved;
   }
 
+  private async resolveSumitPaymentRequestLocked(
+    docId: number,
+    receipt: SumitReceiptRecord,
+    cfg: RuntimeConfig,
+    input: {
+      action: SumitAiAction;
+      customer_id?: number | null;
+      performance_ids?: number[];
+      note?: string;
+    },
+  ): Promise<SumitReceiptRecord & { sheet_warning?: string }> {
+    if (input.action === "ignore") {
+      return this.store.withTransaction(async (conn) => {
+        const locked = await this.store.getSumitReceiptForUpdate(docId, conn);
+        if (!locked) throw new ApiError("דרישת התשלום לא נמצאה", 404);
+        if (locked.status !== "pending_review") {
+          throw new ApiError("דרישת התשלום כבר טופלה בעבר – לא ניתן לבצע שוב", 409);
+        }
+        return this.store.updateSumitReceiptResolution(
+          docId,
+          {
+            status: "ignored",
+            matched_customer_id: null,
+            matched_performance_ids: [],
+            resolution_note: input.note?.trim() || "סומן כהתעלם",
+            resolution_action: "ignore",
+            bundle_lesson_count: null,
+            sheet_row_tab: null,
+            sheet_row_customer: null,
+            sheet_row_date: null,
+            sheet_row_title: null,
+          },
+          conn,
+        );
+      });
+    }
+
+    if (input.action !== "match_events") {
+      throw new ApiError(
+        "דרישת תשלום ניתן לשייך רק לאירוע/שיעורים קיימים או לסמן כהתעלמות",
+        400,
+      );
+    }
+
+    const ids = Array.from(new Set(input.performance_ids ?? []));
+    if (ids.length === 0) {
+      throw new ApiError("יש לבחור לפחות אירוע או שיעור אחד להתאמה", 400);
+    }
+
+    const events: Performance[] = [];
+    for (const pid of ids) {
+      const ev = await this.store.getPerformance(pid);
+      if (ev.status === "canceled") {
+        throw new ApiError(`לא ניתן לשייך דרישת תשלום לאירוע מבוטל (${ev.event_date})`, 409);
+      }
+      if (ev.payment_request_doc_id && ev.payment_request_doc_id !== docId) {
+        throw new ApiError(
+          `לאירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר משויכת דרישת תשלום אחרת`,
+          409,
+        );
+      }
+      events.push(ev);
+    }
+
+    let sheetSyncedAt: string | null = null;
+    if (this.incomeSheet.enabled) {
+      try {
+        let anySynced = false;
+        for (const ev of events) {
+          const res = await this.syncPaymentRequestIssuedToSheet(ev, cfg, "כן", {
+            throwOnError: true,
+          });
+          if (res.ok) anySynced = true;
+        }
+        if (anySynced) {
+          sheetSyncedAt = nowIso(this.store.tz);
+        }
+      } catch (err) {
+        throw new ApiError(
+          `עדכון עמודת "הנפקתי דרישת תשלום?" באקסל נכשל (דרישת התשלום נשארה ממתינה לאישור): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+          502,
+        );
+      }
+    }
+
+    const firstEvent = events[0]!;
+    const firstDesc = buildSheetRowDescriptor(firstEvent, cfg);
+    const firstTab =
+      firstEvent.sheet_row_tab || firstDesc.year || this.resolveYearTab(firstEvent.event_date);
+
+    return this.store.withTransaction(async (conn) => {
+      const locked = await this.store.getSumitReceiptForUpdate(docId, conn);
+      if (!locked) throw new ApiError("דרישת התשלום לא נמצאה", 404);
+      if (locked.status !== "pending_review") {
+        throw new ApiError("דרישת התשלום כבר טופלה בעבר – לא ניתן לבצע שוב", 409);
+      }
+      for (const ev of events) {
+        await this.store.markPerformancePaymentRequest(
+          ev.id,
+          {
+            payment_request_doc_id: receipt.doc_id,
+            payment_request_doc_number: receipt.doc_number,
+            payment_request_issued_at: receipt.doc_date,
+          },
+          conn,
+        );
+      }
+      return this.store.updateSumitReceiptResolution(
+        docId,
+        {
+          status: "approved",
+          matched_customer_id: firstEvent.customer_id,
+          matched_performance_ids: events.map((e) => e.id),
+          resolution_note:
+            input.note?.trim() ||
+            (events.length > 1
+              ? `דרישת תשלום אושרה ל-${events.length} מפגשים וסומנה 'כן' באקסל`
+              : "דרישת תשלום הותאמה ואושרה ידנית"),
+          resolution_action: "match_events",
+          bundle_lesson_count: null,
+          sheet_synced_at: sheetSyncedAt,
+          sheet_row_tab: sheetSyncedAt ? firstTab : null,
+          sheet_row_customer: sheetSyncedAt
+            ? firstEvent.sheet_row_customer || firstDesc.customer
+            : null,
+          sheet_row_date: sheetSyncedAt ? firstEvent.sheet_row_date || firstDesc.date : null,
+          sheet_row_title: sheetSyncedAt ? firstEvent.sheet_row_title || firstDesc.title : null,
+        },
+        conn,
+      );
+    });
+  }
+
+  private async unassignSumitPaymentRequestLocked(
+    docId: number,
+    cfg: RuntimeConfig,
+    input: { note?: string } = {},
+  ): Promise<SumitReceiptRecord & { sheet_warning?: string }> {
+    const { previousReceipt, updatedReceipt, unlinkedPerfs } = await this.store.withTransaction(
+      async (conn) => {
+        const locked = await this.store.getSumitReceiptForUpdate(docId, conn);
+        if (!locked) throw new ApiError("דרישת התשלום לא נמצאה", 404);
+        if (locked.status === "pending_review") {
+          throw new ApiError("דרישת התשלום כבר ממתינה לאישור ואינה משויכת", 409);
+        }
+
+        const linkedPerfs = await this.store.listPerformancesByPaymentRequestDocId(docId, conn, {
+          forUpdate: true,
+        });
+        for (const prevPerf of linkedPerfs) {
+          await this.store.markPerformancePaymentRequest(
+            prevPerf.id,
+            {
+              payment_request_doc_id: null,
+              payment_request_doc_number: null,
+              payment_request_issued_at: null,
+            },
+            conn,
+          );
+        }
+        const reset = await this.store.resetSumitReceiptToPending(
+          docId,
+          {
+            status: "pending_review",
+            resolution_note: input.note?.trim() || "דרישת התשלום הוחזרה להמתנה",
+          },
+          conn,
+        );
+        return {
+          previousReceipt: locked,
+          updatedReceipt: reset,
+          unlinkedPerfs: linkedPerfs,
+        };
+      },
+    );
+
+    const sheetWarnings: string[] = [];
+    if (this.incomeSheet.enabled && previousReceipt.status !== "ignored") {
+      for (const prevPerf of unlinkedPerfs) {
+        const res = await this.syncPaymentRequestIssuedToSheet(prevPerf, cfg, "");
+        if (res.warning) sheetWarnings.push(res.warning);
+      }
+    }
+
+    console.log(
+      `[sumit] unassigned payment_request doc_id=${docId} prev_status=${previousReceipt.status} unlinked_events=${unlinkedPerfs.length}`,
+    );
+
+    const sheetWarning = sheetWarnings.length > 0 ? sheetWarnings.join(" · ") : undefined;
+    return sheetWarning ? { ...updatedReceipt, sheet_warning: sheetWarning } : updatedReceipt;
+  }
+
   private inferReceiptBundleLessonCount(
     receipt: SumitReceiptRecord,
     linkedPerfs: readonly Performance[],
@@ -4483,7 +4902,14 @@ export class CrmService {
       credit_warning?: string;
     }
   > {
-    const cfg = await this.store.loadRuntimeConfig();
+    const [cfg, existing] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getSumitReceipt(docId),
+    ]);
+    if (!existing) throw new ApiError("הקבלה לא נמצאה", 404);
+    if (isPaymentRequestDoc(existing)) {
+      return this.unassignSumitPaymentRequestLocked(docId, cfg, input);
+    }
 
     const {
       previousReceipt,
@@ -4752,6 +5178,14 @@ export class CrmService {
       throw new ApiError("זיכוי מ-Sumit דורש טיפול ידני – ניתן רק לסמן כטופל", 400);
     }
 
+    const paymentRequest = isPaymentRequestDoc(receipt);
+    if (paymentRequest && input.action !== "match_events" && input.action !== "ignore") {
+      throw new ApiError(
+        "דרישת תשלום ניתן לשייך רק לאירוע/שיעורים קיימים או לסמן כהתעלמות",
+        400,
+      );
+    }
+
     // Pre-validate the new target BEFORE reverting the previous assignment so invalid requests leave everything untouched.
     if (input.action === "match_events") {
       const ids = Array.from(new Set(input.performance_ids ?? []));
@@ -4761,9 +5195,21 @@ export class CrmService {
       for (const pid of ids) {
         const ev = await this.store.getPerformance(pid);
         if (ev.status === "canceled") {
-          throw new ApiError(`לא ניתן לשייך קבלה לאירוע מבוטל (${ev.event_date})`, 409);
+          throw new ApiError(
+            paymentRequest
+              ? `לא ניתן לשייך דרישת תשלום לאירוע מבוטל (${ev.event_date})`
+              : `לא ניתן לשייך קבלה לאירוע מבוטל (${ev.event_date})`,
+            409,
+          );
         }
-        if ((ev.payment_status ?? "unpaid") === "paid" && ev.sumit_doc_id !== docId) {
+        if (paymentRequest) {
+          if (ev.payment_request_doc_id && ev.payment_request_doc_id !== docId) {
+            throw new ApiError(
+              `לאירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר משויכת דרישת תשלום אחרת`,
+              409,
+            );
+          }
+        } else if ((ev.payment_status ?? "unpaid") === "paid" && ev.sumit_doc_id !== docId) {
           throw new ApiError(
             `האירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר מסומן כשולם`,
             409,
@@ -4808,7 +5254,9 @@ export class CrmService {
     } catch (err) {
       if (err instanceof ApiError) {
         throw new ApiError(
-          `השיוך הקודם בוטל והקבלה הועברה לממתינות לאישור, אך השיוך החדש נכשל: ${err.message}`,
+          paymentRequest
+            ? `השיוך הקודם בוטל ודרישת התשלום הועברה לממתינות לאישור, אך השיוך החדש נכשל: ${err.message}`
+            : `השיוך הקודם בוטל והקבלה הועברה לממתינות לאישור, אך השיוך החדש נכשל: ${err.message}`,
           err.code,
         );
       }
@@ -4817,7 +5265,7 @@ export class CrmService {
 
     // Sync Google Calendar for any newly paid events that have a linked calendar event.
     let calendarWarning = unassigned.calendar_warning;
-    if (this.googleCalendar.enabled && resolved.matched_performance_ids.length > 0) {
+    if (!paymentRequest && this.googleCalendar.enabled && resolved.matched_performance_ids.length > 0) {
       const cfg = await this.store.loadRuntimeConfig();
       for (const pid of resolved.matched_performance_ids) {
         try {

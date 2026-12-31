@@ -313,7 +313,7 @@ export function FilterToolbar({
       <div className="workspace-controls focus-controls">
         <div className="search-wrap">
           <label htmlFor="filterName" className="visually-hidden">
-            חיפוש לקוח או תלמיד לפי שם, שם משלם, ארגון, טלפון או הערה
+            חיפוש לקוח לפי שם, שם משלם, ארגון, טלפון או הערה
           </label>
           <span className="search-icon" aria-hidden="true">
             <Icon name="search" size={16} />
@@ -518,7 +518,7 @@ export function FilterToolbar({
                   {workspaceTab === "all" && (
                     <div className="more-filters-section">
                       <label className="more-filters-label" htmlFor="filterProduct">
-                        מופע או שיעור
+                        שירות
                       </label>
                       <select
                         id="filterProduct"
@@ -535,7 +535,7 @@ export function FilterToolbar({
                           onChangeFilters({ ...filters, product: nextProduct });
                         }}
                       >
-                        <option value="">כל המופעים והשיעורים</option>
+                        <option value="">כל השירותים</option>
                         <option value={NO_PRODUCT_FILTER}>ללא מוצר משויך</option>
                         {productEntries.map(([key, prod]) => (
                           <option key={key} value={key}>

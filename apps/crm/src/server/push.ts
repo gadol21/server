@@ -197,7 +197,7 @@ function defaultTitleForKind(kind: NotificationKind): string {
     case "sumit_matched":
       return "התקבל תשלום מ-Sumit";
     case "calendar_lesson_review":
-      return "שיעור חדש מיומן Google להשלמה";
+      return "אירוע חדש מיומן Google להשלמה";
     case "calendar_warning":
       return "אזהרת סנכרון יומן Google";
     case "followup_manual":
@@ -514,7 +514,7 @@ export class PushManager {
       targets,
       {
         title: "התראות CRM פעילות ✓",
-        body: "הכול מוגדר! תקבלי כאן תדריך בוקר, תזכורות לפני הופעות ושיעורים, קבלות ומעקבים.",
+        body: "הכול מוגדר! תקבלי כאן תדריך בוקר, תזכורות לפני אירועים, קבלות ומעקבים.",
         url: "/?section=settings&stab=notifications",
         tag: "crm-push-test",
         renotify: true,
@@ -687,7 +687,7 @@ export class PushManager {
       parts.push(
         todayEvents.length === 1
           ? `אירוע אחד היום: ${resolveEventTitle(first, cfg)} · ${first.customer_name}${first.event_time ? ` (${first.event_time})` : ""}`
-          : `${todayEvents.length} הופעות ושיעורים היום${firstTime}`,
+          : `${todayEvents.length} אירועים היום${firstTime}`,
       );
     }
     if (dueCalls.length > 0) {
@@ -710,8 +710,8 @@ export class PushManager {
     if (pendingCalCount > 0) {
       parts.push(
         pendingCalCount === 1
-          ? "שיעור אחד מיומן Google להשלמה"
-          : `${pendingCalCount} שיעורים מיומן Google להשלמה`,
+          ? "אירוע אחד מיומן Google להשלמה"
+          : `${pendingCalCount} אירועים מיומן Google להשלמה`,
       );
     }
 

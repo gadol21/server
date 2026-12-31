@@ -15,7 +15,7 @@ export const LEAD_TEMPLATE_VARIABLES: ReadonlyArray<TemplateVariable> = [
 
 export const PAYMENT_TEMPLATE_VARIABLES: ReadonlyArray<TemplateVariable> = [
   { token: "{first_name}", label: "שם פרטי" },
-  { token: "{event_title}", label: "שם השיעור / ההופעה" },
+  { token: "{event_title}", label: "שם האירוע" },
   { token: "{event_date}", label: "תאריך" },
   { token: "{event_time_part}", label: "שעה" },
   { token: "{payment_link_part}", label: "קישור תשלום" },

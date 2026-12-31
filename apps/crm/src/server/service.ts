@@ -40,6 +40,7 @@ import type {
   Performance,
   ProductConfig,
   ProductKind,
+  RecurrenceIntervalWeeks,
   RecurringLessonSeries,
   RuntimeConfig,
   SettingsResponse,
@@ -286,6 +287,7 @@ export interface ApproveCalendarLessonImportData {
   payment_reminder_after_enabled?: boolean;
   payment_terms?: PaymentTerms;
   create_recurring_weekly?: boolean;
+  recurrence_interval_weeks?: RecurrenceIntervalWeeks;
   series_end_date?: string | null;
 }
 
@@ -1567,7 +1569,7 @@ export class CrmService {
       }
     }
     const detail = reasonParts.length > 0 ? `: ${reasonParts.slice(0, 3).join(" · ")}` : "";
-    return `אירוע חדש מיומן Google (${label}${datePart}) דורש בדיקה והשלמה לפני יצירת שיעור${detail}`;
+    return `אירוע חדש מיומן Google (${label}${datePart}) דורש בדיקה והשלמה לפני יצירת אירוע${detail}`;
   }
 
   private async createLessonLinkedToCalendarEvent(
@@ -1635,7 +1637,7 @@ export class CrmService {
       const deleteWarning = await this.deleteCalendarEventById(
         originalGoogleEventId,
         seriesData.customer_id,
-        `החלפת אירוע חוזר מקורי בשיעורי סדרה (${created.customer.full_name})`,
+        `החלפת אירוע חוזר מקורי בסדרת אירועים (${created.customer.full_name})`,
       );
       if (deleteWarning) {
         calendarWarning = calendarWarning
@@ -1807,7 +1809,7 @@ export class CrmService {
         const notifId = await this.emitActionRequiredNotification({
           customerId: evaluation.extracted.customer_id,
           kind: "calendar_lesson_review",
-          title: "נדרשת השלמת פרטי שיעור מיומן Google",
+          title: "נדרשת השלמת פרטי אירוע מיומן Google",
           body: notifBody,
           actionUrl: `/?section=performances&calendarReview=${saved.id}`,
           tag: `calendar-lesson-import:${saved.id}`,
@@ -1880,7 +1882,7 @@ export class CrmService {
         const notifId = await this.emitActionRequiredNotification({
           customerId: evaluation.extracted.customer_id,
           kind: "calendar_lesson_review",
-          title: "נדרשת השלמת פרטי שיעור מיומן Google",
+          title: "נדרשת השלמת פרטי אירוע מיומן Google",
           body: notifBody,
           actionUrl: `/?section=performances&calendarReview=${saved.id}`,
           tag: `calendar-lesson-import:${saved.id}`,
@@ -1919,7 +1921,7 @@ export class CrmService {
     const notifId = await this.emitActionRequiredNotification({
       customerId: evaluation.extracted?.customer_id ?? null,
       kind: "calendar_lesson_review",
-      title: "נדרשת השלמת פרטי שיעור מיומן Google",
+      title: "נדרשת השלמת פרטי אירוע מיומן Google",
       body: notifBody,
       actionUrl: `/?section=performances&calendarReview=${saved.id}`,
       tag: `calendar-lesson-import:${saved.id}`,
@@ -2599,6 +2601,9 @@ export class CrmService {
             product_key: productKey,
             start_date: data.event_date,
             end_date: seriesEndDate,
+            ...(data.recurrence_interval_weeks !== undefined
+              ? { interval_weeks: data.recurrence_interval_weeks }
+              : {}),
             event_time: data.event_time,
             duration_minutes: data.duration_minutes ?? fallbackDuration,
             location: data.location ?? "",
@@ -3035,8 +3040,8 @@ export class CrmService {
         perf.customer_id,
         sheetRes.warning ? "error" : "sumit_matched",
         sheetRes.warning
-          ? `קבלה ממתינה ${receiptLabel} (${sourceLabel}, ₪${amountShekels}) שויכה אוטומטית לשיעור החדש, אך עדכון האקסל נכשל: ${sheetRes.warning}`
-          : `קבלה ממתינה ${receiptLabel} (${sourceLabel}, ₪${amountShekels}, ${settledReceipt.customer_name || perf.customer_name}) שויכה אוטומטית לשיעור החדש וסומנה כשולמה`,
+          ? `קבלה ממתינה ${receiptLabel} (${sourceLabel}, ₪${amountShekels}) שויכה אוטומטית לאירוע החדש, אך עדכון האקסל נכשל: ${sheetRes.warning}`
+          : `קבלה ממתינה ${receiptLabel} (${sourceLabel}, ₪${amountShekels}, ${settledReceipt.customer_name || perf.customer_name}) שויכה אוטומטית לאירוע החדש וסומנה כשולמה`,
       );
     }
 
@@ -3383,7 +3388,7 @@ export class CrmService {
           } catch (err) {
             const w = await this.recordSheetWarning(
               series.customer_id,
-              "הסרת שיעורים שקוצרו בסדרה",
+              "הסרת אירועים שקוצרו בסדרה",
               err,
             );
             if (!sWarning) sWarning = w;
@@ -3418,7 +3423,7 @@ export class CrmService {
               this.deleteCalendarEventById(
                 p.google_event_id!,
                 series.customer_id,
-                `הסרת שיעור שקוצר בסדרה (${series.customer_name})`,
+                `הסרת אירוע שקוצר בסדרה (${series.customer_name})`,
               ),
           );
           cWarning = deleteWarnings.find((w): w is string => Boolean(w));
@@ -3490,7 +3495,7 @@ export class CrmService {
           } catch (err) {
             sWarning = await this.recordSheetWarning(
               series.customer_id,
-              `הסרת שיעורים שנמחקו של ${series.customer_name}`,
+              `הסרת אירועים שנמחקו של ${series.customer_name}`,
               err,
             );
           }
@@ -3507,7 +3512,7 @@ export class CrmService {
               this.deleteCalendarEventById(
                 p.google_event_id!,
                 series.customer_id,
-                `הסרת שיעור שנמחק בסדרה (${series.customer_name})`,
+                `הסרת אירוע שנמחק בסדרה (${series.customer_name})`,
               ),
           );
           cWarning = deleteWarnings.find((w): w is string => Boolean(w));
@@ -4107,7 +4112,7 @@ export class CrmService {
           } catch (err) {
             sheetWarning = await this.recordSheetWarning(
               firstTarget.customer_id,
-              "הסרת שורות 'טרם' הישנות לאחר איחוד שיעורים (השורה המשולמת נוספה בהצלחה)",
+              "הסרת שורות 'טרם' הישנות לאחר איחוד אירועים (השורה המשולמת נוספה בהצלחה)",
               err,
             );
           }
@@ -4324,7 +4329,7 @@ export class CrmService {
     if (input.action === "match_events") {
       const ids = Array.from(new Set(input.performance_ids ?? []));
       if (ids.length === 0) {
-        throw new ApiError("יש לבחור לפחות אירוע או שיעור אחד להתאמה", 400);
+        throw new ApiError("יש לבחור לפחות אירוע אחד להתאמה", 400);
       }
       const events: Performance[] = [];
       for (const pid of ids) {
@@ -4377,7 +4382,7 @@ export class CrmService {
             sheetSyncedAt = nowIso(this.store.tz);
           } catch (err) {
             throw new ApiError(
-              `עדכון אקסל ההכנסות נכשל (הקבלה והשיעור לא שונו – ניתן לנסות שוב): ${
+              `עדכון אקסל ההכנסות נכשל (הקבלה והאירוע לא שונו – ניתן לנסות שוב): ${
                 err instanceof Error ? err.message : String(err)
               }`,
               502,
@@ -4478,7 +4483,7 @@ export class CrmService {
           } catch (err) {
             sheetWarning = await this.recordSheetWarning(
               firstEvent.customer_id,
-              "הסרת שורות 'טרם' הישנות לאחר איחוד שיעורים (השורה המשולמת נוספה בהצלחה)",
+              "הסרת שורות 'טרם' הישנות לאחר איחוד אירועים (השורה המשולמת נוספה בהצלחה)",
               err,
             );
           }
@@ -4512,7 +4517,7 @@ export class CrmService {
             matched_customer_id: firstEvent.customer_id,
             matched_performance_ids: events.map((e) => e.id),
             resolution_note:
-              input.note?.trim() || `אוחד ל-${events.length} שיעורים בשורה מרוכזת אחת באקסל`,
+              input.note?.trim() || `אוחד ל-${events.length} אירועים בשורה מרוכזת אחת באקסל`,
             resolution_action: "match_events",
             bundle_lesson_count: null,
             sheet_synced_at: sheetSyncedAt,
@@ -4530,18 +4535,18 @@ export class CrmService {
     // action === "prepaid_bundle"
     const customerId = input.customer_id ?? receipt.matched_customer_id;
     if (!customerId) {
-      throw new ApiError("יש לבחור תלמיד עבור כרטיסייה", 400);
+      throw new ApiError("יש לבחור לקוח עבור כרטיסייה", 400);
     }
     const customer = await this.store.getCustomer(customerId);
     const totalCount = input.bundle_lesson_count ?? Math.max(1, input.performance_ids?.length ?? 1);
 
-    // Gather explicitly selected events first, then upcoming unpaid scheduled lessons of this student.
+    // Gather explicitly selected events first, then upcoming unpaid scheduled events of this customer.
     const selectedIds = new Set<number>(input.performance_ids ?? []);
     const toCover: Performance[] = [];
     for (const pid of selectedIds) {
       const ev = await this.store.getPerformance(pid);
       if (ev.customer_id !== customerId) {
-        throw new ApiError("כל השיעורים שנבחרו לכרטיסייה חייבים להשתייך לאותו תלמיד/ה", 400);
+        throw new ApiError("כל האירועים שנבחרו לכרטיסייה חייבים להשתייך לאותו לקוח", 400);
       }
       if (ev.status !== "canceled" && (ev.payment_status ?? "unpaid") === "unpaid") {
         toCover.push(ev);
@@ -4572,7 +4577,7 @@ export class CrmService {
     const bundleCustomer = receipt.customer_name || customer.payer_name || customer.full_name;
     const bundleTitle =
       input.sheet_title?.trim() ||
-      `${customer.full_name} – כרטיסיית ${totalCount} שיעורי פיתוח קול`;
+      `${customer.full_name} – כרטיסיית ${totalCount} אירועים`;
 
     if (this.incomeSheet.enabled) {
       try {
@@ -4589,7 +4594,7 @@ export class CrmService {
         sheetSyncedAt = nowIso(this.store.tz);
       } catch (err) {
         throw new ApiError(
-          `כתיבת כרטיסייה לאקסל ההכנסות נכשלה (הקרדיטים והשיעורים לא שונו – ניתן לנסות שוב): ${
+          `כתיבת כרטיסייה לאקסל ההכנסות נכשלה (הקרדיטים והאירועים לא שונו – ניתן לנסות שוב): ${
             err instanceof Error ? err.message : String(err)
           }`,
           502,
@@ -4639,7 +4644,7 @@ export class CrmService {
           matched_performance_ids: covered.map((e) => e.id),
           resolution_note:
             input.note?.trim() ||
-            `כרטיסייה (${totalCount} שיעורים): ${covered.length} סומנו כשולמו, ${remainingCredits} יתרת שיעורים מראש`,
+            `כרטיסייה (${totalCount} אירועים): ${covered.length} סומנו כשולמו, ${remainingCredits} יתרת זיכויים מראש`,
           resolution_action: "prepaid_bundle",
           bundle_lesson_count: totalCount,
           sheet_synced_at: sheetSyncedAt,
@@ -4856,7 +4861,7 @@ export class CrmService {
       return receipt.bundle_lesson_count ?? Math.max(1, linkedPerfs.length);
     }
     if (receipt.resolution_action) return null;
-    const match = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*שיעורים\)/);
+    const match = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*(?:שיעורים|מפגשים|אירועים)\)/);
     if (match?.[1]) {
       const parsed = Number.parseInt(match[1], 10);
       if (Number.isInteger(parsed) && parsed > 0) return parsed;
@@ -4971,7 +4976,7 @@ export class CrmService {
             const available = student.prepaid_lesson_credits ?? 0;
             if (available < creditsToDeduct) {
               const missing = creditsToDeduct - available;
-              creditWarn = `חלק מיתרת הכרטיסייה (${missing} שיעורים) כבר נוצלו או עודכנו ידנית — מומלץ לבדוק את יתרת הכרטיסייה של ${student.full_name}`;
+              creditWarn = `חלק מיתרת הכרטיסייה (${missing} זיכויים) כבר נוצלו או עודכנו ידנית — מומלץ לבדוק את יתרת הכרטיסייה של ${student.full_name}`;
             }
             await this.store.adjustCustomerPrepaidCredits(
               locked.matched_customer_id,
@@ -5185,7 +5190,7 @@ export class CrmService {
     if (input.action === "match_events") {
       const ids = Array.from(new Set(input.performance_ids ?? []));
       if (ids.length === 0) {
-        throw new ApiError("יש לבחור לפחות אירוע או שיעור אחד להתאמה", 400);
+        throw new ApiError("יש לבחור לפחות אירוע אחד להתאמה", 400);
       }
       for (const pid of ids) {
         const ev = await this.store.getPerformance(pid);
@@ -5214,13 +5219,13 @@ export class CrmService {
     } else if (input.action === "prepaid_bundle") {
       const customerId = input.customer_id ?? receipt.matched_customer_id;
       if (!customerId) {
-        throw new ApiError("יש לבחור תלמיד עבור כרטיסייה", 400);
+        throw new ApiError("יש לבחור לקוח עבור כרטיסייה", 400);
       }
       await this.store.getCustomer(customerId);
       for (const pid of new Set(input.performance_ids ?? [])) {
         const ev = await this.store.getPerformance(pid);
         if (ev.customer_id !== customerId) {
-          throw new ApiError("כל השיעורים שנבחרו לכרטיסייה חייבים להשתייך לאותו תלמיד/ה", 400);
+          throw new ApiError("כל האירועים שנבחרו לכרטיסייה חייבים להשתייך לאותו לקוח", 400);
         }
         if (ev.status === "canceled") {
           throw new ApiError(`לא ניתן לשייך קבלה לאירוע מבוטל (${ev.event_date})`, 409);
@@ -5456,7 +5461,7 @@ export class CrmService {
     let firstEvent: Performance | null = null;
     if (action === "match_events") {
       if (perfIds.length === 0) {
-        throw new ApiError("יש לבחור לפחות אירוע או שיעור אחד להתאמה", 400);
+        throw new ApiError("יש לבחור לפחות אירוע אחד להתאמה", 400);
       }
       for (const pid of perfIds) {
         const ev = await this.store.getPerformance(pid);
@@ -5474,12 +5479,12 @@ export class CrmService {
       }
     } else if (action === "prepaid_bundle") {
       if (customerId === null) {
-        throw new ApiError("יש לבחור תלמיד עבור כרטיסייה", 400);
+        throw new ApiError("יש לבחור לקוח עבור כרטיסייה", 400);
       }
       for (const pid of perfIds) {
         const ev = await this.store.getPerformance(pid);
         if (ev.customer_id !== customerId) {
-          throw new ApiError("כל השיעורים שנבחרו לכרטיסייה חייבים להשתייך לאותו תלמיד/ה", 400);
+          throw new ApiError("כל האירועים שנבחרו לכרטיסייה חייבים להשתייך לאותו לקוח", 400);
         }
         if (ev.status === "canceled") {
           throw new ApiError(`לא ניתן לשייך קבלה לאירוע מבוטל (${ev.event_date})`, 409);
@@ -5497,7 +5502,7 @@ export class CrmService {
       (firstEvent ? (firstEvent.customer_payer_name || "").trim() || firstEvent.customer_name.trim() : "");
 
     if (!resolvedCustomerName) {
-      throw new ApiError("יש לבחור לקוח/תלמיד או להזין שם לקוח לקבלה", 400);
+      throw new ApiError("יש לבחור לקוח או להזין שם לקוח לקבלה", 400);
     }
 
     const description = (input.description ?? "").trim();

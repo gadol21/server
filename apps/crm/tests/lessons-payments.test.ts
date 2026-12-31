@@ -34,6 +34,7 @@ import {
   createPerformanceSchema,
   createRecurringSeriesSchema,
   productSchema,
+  updateRecurringSeriesFromDateSchema,
 } from "../src/server/schemas.js";
 import { CrmService } from "../src/server/service.js";
 import {
@@ -3765,7 +3766,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect((await store.getPerformance(l1.id)).payment_status).toBe("unpaid");
     expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
     expect(
-      sheet.rowsIn("2026").some((r) => r.titleH.includes("כרטיסיית 4 שיעורי פיתוח קול")),
+      sheet.rowsIn("2026").some((r) => r.titleH.includes("כרטיסיית 4 אירועים")),
     ).toBe(false);
 
     // 7. Resolve as append_sheet, then unassign -> appended paid row is deleted from Sheet!
@@ -4741,6 +4742,144 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
       sheet.rows.find((r) => r.eventDateI === formatSheetDate(l3.event_date))?.paymentRequestF,
     ).toBe("");
   });
+
+  it("supports biweekly (every 2 weeks) recurring series creation, horizon parity preservation, +7d shifts, and weekly<->biweekly updates", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "נועה דו-שבועי",
+        phone: "052-8887766",
+        products: ["vocal_lesson"],
+      }),
+    });
+    expect(custRes.status).toBe(200);
+    const student = (await custRes.json()) as Customer;
+
+    // 1. Reject invalid interval_weeks (e.g. 3)
+    const badRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        start_date: "2027-04-05",
+        interval_weeks: 3,
+        event_time: "17:00",
+      }),
+    });
+    expect(badRes.status).toBe(400);
+
+    // 2. Create a biweekly series spanning 7 weeks -> exactly 4 occurrences spaced 14 days apart
+    const startDate = shiftIsoDate(todayIso(TZ), 2);
+    const endDate = shiftIsoDate(startDate, 42); // day 0, 14, 28, 42
+    const createRes = await app.request("/api/recurring-series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        start_date: startDate,
+        end_date: endDate,
+        interval_weeks: 2,
+        event_time: "17:00",
+        duration_minutes: 45,
+        price_ils: 200,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      series: RecurringLessonSeries;
+      performances: Performance[];
+    };
+    await service.awaitPendingSeriesSync();
+    expect(created.series.interval_weeks).toBe(2);
+    expect(created.performances.map((p) => p.event_date)).toEqual([
+      startDate,
+      shiftIsoDate(startDate, 14),
+      shiftIsoDate(startDate, 28),
+      shiftIsoDate(startDate, 42),
+    ]);
+
+    // 3. Re-running rolling horizon materialization must NOT generate off-week occurrences
+    const extra = await store.ensureSeriesHorizon();
+    expect(extra).toHaveLength(0);
+
+    // 4. Shifting from the 2nd occurrence by +7 days flips parity cleanly and horizon sweep preserves it
+    const occ2Date = shiftIsoDate(startDate, 14);
+    const shiftedOcc2 = shiftIsoDate(startDate, 21);
+    const shiftEnd = shiftIsoDate(startDate, 49);
+    const shiftRes = await app.request(`/api/recurring-series/${created.series.id}/from-date`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from_date: occ2Date,
+        target_date: shiftedOcc2,
+        end_date: shiftEnd,
+      }),
+    });
+    expect(shiftRes.status).toBe(200);
+    await service.awaitPendingSeriesSync();
+    expect(await store.ensureSeriesHorizon()).toHaveLength(0);
+
+    const afterShift = await store.listPerformances({ customerId: student.id });
+    expect(afterShift.map((p) => p.event_date)).toEqual([
+      startDate,
+      shiftIsoDate(startDate, 21),
+      shiftIsoDate(startDate, 35),
+      shiftIsoDate(startDate, 49),
+    ]);
+
+    // 5. Switch from biweekly -> weekly from shiftedOcc2 onward -> fills in intermediate weeks (+28, +42)
+    const toWeeklyRes = await app.request(`/api/recurring-series/${created.series.id}/from-date`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from_date: shiftedOcc2,
+        interval_weeks: 1,
+      }),
+    });
+    expect(toWeeklyRes.status).toBe(200);
+    const toWeeklyBody = (await toWeeklyRes.json()) as { series: RecurringLessonSeries };
+    expect(toWeeklyBody.series.interval_weeks).toBe(1);
+    await service.awaitPendingSeriesSync();
+
+    const afterWeekly = await store.listPerformances({ customerId: student.id });
+    expect(afterWeekly.map((p) => p.event_date)).toEqual([
+      startDate,
+      shiftIsoDate(startDate, 21),
+      shiftIsoDate(startDate, 28),
+      shiftIsoDate(startDate, 35),
+      shiftIsoDate(startDate, 42),
+      shiftIsoDate(startDate, 49),
+    ]);
+
+    // 6. Switch back weekly -> biweekly from shiftedOcc2 onward -> drops off-week unpaid occurrences (+28, +42)
+    const backBiweeklyRes = await app.request(
+      `/api/recurring-series/${created.series.id}/from-date`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from_date: shiftedOcc2,
+          interval_weeks: 2,
+        }),
+      },
+    );
+    expect(backBiweeklyRes.status).toBe(200);
+    const backBiweeklyBody = (await backBiweeklyRes.json()) as { series: RecurringLessonSeries };
+    expect(backBiweeklyBody.series.interval_weeks).toBe(2);
+    await service.awaitPendingSeriesSync();
+    expect(await store.ensureSeriesHorizon()).toHaveLength(0);
+
+    const afterBackBiweekly = await store.listPerformances({ customerId: student.id });
+    expect(afterBackBiweekly.map((p) => p.event_date)).toEqual([
+      startDate,
+      shiftIsoDate(startDate, 21),
+      shiftIsoDate(startDate, 35),
+      shiftIsoDate(startDate, 49),
+    ]);
+  });
 });
 
 describe("Pending Sumit receipt matching & lesson settlement schemas", () => {
@@ -5113,5 +5252,48 @@ describe("Pending Sumit receipt matching & lesson settlement schemas", () => {
     expect(putCalls).toHaveLength(1);
     expect(putCalls[0]!.url).toContain("'2027'!F2");
     expect(putCalls[0]!.values).toEqual([["כן"]]);
+  });
+
+  it("validates interval_weeks on recurring series create and update schemas (1 = weekly, 2 = biweekly)", () => {
+    const defaultParsed = createRecurringSeriesSchema.parse({
+      customer_id: 1,
+      start_date: "2027-04-05",
+    });
+    expect(defaultParsed.interval_weeks).toBe(1);
+
+    const biweeklyParsed = createRecurringSeriesSchema.parse({
+      customer_id: 1,
+      start_date: "2027-04-05",
+      interval_weeks: 2,
+    });
+    expect(biweeklyParsed.interval_weeks).toBe(2);
+
+    expect(
+      createRecurringSeriesSchema.safeParse({
+        customer_id: 1,
+        start_date: "2027-04-05",
+        interval_weeks: 3,
+      }).success,
+    ).toBe(false);
+    expect(
+      createRecurringSeriesSchema.safeParse({
+        customer_id: 1,
+        start_date: "2027-04-05",
+        interval_weeks: 0,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      updateRecurringSeriesFromDateSchema.parse({
+        from_date: "2027-04-05",
+        interval_weeks: 2,
+      }).interval_weeks,
+    ).toBe(2);
+    expect(
+      updateRecurringSeriesFromDateSchema.safeParse({
+        from_date: "2027-04-05",
+        interval_weeks: 4,
+      }).success,
+    ).toBe(false);
   });
 });

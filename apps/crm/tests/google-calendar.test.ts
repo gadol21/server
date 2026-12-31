@@ -437,6 +437,7 @@ class MiniCalendarStore implements CrmStorePort {
       customer_name: c.full_name,
       product_key: data.product_key ?? "vocal_lesson",
       weekday: data.weekday ?? isoWeekday(data.start_date),
+      interval_weeks: data.interval_weeks ?? 1,
       event_time: data.event_time ?? null,
       duration_minutes: data.duration_minutes ?? 45,
       location: data.location ?? "",
@@ -451,8 +452,9 @@ class MiniCalendarStore implements CrmStorePort {
     };
     this.series.push(s);
     const created: Performance[] = [];
+    const stepDays = (s.interval_weeks ?? 1) * 7;
     for (let i = 0; i < 3; i += 1) {
-      const dt = shiftIsoDate(s.start_date, i * 7);
+      const dt = shiftIsoDate(s.start_date, i * stepDays);
       if (s.end_date && dt > s.end_date) break;
       const p: Performance = {
         id: this.nextPerfId++,
@@ -3159,7 +3161,7 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     expect(store.notifications.filter((n) => !n.read && n.kind === "calendar_lesson_review")).toHaveLength(0);
   });
 
-  it("parses trivial weekly RRULEs (including UNTIL and COUNT) and rejects non-trivial recurrence rules", () => {
+  it("parses weekly and biweekly RRULEs (including UNTIL and COUNT) and rejects non-trivial recurrence rules", () => {
     expect(parseWeeklyRecurrenceRule(null, "2099-05-12")).toEqual({ kind: "none" });
     expect(parseWeeklyRecurrenceRule([], "2099-05-12")).toEqual({ kind: "none" });
 
@@ -3167,6 +3169,7 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     expect(parseWeeklyRecurrenceRule(["RRULE:FREQ=WEEKLY"], "2099-05-12")).toEqual({
       kind: "weekly",
       weekday: 2,
+      interval_weeks: 1,
       end_date: null,
     });
     expect(
@@ -3177,7 +3180,23 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     ).toEqual({
       kind: "weekly",
       weekday: 2,
+      interval_weeks: 1,
       end_date: "2099-06-30",
+    });
+    // Biweekly (INTERVAL=2) with open end, UNTIL, and COUNT
+    expect(parseWeeklyRecurrenceRule(["RRULE:FREQ=WEEKLY;INTERVAL=2"], "2099-05-12")).toEqual({
+      kind: "weekly",
+      weekday: 2,
+      interval_weeks: 2,
+      end_date: null,
+    });
+    expect(
+      parseWeeklyRecurrenceRule(["RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4"], "2099-05-12"),
+    ).toEqual({
+      kind: "weekly",
+      weekday: 2,
+      interval_weeks: 2,
+      end_date: "2099-06-23",
     });
     // UTC timestamp 21:00Z in summer (+03:00 Asia/Jerusalem) rolls over to 00:00 next local day
     expect(
@@ -3189,16 +3208,18 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     ).toEqual({
       kind: "weekly",
       weekday: 2,
+      interval_weeks: 1,
       end_date: "2099-07-01",
     });
     expect(parseWeeklyRecurrenceRule(["RRULE:FREQ=WEEKLY;COUNT=4"], "2099-05-12")).toEqual({
       kind: "weekly",
       weekday: 2,
+      interval_weeks: 1,
       end_date: "2099-06-02",
     });
 
     // Non-trivial rules must be marked unsupported -> routed to pending_review
-    expect(parseWeeklyRecurrenceRule(["RRULE:FREQ=WEEKLY;INTERVAL=2"], "2099-05-12").kind).toBe(
+    expect(parseWeeklyRecurrenceRule(["RRULE:FREQ=WEEKLY;INTERVAL=3"], "2099-05-12").kind).toBe(
       "unsupported",
     );
     expect(parseWeeklyRecurrenceRule(["RRULE:FREQ=MONTHLY"], "2099-05-12").kind).toBe(
@@ -3352,7 +3373,7 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     expect(pendingDup.missing_fields).toContain("duplicate_lesson");
   });
 
-  it("routes non-trivial recurrence (biweekly) and incomplete weekly series to pending_review, and allows approving as a weekly series that deletes the original master", async () => {
+  it("auto-creates biweekly series, routes INTERVAL=3 and incomplete biweekly series to pending_review, and allows approving as biweekly series", async () => {
     const store = new MiniCalendarStore();
     const calendar = new FakeGoogleCalendarClient("teacher@gmail.com");
     await store.saveGoogleCalendarSyncToken("teacher@gmail.com", "sync_tok_existing");
@@ -3365,7 +3386,7 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     });
 
     const extractor = new FakeCalendarLessonExtractor((event) => {
-      if (event.id === "gcal_biweekly_1") {
+      if (event.id === "gcal_biweekly_auto" || event.id === "gcal_triweekly_1") {
         return {
           extraction: {
             classification: "lesson",
@@ -3425,25 +3446,37 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
 
     calendar.pendingRemoteChanges.push(
       {
-        id: "gcal_biweekly_1",
+        id: "gcal_biweekly_auto",
         status: "confirmed",
-        updated: "2026-12-28T10:00:00Z",
+        updated: "2026-12-28T09:59:00Z",
         summary: "שיעור פיתוח קול תמר (דו שבועי)",
         description: "",
         location: "זום",
         recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2"],
+        start: { dateTime: "2099-05-12T15:00:00+03:00" },
+        end: { dateTime: "2099-05-12T15:45:00+03:00" },
+        crmPerformanceId: null,
+      },
+      {
+        id: "gcal_triweekly_1",
+        status: "confirmed",
+        updated: "2026-12-28T10:00:00Z",
+        summary: "שיעור פיתוח קול תמר (כל 3 שבועות)",
+        description: "",
+        location: "זום",
+        recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=3"],
         start: { dateTime: "2099-05-12T16:00:00+03:00" },
         end: { dateTime: "2099-05-12T16:45:00+03:00" },
         crmPerformanceId: null,
       },
       {
-        id: "gcal_weekly_missing_student",
+        id: "gcal_biweekly_missing_student",
         status: "confirmed",
         updated: "2026-12-28T10:01:00Z",
         summary: "שיעור פיתוח קול תלמידה חדשה",
         description: "",
         location: "סטודיו",
-        recurrence: ["RRULE:FREQ=WEEKLY;COUNT=3"],
+        recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=3"],
         start: { dateTime: "2099-05-12T18:00:00+03:00" },
         end: { dateTime: "2099-05-12T18:45:00+03:00" },
         crmPerformanceId: null,
@@ -3451,22 +3484,35 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     );
 
     const pullRes = await service.syncGoogleCalendarNow();
-    expect(pullRes.pulled_created).toBe(0);
+    expect(pullRes.pulled_created).toBe(1);
     expect(pullRes.pulled_pending_review).toBe(2);
 
+    // Biweekly event with matched student auto-materialized with interval_weeks = 2 (14 days apart)
+    expect(store.series).toHaveLength(1);
+    expect(store.series[0]!.interval_weeks).toBe(2);
+    expect(store.performances.map((p) => p.event_date)).toEqual([
+      "2099-05-12",
+      "2099-05-26",
+      "2099-06-09",
+    ]);
+    expect(calendar.deleteCalls).toContain("gcal_biweekly_auto");
+
     const pending = await store.listPendingCalendarLessonImports();
-    const biweekly = pending.find((p) => p.google_event_id === "gcal_biweekly_1")!;
-    expect(biweekly.missing_fields).toContain("recurring_event");
-    expect(biweekly.extracted?.is_recurring_weekly).toBe(false);
-    expect(biweekly.error_message).toContain("2");
+    const triweekly = pending.find((p) => p.google_event_id === "gcal_triweekly_1")!;
+    expect(triweekly.missing_fields).toContain("recurring_event");
+    expect(triweekly.extracted?.is_recurring_weekly).toBe(false);
+    expect(triweekly.error_message).toContain("3");
 
-    const weeklyMissing = pending.find((p) => p.google_event_id === "gcal_weekly_missing_student")!;
-    expect(weeklyMissing.missing_fields).toEqual(["customer"]);
-    expect(weeklyMissing.extracted?.is_recurring_weekly).toBe(true);
-    expect(weeklyMissing.extracted?.series_end_date).toBe("2099-05-26");
+    const biweeklyMissing = pending.find(
+      (p) => p.google_event_id === "gcal_biweekly_missing_student",
+    )!;
+    expect(biweeklyMissing.missing_fields).toEqual(["customer"]);
+    expect(biweeklyMissing.extracted?.is_recurring_weekly).toBe(true);
+    expect(biweeklyMissing.extracted?.recurrence_interval_weeks).toBe(2);
+    expect(biweeklyMissing.extracted?.series_end_date).toBe("2099-06-09");
 
-    // Approve the incomplete weekly event as a weekly recurring series via HTTP API
-    const approveResp = await app.request(`/api/calendar/lesson-imports/${weeklyMissing.id}/approve`, {
+    // Approve the incomplete biweekly event as a biweekly recurring series via HTTP API
+    const approveResp = await app.request(`/api/calendar/lesson-imports/${biweeklyMissing.id}/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -3477,9 +3523,10 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
         duration_minutes: 45,
         price_ils: 190,
         location: "סטודיו",
-        notes: "סדרה שאושרה",
+        notes: "סדרה דו-שבועית שאושרה",
         create_recurring_weekly: true,
-        series_end_date: "2099-05-26",
+        recurrence_interval_weeks: 2,
+        series_end_date: "2099-06-09",
       }),
     });
     expect(approveResp.status).toBe(200);
@@ -3491,10 +3538,15 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     };
     expect(body.import_record.status).toBe("approved_created");
     expect(body.series?.start_date).toBe("2099-05-12");
-    expect(body.series?.end_date).toBe("2099-05-26");
+    expect(body.series?.end_date).toBe("2099-06-09");
+    expect(body.series?.interval_weeks).toBe(2);
     expect(body.performances_created).toBe(3);
-    expect(store.series).toHaveLength(1);
-    expect(store.performances).toHaveLength(3);
-    expect(calendar.deleteCalls).toContain("gcal_weekly_missing_student");
+    expect(store.series).toHaveLength(2);
+    expect(store.performances.filter((p) => p.series_id === body.series?.id).map((p) => p.event_date)).toEqual([
+      "2099-05-12",
+      "2099-05-26",
+      "2099-06-09",
+    ]);
+    expect(calendar.deleteCalls).toContain("gcal_biweekly_missing_student");
   });
 });

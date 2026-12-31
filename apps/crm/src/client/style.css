@@ -4988,6 +4988,23 @@ dialog.drawer-dialog::backdrop {
   gap: 4px;
   max-width: 240px;
 }
+.recurring-mode-header,
+.series-frequency-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.series-frequency-row {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line-soft));
+}
+.recurring-mode-label,
+.series-frequency-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
 .series-scope-box {
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--card));
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line-soft));

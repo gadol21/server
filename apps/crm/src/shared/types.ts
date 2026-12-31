@@ -162,12 +162,21 @@ export interface Performance {
   updated_at: string | null;
 }
 
+export const RECURRENCE_INTERVAL_WEEKS = [1, 2] as const;
+export type RecurrenceIntervalWeeks = (typeof RECURRENCE_INTERVAL_WEEKS)[number];
+
+export function normalizeRecurrenceIntervalWeeks(value: unknown): RecurrenceIntervalWeeks {
+  return value === 2 || value === "2" ? 2 : 1;
+}
+
 export interface RecurringLessonSeries {
   id: number;
   customer_id: number;
   customer_name: string;
   product_key: string | null;
   weekday: number; // 0 = Sunday .. 6 = Saturday
+  interval_weeks?: RecurrenceIntervalWeeks; // 1 = weekly (default), 2 = every two weeks
+  anchor_date?: string | null;
   event_time: string | null;
   duration_minutes: number;
   location: string;
@@ -360,6 +369,7 @@ export interface CalendarLessonExtraction {
   notes: string;
   reason: string;
   is_recurring_weekly?: boolean;
+  recurrence_interval_weeks?: RecurrenceIntervalWeeks;
   series_end_date?: string | null;
 }
 

@@ -320,6 +320,9 @@ class MiniCalendarStore implements CrmStorePort {
   async getPerformanceForUpdate(id: number): Promise<Performance> {
     return this.getPerformance(id);
   }
+  async autoCompletePastPerformances(): Promise<number> {
+    return 0;
+  }
   async createPerformance(data: PerformanceCreateData): Promise<{ performance: Performance; customer: Customer; settledReceipt: null }> {
     const c = await this.getCustomer(data.customer_id);
     const p: Performance = {
@@ -1555,8 +1558,11 @@ describe("Two-way Google Calendar pull sync", () => {
     expect(freshUnpaid.google_event_id).toBeNull();
     expect(deletedSheetLocators.length).toBe(1);
 
-    // Bundle-paid lesson deleted + 1 credit refunded back to student
-    await expect(store.getPerformance(bundleLesson.id)).rejects.toThrow();
+    // Bundle-paid lesson soft-canceled (kept in history) + 1 credit refunded back to student
+    const freshBundleLesson = await store.getPerformance(bundleLesson.id);
+    expect(freshBundleLesson.status).toBe("canceled");
+    expect(freshBundleLesson.google_event_id).toBeNull();
+    expect(freshBundleLesson.payment_status).toBe("unpaid");
     expect((await store.getCustomer(c.id)).prepaid_lesson_credits).toBe(1);
 
     // Individually paid & completed events kept intact and IMMEDIATELY recreated in Google Calendar

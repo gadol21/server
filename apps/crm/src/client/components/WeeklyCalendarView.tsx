@@ -5,7 +5,11 @@ import {
   formatMinutesToHHMM,
   type WeekDayInfo,
 } from "../dateUtils.js";
-import { PERFORMANCE_STATUS_META, performanceTitle } from "../performanceLabels.js";
+import {
+  getEffectivePerformanceStatus,
+  PERFORMANCE_STATUS_META,
+  performanceTitle,
+} from "../performanceLabels.js";
 import {
   computeInitialScrollHour,
   DAY_COLUMN_HEIGHT_PX,
@@ -22,6 +26,7 @@ export interface WeeklyCalendarViewProps {
   eventsByDate: ReadonlyMap<string, readonly Performance[]>;
   products: Record<string, AppConfigProductSummary>;
   todayIso: string;
+  nowDate?: Date;
   selectedDayIso: string | null;
   hasActiveFilters?: boolean;
   totalUnfilteredWeekCount?: number;
@@ -43,6 +48,7 @@ export function WeeklyCalendarView({
   eventsByDate,
   products,
   todayIso,
+  nowDate,
   selectedDayIso,
   hasActiveFilters = false,
   totalUnfilteredWeekCount = 0,
@@ -51,6 +57,7 @@ export function WeeklyCalendarView({
   onCreateEvent,
   onEditPerformance,
 }: WeeklyCalendarViewProps) {
+  const refNow = nowDate ?? new Date();
   const desktopScrollRef = useRef<HTMLDivElement>(null);
   const mobileScrollRef = useRef<HTMLDivElement>(null);
   const [nowMinutes, setNowMinutes] = useState<number>(() => getCurrentLocalMinutes());
@@ -130,7 +137,7 @@ export function WeeklyCalendarView({
   };
 
   const renderUntimedChip = (p: Performance) => {
-    const meta = PERFORMANCE_STATUS_META[p.status];
+    const meta = PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
     const isLesson = p.event_kind === "lesson";
     const isPaid = p.payment_status === "paid";
     const show = performanceTitle(p, products);
@@ -160,7 +167,7 @@ export function WeeklyCalendarView({
 
   const renderTimedEventBlock = (ev: PlacedWeekEvent, day: WeekDayInfo) => {
     const p = ev.performance;
-    const meta = PERFORMANCE_STATUS_META[p.status];
+    const meta = PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
     const isLesson = p.event_kind === "lesson";
     const isPaid = p.payment_status === "paid";
     const show = performanceTitle(p, products);
@@ -426,9 +433,10 @@ export function WeeklyCalendarView({
                       {dayEvents.slice(0, 3).map((p) => (
                         <span
                           key={p.id}
-                          className={`perf-mobile-dot ${PERFORMANCE_STATUS_META[p.status].toneClass}${
-                            p.event_kind === "lesson" ? " is-lesson" : ""
-                          }`}
+                          className={`perf-mobile-dot ${
+                            PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)]
+                              .toneClass
+                          }${p.event_kind === "lesson" ? " is-lesson" : ""}`}
                         />
                       ))}
                     </span>

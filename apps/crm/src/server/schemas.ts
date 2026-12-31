@@ -429,8 +429,10 @@ export const createPerformanceSchema = z.object({
     .optional()
     .describe("Optional agreed price in ILS."),
   status: performanceStatusSchema
-    .default("scheduled")
-    .describe("Lifecycle status: 'scheduled', 'completed', or 'canceled'."),
+    .optional()
+    .describe(
+      "Optional lifecycle status ('scheduled', 'completed', or 'canceled'). Omit to auto-resolve ('completed' once scheduled end time passes, otherwise 'scheduled').",
+    ),
   notes: trimmedString
     .max(5000, "ההערה ארוכה מדי")
     .default("")

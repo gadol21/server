@@ -3647,6 +3647,21 @@ dialog.drawer-dialog::backdrop {
   font-weight: 700;
   border: 1px solid var(--line-soft);
 }
+.perf-status-readonly-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+}
+.perf-cancel-action-btn {
+  color: var(--err-ink);
+  border-color: var(--err-border);
+}
+.perf-cancel-action-btn:hover:not(:disabled) {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+}
 
 /* Mobile Dot Calendar */
 .perf-calendar-mobile {

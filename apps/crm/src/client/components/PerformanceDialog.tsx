@@ -29,7 +29,6 @@ import {
 import {
   MANUAL_RECEIPT_DOC_ID_BASE,
   PAYMENT_TERMS,
-  PERFORMANCE_STATUSES,
   type AppConfigProductSummary,
   type Customer,
   type EventKind,
@@ -51,7 +50,9 @@ import {
   localTodayIso,
 } from "../dateUtils.js";
 import {
+  computeAutoPerformanceStatus,
   computePaymentDueDate,
+  getEffectivePerformanceStatus,
   isDeferredPaymentTerms,
   isLessonProductKey,
   isVocalStudent,
@@ -98,7 +99,6 @@ interface PerformanceFormState {
   productKey: string;
   location: string;
   priceIls: string;
-  status: PerformanceStatus;
   notes: string;
   activateCustomer: boolean;
   isRecurringWeekly: boolean;
@@ -226,7 +226,6 @@ function buildInitialState(
       productKey: performance.product_key ?? "",
       location: performance.location,
       priceIls: performance.price_ils !== null ? String(performance.price_ils) : "",
-      status: performance.status,
       notes: performance.notes,
       activateCustomer: false,
       isRecurringWeekly: false,
@@ -258,7 +257,6 @@ function buildInitialState(
     productKey,
     location: defaultCustomerLocation(cust, kind),
     priceIls: inferDefaultPrice(cust, productKey, kind, products),
-    status: "scheduled",
     notes: "",
     activateCustomer: true,
     isRecurringWeekly: false,
@@ -282,7 +280,6 @@ function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean
     a.productKey === b.productKey &&
     a.location === b.location &&
     a.priceIls === b.priceIls &&
-    a.status === b.status &&
     a.notes === b.notes &&
     a.isRecurringWeekly === b.isRecurringWeekly &&
     a.seriesEndDate === b.seriesEndDate &&
@@ -416,6 +413,7 @@ export function PerformanceDialog({
   const [priceError, setPriceError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [statusBusy, setStatusBusy] = useState(false);
   const [paymentBusy, setPaymentBusy] = useState(false);
   const [paidAt, setPaidAt] = useState<string | null>(() => performance?.paid_at ?? null);
   const [sumitDocId, setSumitDocId] = useState<number | null>(
@@ -478,6 +476,7 @@ export function PerformanceDialog({
     setPriceError(null);
     setSaving(false);
     setDeleting(false);
+    setStatusBusy(false);
     setPaymentBusy(false);
     setPaidAt(performance?.paid_at ?? null);
     setSumitDocId(performance?.sumit_doc_id ?? null);
@@ -525,10 +524,9 @@ export function PerformanceDialog({
   }, [form.priceIls]);
 
   const matchingPendingReceipts = useMemo<SumitReceiptRecord[]>(() => {
-    if (isEditing || !usesPrepaidCredits || !selectedCustomer || form.status === "canceled")
-      return [];
+    if (isEditing || !usesPrepaidCredits || !selectedCustomer) return [];
     return findPendingReceiptsForCustomer(pendingSumitReceipts, selectedCustomer);
-  }, [isEditing, usesPrepaidCredits, selectedCustomer, form.status, pendingSumitReceipts]);
+  }, [isEditing, usesPrepaidCredits, selectedCustomer, pendingSumitReceipts]);
 
   // Reset manual pending-receipt override whenever the selected student changes
   useEffect(() => {
@@ -536,7 +534,7 @@ export function PerformanceDialog({
   }, [form.customerId]);
 
   useEffect(() => {
-    if (isEditing || !usesPrepaidCredits || !selectedCustomer || form.status === "canceled") {
+    if (isEditing || !usesPrepaidCredits || !selectedCustomer) {
       setSelectedReceiptDocId(null);
       return;
     }
@@ -563,7 +561,6 @@ export function PerformanceDialog({
     isEditing,
     usesPrepaidCredits,
     selectedCustomer,
-    form.status,
     matchingPendingReceipts,
     parsedLessonPrice,
     receiptChoiceTouched,
@@ -573,7 +570,6 @@ export function PerformanceDialog({
   const effectiveReceiptDocId =
     !isEditing &&
     usesPrepaidCredits &&
-    form.status !== "canceled" &&
     selectedReceiptDocId !== null &&
     matchingPendingReceipts.some((r) => r.doc_id === selectedReceiptDocId)
       ? selectedReceiptDocId
@@ -591,7 +587,6 @@ export function PerformanceDialog({
   const willConsumePrepaidCredit =
     !isEditing &&
     usesPrepaidCredits &&
-    form.status !== "canceled" &&
     prepaidCredits > 0 &&
     !selectedPendingReceipt;
 
@@ -676,7 +671,6 @@ export function PerformanceDialog({
       return {
         ...prev,
         eventKind: nextKind,
-        status: !isEditing && nextKind === "lesson" && prev.status === "canceled" ? "scheduled" : prev.status,
         productKey: nextProd,
         durationMinutes: inferDefaultDuration(cust, nextProd, nextKind, products),
         priceIls: prev.priceIls.trim()
@@ -717,7 +711,6 @@ export function PerformanceDialog({
         ...prev,
         customerId: c.id,
         eventKind: nextKind,
-        status: !isEditing && nextKind === "lesson" && prev.status === "canceled" ? "scheduled" : prev.status,
         productKey: nextProduct,
         location: prev.location.trim() ? prev.location : defaultCustomerLocation(c, nextKind),
         durationMinutes:
@@ -952,8 +945,69 @@ export function PerformanceDialog({
     }
   };
 
+  const handleCancelPerformance = async () => {
+    if (!performance || saving || deleting || statusBusy) return;
+    const ok = await confirm({
+      title: isLesson ? "ביטול שיעור" : "ביטול הופעה",
+      message: isLesson
+        ? `לבטל את השיעור של ${performance.customer_name}?`
+        : `לבטל את ההופעה עבור ${performance.customer_name}?`,
+      details: isSeriesOccurrence
+        ? "רק מופע זה יסומן כ״בוטל״, יוסר מהיומן (ומיומן Google ומאקסל ההכנסות אם טרם שולם), ויישמר בהיסטוריה. שאר השיעורים בסדרה יישארו, ואם שולם מכרטיסייה הזיכוי יוחזר ליתרה."
+        : "האירוע יסומן כ״בוטל״, יוסר מהיומן (ומיומן Google ומאקסל ההכנסות אם טרם שולם), ויישמר בהיסטוריית הלקוח. אם שולם מכרטיסייה הזיכוי יוחזר ליתרה.",
+      confirmLabel: isLesson ? "בטל שיעור" : "בטל הופעה",
+      tone: "danger",
+    });
+    if (!ok) return;
+    setStatusBusy(true);
+    try {
+      const res = await api<
+        Performance & { sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }
+      >("PUT", `/api/performances/${performance.id}`, { status: "canceled" });
+      const targetCustomerId = performance.customer_id;
+      onClose();
+      const baseMsg = isLesson ? "השיעור בוטל ונשמר בהיסטוריה" : "ההופעה בוטלה ונשמרה בהיסטוריה";
+      const creditNote = res.refunded_credit ? " (הוחזר שיעור 1 ליתרת הכרטיסייה)" : "";
+      const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
+      if (syncWarning) {
+        toast(`${baseMsg}${creditNote}, אך ${syncWarning}`, "error");
+      } else {
+        toast(`${baseMsg}${creditNote}`, "success");
+      }
+      await onSaved(targetCustomerId);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  const handleRestorePerformance = async () => {
+    if (!performance || saving || deleting || statusBusy) return;
+    setStatusBusy(true);
+    try {
+      const res = await api<
+        Performance & { sheet_warning?: string; calendar_warning?: string }
+      >("PUT", `/api/performances/${performance.id}`, { status: "scheduled" });
+      const targetCustomerId = performance.customer_id;
+      onClose();
+      const baseMsg = isLesson ? "השיעור שוחזר" : "ההופעה שוחזרה";
+      const syncWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ");
+      if (syncWarning) {
+        toast(`${baseMsg}, אך ${syncWarning}`, "error");
+      } else {
+        toast(baseMsg, "success");
+      }
+      await onSaved(targetCustomerId);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
   const handleDeleteSeriesOnwards = async () => {
-    if (!performance?.series_id || deleting || saving) return;
+    if (!performance?.series_id || deleting || saving || statusBusy) return;
     const ok = await confirm({
       title: "מחיקת שיעור זה ואילך",
       message: `למחוק את כל השיעורים של ${performance.customer_name} מתאריך ${fmtDateWithWeekday(performance.event_date)} ואילך?`,
@@ -996,7 +1050,7 @@ export function PerformanceDialog({
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (saving || deleting) return;
+    if (saving || deleting || statusBusy) return;
 
     if (form.customerId === null) {
       setActiveTab("details");
@@ -1023,28 +1077,6 @@ export function PerformanceDialog({
     }
     if (pErr) {
       setActiveTab("details");
-      return;
-    }
-
-    // Canceling a single lesson deletes it permanently instead of leaving a canceled stub.
-    if (
-      isEditing &&
-      performance &&
-      isLesson &&
-      !(performance.series_id && form.seriesEditScope === "onwards") &&
-      form.status === "canceled"
-    ) {
-      const ok = await confirm({
-        title: "ביטול ומחיקת שיעור",
-        message: `לבטל ולמחוק את השיעור של ${performance.customer_name}?`,
-        details: isSeriesOccurrence
-          ? "ביטול השיעור ימחק רק מופע זה לצמיתות (שאר השיעורים בסדרה יישארו)."
-          : "ביטול השיעור ימחק אותו לצמיתות מהלוח ומציר הזמן.",
-        confirmLabel: "מחק שיעור",
-        tone: "danger",
-      });
-      if (!ok) return;
-      await executeDeleteSinglePerformance();
       return;
     }
 
@@ -1077,13 +1109,6 @@ export function PerformanceDialog({
       let createdPerfId: number | null = null;
       let createdPerfPaidByBundle = false;
       let sheetWarning: string | undefined;
-      const markedAdhocLessonDone =
-        isEditing &&
-        performance &&
-        isLesson &&
-        !performance.series_id &&
-        performance.status !== "completed" &&
-        form.status === "completed";
 
       if (isEditing && performance) {
         if (performance.series_id && form.seriesEditScope === "onwards") {
@@ -1128,7 +1153,6 @@ export function PerformanceDialog({
             product_key: form.productKey || null,
             location: form.location.trim(),
             price_ils: priceValue,
-            status: form.status,
             notes: form.notes.trim(),
             payment_terms: form.paymentTerms,
             payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
@@ -1206,7 +1230,6 @@ export function PerformanceDialog({
           product_key: form.productKey || null,
           location: form.location.trim(),
           price_ils: priceValue,
-          status: form.status,
           notes: form.notes.trim(),
           payment_terms: form.paymentTerms,
           payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
@@ -1260,11 +1283,6 @@ export function PerformanceDialog({
             label: "שלח קישור תשלום",
             onClick: () => void handleSendPaymentLink(createdPerfId!),
           });
-        } else if (markedAdhocLessonDone && onScheduleNextLesson) {
-          toast("השיעור סומן כהתקיים! לקבוע את השיעור הבא?", "default", {
-            label: "קבע שיעור הבא",
-            onClick: () => onScheduleNextLesson(targetCustomerId),
-          });
         }
       }
     } catch (err) {
@@ -1275,7 +1293,7 @@ export function PerformanceDialog({
   };
 
   const handleDelete = async () => {
-    if (!performance || deleting || saving) return;
+    if (!performance || deleting || saving || statusBusy) return;
     const ok = await confirm({
       title: isLesson ? "מחיקת שיעור" : "מחיקת הופעה",
       message: isLesson
@@ -1306,6 +1324,28 @@ export function PerformanceDialog({
         : "קביעת הופעה חדשה";
 
   const paymentMeta = PAYMENT_STATUS_META[form.paymentStatus];
+  const previewStatus: PerformanceStatus = (() => {
+    if (!performance) return "scheduled";
+    if (performance.status === "canceled") return "canceled";
+    const trimmedDate = form.eventDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+      const fallbackDur = isLesson ? 45 : 60;
+      const parsedDur = Number.parseInt(form.durationMinutes.trim() || String(fallbackDur), 10);
+      const dur =
+        Number.isInteger(parsedDur) && parsedDur >= 15 && parsedDur <= 720
+          ? parsedDur
+          : fallbackDur;
+      const normalizedT = normalizeTime24h(form.eventTime);
+      return computeAutoPerformanceStatus({
+        event_date: trimmedDate,
+        event_time: normalizedT || null,
+        duration_minutes: dur,
+        event_kind: form.eventKind,
+      });
+    }
+    return getEffectivePerformanceStatus(performance);
+  })();
+  const previewStatusMeta = PERFORMANCE_STATUS_META[previewStatus];
   const showDetailsTab = !isEditing || activeTab === "details";
   const showPaymentTab = isEditing && activeTab === "payment";
   const reminderSubjectLabel = isLesson ? "השיעור" : "האירוע";
@@ -1590,9 +1630,7 @@ export function PerformanceDialog({
                           {prepaidCredits === 1 ? "שיעור 1" : `${prepaidCredits} שיעורים`}
                           {!isEditing && isLesson && selectedPendingReceipt
                             ? " (לא תנוצל כי נבחרה קבלה לשיוך)"
-                            : !isEditing && isLesson && form.status === "canceled"
-                              ? " (לא תנוצל בשיעור מבוטל)"
-                              : ""}
+                            : ""}
                         </span>
                       </div>
                     )
@@ -2142,42 +2180,50 @@ export function PerformanceDialog({
                       </select>
                     </label>
 
-                    <div className="field-group">
-                      <span className="field-label-text">סטטוס</span>
-                      <div className="perf-status-group" role="radiogroup" aria-label="סטטוס האירוע">
-                        {PERFORMANCE_STATUSES.filter((st) =>
-                          !isEditing && isLesson ? st !== "canceled" : true,
-                        ).map((st) => {
-                          const meta = PERFORMANCE_STATUS_META[st];
-                          const active = form.status === st;
-                          return (
-                            <button
-                              key={st}
-                              type="button"
-                              role="radio"
-                              aria-checked={active}
-                              disabled={isEditingSeriesOnwards}
-                              className={`perf-status-choice ${meta.toneClass}${active ? " active" : ""}`}
-                              onClick={() => setForm((prev) => ({ ...prev, status: st }))}
-                            >
-                              {meta.label}
-                            </button>
-                          );
-                        })}
+                    {isEditing && performance && (
+                      <div className="field-group perf-status-readonly-group">
+                        <span className="field-label-text">סטטוס</span>
+                        <div className="perf-status-readonly-row">
+                          <span
+                            id="performanceStatusBadge"
+                            className={`perf-status-pill ${previewStatusMeta.toneClass}`}
+                          >
+                            {previewStatusMeta.label}
+                          </span>
+                          {!isEditingSeriesOnwards &&
+                            (performance.status === "canceled" ? (
+                              <button
+                                type="button"
+                                id="restorePerformanceBtn"
+                                className="ghost compact-btn"
+                                disabled={saving || deleting || statusBusy}
+                                onClick={() => void handleRestorePerformance()}
+                              >
+                                {statusBusy ? "משחזר…" : isLesson ? "שחזר שיעור" : "שחזר הופעה"}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                id="cancelPerformanceBtn"
+                                className="ghost compact-btn perf-cancel-action-btn"
+                                disabled={saving || deleting || statusBusy}
+                                onClick={() => void handleCancelPerformance()}
+                              >
+                                {statusBusy ? "מבטל…" : isLesson ? "בטל שיעור" : "בטל הופעה"}
+                              </button>
+                            ))}
+                        </div>
+                        <span className="field-hint">
+                          {isEditingSeriesOnwards
+                            ? "לביטול מופע בודד עברי ל״שיעור זה בלבד״. למחיקת המשך הסדרה השתמשי בכפתור ״מחק שיעור זה ואילך״."
+                            : performance.status === "canceled"
+                              ? "האירוע בוטל (נשמר בהיסטוריה וברשימה בלבד, ואינו מופיע ביומן)."
+                              : previewStatus === "completed"
+                                ? "המועד עבר — האירוע מסומן אוטומטית כ״התקיים״."
+                                : "יתעדכן אוטומטית ל״התקיים״ לאחר סיום המועד."}
+                        </span>
                       </div>
-                      {isEditingSeriesOnwards && (
-                        <span className="field-hint">
-                          שינוי סטטוס זמין ב״שיעור זה בלבד״ (למחיקת המשך הסדרה השתמשי בכפתור ״מחק
-                          שיעור זה ואילך״).
-                        </span>
-                      )}
-                      {isEditing && isLesson && !isEditingSeriesOnwards && form.status === "canceled" && (
-                        <span className="field-hint">
-                          שמירה בסטטוס ״בוטל״ תמחק את השיעור לצמיתות מהלוח (ויוחזר זיכוי כרטיסייה אם
-                          רלוונטי).
-                        </span>
-                      )}
-                    </div>
+                    )}
 
                     {/* Weekly repeating option when product supports recurrence */}
                     {!isEditing && supportsRecurrence && (
@@ -2387,7 +2433,7 @@ export function PerformanceDialog({
               type="button"
               id="deletePerformanceBtn"
               className="danger-subtle"
-              disabled={saving || deleting}
+              disabled={saving || deleting || statusBusy}
               onClick={() =>
                 void (isEditingSeriesOnwards ? handleDeleteSeriesOnwards() : handleDelete())
               }
@@ -2410,12 +2456,12 @@ export function PerformanceDialog({
           <button
             type="button"
             className="ghost"
-            disabled={saving || deleting}
+            disabled={saving || deleting || statusBusy}
             onClick={() => void requestClose()}
           >
             ביטול
           </button>
-          <button type="submit" className="primary" disabled={saving || deleting}>
+          <button type="submit" className="primary" disabled={saving || deleting || statusBusy}>
             {saving
               ? "שומר…"
               : isEditing

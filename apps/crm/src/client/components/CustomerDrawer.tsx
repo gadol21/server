@@ -32,6 +32,7 @@ import {
 } from "../dateUtils.js";
 import {
   computePaymentDueDate,
+  getEffectivePerformanceStatus,
   isDeferredPaymentTerms,
   isUnpaidOverdueEvent,
   isVocalStudent,
@@ -162,9 +163,10 @@ export function CustomerDrawer({
     const pastOrCanceled: Performance[] = [];
 
     for (const p of performances) {
+      const effStatus = getEffectivePerformanceStatus(p, refNow, todayIso);
       if (isUnpaidOverdueEvent(p, refNow, todayIso)) {
         unpaidEnded.push(p);
-      } else if (p.status !== "canceled" && p.event_date >= todayIso) {
+      } else if (effStatus === "scheduled" && p.event_date >= todayIso) {
         upcoming.push(p);
       } else {
         pastOrCanceled.push(p);
@@ -1123,7 +1125,12 @@ export function CustomerDrawer({
                           ? sortedPerformances
                           : sortedPerformances.slice(0, 5)
                         ).map((p) => {
-                            const meta = PERFORMANCE_STATUS_META[p.status];
+                            const effStatus = getEffectivePerformanceStatus(
+                              p,
+                              nowDate ?? new Date(),
+                              todayIso,
+                            );
+                            const meta = PERFORMANCE_STATUS_META[effStatus];
                             const payMeta = PAYMENT_STATUS_META[p.payment_status ?? "unpaid"];
                             const showName = performanceTitle(p, products);
                             return (

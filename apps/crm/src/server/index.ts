@@ -72,6 +72,7 @@ async function main(): Promise<void> {
   const SUMIT_CACHE_PULL_INTERVAL_MS = 5 * 60_000;
   scheduler.setSweepHook(async () => {
     await store.ensureSeriesHorizon();
+    await store.autoCompletePastPerformances();
     await service.syncDueEventsToIncomeSheet(true);
     await service.syncDueEventsToGoogleCalendar(true);
     if (
@@ -119,6 +120,12 @@ async function main(): Promise<void> {
   });
 
   scheduler.start(60_000);
+  void store.autoCompletePastPerformances().catch((err) => {
+    console.warn(
+      "[db] initial auto-complete past events failed:",
+      err instanceof Error ? err.message : err,
+    );
+  });
 
   const server = serve({
     fetch: app.fetch,

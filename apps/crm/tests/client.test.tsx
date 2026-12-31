@@ -1947,12 +1947,13 @@ describe("React CRM client", () => {
     expect(kpiLine.textContent).toContain("4,200");
     expect(kpiLine.textContent).not.toContain("13,200");
 
-    // Calendar shows Israeli RTL grid with Sunday first ("א׳") and lists upcoming event
+    // Calendar shows Israeli RTL grid with Sunday first ("א׳"), lists upcoming event, and hides canceled events by default
     const weekdays = document.querySelector(".perf-cal-weekdays")!;
     expect(weekdays.firstElementChild?.textContent).toBe("א׳");
     expect(screen.getAllByText("דנה כהן").length).toBeGreaterThan(0);
+    expect(screen.queryByText("אורי לוי")).toBeNull();
 
-    // Toggle to List view ("רשימה") and verify card details + customer link
+    // Toggle to List view ("רשימה") and verify both active and canceled cards are visible in history
     await user.click(document.getElementById("perfViewListBtn")!);
     expect(document.querySelector('[data-performance-id="701"]')).toBeTruthy();
     expect(document.querySelector('[data-performance-id="702"]')).toBeTruthy();
@@ -4690,7 +4691,7 @@ describe("React CRM client", () => {
     expect(JSON.parse(String((clearAllCall![1] as RequestInit).body))).toEqual({});
   });
 
-  it("unifies the recurring lesson delete button with the 'this lesson onwards' scope and deletes a lesson when canceled", async () => {
+  it("unifies the recurring lesson delete button with the 'this lesson onwards' scope and supports soft-cancel, restore, and permanent delete", async () => {
     const user = userEvent.setup();
     const today = new Date();
     const fmt = (offsetDays: number) => {
@@ -4840,17 +4841,55 @@ describe("React CRM client", () => {
       from_date: date2,
     });
 
-    // Now edit the remaining lesson (#501), choose status "בוטל", and save -> confirms & DELETEs it
+    // Now edit the remaining lesson (#501): manual status radiogroup is gone; read-only badge + explicit Cancel / Delete exist
     const remainingEditBtns = await screen.findAllByRole("button", { name: "ערוך" });
     expect(remainingEditBtns.length).toBe(1);
     await user.click(remainingEditBtns[0]!);
     expect(perfDlg.hasAttribute("open")).toBe(true);
 
-    const statusGroup = within(perfDlg).getByRole("radiogroup", { name: "סטטוס האירוע" });
-    await user.click(within(statusGroup).getByRole("radio", { name: "בוטל" }));
-    expect(within(perfDlg).getByText(/תמחק את השיעור לצמיתות/)).toBeTruthy();
+    expect(within(perfDlg).queryByRole("radiogroup", { name: "סטטוס האירוע" })).toBeNull();
+    expect(document.getElementById("performanceStatusBadge")?.textContent).toBe("מתוכנן");
 
-    await user.click(within(perfDlg).getByRole("button", { name: "שמור שינויים" }));
+    // Click explicit "בטל שיעור" -> confirms & soft-cancels via PUT { status: "canceled" }
+    const cancelBtn = document.getElementById("cancelPerformanceBtn")!;
+    expect(cancelBtn.textContent).toContain("בטל שיעור");
+    await user.click(cancelBtn);
+    expect(confirmDlg.hasAttribute("open")).toBe(true);
+    await user.click(within(confirmDlg).getByRole("button", { name: "בטל שיעור" }));
+
+    await waitFor(() => {
+      expect(state.performances?.[0]?.status).toBe("canceled");
+    });
+    const cancelPutCall = [...fetchMock.mock.calls]
+      .reverse()
+      .find(
+        ([url, init]) =>
+          String(url) === "/api/performances/501" &&
+          (init as RequestInit | undefined)?.method === "PUT",
+      );
+    expect(cancelPutCall).toBeTruthy();
+    expect(JSON.parse(String((cancelPutCall![1] as RequestInit).body))).toEqual({
+      status: "canceled",
+    });
+
+    // Reopen canceled lesson from List view -> shows "בוטל" badge and "שחזר שיעור", restoring via PUT { status: "scheduled" }
+    const canceledEditBtns = await screen.findAllByRole("button", { name: "ערוך" });
+    await user.click(canceledEditBtns[0]!);
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+    expect(document.getElementById("performanceStatusBadge")?.textContent).toBe("בוטל");
+    const restoreBtn = document.getElementById("restorePerformanceBtn")!;
+    expect(restoreBtn.textContent).toContain("שחזר שיעור");
+    await user.click(restoreBtn);
+
+    await waitFor(() => {
+      expect(state.performances?.[0]?.status).toBe("scheduled");
+    });
+
+    // Permanent delete via footer button deletes the lesson completely
+    const restoredEditBtns = await screen.findAllByRole("button", { name: "ערוך" });
+    await user.click(restoredEditBtns[0]!);
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+    await user.click(document.getElementById("deletePerformanceBtn")!);
     expect(confirmDlg.hasAttribute("open")).toBe(true);
     await user.click(within(confirmDlg).getByRole("button", { name: "מחק שיעור" }));
 
@@ -4865,6 +4904,54 @@ describe("React CRM client", () => {
           (init as RequestInit | undefined)?.method === "DELETE",
       );
     expect(deleteSingleCall).toBeTruthy();
+  });
+
+  it("displays past scheduled lessons automatically as התקיים in List view and read-only dialog badge", async () => {
+    const user = userEvent.setup();
+    state.performances = [
+      {
+        id: 601,
+        customer_id: 1,
+        customer_name: "דנה כהן",
+        customer_phone: "052-7654321",
+        customer_organization: "",
+        event_kind: "lesson",
+        event_date: "2025-05-01",
+        event_time: "17:00",
+        duration_minutes: 45,
+        product_key: "vocal_lesson",
+        location: "סטודיו",
+        price_ils: 200,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "paid",
+        payment_source: "manual",
+        paid_at: "2025-05-01",
+        created_at: "2025-04-20T10:00:00",
+        updated_at: null,
+      },
+    ];
+
+    render(<App />);
+    expect(await screen.findByText("הפקות מוזיקה")).toBeTruthy();
+
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await user.click(document.getElementById("perfViewListBtn")!);
+
+    const card = document.querySelector('[data-performance-id="601"]')!;
+    expect(card).toBeTruthy();
+    expect(card.textContent).toContain("התקיים");
+
+    await user.click(within(card as HTMLElement).getByRole("button", { name: "ערוך" }));
+    const perfDlg = document.getElementById("performanceDlg")!;
+    expect(perfDlg.hasAttribute("open")).toBe(true);
+    expect(document.getElementById("performanceStatusBadge")?.textContent).toBe("התקיים");
+    expect(within(perfDlg).getByText(/המועד עבר/)).toBeTruthy();
   });
 });
 

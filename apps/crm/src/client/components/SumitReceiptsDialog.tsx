@@ -370,7 +370,7 @@ function ReceiptAssignmentForm({
               {filteredEvents.length === 0 ? (
                 <p className="field-hint">לא נמצאו אירועים תואמים לסינון.</p>
               ) : (
-                <>
+                <div className="sumit-event-checklist-rows">
                   {filteredEvents.map((ev) => {
                     const isCurrent = Boolean(currentlyAssignedIds?.has(ev.id));
                     const isFuture = ev.event_date > receipt.doc_date;
@@ -409,7 +409,7 @@ function ReceiptAssignmentForm({
                       הצג עוד {hiddenFutureCount} אירועים עתידיים
                     </button>
                   )}
-                </>
+                </div>
               )}
             </div>
           ) : (

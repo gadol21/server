@@ -5325,12 +5325,18 @@ dialog.drawer-dialog::backdrop {
   grid-column: 1 / -1;
   display: grid;
   gap: 8px;
-  max-height: 220px;
-  overflow-y: auto;
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--surface-subtle);
   border: 1px solid var(--line-soft);
+}
+.sumit-event-checklist-rows {
+  display: grid;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 2px;
 }
 .sumit-checklist-search {
   position: relative;
@@ -5368,7 +5374,7 @@ dialog.drawer-dialog::backdrop {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 8px;
   padding: 6px 10px;
   border-radius: 8px;
   font-size: 12.5px;
@@ -5414,10 +5420,16 @@ dialog.drawer-dialog::backdrop {
 .sumit-event-check-row,
 .sumit-event-checklist .check-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
+  padding: 3px 2px;
   font-size: 13px;
+  line-height: 1.4;
   cursor: pointer;
+}
+.sumit-event-checklist .check-row input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
 }
 .sumit-receipt-title-row {
   display: flex;
@@ -5598,7 +5610,23 @@ dialog.drawer-dialog::backdrop {
     grid-template-columns: 1fr;
   }
   .manual-receipt-card {
-    padding: 14px;
+    padding: 12px;
+    gap: 12px;
+  }
+  .manual-receipt-section {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .sumit-event-checklist {
+    padding: 10px;
+  }
+  .sumit-event-checklist-rows {
+    max-height: min(48dvh, 340px);
+    gap: 8px;
+  }
+  .sumit-checklist-quick-actions button {
+    min-height: 32px;
+    padding: 4px 10px;
   }
   .sumit-history-row-side {
     width: 100%;
@@ -5608,7 +5636,7 @@ dialog.drawer-dialog::backdrop {
     padding: 10px 14px;
   }
   .sumit-body {
-    padding: 14px;
+    padding: 10px 12px;
   }
   .perf-dlg-tabs-bar {
     padding: 10px 14px;

@@ -4268,8 +4268,8 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
         lesson_default_price_ils: 180,
       }),
     });
-    expect(studentRes.status).toBe(201);
-    const { customer: student } = (await studentRes.json()) as { customer: Customer };
+    expect(studentRes.status).toBe(200);
+    const student = (await studentRes.json()) as Customer;
 
     const createLesson = async (offsetDays: number, price = 180): Promise<Performance> => {
       const res = await app.request("/api/performances", {

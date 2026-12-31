@@ -6,6 +6,7 @@ import type {
   SumitReceiptRecord,
 } from "../../shared/types.js";
 import type { IconName } from "../icons.js";
+import { registerOpenModal, unregisterOpenModal } from "../modalStack.js";
 import { Icon } from "./Icon.js";
 
 export interface InboxSheetProps {
@@ -111,6 +112,10 @@ export function InboxSheet({
           dlg.setAttribute("open", "");
         }
       }
+      registerOpenModal(dlg);
+      return () => {
+        unregisterOpenModal(dlg);
+      };
     } else if (dlg.open) {
       if (typeof dlg.close === "function") {
         dlg.close();
@@ -118,6 +123,7 @@ export function InboxSheet({
         dlg.removeAttribute("open");
       }
     }
+    unregisterOpenModal(dlg);
   }, [open]);
 
   if (!open) return null;
@@ -150,6 +156,9 @@ export function InboxSheet({
       onCancel={(e) => {
         e.preventDefault();
         onClose();
+      }}
+      onClose={() => {
+        if (dialogRef.current) unregisterOpenModal(dialogRef.current);
       }}
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose();

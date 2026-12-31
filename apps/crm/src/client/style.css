@@ -677,14 +677,22 @@ dialog.wide { width: min(1040px, 96vw); max-height: 92vh; }
   border: 0;
   background: transparent;
   color: inherit;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
+  margin-block: -2px;
+  margin-inline-end: -4px;
   padding: 0;
   border-radius: 6px;
   flex-shrink: 0;
   opacity: .8;
+  touch-action: manipulation;
 }
 .toast-close:hover { opacity: 1; background: color-mix(in srgb, currentColor 14%, transparent); }
+@media (prefers-reduced-motion: reduce) {
+  #toast {
+    transition: none;
+  }
+}
 
 /* ---------- דיאלוג אישור ותצוגה מקדימה למייל ---------- */
 dialog.confirm-dialog {

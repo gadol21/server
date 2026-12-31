@@ -54,6 +54,7 @@ import {
   isValidOptionalEmail,
   type CustomerFormState,
 } from "./CustomerFormFields.js";
+import { registerOpenModal, unregisterOpenModal } from "../modalStack.js";
 import { ActionMenu } from "./ActionMenu.js";
 import { Icon } from "./Icon.js";
 import { useToast } from "./Toast.js";
@@ -216,6 +217,10 @@ export function CustomerDrawer({
           dlg.setAttribute("open", "");
         }
       }
+      registerOpenModal(dlg);
+      return () => {
+        unregisterOpenModal(dlg);
+      };
     } else if (dlg.open) {
       if (typeof dlg.close === "function") {
         dlg.close();
@@ -223,6 +228,7 @@ export function CustomerDrawer({
         dlg.removeAttribute("open");
       }
     }
+    unregisterOpenModal(dlg);
   }, [open]);
 
   const fetchTimeline = useCallback(async (customerId: number) => {
@@ -603,6 +609,9 @@ export function CustomerDrawer({
       onCancel={(e) => {
         e.preventDefault();
         void requestClose();
+      }}
+      onClose={() => {
+        if (dialogRef.current) unregisterOpenModal(dialogRef.current);
       }}
       onPointerDown={handlePointerDown}
       onClick={(e) => {

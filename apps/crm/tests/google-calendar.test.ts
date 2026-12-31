@@ -39,14 +39,22 @@ import {
   type GoogleCalendarWatchInput,
   type GoogleCalendarWatchResponse,
 } from "../src/server/googleCalendar.js";
-import type { IncomeSheetClient } from "../src/server/incomeSheet.js";
+import {
+  findDynamicRowIndex,
+  type IncomeSheetClient,
+  type SheetMarkPaidInput,
+  type SheetPaidRowInput,
+  type SheetPaidRowUpdateInput,
+  type SheetRowLocator,
+  type SheetUnpaidRowInput,
+} from "../src/server/incomeSheet.js";
 import type { FollowupScheduler } from "../src/server/scheduler.js";
 import {
   CrmService,
   type ActionRequiredNotificationEvent,
   type CrmStorePort,
 } from "../src/server/service.js";
-import { isoWeekday, nowIso, shiftIsoDate } from "../src/server/time.js";
+import { formatSheetDate, isoWeekday, nowIso, shiftIsoDate, todayIso } from "../src/server/time.js";
 import type {
   CalendarLessonImportRecord,
   CalendarLessonImportStatus,
@@ -59,6 +67,7 @@ import type {
   RecurringLessonSeries,
   RuntimeConfig,
   StatusConfig,
+  SumitReceiptRecord,
 } from "../src/shared/types.js";
 
 const SIMULATED_SMTP: SmtpConfig = {
@@ -377,6 +386,9 @@ class MiniCalendarStore implements CrmStorePort {
     if (data.status !== undefined) p.status = data.status;
     if (data.notes !== undefined) p.notes = data.notes;
     if (data.product_key !== undefined) p.product_key = data.product_key;
+    if (data.payment_status !== undefined) p.payment_status = data.payment_status;
+    if (data.payment_source !== undefined) p.payment_source = data.payment_source;
+    if (data.paid_at !== undefined) p.paid_at = data.paid_at;
     if (
       p.series_id &&
       (data.event_date !== undefined ||
@@ -723,17 +735,21 @@ class MiniCalendarStore implements CrmStorePort {
     if (data.notification_id !== undefined) found.notification_id = data.notification_id;
     return { ...found, missing_fields: [...found.missing_fields] };
   }
-  async getSumitReceipt() {
-    return null;
+  sumitReceipts: SumitReceiptRecord[] = [];
+  async getSumitReceipt(docId: number) {
+    const found = this.sumitReceipts.find((r) => r.doc_id === docId);
+    return found ? { ...found, matched_performance_ids: [...found.matched_performance_ids] } : null;
   }
-  async getSumitReceiptForUpdate() {
-    return null;
+  async getSumitReceiptForUpdate(docId: number) {
+    return this.getSumitReceipt(docId);
   }
   async listSumitReceipts() {
-    return [];
+    return this.sumitReceipts.map((r) => ({ ...r, matched_performance_ids: [...r.matched_performance_ids] }));
   }
   async listPendingSumitReceipts() {
-    return [];
+    return this.sumitReceipts
+      .filter((r) => r.status === "pending_review")
+      .map((r) => ({ ...r, matched_performance_ids: [...r.matched_performance_ids] }));
   }
   async getMaxSumitDocId() {
     return 0;
@@ -753,8 +769,26 @@ class MiniCalendarStore implements CrmStorePort {
   async updateSumitReceiptResolution(): Promise<never> {
     throw new Error("not implemented");
   }
-  async updateSumitReceiptSheetSync() {
-    return null;
+  async updateSumitReceiptSheetSync(
+    docId: number,
+    data: {
+      sheet_synced_at?: string | null;
+      resolution_note?: string;
+      sheet_row_tab?: string | null;
+      sheet_row_customer?: string | null;
+      sheet_row_date?: string | null;
+      sheet_row_title?: string | null;
+    },
+  ) {
+    const found = this.sumitReceipts.find((r) => r.doc_id === docId);
+    if (!found) return null;
+    if (data.sheet_synced_at !== undefined) found.sheet_synced_at = data.sheet_synced_at;
+    if (data.resolution_note !== undefined) found.resolution_note = data.resolution_note;
+    if (data.sheet_row_tab !== undefined) found.sheet_row_tab = data.sheet_row_tab;
+    if (data.sheet_row_customer !== undefined) found.sheet_row_customer = data.sheet_row_customer;
+    if (data.sheet_row_date !== undefined) found.sheet_row_date = data.sheet_row_date;
+    if (data.sheet_row_title !== undefined) found.sheet_row_title = data.sheet_row_title;
+    return { ...found, matched_performance_ids: [...found.matched_performance_ids] };
   }
   async resetSumitReceiptToPending(): Promise<never> {
     throw new Error("not implemented");
@@ -1330,6 +1364,7 @@ describe("Two-way Google Calendar pull sync", () => {
         sheetUpdatedRows.push({ customer: next.customer, date: next.eventDate });
         return true;
       }),
+      updatePaidRow: vi.fn(async () => true),
       markRowPaid: vi.fn(async () => true),
       revertRowToUnpaid: vi.fn(async () => true),
       deleteMatchingRows: vi.fn(async () => 1),
@@ -1432,6 +1467,310 @@ describe("Two-way Google Calendar pull sync", () => {
     expect(store.notifications.length).toBe(notifCountBeforeEcho);
   });
 
+  it("updates Income Sheet event dates for paid events, formatted sheet dates, rolling-window lessons, and in-app moves", async () => {
+    const store = new MiniCalendarStore();
+    const calendar = new FakeGoogleCalendarClient("crm-cal@group.calendar.google.com");
+
+    // Stateful in-memory sheet using real findDynamicRowIndex (including Google Sheets date formatting variants)
+    const tabs = new Map<string, string[][]>();
+    const ensureTab = (tab: string): string[][] => {
+      let rows = tabs.get(tab);
+      if (!rows) {
+        rows = [["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "דרישה", "קבלה", "שם המופע", "תאריך המופע"]];
+        tabs.set(tab, rows);
+      }
+      return rows;
+    };
+    const sheet: IncomeSheetClient = {
+      enabled: true,
+      async appendUnpaidRow(row: SheetUnpaidRowInput) {
+        ensureTab(row.tab).push([
+          "טרם",
+          row.customer,
+          row.preservedColC ?? "",
+          row.grossAmount === null ? "" : String(row.grossAmount),
+          row.netAmount === null ? "" : String(row.netAmount),
+          row.preservedColF ?? "",
+          row.preservedColG ?? "",
+          row.title,
+          row.eventDate,
+        ]);
+      },
+      async appendPaidRow(row: SheetPaidRowInput) {
+        ensureTab(row.tab).push([
+          row.receivedText,
+          row.customer,
+          row.preservedColC ?? "",
+          row.grossAmount === null ? "" : String(row.grossAmount),
+          row.netAmount === null ? "" : String(row.netAmount),
+          row.preservedColF ?? "",
+          row.receiptIssued,
+          row.title,
+          row.eventDate,
+        ]);
+      },
+      async updateUnpaidRow(locator: SheetRowLocator, next: SheetUnpaidRowInput) {
+        const srcRows = tabs.get(locator.tab);
+        if (!srcRows) return false;
+        const idx = findDynamicRowIndex(srcRows, locator, new Set(), { unpaidOnly: true });
+        if (idx < 1) return false;
+        const existing = srcRows[idx]!;
+        if (locator.tab === next.tab) {
+          srcRows[idx] = [
+            existing[0] || "טרם",
+            next.customer,
+            existing[2] ?? "",
+            next.grossAmount === null ? "" : String(next.grossAmount),
+            next.netAmount === null ? "" : String(next.netAmount),
+            existing[5] ?? "",
+            existing[6] ?? "",
+            next.title,
+            next.eventDate,
+          ];
+          return true;
+        }
+        await this.appendUnpaidRow(next);
+        srcRows.splice(idx, 1);
+        return true;
+      },
+      async updatePaidRow(locator: SheetRowLocator, next: SheetPaidRowUpdateInput) {
+        const rows = tabs.get(locator.tab);
+        if (!rows) return false;
+        const idx = findDynamicRowIndex(rows, locator, new Set(), { paidOnly: true });
+        if (idx < 1) return false;
+        const target = rows[idx]!;
+        target[8] = next.eventDate;
+        if (next.title !== undefined) target[7] = next.title;
+        if (next.customer !== undefined) target[1] = next.customer;
+        return true;
+      },
+      async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput) {
+        const rows = ensureTab(locator.tab);
+        const idx = findDynamicRowIndex(rows, locator, new Set(), { unpaidOnly: true });
+        if (idx < 1) return false;
+        const existing = rows[idx]!;
+        const nextRow = [
+          paid.receivedText,
+          paid.customer ?? existing[1] ?? locator.customer,
+          existing[2] ?? "",
+          paid.grossAmount !== undefined && paid.grossAmount !== null ? String(paid.grossAmount) : (existing[3] ?? ""),
+          paid.netAmount !== undefined && paid.netAmount !== null ? String(paid.netAmount) : (existing[4] ?? ""),
+          existing[5] ?? "",
+          paid.receiptIssued || (existing[6] ?? ""),
+          existing[7] ?? paid.title ?? locator.title ?? "",
+          paid.eventDate || existing[8] || locator.date,
+        ];
+        if (locator.tab === paid.targetTab) {
+          rows[idx] = nextRow;
+        } else {
+          ensureTab(paid.targetTab).push(nextRow);
+          rows.splice(idx, 1);
+        }
+        return true;
+      },
+      async revertRowToUnpaid() {
+        return true;
+      },
+      async deleteMatchingRows() {
+        return 0;
+      },
+      async deletePaidRow() {
+        return true;
+      },
+    };
+
+    const scheduler = { runNow: async () => {} } as unknown as FollowupScheduler;
+    const service = new CrmService({
+      store,
+      smtp: SIMULATED_SMTP,
+      scheduler,
+      googleCalendar: calendar,
+      incomeSheet: sheet,
+    });
+
+    const student = await service.createCustomer({ full_name: "אורי כהן", phone: "052-5556677" });
+
+    // 1. Paid individual event (settled in 2098 for a Dec 2098 show) moved via Google Calendar into Jan 2099:
+    //    stays in payment year tab "2098", preserves Col A/D/E/G, updates Col I & linked 1:1 receipt locator!
+    const paidPerf = (
+      await service.createPerformance({
+        customer_id: student.id,
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2098-12-28",
+        event_time: "20:00",
+        location: "תל אביב",
+        price_ils: 1800,
+        payment_status: "paid",
+        payment_source: "sumit",
+        paid_at: "2098-12-20",
+      })
+    ).performance;
+    const rawPaid = store.performances.find((p) => p.id === paidPerf.id)!;
+    rawPaid.sumit_doc_id = 7701;
+    store.sumitReceipts.push({
+      doc_id: 7701,
+      doc_number: 101,
+      doc_date: "2098-12-20",
+      customer_name: "אורי כהן",
+      customer_phone: null,
+      customer_email: null,
+      description: "שירה בציבור",
+      total_agorot: 180000,
+      doc_type: 405,
+      is_credit: false,
+      source: "sumit",
+      payment_method: null,
+      items: [],
+      status: "approved",
+      matched_customer_id: student.id,
+      matched_performance_ids: [paidPerf.id],
+      ai_suggestion: null,
+      resolution_note: "",
+      resolution_action: "match_events",
+      bundle_lesson_count: null,
+      sheet_synced_at: rawPaid.sheet_synced_at ?? null,
+      sheet_row_tab: "2098",
+      sheet_row_customer: "אורי כהן",
+      sheet_row_date: "28.12.98",
+      sheet_row_title: rawPaid.sheet_row_title ?? "",
+      created_at: "2098-12-20T10:00:00",
+      resolved_at: "2098-12-20T10:00:00",
+    });
+    // Simulate Google Sheets reformatting the date cell to DD.MM.YYYY!
+    tabs.get("2098")![1]![8] = "28.12.2098";
+
+    // 2. Unpaid performance whose Sheet Col I was reformatted by Google Sheets to DD/MM/YYYY!
+    const unpaidPerf = (
+      await service.createPerformance({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2099-04-06",
+        event_time: "17:00",
+        price_ils: 200,
+      })
+    ).performance;
+    tabs.get("2099")![1]![8] = "06/04/2099";
+
+    // 3. Repeating lesson far in the future (>7 days -> not yet in Sheet), moved via Google Calendar into tomorrow!
+    const today = todayIso("Asia/Jerusalem");
+    const farStart = shiftIsoDate(today, 20);
+    const tomorrow = shiftIsoDate(today, 1);
+    const tomorrowTab = tomorrow.slice(0, 4);
+    const seriesRes = await service.createRecurringSeries({
+      customer_id: student.id,
+      start_date: farStart,
+      event_time: "15:00",
+      duration_minutes: 45,
+      price_ils: 180,
+    });
+    const farLesson = seriesRes.performances[0]!;
+    expect(farLesson.sheet_synced_at ?? null).toBeNull();
+
+    // 4. Consolidated multi-lesson paid event (must NOT mutate its consolidated receipt row!)
+    const consolidatedLesson = (
+      await service.createPerformance({
+        customer_id: student.id,
+        product_key: "vocal_lesson",
+        event_kind: "lesson",
+        event_date: "2099-05-01",
+        event_time: "14:00",
+        price_ils: 200,
+        payment_status: "paid",
+        payment_source: "sumit",
+        paid_at: "2099-05-01",
+      })
+    ).performance;
+    const rawConsolidated = store.performances.find((p) => p.id === consolidatedLesson.id)!;
+    rawConsolidated.sheet_consolidated_by_doc_id = 8801;
+
+    // Move all 4 in Google Calendar!
+    calendar.pendingRemoteChanges.push(
+      {
+        id: paidPerf.google_event_id!,
+        status: "confirmed",
+        updated: "2098-12-25T10:00:00Z",
+        location: "חיפה",
+        start: { dateTime: "2099-01-05T20:00:00+02:00" },
+        end: { dateTime: "2099-01-05T21:00:00+02:00" },
+        crmPerformanceId: paidPerf.id,
+      },
+      {
+        id: unpaidPerf.google_event_id!,
+        status: "confirmed",
+        updated: "2099-04-01T10:00:00Z",
+        location: "",
+        start: { dateTime: "2099-04-09T17:00:00+03:00" },
+        end: { dateTime: "2099-04-09T17:45:00+03:00" },
+        crmPerformanceId: unpaidPerf.id,
+      },
+      {
+        id: farLesson.google_event_id!,
+        status: "confirmed",
+        updated: "2099-04-01T10:00:00Z",
+        location: "",
+        start: { dateTime: `${tomorrow}T15:00:00+02:00` },
+        end: { dateTime: `${tomorrow}T15:45:00+02:00` },
+        crmPerformanceId: farLesson.id,
+      },
+      {
+        id: consolidatedLesson.google_event_id!,
+        status: "confirmed",
+        updated: "2099-04-01T10:00:00Z",
+        location: "",
+        start: { dateTime: "2099-05-03T14:00:00+03:00" },
+        end: { dateTime: "2099-05-03T14:45:00+03:00" },
+        crmPerformanceId: consolidatedLesson.id,
+      },
+    );
+
+    const pullRes = await service.syncGoogleCalendarNow();
+    expect(pullRes.pulled_updated).toBe(4);
+
+    // 1. Paid row stayed in "2098", kept payment date & amount & receipt, updated Col H & Col I!
+    const paidRow = tabs.get("2098")![1]!;
+    expect(paidRow[0]).toBe("20.12.98");
+    expect(paidRow[3]).toBe("1800");
+    expect(paidRow[6]).toBe("כן");
+    expect(paidRow[7]).toContain("חיפה");
+    expect(paidRow[8]).toBe("5.1.99");
+    const updatedPaid = await store.getPerformance(paidPerf.id);
+    expect(updatedPaid.sheet_row_tab).toBe("2098");
+    expect(updatedPaid.sheet_row_date).toBe("5.1.99");
+    expect((await store.getSumitReceipt(7701))?.sheet_row_date).toBe("5.1.99");
+
+    // 2. Unpaid row (previously formatted as "06/04/2099") matched & updated to "9.4.99"!
+    const unpaidRow = tabs.get("2099")![1]!;
+    expect(unpaidRow[0]).toBe("טרם");
+    expect(unpaidRow[8]).toBe("9.4.99");
+    expect((await store.getPerformance(unpaidPerf.id)).sheet_row_date).toBe("9.4.99");
+
+    // 3. Far recurring lesson moved into tomorrow immediately synced to Sheet with tomorrow's date!
+    const tomorrowRows = tabs.get(tomorrowTab) ?? [];
+    expect(tomorrowRows.some((r) => r[0] === "טרם" && r[8] === formatSheetDate(tomorrow))).toBe(true);
+    expect((await store.getPerformance(farLesson.id)).sheet_row_date).toBe(formatSheetDate(tomorrow));
+
+    // 4. Consolidated row was NOT touched!
+    expect(tabs.get("2099")![2]![8]).toBe("1.5.99");
+
+    // 5. Moving the paid event again IN-APP also updates Col I in Google Sheets!
+    await service.updatePerformance(paidPerf.id, { event_date: "2099-01-12" });
+    expect(tabs.get("2098")![1]![8]).toBe("12.1.99");
+    expect((await store.getPerformance(paidPerf.id)).sheet_row_date).toBe("12.1.99");
+    expect((await store.getSumitReceipt(7701))?.sheet_row_date).toBe("12.1.99");
+
+    // 6. Simultaneously moving date + marking paid in-app writes the NEW event date into Col I!
+    await service.updatePerformance(unpaidPerf.id, {
+      event_date: "2099-04-15",
+      payment_status: "paid",
+      payment_source: "manual_cash",
+      paid_at: "2099-04-15",
+    });
+    expect(tabs.get("2099")![1]![0]).toBe("שולם במזומן 15.4.99");
+    expect(tabs.get("2099")![1]![8]).toBe("15.4.99");
+  });
+
   it("handles Calendar deletions: cancels unpaid & refunds bundle lessons, but blocks & recreates paid/completed events", async () => {
     const store = new MiniCalendarStore();
     const calendar = new FakeGoogleCalendarClient("owner@gmail.com");
@@ -1441,6 +1780,7 @@ describe("Two-way Google Calendar pull sync", () => {
       appendUnpaidRow: vi.fn(async () => {}),
       appendPaidRow: vi.fn(async () => {}),
       updateUnpaidRow: vi.fn(async () => true),
+      updatePaidRow: vi.fn(async () => true),
       markRowPaid: vi.fn(async () => true),
       revertRowToUnpaid: vi.fn(async () => true),
       deleteMatchingRows: vi.fn(async (locs) => {
@@ -2264,6 +2604,157 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     expect(failOut.extraction).toBeNull();
     expect(failOut.aiMissingFields).toContain("ai_error");
     expect(failOut.error).toContain("429");
+  });
+
+  it("passes all active catalog_products (excluding general) to Gemini and auto-creates non-lesson CRM events while rejecting personal events", async () => {
+    const cfg = makeRuntimeConfig();
+    let capturedPromptInput = "";
+
+    const customer: Customer = {
+      id: 14,
+      full_name: "דנה לוי",
+      role: "רכזת תרבות",
+      id_number: "",
+      phone: "054-3334455",
+      email: "dana@matnas.org.il",
+      address: "",
+      city: "חיפה",
+      region: "",
+      organization: "מתנ״ס הכרמל",
+      status: "active",
+      products: ["sing_along"],
+      next_contact_date: null,
+      notes: "",
+      followup_due_at: null,
+      followup_sent_at: null,
+      created_at: "2026-12-01T10:00:00",
+      tags: "",
+      source: "manual",
+    };
+
+    const extractor = new GeminiCalendarLessonExtractor(
+      { apiKey: "test-key", model: "gemini-3.5-flash-lite" },
+      async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { input?: string };
+        capturedPromptInput = String(body.input ?? "");
+        const isPersonal = capturedPromptInput.includes("תור לרופא שיניים");
+        return new Response(
+          JSON.stringify({
+            status: "completed",
+            steps: [
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify(
+                      isPersonal
+                        ? {
+                            classification: "not_lesson",
+                            confidence: "high",
+                            customer_id: null,
+                            student_name: null,
+                            student_phone: null,
+                            student_email: null,
+                            product_key: null,
+                            event_time: null,
+                            duration_minutes: null,
+                            price_ils: null,
+                            location: null,
+                            notes: null,
+                            missing_fields: [],
+                            reason: "אירוע אישי שאינו שירות עסקי",
+                          }
+                        : {
+                            classification: "lesson",
+                            confidence: "high",
+                            customer_id: 14,
+                            student_name: "דנה לוי",
+                            student_phone: null,
+                            student_email: null,
+                            product_key: "sing_along",
+                            event_time: null,
+                            duration_minutes: null,
+                            price_ils: 3500,
+                            location: "אולם מתנ״ס הכרמל",
+                            notes: "להביא מיקרופון אלחוטי",
+                            missing_fields: [],
+                            reason: "זוהתה הופעת שירה בציבור עבור מתנ״ס הכרמל",
+                          },
+                    ),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    );
+
+    // 1. Non-lesson catalog product (sing_along) is included in catalog_products and resolves as ready
+    const perfEvent: GoogleCalendarRemoteEvent = {
+      id: "gcal_sing_along_1",
+      status: "confirmed",
+      updated: "2026-12-28T08:00:00Z",
+      summary: "שירה בציבור מתנ״ס הכרמל",
+      description: '3500 ש"ח, להביא מיקרופון אלחוטי',
+      location: "אולם מתנ״ס הכרמל",
+      start: { dateTime: "2099-06-15T20:00:00+03:00" },
+      end: { dateTime: "2099-06-15T21:30:00+03:00" },
+      crmPerformanceId: null,
+    };
+    const perfSchedule = parseGoogleCalendarSchedule(perfEvent, "Asia/Jerusalem", 60);
+    const perfOut = await extractor.extract(perfEvent, perfSchedule, [customer], cfg);
+
+    const parsedPrompt = JSON.parse(capturedPromptInput) as {
+      catalog_products?: Array<{ key: string; title: string }>;
+    };
+    const catalogKeys = (parsedPrompt.catalog_products ?? []).map((p) => p.key);
+    expect(catalogKeys).toContain("sing_along");
+    expect(catalogKeys).toContain("vocal_lesson");
+    expect(catalogKeys).not.toContain("general");
+
+    const evaluatedPerf = evaluateCalendarLessonExtraction({
+      event: perfEvent,
+      schedule: perfSchedule,
+      outcome: perfOut,
+      customers: [customer],
+      existingPerformances: [],
+      cfg,
+    });
+    expect(evaluatedPerf.decision).toBe("ready");
+    if (evaluatedPerf.decision === "ready") {
+      expect(evaluatedPerf.createData.customer_id).toBe(14);
+      expect(evaluatedPerf.createData.product_key).toBe("sing_along");
+      expect(evaluatedPerf.createData.event_kind).toBe("performance");
+      expect(evaluatedPerf.createData.duration_minutes).toBe(90);
+      expect(evaluatedPerf.createData.price_ils).toBe(3500);
+    }
+
+    // 2. Accidental personal event is still ignored as not_lesson
+    const personalEvent: GoogleCalendarRemoteEvent = {
+      id: "gcal_personal_1",
+      status: "confirmed",
+      updated: "2026-12-28T08:05:00Z",
+      summary: "תור לרופא שיניים",
+      description: "",
+      location: "מרפאה",
+      start: { dateTime: "2099-06-16T10:00:00+03:00" },
+      end: { dateTime: "2099-06-16T11:00:00+03:00" },
+      crmPerformanceId: null,
+    };
+    const personalSchedule = parseGoogleCalendarSchedule(personalEvent, "Asia/Jerusalem", 60);
+    const personalOut = await extractor.extract(personalEvent, personalSchedule, [customer], cfg);
+    const evaluatedPersonal = evaluateCalendarLessonExtraction({
+      event: personalEvent,
+      schedule: personalSchedule,
+      outcome: personalOut,
+      customers: [customer],
+      existingPerformances: [],
+      cfg,
+    });
+    expect(evaluatedPersonal.decision).toBe("not_lesson");
   });
 
   it("skips historical unlinked events on baseline pull, auto-creates complete new lessons on incremental pull, and ignores personal events", async () => {

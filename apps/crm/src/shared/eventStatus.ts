@@ -24,13 +24,12 @@ export function hasEventEnded(
   const minutes = Number(match[2]);
   if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return false;
 
-  const fallbackDuration = p.event_kind === "performance" ? 60 : 45;
   const duration =
     typeof p.duration_minutes === "number" &&
     Number.isFinite(p.duration_minutes) &&
     p.duration_minutes > 0
       ? p.duration_minutes
-      : fallbackDuration;
+      : 60;
   const endMinutes = hours * 60 + minutes + duration;
   return nowMinutes >= endMinutes;
 }
@@ -68,7 +67,7 @@ export function computeAutoEventStatus(
     {
       event_date: event.event_date,
       event_time: event.event_time ?? null,
-      duration_minutes: event.duration_minutes ?? (event.event_kind === "performance" ? 60 : 45),
+      duration_minutes: event.duration_minutes ?? 60,
       event_kind: event.event_kind,
       status: "scheduled",
     },

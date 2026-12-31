@@ -65,7 +65,6 @@ export interface PerformancesViewProps {
 }
 
 type PerfStatusFilter = "all" | PerformanceStatus;
-type PerfKindFilter = "all" | "performance" | "lesson";
 type ListTimeWindow = "all" | "month" | "week";
 
 const LIST_PAGE_SIZE = 25;
@@ -91,19 +90,14 @@ function comparePerformanceTime(a: Performance, b: Performance): number {
 function matchesFilters(
   p: Performance,
   effectiveStatus: PerformanceStatus,
-  kindFilter: PerfKindFilter,
+  productFilter: string,
   unpaidOnly: boolean,
   statusFilter: PerfStatusFilter,
   queryLower: string,
   products: Record<string, AppConfigProductSummary>,
-  hideCanceledByDefault = false,
 ): boolean {
-  if (hideCanceledByDefault && statusFilter !== "canceled" && effectiveStatus === "canceled") {
-    return false;
-  }
   if (statusFilter !== "all" && effectiveStatus !== statusFilter) return false;
-  if (kindFilter === "lesson" && p.event_kind !== "lesson") return false;
-  if (kindFilter === "performance" && p.event_kind === "lesson") return false;
+  if (productFilter !== "all" && (p.product_key ?? "") !== productFilter) return false;
   if (unpaidOnly && (effectiveStatus === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid")) {
     return false;
   }
@@ -155,7 +149,7 @@ export function PerformancesView({
 }: PerformancesViewProps) {
   const refNow = nowDate ?? new Date();
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
-  const [kindFilter, setKindFilter] = useState<PerfKindFilter>("all");
+  const [productFilter, setProductFilter] = useState<string>("all");
   const [unpaidOnly, setUnpaidOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [listWindow, setListWindow] = useState<ListTimeWindow>("all");
@@ -165,6 +159,15 @@ export function PerformancesView({
   const [uncontrolledSelectedDay, setUncontrolledSelectedDay] = useState<string | null>(null);
   const [uncontrolledWeekStart, setUncontrolledWeekStart] = useState<string>(() =>
     startOfWeekSundayIso(todayIso),
+  );
+
+  const catalogProducts = useMemo(
+    () =>
+      Object.entries(products)
+        .filter(([key]) => key !== "general")
+        .map(([key, prod]) => ({ key, ...prod }))
+        .sort((a, b) => a.title.localeCompare(b.title, "he")),
+    [products],
   );
 
   const calendarSyncStats = useMemo(() => {
@@ -228,11 +231,11 @@ export function PerformancesView({
   useEffect(() => {
     setUpcomingVisibleLimit(LIST_PAGE_SIZE);
     setPastVisibleLimit(LIST_PAGE_SIZE);
-  }, [statusFilter, kindFilter, unpaidOnly, searchQuery, listWindow]);
+  }, [statusFilter, productFilter, unpaidOnly, searchQuery, listWindow]);
 
   const queryLower = searchQuery.trim().toLowerCase();
   const hasActiveFilters = Boolean(
-    statusFilter !== "all" || kindFilter !== "all" || unpaidOnly || queryLower,
+    statusFilter !== "all" || productFilter !== "all" || unpaidOnly || queryLower,
   );
 
   const cells = useMemo(() => buildMonthCalendarCells(monthIso), [monthIso]);
@@ -251,15 +254,14 @@ export function PerformancesView({
         matchesFilters(
           p,
           getEffectivePerformanceStatus(p, refNow, todayIso),
-          kindFilter,
+          productFilter,
           unpaidOnly,
           statusFilter,
           queryLower,
           products,
-          true,
         ),
       ),
-    [kindFilter, monthPerformancesAll, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly],
+    [monthPerformancesAll, productFilter, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly],
   );
 
   const byDate = useMemo(() => {
@@ -290,15 +292,14 @@ export function PerformancesView({
         matchesFilters(
           p,
           getEffectivePerformanceStatus(p, refNow, todayIso),
-          kindFilter,
+          productFilter,
           unpaidOnly,
           statusFilter,
           queryLower,
           products,
-          true,
         ),
       ),
-    [kindFilter, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly, weekPerformancesAll],
+    [productFilter, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly, weekPerformancesAll],
   );
 
   const weekByDate = useMemo(() => {
@@ -318,35 +319,29 @@ export function PerformancesView({
 
   // Subtle monthly KPI excludes canceled events
   const monthStats = useMemo(() => {
-    let perfCount = 0;
-    let lessonCount = 0;
+    let count = 0;
     let totalIls = 0;
     for (const p of monthPerformancesAll) {
       if (p.status === "canceled") continue;
-      if (p.event_kind === "lesson") lessonCount += 1;
-      else perfCount += 1;
+      count += 1;
       if (p.price_ils !== null) totalIls += p.price_ils;
     }
-    return { count: perfCount + lessonCount, perfCount, lessonCount, totalIls };
+    return { count, totalIls };
   }, [monthPerformancesAll]);
 
   // Subtle weekly KPI excludes canceled events and summarizes total scheduled duration
   const weekStats = useMemo(() => {
-    let perfCount = 0;
-    let lessonCount = 0;
+    let count = 0;
     let totalMinutes = 0;
     let totalIls = 0;
     for (const p of weekPerformancesAll) {
       if (p.status === "canceled") continue;
-      if (p.event_kind === "lesson") lessonCount += 1;
-      else perfCount += 1;
+      count += 1;
       totalMinutes += resolveEventDurationMinutes(p);
       if (p.price_ils !== null) totalIls += p.price_ils;
     }
     return {
-      count: perfCount + lessonCount,
-      perfCount,
-      lessonCount,
+      count,
       totalMinutes,
       totalIls,
     };
@@ -435,7 +430,7 @@ export function PerformancesView({
     const allFiltered = performances
       .filter((p) => {
         const effStatus = getEffectivePerformanceStatus(p, refNow, todayIso);
-        if (!matchesFilters(p, effStatus, kindFilter, unpaidOnly, statusFilter, queryLower, products)) {
+        if (!matchesFilters(p, effStatus, productFilter, unpaidOnly, statusFilter, queryLower, products)) {
           return false;
         }
         if (listWindow === "week") {
@@ -463,9 +458,9 @@ export function PerformancesView({
     };
   }, [
     activeMonthPrefix,
-    kindFilter,
     listWindow,
     performances,
+    productFilter,
     products,
     queryLower,
     refNow,
@@ -519,13 +514,12 @@ export function PerformancesView({
     const statusMeta = PERFORMANCE_STATUS_META[effStatus];
     const payStatus = p.payment_status ?? "unpaid";
     const payMeta = PAYMENT_STATUS_META[payStatus];
-    const isLesson = p.event_kind === "lesson";
     const title = performanceTitle(p, products);
     return (
       <article
         key={p.id}
         data-performance-id={p.id}
-        className={`perf-list-card ${statusMeta.toneClass}${isLesson ? " is-lesson" : ""}`}
+        className={`perf-list-card ${statusMeta.toneClass}`}
       >
         <div className="perf-card-main">
           <div className="perf-card-top">
@@ -535,9 +529,8 @@ export function PerformancesView({
               {p.event_time && <span className="perf-card-time">{p.event_time}</span>}
             </span>
             <div className="perf-card-pills">
-              {isLesson && <span className="perf-kind-pill">פיתוח קול</span>}
               {p.series_id && (
-                <span className="perf-recurring-pill" title="שיעור שבועי קבוע">
+                <span className="perf-recurring-pill" title="מפגש שבועי קבוע">
                   שבועי
                 </span>
               )}
@@ -612,7 +605,7 @@ export function PerformancesView({
 
   const resetAllFilters = () => {
     setStatusFilter("all");
-    setKindFilter("all");
+    setProductFilter("all");
     setUnpaidOnly(false);
     setSearchQuery("");
     setListWindow("all");
@@ -633,7 +626,7 @@ export function PerformancesView({
         : "יומן Google מחובר";
 
   return (
-    <section className="perf-workspace" aria-label="לוח הופעות ושיעורים">
+    <section className="perf-workspace" aria-label="יומן אירועים">
       {pendingCalendarLessonsCount > 0 && onOpenCalendarLessons && (
         <div className="cal-import-banner" role="status">
           <span className="cal-import-banner-icon">
@@ -641,34 +634,26 @@ export function PerformancesView({
           </span>
           <span className="cal-import-banner-text">
             {pendingCalendarLessonsCount === 1
-              ? "אירוע חדש אחד מיומן Google ממתין להשלמת פרטים לפני יצירת שיעור."
-              : `${pendingCalendarLessonsCount} אירועים חדשים מיומן Google ממתינים להשלמת פרטים לפני יצירת שיעור.`}
+              ? "אירוע חדש אחד מיומן Google ממתין להשלמת פרטים לפני יצירה במערכת."
+              : `${pendingCalendarLessonsCount} אירועים חדשים מיומן Google ממתינים להשלמת פרטים לפני יצירה במערכת.`}
           </span>
           <button
             type="button"
             className="primary btn-sm"
             onClick={onOpenCalendarLessons}
           >
-            השלם וצור שיעור
+            השלם וצור אירוע
           </button>
         </div>
       )}
       <div className="workspace-head">
         <div className="workspace-greeting">
-          <h2 id="perfHeading">לוח הופעות ושיעורים</h2>
+          <h2 id="perfHeading">לוח אירועים</h2>
           <p className="workspace-sub perf-kpi-line tabular-nums">
             {viewMode === "week" ? (
               <>
                 {fmtWeekRangeHebrew(effectiveWeekStartIso)}:{" "}
-                {weekStats.lessonCount > 0 ? (
-                  <>
-                    <strong>{weekStats.perfCount} הופעות</strong>
-                    {" · "}
-                    <strong>{weekStats.lessonCount} שיעורים</strong>
-                  </>
-                ) : (
-                  <strong>{weekStats.perfCount} הופעות</strong>
-                )}
+                <strong>{weekStats.count === 1 ? "אירוע 1" : `${weekStats.count} אירועים`}</strong>
                 {weekStats.totalMinutes > 0 && (
                   <>
                     {" · "}
@@ -685,15 +670,7 @@ export function PerformancesView({
             ) : (
               <>
                 {fmtMonthYearHebrew(monthIso)}:{" "}
-                {monthStats.lessonCount > 0 ? (
-                  <>
-                    <strong>{monthStats.perfCount} הופעות</strong>
-                    {" · "}
-                    <strong>{monthStats.lessonCount} שיעורים</strong>
-                  </>
-                ) : (
-                  <strong>{monthStats.perfCount} הופעות</strong>
-                )}
+                <strong>{monthStats.count === 1 ? "אירוע 1" : `${monthStats.count} אירועים`}</strong>
                 {monthStats.totalIls > 0 && (
                   <>
                     {" · "}
@@ -936,32 +913,24 @@ export function PerformancesView({
         </div>
 
         <div className="perf-filter-group">
-          <div className="status-chips-row" role="group" aria-label="סינון לפי סוג אירוע">
-            <button
-              type="button"
-              className={kindFilter === "all" ? "filter-chip active" : "filter-chip"}
-              aria-pressed={kindFilter === "all"}
-              onClick={() => setKindFilter("all")}
-            >
-              הכל
-            </button>
-            <button
-              type="button"
-              className={kindFilter === "performance" ? "filter-chip active" : "filter-chip"}
-              aria-pressed={kindFilter === "performance"}
-              onClick={() => setKindFilter(kindFilter === "performance" ? "all" : "performance")}
-            >
-              הופעות
-            </button>
-            <button
-              type="button"
-              className={kindFilter === "lesson" ? "filter-chip active" : "filter-chip"}
-              aria-pressed={kindFilter === "lesson"}
-              onClick={() => setKindFilter(kindFilter === "lesson" ? "all" : "lesson")}
-            >
-              שיעורי פיתוח קול
-            </button>
-          </div>
+          {catalogProducts.length > 0 && (
+            <label className="compact-select-wrap" htmlFor="perfProductFilter">
+              <span className="visually-hidden">סינון לפי שירות</span>
+              <select
+                id="perfProductFilter"
+                aria-label="סינון לפי שירות"
+                value={productFilter}
+                onChange={(e) => setProductFilter(e.target.value)}
+              >
+                <option value="all">כל השירותים</option>
+                {catalogProducts.map((prod) => (
+                  <option key={prod.key} value={prod.key}>
+                    {prod.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           <button
             id="perfUnpaidToggle"
@@ -1013,11 +982,12 @@ export function PerformancesView({
                 </div>
               ))}
             </div>
+
             <div
               ref={gridRef}
               className="perf-cal-grid"
               role="grid"
-              aria-label={`לוח הופעות ושיעורים לחודש ${fmtMonthYearHebrew(monthIso)}`}
+              aria-label={`לוח אירועים לחודש ${fmtMonthYearHebrew(monthIso)}`}
               onKeyDown={handleGridKeyDown}
             >
               {cells.map((cell, idx) => {
@@ -1056,14 +1026,13 @@ export function PerformancesView({
                       {shown.map((p) => {
                         const meta =
                           PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
-                        const isLesson = p.event_kind === "lesson";
                         const isPaid = p.payment_status === "paid";
                         const show = performanceTitle(p, products);
                         return (
                           <button
                             key={p.id}
                             type="button"
-                            className={`perf-event-chip ${meta.toneClass}${isLesson ? " is-lesson" : ""}`}
+                            className={`perf-event-chip ${meta.toneClass}`}
                             title={`${p.event_time ? `${p.event_time} · ` : ""}${show} – ${p.customer_name}${
                               isPaid ? " (שולם)" : ""
                             }`}
@@ -1189,7 +1158,7 @@ export function PerformancesView({
                               className={`perf-mobile-dot ${
                                 PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)]
                                   .toneClass
-                              }${p.event_kind === "lesson" ? " is-lesson" : ""}`}
+                              }`}
                             />
                           ))}
                         </span>

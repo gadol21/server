@@ -642,7 +642,7 @@ export function CustomerFormFields({
                 )}
 
                 <label>
-                  <span>מחיר ברירת מחדל לשיעור (₪)</span>
+                  <span>מחיר ברירת מחדל למפגש (₪)</span>
                   <input
                     name="lesson_default_price_ils"
                     type="number"
@@ -657,7 +657,7 @@ export function CustomerFormFields({
                 </label>
 
                 <label>
-                  <span>משך שיעור ברירת מחדל (דקות)</span>
+                  <span>משך מפגש ברירת מחדל (דקות)</span>
                   <input
                     name="lesson_default_duration"
                     type="number"
@@ -666,24 +666,24 @@ export function CustomerFormFields({
                     step="5"
                     dir="ltr"
                     inputMode="numeric"
-                    placeholder="למשל: 45"
+                    placeholder="למשל: 60"
                     value={form.lesson_default_duration}
                     onChange={(e) => onUpdateField("lesson_default_duration", e.target.value)}
                   />
                 </label>
 
                 <label>
-                  <span>מיקום שיעור קבוע</span>
+                  <span>מיקום מפגש קבוע</span>
                   <input
                     name="lesson_default_location"
-                    placeholder="סטודיו / זום / כתובת…"
+                    placeholder="סטודיו / אולם / זום / כתובת…"
                     value={form.lesson_default_location}
                     onChange={(e) => onUpdateField("lesson_default_location", e.target.value)}
                   />
                 </label>
 
                 <label>
-                  <span>יתרת שיעורים בכרטיסייה</span>
+                  <span>יתרת כרטיסייה</span>
                   <input
                     name="prepaid_lesson_credits"
                     type="number"
@@ -707,11 +707,11 @@ export function CustomerFormFields({
                       aria-describedby={trustedStudentHintId}
                       onChange={(e) => onUpdateField("trusted_student", e.target.checked)}
                     />
-                    <span>תלמיד/ה מהימן/ת — ללא תזכורת תשלום לפני השיעור</span>
+                    <span>לקוח מהימן — ללא תזכורת תשלום לפני המפגש</span>
                   </label>
                   <small id={trustedStudentHintId} className="field-hint">
-                    מתאים לתלמידים קבועים או כאלה שמשלמים במזומן. בקביעת שיעור חדש תזכורת &quot;לפני
-                    השיעור&quot; תסומן ככבויה כברירת מחדל, ותזכורת &quot;אחרי השיעור&quot; תישאר פעילה אם טרם
+                    מתאים ללקוחות קבועים או כאלה שמשלמים במזומן. בקביעת אירוע חדש תזכורת &quot;לפני
+                    האירוע&quot; תסומן ככבויה כברירת מחדל, ותזכורת &quot;אחרי האירוע&quot; תישאר פעילה אם טרם
                     שולם.
                   </small>
                 </div>

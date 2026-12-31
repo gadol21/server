@@ -13,11 +13,13 @@ import {
   buildSheetRowDescriptor,
   findDynamicRowIndex,
   GoogleIncomeSheetClient,
+  normalizeSheetDateCell,
   pickTemplateYearTab,
   sanitizeSheetText,
   type IncomeSheetClient,
   type SheetMarkPaidInput,
   type SheetPaidRowInput,
+  type SheetPaidRowUpdateInput,
   type SheetRowLocator,
   type SheetUnpaidRowInput,
 } from "../src/server/incomeSheet.js";
@@ -129,7 +131,11 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     return list;
   }
 
-  private findIdx(tab: string, locator: SheetRowLocator, unpaidOnly: boolean): number {
+  private findIdx(
+    tab: string,
+    locator: SheetRowLocator,
+    opts: { unpaidOnly?: boolean; paidOnly?: boolean } | boolean,
+  ): number {
     const list = this.tabs.get(tab);
     if (!list || list.length === 0) return -1;
     const matrix: string[][] = [
@@ -146,7 +152,8 @@ class RecordingIncomeSheet implements IncomeSheetClient {
         r.eventDateI,
       ]),
     ];
-    const rowIdx = findDynamicRowIndex(matrix, locator, new Set(), { unpaidOnly });
+    const resolvedOpts = typeof opts === "boolean" ? { unpaidOnly: opts } : opts;
+    const rowIdx = findDynamicRowIndex(matrix, locator, new Set(), resolvedOpts);
     return rowIdx < 1 ? -1 : rowIdx - 1;
   }
 
@@ -219,6 +226,17 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     return true;
   }
 
+  async updatePaidRow(locator: SheetRowLocator, next: SheetPaidRowUpdateInput): Promise<boolean> {
+    this.consumeFailureIfArmed();
+    const idx = this.findIdx(locator.tab, locator, { paidOnly: true });
+    if (idx < 0) return false;
+    const target = this.tabs.get(locator.tab)![idx]!;
+    target.eventDateI = next.eventDate;
+    if (next.title !== undefined) target.titleH = next.title;
+    if (next.customer !== undefined) target.customerB = next.customer;
+    return true;
+  }
+
   async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean> {
     this.consumeFailureIfArmed();
     if (locator.tab === paid.targetTab) {
@@ -231,6 +249,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
       if (paid.grossAmount !== undefined) target.grossD = paid.grossAmount;
       if (paid.netAmount !== undefined) target.netE = paid.netAmount;
       if (paid.customer !== undefined) target.customerB = paid.customer;
+      if (paid.eventDate !== undefined) target.eventDateI = paid.eventDate;
       return true;
     }
 
@@ -244,6 +263,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
       if (paid.grossAmount !== undefined) target.grossD = paid.grossAmount;
       if (paid.netAmount !== undefined) target.netE = paid.netAmount;
       if (paid.customer !== undefined) target.customerB = paid.customer;
+      if (paid.eventDate !== undefined) target.eventDateI = paid.eventDate;
     } else if (srcIdx >= 0) {
       const src = this.tabs.get(locator.tab)![srcIdx]!;
       await this.appendPaidRow({
@@ -418,6 +438,37 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
         date: "5.4.26",
       }),
     ).toBe(-1);
+
+    // Date cell normalization matches Google Sheets auto-formatted date variants (leading zeros, 4-digit year, slashes, ISO, bidi marks)
+    expect(normalizeSheetDateCell("06.04.2026")).toBe("6.4.26");
+    expect(normalizeSheetDateCell("6.4.2026")).toBe("6.4.26");
+    expect(normalizeSheetDateCell("06/04/2026")).toBe("6.4.26");
+    expect(normalizeSheetDateCell("06.04.26")).toBe("6.4.26");
+    expect(normalizeSheetDateCell("6/4/26")).toBe("6.4.26");
+    expect(normalizeSheetDateCell("2026-04-06")).toBe("6.4.26");
+    expect(normalizeSheetDateCell("\u200f06.04.2026\u200e")).toBe("6.4.26");
+
+    const formattedSheetRows: string[][] = [
+      ["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "", "הנפקתי קבלה?", "שם המופע", "תאריך המופע"],
+      ["טרם", "\u200fמאיה לוי", "", "200", "200", "", "", "שיעור פיתוח קול מאיה לוי", "06.04.2026"],
+      ["05/04/2026", "מאיה לוי", "", "200", "200", "", "כן", "שיעור פיתוח קול מאיה לוי", "06/04/2026"],
+    ];
+    expect(
+      findDynamicRowIndex(
+        formattedSheetRows,
+        { customer: "מאיה לוי", date: "6.4.26", title: "שיעור פיתוח קול מאיה לוי" },
+        new Set(),
+        { unpaidOnly: true },
+      ),
+    ).toBe(1);
+    expect(
+      findDynamicRowIndex(
+        formattedSheetRows,
+        { customer: "מאיה לוי", date: "6.4.26", title: "שיעור פיתוח קול מאיה לוי" },
+        new Set(),
+        { paidOnly: true },
+      ),
+    ).toBe(2);
   });
 
   it("creates missing year tabs dynamically, protects K2:L2 totals on Row 2 delete, expands grid capacity, serializes concurrent writes, and reverts cross-year paid rows", async () => {
@@ -559,12 +610,22 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
             headers: { "Content-Type": "application/json" },
           });
         }
-        const rowMatch = /^'([^']+)'!A(\d+):I(\d+)$/.exec(decodedRange);
-        const tab = rowMatch![1]!;
-        const rowNum = Number(rowMatch![2]!);
+        const partialMatch = /^'([^']+)'!([A-I])(\d+)(?::([A-I])(\d+))?$/.exec(decodedRange);
+        const tab = partialMatch![1]!;
+        const startCol = partialMatch![2]!.charCodeAt(0) - "A".charCodeAt(0);
+        const rowNum = Number(partialMatch![3]!);
         const grid = tabGrids[tab]!;
         while (grid.length < rowNum) grid.push([]);
-        grid[rowNum - 1] = body.values[0]!.map((v) => String(v));
+        const rowVals = body.values[0]!.map((v) => String(v));
+        if (startCol === 0 && rowVals.length === 9) {
+          grid[rowNum - 1] = rowVals;
+        } else {
+          const existing = [...(grid[rowNum - 1] ?? [])];
+          for (let i = 0; i < rowVals.length; i += 1) {
+            existing[startCol + i] = rowVals[i]!;
+          }
+          grid[rowNum - 1] = existing;
+        }
         return new Response(JSON.stringify({ updatedRange: decodedRange }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -737,6 +798,78 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     ).toBe(true);
     expect(tabGrids["2028"]).toHaveLength(1);
 
+    // Pre-refactor paid row with legacy title is still deleted when (receivedText, customer, date) is unique
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "20.1.28",
+      customer: "מתנ״ס מרכז",
+      grossAmount: 2500,
+      netAmount: 2500,
+      receiptIssued: "כן",
+      title: "היכל התרבות",
+      eventDate: "20.1.28",
+    });
+    expect(
+      await client.deletePaidRow(
+        {
+          tab: "2028",
+          customer: "מתנ״ס מרכז",
+          date: "20.1.28",
+          title: "שירה בציבור מתנ״ס מרכז – היכל התרבות",
+        },
+        { receivedText: "20.1.28" },
+      ),
+    ).toBe(true);
+    expect(tabGrids["2028"]).toHaveLength(1);
+
+    // Ambiguous multi-row fallback (two paid rows on same customer/date/receivedText, neither matching title) refuses to delete
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "21.1.28",
+      customer: "מתנ״ס מרכז",
+      grossAmount: 2000,
+      netAmount: 2000,
+      receiptIssued: "כן",
+      title: "אירוע א",
+      eventDate: "21.1.28",
+    });
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "21.1.28",
+      customer: "מתנ״ס מרכז",
+      grossAmount: 2500,
+      netAmount: 2500,
+      receiptIssued: "כן",
+      title: "אירוע ב",
+      eventDate: "21.1.28",
+    });
+    expect(
+      await client.deletePaidRow(
+        {
+          tab: "2028",
+          customer: "מתנ״ס מרכז",
+          date: "21.1.28",
+          title: "כותרת אחרת",
+        },
+        { receivedText: "21.1.28" },
+      ),
+    ).toBe(false);
+    expect(tabGrids["2028"]).toHaveLength(3);
+    // Exact title still disambiguates and cleans up both rows cleanly
+    expect(
+      await client.deletePaidRow(
+        { tab: "2028", customer: "מתנ״ס מרכז", date: "21.1.28", title: "אירוע ב" },
+        { receivedText: "21.1.28" },
+      ),
+    ).toBe(true);
+    expect(
+      await client.deletePaidRow(
+        { tab: "2028", customer: "מתנ״ס מרכז", date: "21.1.28", title: "אירוע א" },
+        { receivedText: "21.1.28" },
+      ),
+    ).toBe(true);
+    expect(tabGrids["2028"]).toHaveLength(1);
+
     // 4. Concurrent writes serialize via writeLock AND auto-expand rowCount (> 3 triggers appendDimension)!
     await Promise.all([
       client.appendUnpaidRow({
@@ -763,6 +896,61 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(tabGrids["2026"]![3]![1]).toBe("תלמיד ב");
     expect(tabGrids["2026"]![3]![7]).toBe("'+שיעור 2");
     expect(recordedBatchRequests.some((r) => "appendDimension" in r)).toBe(true);
+
+    // 5. updateUnpaidRow matches rows even when Google Sheets reformats Col I as DD.MM.YYYY / DD/MM/YYYY!
+    tabGrids["2026"]![2]![8] = "01.03.2026";
+    const updatedFormattedUnpaid = await client.updateUnpaidRow(
+      { tab: "2026", customer: "תלמיד א", date: "1.3.26", title: "=שיעור 1" },
+      {
+        tab: "2026",
+        customer: "תלמיד א",
+        grossAmount: 200,
+        netAmount: 200,
+        title: "שיעור 1",
+        eventDate: "8.3.26",
+      },
+    );
+    expect(updatedFormattedUnpaid).toBe(true);
+    expect(tabGrids["2026"]![2]![8]).toBe("8.3.26");
+
+    // 6. updatePaidRow updates Col I (and optionally Col H) on settled rows without touching Col A, C, D, E, F, G!
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "05/01/2028",
+      customer: "דנה כהן",
+      grossAmount: 250,
+      netAmount: 250,
+      receiptIssued: "כן",
+      title: "שיעור פיתוח קול דנה כהן",
+      eventDate: "04/01/2028",
+      preservedColC: "נגן-7",
+      preservedColF: "נשלח",
+    });
+    const updatedPaidDate = await client.updatePaidRow(
+      { tab: "2028", customer: "דנה כהן", date: "4.1.28", title: "שיעור פיתוח קול דנה כהן" },
+      { eventDate: "11.1.28" },
+    );
+    expect(updatedPaidDate).toBe(true);
+    expect(recordedPutRanges).toContain("'2028'!I2");
+    expect(tabGrids["2028"]![1]).toEqual([
+      "05/01/2028",
+      "דנה כהן",
+      "נגן-7",
+      "250",
+      "250",
+      "נשלח",
+      "כן",
+      "שיעור פיתוח קול דנה כהן",
+      "11.1.28",
+    ]);
+    // updatePaidRow refuses to touch unpaid ("טרם") rows
+    expect(
+      await client.updatePaidRow(
+        { tab: "2026", customer: "תלמיד א", date: "8.3.26", title: "שיעור 1" },
+        { eventDate: "15.3.26" },
+      ),
+    ).toBe(false);
+    expect(tabGrids["2026"]![2]![8]).toBe("8.3.26");
   });
 
   it("formats actionable Hebrew errors for Google Sheets HTTP 403/404/429 and Gemini AI failures", async () => {
@@ -1145,9 +1333,9 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(buildPaymentLinkPreview(lesson30, cfg).payment_link).toBe(
       "https://app.sumit.co.il/pay/default",
     );
-    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
+    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("");
 
-    // Payment reminders also resolve per-lesson duration link
+    // Payment reminders also resolve per-product duration link
     const reminders = computePendingPaymentReminders([lesson45, lesson60, lesson30], cfg, today);
     expect(reminders.find((r) => r.performance_id === 101)?.payment_link).toBe(
       "https://app.sumit.co.il/pay/vocal-45",
@@ -1162,7 +1350,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     // Product with ONLY duration-based links (blank default payment_link)
     cfg.products.vocal_lesson = { ...cfg.products.vocal_lesson!, payment_link: "" };
     expect(resolvePaymentLink(lesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
-    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
+    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("");
     expect(resolvePaymentLink(lesson30, cfg)).toBe("");
 
     // Zod productSchema validation
@@ -1345,17 +1533,39 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(boundaryMatch.matched).toBe(true);
     expect(boundaryMatch.performance?.id).toBe(47);
 
-    // Two unpaid performances (non-lessons) with same price -> still ambiguous -> defer to AI / user approval
+    // Two unpaid events of any kind with same price -> auto-matches earliest unpaid in window (FIFO)
     const secondPerfEvent: Performance = { ...perfEvent, id: 53, event_date: "2026-05-20" };
-    const multiPerf = findDeterministicMatch(perfReceipt, customers, [perfEvent, secondPerfEvent]);
-    expect(multiPerf.matched).toBe(false);
-    expect(multiPerf.reason).toBe("multiple_matching_events");
+    const multiPerf = findDeterministicMatch(perfReceipt, customers, [secondPerfEvent, perfEvent]);
+    expect(multiPerf.matched).toBe(true);
+    expect(multiPerf.performance?.id).toBe(perfEvent.id);
+    expect(multiPerf.reason).toBe("earliest_unpaid_lesson_in_window");
 
-    // Sheet row descriptor uses payer_name if set and formats date as D.M.YY
+    // Overdue (>14 days) debt guardrail applies universally to non-lesson events too
+    const overduePerfEvent: Performance = { ...perfEvent, id: 54, event_date: "2026-04-20" };
+    const overduePerfRes = findDeterministicMatch(perfReceipt, customers, [overduePerfEvent, perfEvent]);
+    expect(overduePerfRes.matched).toBe(false);
+    expect(overduePerfRes.reason).toBe("overdue_unpaid_lesson_requires_approval");
+
+    // Sheet row descriptor uses payer_name if set, formats date as D.M.YY,
+    // and includes both customer name and optional location for all events.
     const desc = buildSheetRowDescriptor(unpaidPerf, cfg);
     expect(desc.customer).toBe("שרה אברהמי");
     expect(desc.date).toBe("12.5.26");
     expect(desc.amount).toBe(200);
+    expect(desc.title).toContain(unpaidPerf.customer_name);
+
+    const descWithLocation = buildSheetRowDescriptor(
+      { ...unpaidPerf, location: "זום" },
+      cfg,
+    );
+    expect(descWithLocation.title).toBe(`${desc.title} – זום`);
+
+    const perfDescWithLocation = buildSheetRowDescriptor(
+      { ...perfEvent, location: "אולם התרבות" },
+      cfg,
+    );
+    expect(perfDescWithLocation.title).toContain(perfEvent.customer_name);
+    expect(perfDescWithLocation.title).toContain("אולם התרבות");
   });
 
   it("selectHighConfidenceAiAutoMatch auto-matches only high-confidence match_events with exact price sum", () => {

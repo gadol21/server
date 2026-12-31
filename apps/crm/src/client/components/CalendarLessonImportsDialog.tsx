@@ -10,7 +10,6 @@ import type {
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtDateFull, formatDurationHebrew } from "../dateUtils.js";
-import { isLessonProductKey, isVocalStudent } from "../performanceLabels.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
 import { ModalDialog } from "./ModalDialog.js";
@@ -76,16 +75,15 @@ const STATUS_LABELS: Record<CalendarLessonImportStatus, string> = {
   auto_created: "נוצר אוטומטית",
   approved_created: "אושר ונוצר",
   dismissed: "התעלמות",
-  not_lesson: "לא שיעור",
+  not_lesson: "אירוע אישי",
 };
 
-function defaultLessonProductKey(
+function defaultCatalogProductKey(
   products: Record<string, AppConfigProductSummary>,
   preferredKey?: string | null,
 ): string {
-  if (preferredKey && isLessonProductKey(preferredKey, products)) return preferredKey;
-  if (products.vocal_lesson && isLessonProductKey("vocal_lesson", products)) return "vocal_lesson";
-  return Object.keys(products).find((k) => isLessonProductKey(k, products)) ?? "";
+  if (preferredKey && preferredKey !== "general" && products[preferredKey]) return preferredKey;
+  return Object.keys(products).find((k) => k !== "general") ?? "";
 }
 
 function buildDraft(
@@ -96,7 +94,8 @@ function buildDraft(
   const ex = item.extracted;
   const customerId = ex?.customer_id ?? item.matched_customer_id ?? null;
   const cust = customerId !== null ? customers.find((c) => c.id === customerId) : undefined;
-  const productKey = defaultLessonProductKey(products, ex?.product_key);
+  const customerProductKey = cust?.products.find((k) => k !== "general" && Boolean(products[k]));
+  const productKey = defaultCatalogProductKey(products, ex?.product_key ?? customerProductKey);
   const prod = productKey ? products[productKey] : undefined;
 
   const durationVal =
@@ -104,7 +103,7 @@ function buildDraft(
     ex?.duration_minutes ??
     cust?.lesson_default_duration ??
     prod?.default_duration_minutes ??
-    45;
+    60;
   const priceVal =
     ex?.price_ils !== null && ex?.price_ils !== undefined
       ? ex.price_ils
@@ -166,17 +165,12 @@ export function CalendarLessonImportsDialog({
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
-  const lessonProducts = useMemo(
+  const catalogProducts = useMemo(
     () =>
       Object.entries(products)
-        .filter(([, p]) => p.kind === "lesson")
+        .filter(([key]) => key !== "general")
         .map(([key, p]) => ({ key, ...p })),
     [products],
-  );
-
-  const vocalStudentIds = useMemo(
-    () => new Set(customers.filter((c) => isVocalStudent(c, products)).map((c) => c.id)),
-    [customers, products],
   );
 
   const mergeDrafts = useCallback(
@@ -297,13 +291,17 @@ export function CalendarLessonImportsDialog({
     }
     setQuickStudents((prev) => ({ ...prev, [item.id]: { ...qs, saving: true } }));
     try {
-      const lessonKey = defaultLessonProductKey(products);
+      const draft = drafts[item.id];
+      const selectedProductKey =
+        draft?.productKey && products[draft.productKey]
+          ? draft.productKey
+          : defaultCatalogProductKey(products);
       const created = await api<Customer>("POST", "/api/customers", {
         full_name: fullName,
         phone: qs.phone.trim(),
         email: qs.email.trim(),
         status: "active",
-        products: lessonKey ? [lessonKey] : [],
+        products: selectedProductKey ? [selectedProductKey] : [],
       });
       await onChanged();
       updateDraft(item, { customerId: created.id });
@@ -312,7 +310,7 @@ export function CalendarLessonImportsDialog({
         ...prev,
         [item.id]: { open: false, fullName: "", phone: "", email: "", saving: false },
       }));
-      toast(`התלמיד/ה "${created.full_name}" נוסף/ה ונבחר/ה`, "success");
+      toast(`הלקוח "${created.full_name}" נוסף ונבחר`, "success");
     } catch (err) {
       toast(getErrorMessage(err), "error");
       setQuickStudents((prev) => ({ ...prev, [item.id]: { ...qs, saving: false } }));
@@ -665,15 +663,14 @@ export function CalendarLessonImportsDialog({
                                 }
                               >
                                 <Icon name="user-plus" size={13} />
-                                <span>{qs.open ? "סגור יצירת תלמיד" : "+ תלמיד חדש"}</span>
+                                <span>{qs.open ? "סגור יצירת לקוח" : "+ לקוח חדש"}</span>
                               </button>
                             </div>
                             <CustomerCombobox
                               id={`${baseId}-cust-${item.id}`}
                               customers={customers}
                               value={draft.customerId}
-                              placeholder="חפשי תלמיד/ה לפי שם או טלפון…"
-                              priorityCustomerIds={vocalStudentIds}
+                              placeholder="חפשי לקוח לפי שם או טלפון…"
                               disabled={isBusy}
                               onChange={(c) => handleSelectCustomer(item, c)}
                             />
@@ -894,16 +891,16 @@ export function CalendarLessonImportsDialog({
                             )}
                           </div>
 
-                          {lessonProducts.length > 0 && (
+                          {catalogProducts.length > 0 && (
                             <div className="cal-import-field">
-                              <label htmlFor={`${baseId}-prod-${item.id}`}>סוג שיעור</label>
+                              <label htmlFor={`${baseId}-prod-${item.id}`}>שירות</label>
                               <select
                                 id={`${baseId}-prod-${item.id}`}
                                 disabled={isBusy}
                                 value={draft.productKey}
                                 onChange={(e) => updateDraft(item, { productKey: e.target.value })}
                               >
-                                {lessonProducts.map((p) => (
+                                {catalogProducts.map((p) => (
                                   <option key={p.key} value={p.key}>
                                     {p.title}
                                   </option>

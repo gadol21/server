@@ -512,19 +512,12 @@ export function suggestDeterministicManualReceiptMatch(
     );
   });
 
-  const canAutoPickSingle =
-    exactCandidates.length === 1 ||
-    (exactCandidates.length > 1 && exactCandidates.every((e) => e.event_kind === "lesson"));
-
-  if (canAutoPickSingle) {
+  if (exactCandidates.length >= 1) {
     const candidate = exactCandidates[0]!;
-    const hasOverdueUnpaidLesson =
-      candidate.event_kind === "lesson" &&
-      customerAllOpen.some(
-        (p) =>
-          p.event_kind === "lesson" &&
-          daysBetweenIsoDates(computePaymentDueDate(p.event_date, p.payment_terms), docDate) > 14,
-      );
+    const hasOverdueUnpaidEvent = customerAllOpen.some(
+      (p) =>
+        daysBetweenIsoDates(computePaymentDueDate(p.event_date, p.payment_terms), docDate) > 14,
+    );
     const otherRecent = customerAllOpen.filter((p) => {
       if (p.id === candidate.id || p.price_ils === null || p.price_ils <= 0) return false;
       const terms = normalizePaymentTerms(p.payment_terms);
@@ -541,15 +534,14 @@ export function suggestDeterministicManualReceiptMatch(
       otherRecent.length >= 2 &&
       Math.abs(otherRecent.reduce((acc, e) => acc + (e.price_ils ?? 0), 0) - amountIls) <= 0.5;
 
-    if (!hasOverdueUnpaidLesson && !otherMultiSumMatches) {
-      const kindLabel = candidate.event_kind === "lesson" ? "שיעור" : "אירוע";
+    if (!hasOverdueUnpaidEvent && !otherMultiSumMatches) {
       return {
         action: "match_events",
         customer_id: candidate.customer_id,
         performance_ids: [candidate.id],
         bundle_lesson_count: null,
         confidence: "high",
-        reason: `התאמה מדויקת ל${kindLabel} מתאריך ${candidate.event_date} (${formatIlsSummary(candidate.price_ils ?? amountIls)})`,
+        reason: `התאמה מדויקת לאירוע מתאריך ${candidate.event_date} (${formatIlsSummary(candidate.price_ils ?? amountIls)})`,
       };
     }
   }

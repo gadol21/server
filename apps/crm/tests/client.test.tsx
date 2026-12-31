@@ -1420,11 +1420,11 @@ describe("React CRM client", () => {
 
     // Switch to Shows & Lessons section and create a show across sub-tabs without typing an English system key
     await user.click(document.getElementById("settingsNav-products")!);
-    await user.click(within(settingsPage).getByRole("button", { name: "מופע / שיעור חדש" }));
-    await user.type(within(settingsPage).getByLabelText("שם המופע / הסדנה / השיעור לתצוגה"), "הופעה אקוסטית");
+    await user.click(within(settingsPage).getByRole("button", { name: "שירות חדש" }));
+    await user.type(within(settingsPage).getByLabelText("שם השירות לתצוגה"), "הופעה אקוסטית");
     await user.click(within(settingsPage).getByRole("tab", { name: "מייל הצעה" }));
     await user.type(within(settingsPage).getByLabelText("נושא מייל הצעה"), "הצעה להופעה אקוסטית");
-    await user.click(within(settingsPage).getByRole("button", { name: "צור מופע / שיעור" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "צור שירות" }));
 
     await waitFor(() => {
       const prodPut = fetchMock.mock.calls.find(
@@ -1831,7 +1831,7 @@ describe("React CRM client", () => {
     await user.click(within(switchConfirm).getByRole("button", { name: "עבור בלי לשמור" }));
 
     // Select show in rail and edit its Offer Email sub-tab with live preview
-    const productsRail = within(settingsPage).getByLabelText("רשימת מופעים ושיעורים");
+    const productsRail = within(settingsPage).getByLabelText("רשימת שירותים");
     await user.click(within(productsRail).getByRole("button", { name: /שירה בציבור/ }));
     await user.click(within(settingsPage).getByRole("tab", { name: "מייל הצעה" }));
     const offerBody = within(settingsPage).getByLabelText("תוכן מייל הצעה");
@@ -2006,19 +2006,29 @@ describe("React CRM client", () => {
     const navButtons = screen.getAllByRole("button", { name: /הופעות/ });
     expect(navButtons[0]!.textContent).toContain("1");
     await user.click(navButtons[0]!);
-    expect(await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "לוח אירועים" })).toBeTruthy();
 
-    // KPI counts only non-canceled performances in the active month (1 performance, ₪4,200)
+    // KPI counts only non-canceled events in the active month (1 event, ₪4,200)
     const kpiLine = document.querySelector(".perf-kpi-line")!;
-    expect(kpiLine.textContent).toContain("1 הופעות");
+    expect(kpiLine.textContent).toContain("אירוע 1");
     expect(kpiLine.textContent).toContain("4,200");
     expect(kpiLine.textContent).not.toContain("13,200");
 
-    // Calendar shows Israeli RTL grid with Sunday first ("א׳"), lists upcoming event, and hides canceled events by default
+    // Calendar shows Israeli RTL grid with Sunday first ("א׳"), lists both active and canceled events (with canceled filter available)
     const weekdays = document.querySelector(".perf-cal-weekdays")!;
     expect(weekdays.firstElementChild?.textContent).toBe("א׳");
     expect(screen.getAllByText("דנה כהן").length).toBeGreaterThan(0);
-    expect(screen.queryByText("אורי לוי")).toBeNull();
+    expect(screen.getAllByText("אורי לוי").length).toBeGreaterThan(0);
+    const statusSelectCal = document.getElementById("perfStatusFilter") as HTMLSelectElement;
+    expect(Array.from(statusSelectCal.options).some((o) => o.value === "canceled")).toBe(true);
+
+    // Clicking the canceled event on the calendar opens PerformanceDialog with both restore and permanent delete actions
+    await user.click(screen.getAllByText("אורי לוי")[0]!);
+    const editDlg = document.getElementById("performanceDlg")!;
+    expect(editDlg.hasAttribute("open")).toBe(true);
+    expect(document.getElementById("restorePerformanceBtn")).toBeTruthy();
+    expect(document.getElementById("deletePerformanceBtn")).toBeTruthy();
+    await user.click(within(editDlg).getByRole("button", { name: "ביטול" }));
 
     // Toggle to List view ("רשימה") and verify both active and canceled cards are visible in history
     await user.click(document.getElementById("perfViewListBtn")!);
@@ -2039,19 +2049,18 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Switch to Performances and click "+ הופעה / שיעור חדש"
+    // Switch to Performances and click "+ אירוע חדש"
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await screen.findByRole("heading", { name: "לוח אירועים" });
 
-    const newPerfBtns = screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ });
-    await user.click(newPerfBtns[0]!);
+    await user.click(document.getElementById("newPerformanceBtn")!);
 
     const perfDlg = document.getElementById("performanceDlg")!;
     expect(perfDlg.hasAttribute("open")).toBe(true);
 
     // Inline quick customer creation inside PerformanceDialog keeps modal open and selects the new customer
     await user.click(document.getElementById("quickNewCustomerToggleBtn")!);
-    await user.type(within(perfDlg).getByLabelText(/שם איש קשר/), "יעל בר-אור");
+    await user.type(within(perfDlg).getByLabelText(/שם לקוח/), "יעל בר-אור");
     await user.type(within(perfDlg).getByLabelText("טלפון"), "050-9876543");
     await user.click(document.getElementById("saveQuickCustomerBtn")!);
     await waitFor(() => {
@@ -2068,12 +2077,12 @@ describe("React CRM client", () => {
     const activateCheckbox = within(perfDlg).getByLabelText(/סמן כפעיל/) as HTMLInputElement;
     expect(activateCheckbox.checked).toBe(true);
 
-    const dateInput = within(perfDlg).getByLabelText(/תאריך ההופעה/) as HTMLInputElement;
+    const dateInput = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
     await user.clear(dateInput);
     await user.type(dateInput, targetIso);
-    await user.type(within(perfDlg).getByLabelText("שעה (אופציונלי)"), "19:30");
+    await user.type(within(perfDlg).getByLabelText("שעה"), "19:30");
     await user.type(within(perfDlg).getByLabelText("מחיר (₪)"), "3800");
-    await user.click(within(perfDlg).getByRole("button", { name: "קבע הופעה" }));
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע אירוע" }));
 
     await waitFor(() => {
       expect(perfDlg.hasAttribute("open")).toBe(false);
@@ -2082,12 +2091,12 @@ describe("React CRM client", () => {
     expect(state.customers.find((c) => c.id === 1)?.status).toBe("active");
     expect(state.customers.find((c) => c.id === 1)?.followup_due_at).toBeNull();
 
-    // Open דנה כהן Drawer from List view customer button -> Read-First shows performance & Timeline filter works
+    // Open דנה כהן Drawer from List view customer button -> Read-First shows event & Timeline filter works
     await user.click(document.getElementById("perfViewListBtn")!);
     await user.click(document.querySelector(".perf-customer-link")!);
 
     const drawer = document.getElementById("customerDrawer")!;
-    expect(await within(drawer).findByRole("button", { name: /קבע הופעה/ })).toBeTruthy();
+    expect(await within(drawer).findByRole("button", { name: /קבע אירוע/ })).toBeTruthy();
     expect(within(drawer).getAllByText(/19:30/).length).toBeGreaterThan(0);
     const tlFilters = within(drawer).getByRole("group", { name: "סינון ציר זמן" });
     await user.click(within(tlFilters).getByRole("button", { name: /הודעות והופעות/ }));
@@ -2099,7 +2108,7 @@ describe("React CRM client", () => {
     await user.click(document.getElementById("deletePerformanceBtn")!);
     const confirmDlg = document.getElementById("confirmDlg")!;
     expect(confirmDlg.hasAttribute("open")).toBe(true);
-    await user.click(within(confirmDlg).getByRole("button", { name: "מחק הופעה" }));
+    await user.click(within(confirmDlg).getByRole("button", { name: "מחק אירוע" }));
 
     await waitFor(() => {
       expect(state.performances?.length).toBe(0);
@@ -2112,8 +2121,8 @@ describe("React CRM client", () => {
     await screen.findByText("הפקות מוזיקה");
 
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
-    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח אירועים" });
+    await user.click(document.getElementById("newPerformanceBtn")!);
 
     const perfDlg = document.getElementById("performanceDlg")!;
     expect(perfDlg.hasAttribute("open")).toBe(true);
@@ -2126,7 +2135,7 @@ describe("React CRM client", () => {
     expect(combobox.getAttribute("aria-expanded")).toBe("true");
 
     // 1. Clicking outside the combobox (on dialog title) closes the dropdown
-    await user.click(within(perfDlg).getByRole("heading", { name: "קביעת הופעה חדשה" }));
+    await user.click(within(perfDlg).getByRole("heading", { name: "קביעת אירוע חדש" }));
     expect(within(perfDlg).queryByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeNull();
     expect(combobox.getAttribute("aria-expanded")).toBe("false");
 
@@ -2144,8 +2153,8 @@ describe("React CRM client", () => {
     expect(within(perfDlg).queryByRole("listbox", { name: /רשימת .* לבחירה/ })).toBeNull();
     expect(within(perfDlg).getByRole("group", { name: /יצירת .* מהיר/ })).toBeTruthy();
 
-    // 4. Performance duration is directly visible in the main form without a collapsible section
-    const durationInput = within(perfDlg).getByLabelText("משך ההופעה (דקות)") as HTMLInputElement;
+    // 4. Duration is directly visible in the main form without a collapsible section
+    const durationInput = within(perfDlg).getByLabelText("משך (דקות)") as HTMLInputElement;
     expect(durationInput.value).toBe("60");
     expect(durationInput.closest("details")).toBeNull();
     expect(perfDlg.textContent).not.toContain("Google");
@@ -2165,7 +2174,7 @@ describe("React CRM client", () => {
     await screen.findByText("הפקות מוזיקה");
 
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await screen.findByRole("heading", { name: "לוח אירועים" });
 
     const mobileCal = document.querySelector(".perf-calendar-mobile") as HTMLElement;
     const dayBtn = within(mobileCal).getByRole("button", { name: targetLabel });
@@ -2183,7 +2192,7 @@ describe("React CRM client", () => {
     await user.click(mobileFab);
     const perfDlg = document.getElementById("performanceDlg")!;
     expect(perfDlg.hasAttribute("open")).toBe(true);
-    const dateInput = within(perfDlg).getByLabelText(/תאריך ההופעה/) as HTMLInputElement;
+    const dateInput = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
     expect(dateInput.value).toBe(targetIso);
   });
 
@@ -2195,11 +2204,11 @@ describe("React CRM client", () => {
 
     // 1. Navigate to Performances section and click the business name to return home
     await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await screen.findByRole("heading", { name: "לוח אירועים" });
 
     await user.click(document.getElementById("bizName")!);
 
-    expect(screen.queryByRole("heading", { name: "לוח הופעות ושיעורים" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "לוח אירועים" })).toBeNull();
     expect(document.getElementById("navCustomersBtn")?.getAttribute("aria-current")).toBe("page");
 
     // 2. Switch to "כל הלקוחות", apply a search filter, open a customer drawer, then click brand icon
@@ -2289,11 +2298,11 @@ describe("React CRM client", () => {
     await user.click(remindersChip);
     expect(screen.getByLabelText("תזכורות תשלום ממתינות")).toBeTruthy();
 
-    // Switch to All tab and filter by vocal students missing next lesson inside More Filters popover
+    // Switch to All tab and filter by customers missing next session inside More Filters popover
     await user.click(document.getElementById("tab-all")!);
     await user.click(document.getElementById("moreFiltersBtn")!);
     const popover = document.getElementById("moreFiltersPopover")!;
-    await user.click(within(popover).getByRole("button", { name: /ללא שיעור הבא/ }));
+    await user.click(within(popover).getByRole("button", { name: /ללא מפגש הבא/ }));
     const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
     expect(within(agenda).getByRole("button", { name: "נועה שיר" })).toBeTruthy();
     expect(within(agenda).queryByRole("button", { name: "דנה כהן" })).toBeNull();
@@ -2389,13 +2398,13 @@ describe("React CRM client", () => {
     await user.click(document.getElementById("tab-all")!);
     const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
 
-    // Open unified More Filters popover housing audience chips and product dropdown
+    // Open unified More Filters popover housing tracking chips and product dropdown
     await user.click(document.getElementById("moreFiltersBtn")!);
     const popover = document.getElementById("moreFiltersPopover")!;
-    const audienceGroup = within(popover).getByRole("group", { name: "סינון לפי סוג איש קשר" });
+    const trackingGroup = within(popover).getByRole("group", { name: "סינון לפי מעקב מפגשים" });
 
     // Quick chip appears with count of active customers lacking products (excludes archived customer 23)
-    const noProductChip = within(audienceGroup).getByRole("button", { name: /ללא מוצר/ });
+    const noProductChip = within(trackingGroup).getByRole("button", { name: /ללא מוצר/ });
     expect(noProductChip.textContent).toContain("1");
 
     await user.click(noProductChip);
@@ -2414,8 +2423,8 @@ describe("React CRM client", () => {
     expect(within(agenda).getByRole("button", { name: "רן עם מופע" })).toBeTruthy();
     expect(within(agenda).getByRole("button", { name: "יעל מזרחי" })).toBeTruthy();
 
-    // Selecting "ללא מוצר משויך" from the dropdown resets an incompatible audience filter
-    await user.click(within(audienceGroup).getByRole("button", { name: "תלמידי פיתוח קול" }));
+    // Selecting "ללא מוצר משויך" from the dropdown resets an incompatible missing-next filter
+    await user.click(within(trackingGroup).getByRole("button", { name: /ללא מפגש הבא/ }));
     await user.selectOptions(document.getElementById("filterProduct") as HTMLSelectElement, "__none__");
     expect(within(agenda).getByRole("button", { name: "יעל מזרחי" })).toBeTruthy();
     expect(within(agenda).queryByRole("button", { name: "רן עם מופע" })).toBeNull();
@@ -2477,18 +2486,24 @@ describe("React CRM client", () => {
     openSpy.mockRestore();
   });
 
-  it("supports calendar search, orthogonal unpaid+lesson filter, and anchored +N day agenda panel", async () => {
+  it("supports calendar search, orthogonal unpaid+product filter, unified status colors, and anchored +N day agenda panel", async () => {
     const user = userEvent.setup();
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const dayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-15`;
-    const makePerf = (id: number, name: string, kind: "lesson" | "performance", paid: "paid" | "unpaid"): Performance => ({
+    const makePerf = (
+      id: number,
+      name: string,
+      productKey: string,
+      kind: "lesson" | "performance",
+      paid: "paid" | "unpaid",
+    ): Performance => ({
       id,
       customer_id: 1,
       customer_name: name,
       customer_organization: "",
       customer_phone: "052-1112233",
-      product_key: null,
+      product_key: productKey,
       event_kind: kind,
       event_date: dayIso,
       event_time: `1${id}:00`,
@@ -2507,26 +2522,46 @@ describe("React CRM client", () => {
       created_at: "2026-12-01T10:00:00",
       updated_at: null,
     });
+    state.config.products = {
+      ...state.config.products,
+      vocal_lesson: {
+        title: "שיעור פיתוח קול",
+        kind: "lesson",
+        default_duration_minutes: 45,
+        default_price_ils: 200,
+      },
+    };
     state.performances = [
-      makePerf(1, "נועה אלון", "lesson", "unpaid"),
-      makePerf(2, "יעל בר", "lesson", "paid"),
-      makePerf(3, "תמר גל", "lesson", "unpaid"),
-      makePerf(4, "מתנ״ס צפון", "performance", "unpaid"),
+      makePerf(1, "נועה אלון", "vocal_lesson", "lesson", "unpaid"),
+      makePerf(2, "יעל בר", "vocal_lesson", "lesson", "paid"),
+      makePerf(3, "תמר גל", "vocal_lesson", "lesson", "unpaid"),
+      makePerf(4, "מתנ״ס צפון", "sing_along", "performance", "unpaid"),
+      {
+        ...makePerf(5, "אירוע מבוטל", "sing_along", "performance", "unpaid"),
+        status: "canceled",
+      },
     ];
 
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
     await user.click(document.getElementById("navPerformancesBtn")!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await screen.findByRole("heading", { name: "לוח אירועים" });
 
-    // 4 events on day 15 -> "+1 נוספים" opens anchored day panel WITHOUT leaving Calendar view
-    await user.click(screen.getByRole("button", { name: "+1 נוספים" }));
+    // All calendar chips share unified status colors (no purple .is-lesson override) and canceled events remain visible
+    expect(document.querySelectorAll(".perf-event-chip.is-lesson").length).toBe(0);
+    const statusFilter = document.getElementById("perfStatusFilter") as HTMLSelectElement;
+    expect(Array.from(statusFilter.options).some((opt) => opt.value === "canceled")).toBe(true);
+
+    // 5 events on day 15 (4 active + 1 canceled) -> "+2 נוספים" opens anchored day panel WITHOUT leaving Calendar view
+    await user.click(screen.getByRole("button", { name: "+2 נוספים" }));
     expect(document.querySelector(".perf-day-panel")).toBeTruthy();
+    expect(within(document.querySelector(".perf-day-panel") as HTMLElement).getByText("אירוע מבוטל")).toBeTruthy();
     expect(document.getElementById("perfViewCalendarBtn")?.getAttribute("aria-selected")).toBe("true");
 
-    // Orthogonal filter: vocal lessons + unpaid shows only 2 unpaid lessons
-    await user.click(screen.getByRole("button", { name: "שיעורי פיתוח קול" }));
+    // Orthogonal filter: product select + unpaid shows only 2 unpaid vocal_lesson events (excluding canceled & paid)
+    const perfProductSelect = document.getElementById("perfProductFilter") as HTMLSelectElement;
+    await user.selectOptions(perfProductSelect, "vocal_lesson");
     await user.click(document.getElementById("perfUnpaidToggle")!);
     const dayPanel = document.querySelector(".perf-day-panel") as HTMLElement;
     expect(within(dayPanel).getByText("נועה אלון")).toBeTruthy();
@@ -2534,10 +2569,99 @@ describe("React CRM client", () => {
     expect(within(dayPanel).queryByText("יעל בר")).toBeNull();
     expect(within(dayPanel).queryByText("מתנ״ס צפון")).toBeNull();
 
-    // Search narrows down to a single student
+    // Search narrows down to a single customer
     await user.type(document.getElementById("perfSearchInput")!, "תמר");
     expect(within(dayPanel).queryByText("נועה אלון")).toBeNull();
     expect(within(dayPanel).getByText("תמר גל")).toBeTruthy();
+  });
+
+  it("infers the product when selecting a single-product customer in PerformanceDialog, updates on switch, and leaves multi-product customers unselected", async () => {
+    const user = userEvent.setup();
+    state.config.products = {
+      ...state.config.products,
+      vocal_lesson: {
+        title: "שיעור פיתוח קול",
+        kind: "lesson",
+        default_duration_minutes: 45,
+        default_price_ils: 200,
+        supports_recurrence: true,
+      },
+      sing_along: {
+        title: "שירה בציבור",
+        kind: "performance",
+        default_duration_minutes: 90,
+        default_price_ils: 3500,
+        default_payment_terms: "net_30",
+      },
+    };
+    state.customers = [
+      makeCustomer({
+        id: 1,
+        full_name: "אילן בלום",
+        phone: "052-1112233",
+        products: ["vocal_lesson"],
+      }),
+      makeCustomer({
+        id: 2,
+        full_name: "דנה כהן",
+        phone: "050-7654321",
+        products: ["sing_along"],
+      }),
+      makeCustomer({
+        id: 3,
+        full_name: "לקוח מרובה שירותים",
+        phone: "054-9998877",
+        products: ["vocal_lesson", "sing_along"],
+      }),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await screen.findByRole("heading", { name: "לוח אירועים" });
+    await user.click(document.getElementById("newPerformanceBtn")!);
+
+    const perfDlg = document.getElementById("performanceDlg")!;
+    const productSelect = perfDlg.querySelector<HTMLSelectElement>('select[name="product_key"]')!;
+    const durInput = perfDlg.querySelector<HTMLInputElement>('input[name="duration_minutes"]')!;
+    const priceInput = perfDlg.querySelector<HTMLInputElement>('input[name="price_ils"]')!;
+    const combo = within(perfDlg).getByPlaceholderText(/חפשי שם לקוח/);
+
+    // 1. Selecting single-product customer (vocal_lesson) auto-infers product, duration, price, and recurrence
+    await user.click(combo);
+    await user.type(combo, "אילן");
+    await user.click(within(perfDlg).getByRole("option", { name: /אילן בלום/ }));
+    expect(productSelect.value).toBe("vocal_lesson");
+    expect(durInput.value).toBe("45");
+    expect(priceInput.value).toBe("200");
+
+    // 2. Switching to another single-product customer (sing_along) updates inferred product & defaults
+    await user.click(within(perfDlg).getByRole("button", { name: "החלף לקוח" }));
+    const combo2 = within(perfDlg).getByPlaceholderText(/חפשי שם לקוח/);
+    await user.click(combo2);
+    await user.type(combo2, "דנה");
+    await user.click(within(perfDlg).getByRole("option", { name: /דנה כהן/ }));
+    expect(productSelect.value).toBe("sing_along");
+    expect(durInput.value).toBe("90");
+    expect(priceInput.value).toBe("3500");
+
+    // 3. Switching to a multi-product customer leaves product unselected ("") so user picks explicitly
+    await user.click(within(perfDlg).getByRole("button", { name: "החלף לקוח" }));
+    const combo3 = within(perfDlg).getByPlaceholderText(/חפשי שם לקוח/);
+    await user.click(combo3);
+    await user.type(combo3, "מרובה");
+    await user.click(within(perfDlg).getByRole("option", { name: /לקוח מרובה שירותים/ }));
+    expect(productSelect.value).toBe("");
+
+    // 4. Once user manually picks a product, selecting another customer preserves the manual choice
+    await user.selectOptions(productSelect, "band");
+    await user.click(within(perfDlg).getByRole("button", { name: "החלף לקוח" }));
+    const combo4 = within(perfDlg).getByPlaceholderText(/חפשי שם לקוח/);
+    await user.click(combo4);
+    await user.type(combo4, "אילן");
+    await user.click(within(perfDlg).getByRole("option", { name: /אילן בלום/ }));
+    expect(productSelect.value).toBe("band");
   });
 
   it("uses plain Hebrew, searchable combobox, and confirmation before ignoring in SumitReceiptsDialog", async () => {
@@ -2874,8 +2998,8 @@ describe("React CRM client", () => {
     await screen.findByText("הפקות מוזיקה");
 
     await user.click(document.getElementById("navPerformancesBtn")!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
-    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח אירועים" });
+    await user.click(document.getElementById("newPerformanceBtn")!);
 
     const perfDlg = document.getElementById("performanceDlg")!;
     const timeInput = within(perfDlg).getByLabelText(/שעה/) as HTMLInputElement;
@@ -3340,7 +3464,7 @@ describe("React CRM client", () => {
     await screen.findByText("הפקות מוזיקה");
 
     await user.click(document.getElementById("navPerformancesBtn")!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
+    await screen.findByRole("heading", { name: "לוח אירועים" });
 
     // Switch to Weekly View ("לוח שבועי")
     const weekTab = document.getElementById("perfViewWeekBtn")!;
@@ -3364,10 +3488,9 @@ describe("React CRM client", () => {
     expect(headerDays[0]?.textContent).toContain("א׳");
     expect(headerDays[6]?.textContent).toContain("ש׳");
 
-    // Weekly KPI summarizes performances, lessons, and total scheduled duration
+    // Weekly KPI summarizes total non-canceled events and total scheduled duration
     const kpiLine = document.querySelector(".perf-kpi-line")!;
-    expect(kpiLine.textContent).toContain("1 הופעות");
-    expect(kpiLine.textContent).toContain("2 שיעורים");
+    expect(kpiLine.textContent).toContain("3 אירועים");
     expect(kpiLine.textContent).toContain("3 שעות ו-15 דק׳");
 
     // Proportional timed lesson blocks display exact time range & side-by-side overlap widths
@@ -3465,7 +3588,7 @@ describe("React CRM client", () => {
     const settingsPage = document.getElementById("settingsWorkspace")!;
     await within(settingsPage).findByLabelText("שם העסק");
     await user.click(document.getElementById("settingsNav-products")!);
-    const productsRail = within(settingsPage).getByLabelText("רשימת מופעים ושיעורים");
+    const productsRail = within(settingsPage).getByLabelText("רשימת שירותים");
     await user.click(within(productsRail).getByRole("button", { name: /שיעור פיתוח קול/ }));
 
     // Quick-add 45 min and 60 min payment link rows
@@ -3477,7 +3600,7 @@ describe("React CRM client", () => {
     expect(urlInputs).toHaveLength(2);
 
     // Submitting with duration set but URL empty shows accessible error and does not save
-    await user.click(within(settingsPage).getByRole("button", { name: "שמור מופע / שיעור" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "שמור שירות" }));
     expect(within(settingsPage).getByRole("alert").textContent).toContain("45");
     expect(savedPayloads).toHaveLength(0);
 
@@ -3485,7 +3608,7 @@ describe("React CRM client", () => {
     await user.type(urlInputs[1]!, "https://app.sumit.co.il/pay/vocal-60");
 
     // Save product and verify payload includes payment_links_by_duration
-    await user.click(within(settingsPage).getByRole("button", { name: "שמור מופע / שיעור" }));
+    await user.click(within(settingsPage).getByRole("button", { name: "שמור שירות" }));
     await waitFor(() => {
       expect(savedPayloads).toHaveLength(1);
     });
@@ -3497,14 +3620,17 @@ describe("React CRM client", () => {
     // Leave Settings and open PerformanceDialog for a new vocal lesson
     await user.click(document.getElementById("settingsBackBtn")!);
     await user.click(document.getElementById("navPerformancesBtn")!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
-    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח אירועים" });
+    await user.click(document.getElementById("newPerformanceBtn")!);
 
     const perfDlg = document.getElementById("performanceDlg")!;
     await waitFor(() => {
       expect(perfDlg.hasAttribute("open")).toBe(true);
     });
-    await user.click(within(perfDlg).getByRole("radio", { name: /שיעור פיתוח קול/ }));
+    await user.selectOptions(
+      perfDlg.querySelector<HTMLSelectElement>('select[name="product_key"]')!,
+      "vocal_lesson",
+    );
 
     // Default 45-min duration shows specific 45-min payment link hint
     expect(within(perfDlg).getByText("יישלח קישור תשלום ייעודי ל-45 דק׳")).toBeTruthy();
@@ -3555,22 +3681,22 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // 1. Trusted student badge is visible inside CustomerDrawer
+    // 1. Trusted customer badge is visible inside CustomerDrawer
     await user.click(document.getElementById("tab-all")!);
     await user.click(screen.getByRole("button", { name: "אורי כהן" }));
     const drawer = document.getElementById("customerDrawer")!;
     expect(drawer.hasAttribute("open")).toBe(true);
-    expect(drawer.textContent).toContain("תלמיד/ה מהימן/ת");
+    expect(drawer.textContent).toContain("לקוח מהימן");
     await user.click(drawer.querySelector("button.icon-close") as HTMLElement);
 
-    // 2. Open non-trusted student drawer -> edit -> toggle trusted_student -> save
+    // 2. Open non-trusted customer drawer -> edit -> toggle trusted_student -> save
     await user.click(screen.getByRole("button", { name: "נועה לוי" }));
     expect(drawer.hasAttribute("open")).toBe(true);
     await user.click(within(drawer).getByRole("button", { name: "ערוך פרטים" }));
     const extraSummary = drawer.querySelector(".form-extra-details > summary") as HTMLElement;
     await user.click(extraSummary);
     const trustedCheckbox = within(drawer).getByRole("checkbox", {
-      name: /תלמיד\/ה מהימן\/ת/,
+      name: /לקוח מהימן/,
     }) as HTMLInputElement;
     expect(trustedCheckbox.checked).toBe(false);
     await user.click(trustedCheckbox);
@@ -3580,45 +3706,48 @@ describe("React CRM client", () => {
     await waitFor(() => {
       expect(state.customers.find((c) => c.id === 1)?.trusted_student).toBe(true);
     });
-    expect(drawer.textContent).toContain("תלמיד/ה מהימן/ת — ללא תזכורת לפני שיעור");
+    expect(drawer.textContent).toContain("לקוח מהימן — ללא תזכורת לפני המפגש");
     await user.click(drawer.querySelector("button.icon-close") as HTMLElement);
 
     // 3. Reset student #1 to non-trusted so we can test BOTH trusted (#2) and regular (#1) in PerformanceDialog
     state.customers[0]!.trusted_student = false;
 
     await user.click(document.getElementById("navPerformancesBtn")!);
-    await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" });
-    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
+    await screen.findByRole("heading", { name: "לוח אירועים" });
+    await user.click(document.getElementById("newPerformanceBtn")!);
 
     const perfDlg = document.getElementById("performanceDlg")!;
-    await user.click(within(perfDlg).getByRole("radio", { name: "שיעור פיתוח קול" }));
+    await user.selectOptions(
+      perfDlg.querySelector<HTMLSelectElement>('select[name="product_key"]')!,
+      "vocal_lesson",
+    );
 
     const beforeCheck = within(perfDlg).getByRole("checkbox", {
-      name: "תזכורת יום לפני השיעור",
+      name: "תזכורת יום לפני האירוע",
     }) as HTMLInputElement;
     const afterCheck = within(perfDlg).getByRole("checkbox", {
-      name: "תזכורת יום אחרי השיעור",
+      name: "תזכורת יום אחרי האירוע",
     }) as HTMLInputElement;
 
-    // Default with no student selected -> both checked for a vocal lesson
+    // Default with no customer selected -> both checked for a vocal lesson
     expect(beforeCheck.checked).toBe(true);
     expect(afterCheck.checked).toBe(true);
 
-    // Select trusted student (#2 אורי כהן) -> before auto-unchecked, after stays checked!
-    const combo = within(perfDlg).getByPlaceholderText(/חפשי שם תלמיד/);
+    // Select trusted customer (#2 אורי כהן) -> before auto-unchecked, after stays checked!
+    const combo = within(perfDlg).getByPlaceholderText(/חפשי שם לקוח/);
     await user.click(combo);
     await user.type(combo, "אורי");
     await user.click(within(perfDlg).getByRole("option", { name: /אורי כהן/ }));
 
     expect(beforeCheck.checked).toBe(false);
     expect(afterCheck.checked).toBe(true);
-    expect(perfDlg.textContent).toContain("תלמיד/ה מהימן/ת");
+    expect(perfDlg.textContent).toContain("לקוח מהימן");
 
-    // Fill date and save -> persists before=false, after=true and does NOT prompt to send pre-lesson payment link
-    const dateInput = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    // Fill date and save -> persists before=false, after=true and does NOT prompt to send pre-event payment link
+    const dateInput = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
     await user.clear(dateInput);
     await user.type(dateInput, "2026-12-28");
-    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור" }));
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע אירוע" }));
 
     await waitFor(() => {
       expect(state.performances).toHaveLength(1);
@@ -3629,19 +3758,22 @@ describe("React CRM client", () => {
     expect(savedTrustedLesson.payment_reminders_enabled).toBe(true);
     expect(screen.queryByRole("button", { name: "שלח קישור תשלום" })).toBeNull();
 
-    // 4. Schedule a lesson for non-trusted student (#1 נועה לוי) -> both pre-checked, user can set after-only manually
-    await user.click(screen.getAllByRole("button", { name: /הופעה \/ שיעור חדש/ })[0]!);
-    await user.click(within(perfDlg).getByRole("radio", { name: "שיעור פיתוח קול" }));
-    const combo2 = within(perfDlg).getByPlaceholderText(/חפשי שם תלמיד/);
+    // 4. Schedule an event for non-trusted customer (#1 נועה לוי) -> both pre-checked, user can set after-only manually
+    await user.click(document.getElementById("newPerformanceBtn")!);
+    await user.selectOptions(
+      perfDlg.querySelector<HTMLSelectElement>('select[name="product_key"]')!,
+      "vocal_lesson",
+    );
+    const combo2 = within(perfDlg).getByPlaceholderText(/חפשי שם לקוח/);
     await user.click(combo2);
     await user.type(combo2, "נועה");
     await user.click(within(perfDlg).getByRole("option", { name: /נועה לוי/ }));
 
     const beforeCheck2 = within(perfDlg).getByRole("checkbox", {
-      name: "תזכורת יום לפני השיעור",
+      name: "תזכורת יום לפני האירוע",
     }) as HTMLInputElement;
     const afterCheck2 = within(perfDlg).getByRole("checkbox", {
-      name: "תזכורת יום אחרי השיעור",
+      name: "תזכורת יום אחרי האירוע",
     }) as HTMLInputElement;
     expect(beforeCheck2.checked).toBe(true);
     expect(afterCheck2.checked).toBe(true);
@@ -3651,10 +3783,10 @@ describe("React CRM client", () => {
     expect(beforeCheck2.checked).toBe(false);
     expect(afterCheck2.checked).toBe(true);
 
-    const dateInput2 = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    const dateInput2 = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
     await user.clear(dateInput2);
     await user.type(dateInput2, "2026-12-29");
-    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור" }));
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע אירוע" }));
 
     await waitFor(() => {
       expect(state.performances).toHaveLength(2);
@@ -3663,16 +3795,16 @@ describe("React CRM client", () => {
     expect(savedManualAfterOnly.payment_reminder_before_enabled).toBe(false);
     expect(savedManualAfterOnly.payment_reminder_after_enabled).toBe(true);
 
-    // 5. Edit existing lesson -> Payment tab displays independent before/after checkboxes and saves changes
+    // 5. Edit existing event -> Payment tab displays independent before/after checkboxes and saves changes
     await user.click(document.getElementById("perfViewListBtn")!);
     const noaCard = screen.getByText("נועה לוי").closest("article") as HTMLElement;
     await user.click(within(noaCard).getByRole("button", { name: "ערוך" }));
     await user.click(within(perfDlg).getByRole("tab", { name: /תשלום ותזכורות/ }));
     const editBefore = within(perfDlg).getByRole("checkbox", {
-      name: "תזכורת יום לפני השיעור",
+      name: "תזכורת יום לפני האירוע",
     }) as HTMLInputElement;
     const editAfter = within(perfDlg).getByRole("checkbox", {
-      name: "תזכורת יום אחרי השיעור",
+      name: "תזכורת יום אחרי האירוע",
     }) as HTMLInputElement;
     expect(editBefore.checked).toBe(false);
     expect(editAfter.checked).toBe(true);
@@ -3766,8 +3898,8 @@ describe("React CRM client", () => {
     expect(within(dlg).getByText("לא זוהה תלמיד/ה")).toBeTruthy();
     expect(within(dlg).getByText("חסרה שעה")).toBeTruthy();
 
-    // Quick-create the new student inline (prefilled from Gemini extraction)
-    await user.click(within(dlg).getByRole("button", { name: /\+ תלמיד חדש/ }));
+    // Quick-create the new customer inline (prefilled from Gemini extraction)
+    await user.click(within(dlg).getByRole("button", { name: /\+ לקוח חדש/ }));
     const quickNameInput = within(dlg).getByDisplayValue("שירה דוד") as HTMLInputElement;
     expect(quickNameInput).toBeTruthy();
     await user.click(within(dlg).getByRole("button", { name: "שמור תלמיד ובחר" }));
@@ -4021,26 +4153,26 @@ describe("React CRM client", () => {
     expect(within(drawer).getByText("קבלות ממתינות (Sumit)")).toBeTruthy();
     expect(within(drawer).getByText(/קבלה #801/)).toBeTruthy();
 
-    // 3. Schedule lesson for נועה לוי -> single pending receipt pre-checked, actionable button, settles on submit
-    await user.click(within(drawer).getByRole("button", { name: /קבע שיעור/ }));
+    // 3. Schedule event for נועה לוי -> single pending receipt pre-checked, actionable button, settles on submit
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
     const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
     const settleCheckbox = within(perfDlg).getByRole("checkbox", {
       name: /סגור ושייך קבלה #801/,
     }) as HTMLInputElement;
     expect(settleCheckbox.checked).toBe(true);
-    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע אירוע ושייך קבלה" })).toBeTruthy();
 
-    // Unchecking switches button back to regular "קבע שיעור", re-checking restores it
+    // Unchecking switches button back to regular "קבע אירוע", re-checking restores it
     await user.click(settleCheckbox);
     expect(settleCheckbox.checked).toBe(false);
-    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור" })).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע אירוע" })).toBeTruthy();
     await user.click(settleCheckbox);
     expect(settleCheckbox.checked).toBe(true);
 
-    const dateInput = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    const dateInput = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
     await user.clear(dateInput);
     await user.type(dateInput, "2026-12-29");
-    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" }));
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע אירוע ושייך קבלה" }));
 
     await waitFor(() => {
       expect(state.performances).toHaveLength(1);
@@ -4049,25 +4181,25 @@ describe("React CRM client", () => {
     expect(state.performances![0]!.payment_source).toBe("sumit");
     expect(state.performances![0]!.sumit_doc_id).toBe(6101);
     expect(state.pending_sumit_receipts!.some((r) => r.doc_id === 6101)).toBe(false);
-    // Should NOT prompt to send a payment link since lesson was settled by receipt
+    // Should NOT prompt to send a payment link since event was settled by receipt
     expect(screen.queryByRole("button", { name: "שלח קישור תשלום" })).toBeNull();
 
     // 4. Bundle receipt for גיל כרטיסייה is NOT pre-checked and shows safety warning
     await user.click(within(drawer).getByRole("button", { name: "סגור כרטיס לקוח" }));
     await user.click(screen.getByRole("button", { name: "גיל כרטיסייה" }));
-    await user.click(within(drawer).getByRole("button", { name: /קבע שיעור/ }));
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
     const bundleCheck = within(perfDlg).getByRole("checkbox", {
       name: /סגור ושייך קבלה #802/,
     }) as HTMLInputElement;
     expect(bundleCheck.checked).toBe(false);
     expect(within(perfDlg).getByText(/ייתכן שזו כרטיסייה/)).toBeTruthy();
-    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור" })).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע אירוע" })).toBeTruthy();
     await user.click(within(perfDlg).getByRole("button", { name: "ביטול" }));
 
     // 5. Multiple pending receipts for מאיה כפולה show radio buttons (oldest #803 pre-selected) + opt-out
     await user.click(within(drawer).getByRole("button", { name: "סגור כרטיס לקוח" }));
     await user.click(screen.getByRole("button", { name: "מאיה כפולה" }));
-    await user.click(within(drawer).getByRole("button", { name: /קבע שיעור/ }));
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
     const radio803 = within(perfDlg).getByRole("radio", { name: /קבלה #803/ }) as HTMLInputElement;
     const radio804 = within(perfDlg).getByRole("radio", { name: /קבלה #804/ }) as HTMLInputElement;
     const radioSkip = within(perfDlg).getByRole("radio", {
@@ -4080,10 +4212,10 @@ describe("React CRM client", () => {
     // Choose #804 explicitly and submit
     await user.click(radio804);
     expect(radio804.checked).toBe(true);
-    const dateInput2 = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    const dateInput2 = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
     await user.clear(dateInput2);
     await user.type(dateInput2, "2026-12-30");
-    await user.click(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" }));
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע אירוע ושייך קבלה" }));
 
     await waitFor(() => {
       expect(state.performances).toHaveLength(2);
@@ -4095,6 +4227,17 @@ describe("React CRM client", () => {
 
   it("explicitly indicates when scheduling a lesson or recurring series will consume a prepaid כרטיסייה slot", async () => {
     const user = userEvent.setup();
+    state.config.products = {
+      ...state.config.products,
+      vocal_lesson: {
+        title: "שיעור פיתוח קול",
+        kind: "lesson",
+        uses_prepaid_credits: true,
+        supports_recurrence: true,
+        default_duration_minutes: 45,
+        default_price_ils: 180,
+      },
+    };
     state.customers = [
       makeCustomer({
         id: 1,
@@ -4136,16 +4279,16 @@ describe("React CRM client", () => {
     await user.click(document.getElementById("tab-all")!);
     await user.click(screen.getByRole("button", { name: "דניאל כרטיסייה" }));
     const drawer = document.getElementById("customerDrawer") as HTMLElement;
-    await user.click(within(drawer).getByRole("button", { name: /קבע שיעור/ }));
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
 
     const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
     // Defaults to consuming a prepaid credit (pending receipt unchecked when credits > 0)
-    expect(within(perfDlg).getByText(/כרטיסייה פעילה · נותרו 3 שיעורים/)).toBeTruthy();
+    expect(within(perfDlg).getByText(/כרטיסייה פעילה · נותרו 3 זיכויים/)).toBeTruthy();
     expect(
-      within(perfDlg).getByText(/שיעור זה ינוצל אוטומטית מהכרטיסייה \(יישארו 2 שיעורים ביתרה\)/),
+      within(perfDlg).getByText(/מפגש זה ינוצל אוטומטית מהכרטיסייה \(יישארו 2 זיכויים ביתרה\)/),
     ).toBeTruthy();
     expect(
-      within(perfDlg).getByRole("button", { name: "קבע שיעור (ניצול כרטיסייה)" }),
+      within(perfDlg).getByRole("button", { name: "קבע אירוע (ניצול כרטיסייה)" }),
     ).toBeTruthy();
 
     // Toggling weekly recurring updates the bundle consumption message & submit button
@@ -4154,7 +4297,7 @@ describe("React CRM client", () => {
     }) as HTMLInputElement;
     await user.click(recurringCheck);
     expect(
-      within(perfDlg).getByText(/3 השיעורים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה/),
+      within(perfDlg).getByText(/3 המפגשים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה/),
     ).toBeTruthy();
     expect(
       within(perfDlg).getByRole("button", { name: "קבע סדרה (ניצול כרטיסייה)" }),
@@ -4168,7 +4311,7 @@ describe("React CRM client", () => {
     expect(settleCheck.checked).toBe(false);
     await user.click(settleCheck);
     expect(within(perfDlg).getByText(/לא תנוצל כי נבחרה קבלה לשיוך/)).toBeTruthy();
-    expect(within(perfDlg).getByRole("button", { name: "קבע שיעור ושייך קבלה" })).toBeTruthy();
+    expect(within(perfDlg).getByRole("button", { name: "קבע אירוע ושייך קבלה" })).toBeTruthy();
   });
 
   it("allows documenting a manual physical cash receipt from the Receipts dialog, filtering by source, and deleting it", async () => {
@@ -4362,10 +4505,10 @@ describe("React CRM client", () => {
     await user.click(document.getElementById("tab-all")!);
     await user.click(screen.getByRole("button", { name: "גן שקד" }));
     const drawer = document.getElementById("customerDrawer") as HTMLElement;
-    await user.click(within(drawer).getByRole("button", { name: /קבע שיעור/ }));
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
 
     const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
-    const dateInput = within(perfDlg).getByLabelText(/תאריך השיעור/) as HTMLInputElement;
+    const dateInput = within(perfDlg).getByLabelText(/תאריך/) as HTMLInputElement;
     await user.clear(dateInput);
     await user.type(dateInput, "2026-04-06");
 
@@ -4681,7 +4824,7 @@ describe("React CRM client", () => {
     await user.click(within(row).getByRole("button", { name: "תזכורת" }));
     const waDlg = document.getElementById("paymentWhatsappDlg")!;
     expect(waDlg.hasAttribute("open")).toBe(true);
-    expect(waDlg.textContent).toContain("תזכורת לאחר שיעור");
+    expect(waDlg.textContent).toContain("תזכורת לאחר אירוע");
     expect((within(waDlg).getByRole("textbox") as HTMLTextAreaElement).value).toBe(
       "היי אלה, תזכורת לתשלום אחרי השיעור",
     );
@@ -4913,22 +5056,22 @@ describe("React CRM client", () => {
     const perfDlg = document.getElementById("performanceDlg")!;
     expect(perfDlg.hasAttribute("open")).toBe(true);
 
-    // Only ONE delete button exists ("מחק שיעור זה"); no redundant second cancel-series button
+    // Only ONE delete button exists ("מחק מפגש זה"); no redundant second cancel-series button
     const deleteBtn = document.getElementById("deletePerformanceBtn")!;
-    expect(deleteBtn.textContent).toContain("מחק שיעור זה");
-    expect(within(perfDlg).queryByRole("button", { name: /בטל משיעור זה ואילך/ })).toBeNull();
+    expect(deleteBtn.textContent).toContain("מחק מפגש זה");
+    expect(within(perfDlg).queryByRole("button", { name: /בטל ממפגש זה ואילך/ })).toBeNull();
     expect(perfDlg.querySelectorAll(".dlg-actions .danger-subtle").length).toBe(1);
 
-    // Selecting "שיעור זה ואילך" transforms the single delete button into "מחק שיעור זה ואילך"
-    await user.click(within(perfDlg).getByLabelText(/שיעור זה ואילך/));
-    expect(deleteBtn.textContent).toContain("מחק שיעור זה ואילך");
+    // Selecting "מפגש זה ואילך" transforms the single delete button into "מחק מפגש זה ואילך"
+    await user.click(within(perfDlg).getByLabelText(/מפגש זה ואילך/));
+    expect(deleteBtn.textContent).toContain("מחק מפגש זה ואילך");
     expect(perfDlg.querySelectorAll(".dlg-actions .danger-subtle").length).toBe(1);
 
     // Clicking the unified delete button confirms and calls cancel-from-date to delete occ #2 & #3
     await user.click(deleteBtn);
     const confirmDlg = document.getElementById("confirmDlg")!;
     expect(confirmDlg.hasAttribute("open")).toBe(true);
-    await user.click(within(confirmDlg).getByRole("button", { name: "מחק שיעור זה ואילך" }));
+    await user.click(within(confirmDlg).getByRole("button", { name: "מחק מפגש זה ואילך" }));
 
     await waitFor(() => {
       expect(state.performances?.length).toBe(1);
@@ -4946,7 +5089,7 @@ describe("React CRM client", () => {
       from_date: date2,
     });
 
-    // Now edit the remaining lesson (#501): manual status radiogroup is gone; read-only badge + explicit Cancel / Delete exist
+    // Now edit the remaining event (#501): manual status radiogroup is gone; read-only badge + explicit Cancel / Delete exist
     const remainingEditBtns = await screen.findAllByRole("button", { name: "ערוך" });
     expect(remainingEditBtns.length).toBe(1);
     await user.click(remainingEditBtns[0]!);
@@ -4955,12 +5098,12 @@ describe("React CRM client", () => {
     expect(within(perfDlg).queryByRole("radiogroup", { name: "סטטוס האירוע" })).toBeNull();
     expect(document.getElementById("performanceStatusBadge")?.textContent).toBe("מתוכנן");
 
-    // Click explicit "בטל שיעור" -> confirms & soft-cancels via PUT { status: "canceled" }
+    // Click explicit "בטל אירוע" -> confirms & soft-cancels via PUT { status: "canceled" }
     const cancelBtn = document.getElementById("cancelPerformanceBtn")!;
-    expect(cancelBtn.textContent).toContain("בטל שיעור");
+    expect(cancelBtn.textContent).toContain("בטל אירוע");
     await user.click(cancelBtn);
     expect(confirmDlg.hasAttribute("open")).toBe(true);
-    await user.click(within(confirmDlg).getByRole("button", { name: "בטל שיעור" }));
+    await user.click(within(confirmDlg).getByRole("button", { name: "בטל אירוע" }));
 
     await waitFor(() => {
       expect(state.performances?.[0]?.status).toBe("canceled");
@@ -4977,26 +5120,26 @@ describe("React CRM client", () => {
       status: "canceled",
     });
 
-    // Reopen canceled lesson from List view -> shows "בוטל" badge and "שחזר שיעור", restoring via PUT { status: "scheduled" }
+    // Reopen canceled event from List view -> shows "בוטל" badge and "שחזר אירוע", restoring via PUT { status: "scheduled" }
     const canceledEditBtns = await screen.findAllByRole("button", { name: "ערוך" });
     await user.click(canceledEditBtns[0]!);
     expect(perfDlg.hasAttribute("open")).toBe(true);
     expect(document.getElementById("performanceStatusBadge")?.textContent).toBe("בוטל");
     const restoreBtn = document.getElementById("restorePerformanceBtn")!;
-    expect(restoreBtn.textContent).toContain("שחזר שיעור");
+    expect(restoreBtn.textContent).toContain("שחזר אירוע");
     await user.click(restoreBtn);
 
     await waitFor(() => {
       expect(state.performances?.[0]?.status).toBe("scheduled");
     });
 
-    // Permanent delete via footer button deletes the lesson completely
+    // Permanent delete via footer button deletes the event completely
     const restoredEditBtns = await screen.findAllByRole("button", { name: "ערוך" });
     await user.click(restoredEditBtns[0]!);
     expect(perfDlg.hasAttribute("open")).toBe(true);
     await user.click(document.getElementById("deletePerformanceBtn")!);
     expect(confirmDlg.hasAttribute("open")).toBe(true);
-    await user.click(within(confirmDlg).getByRole("button", { name: "מחק שיעור" }));
+    await user.click(within(confirmDlg).getByRole("button", { name: "מחק אירוע" }));
 
     await waitFor(() => {
       expect(state.performances?.length).toBe(0);

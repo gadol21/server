@@ -5497,6 +5497,29 @@ dialog.drawer-dialog::backdrop {
 .sumit-terms-tag {
   margin-inline-start: 6px;
 }
+.sumit-future-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.sumit-checklist-expand-btn {
+  justify-self: start;
+  margin-top: 2px;
+}
+.manual-receipt-assign-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
 .sumit-event-check-row,
 .sumit-event-checklist .check-row {
   display: flex;

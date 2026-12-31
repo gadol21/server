@@ -2,14 +2,18 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import {
   assessReceiptEventsAmountMismatch,
   MANUAL_PAYMENT_METHOD_LABELS,
+  sliceReceiptEventsForDisplay,
+  sortEventsForReceiptMatching,
 } from "../../shared/pendingReceipts.js";
 import {
   MANUAL_PAYMENT_METHODS,
   type Customer,
   type ManualPaymentMethod,
+  type ManualReceiptSuggestionResponse,
   type Performance,
 } from "../../shared/types.js";
 import { fmtCurrencyIls, fmtDateFull, localTodayIso } from "../dateUtils.js";
+import { isDeferredPaymentTerms, PAYMENT_TERMS_LABELS } from "../performanceLabels.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
 
@@ -40,15 +44,32 @@ export interface ManualReceiptSubmitPayload {
   sheet_title?: string;
 }
 
+export interface ManualReceiptSuggestPayload {
+  doc_date: string;
+  amount_ils: number;
+  customer_id: number | null;
+  customer_name: string;
+  description: string;
+  payment_method: ManualPaymentMethod;
+}
+
 export interface ManualReceiptFormProps {
   customers: readonly Customer[];
   openUnpaidEvents: readonly Performance[];
   incomeSheetConfigured: boolean;
+  geminiConfigured?: boolean;
   prefill?: ManualReceiptPrefill | null;
   submitting: boolean;
   onCancel: () => void;
   onSubmit: (payload: ManualReceiptSubmitPayload) => Promise<void>;
+  onSuggest?: (payload: ManualReceiptSuggestPayload) => Promise<ManualReceiptSuggestionResponse>;
 }
+
+const SUGGESTION_CONFIDENCE_LABELS: Record<"high" | "medium" | "low", string> = {
+  high: "ביטחון גבוה",
+  medium: "ביטחון בינוני",
+  low: "בדיקה ידנית",
+};
 
 function formatShortSheetDate(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
@@ -79,10 +100,12 @@ export function ManualReceiptForm({
   customers,
   openUnpaidEvents,
   incomeSheetConfigured,
+  geminiConfigured = false,
   prefill,
   submitting,
   onCancel,
   onSubmit,
+  onSuggest,
 }: ManualReceiptFormProps) {
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
@@ -139,6 +162,13 @@ export function ManualReceiptForm({
   const [bundleCount, setBundleCount] = useState<string>("3");
   const [sheetTitle, setSheetTitle] = useState<string>("");
   const [eventSearch, setEventSearch] = useState<string>("");
+  const [showAllEvents, setShowAllEvents] = useState<boolean>(false);
+
+  const [suggesting, setSuggesting] = useState<boolean>(false);
+  const [suggestionResult, setSuggestionResult] = useState<ManualReceiptSuggestionResponse | null>(
+    null,
+  );
+  const [suggestionError, setSuggestionError] = useState<string | null>(null);
 
   const [dateError, setDateError] = useState<string | null>(null);
   const [amountError, setAmountError] = useState<string | null>(null);
@@ -174,6 +204,9 @@ export function ManualReceiptForm({
     setExternalCustomerName(external ? prefill.customerName ?? "" : "");
     setDescription(prefill.description ?? "");
     setPerformanceIds(prefill.performanceIds ? [...prefill.performanceIds] : []);
+    setShowAllEvents(false);
+    setSuggestionResult(null);
+    setSuggestionError(null);
     setAction(
       prefill.action ??
         ((prefill.performanceIds?.length ?? 0) > 0
@@ -204,21 +237,17 @@ export function ManualReceiptForm({
     [openUnpaidEvents],
   );
 
-  const docDateMs = Date.parse(`${docDate}T00:00:00Z`) || 0;
+  const referenceDateIso = useMemo(
+    () => (/^\d{4}-\d{2}-\d{2}$/.test(docDate.trim()) ? docDate.trim() : localTodayIso()),
+    [docDate],
+  );
 
   const candidateEvents = useMemo(() => {
     const base = customerId
       ? openUnpaidEvents.filter((e) => e.customer_id === customerId)
       : openUnpaidEvents;
-    return [...base].sort((a, b) => {
-      const aSelected = performanceIds.includes(a.id) ? 1 : 0;
-      const bSelected = performanceIds.includes(b.id) ? 1 : 0;
-      if (aSelected !== bSelected) return bSelected - aSelected;
-      const da = Math.abs((Date.parse(`${a.event_date}T00:00:00Z`) || 0) - docDateMs);
-      const db = Math.abs((Date.parse(`${b.event_date}T00:00:00Z`) || 0) - docDateMs);
-      return da - db || a.event_date.localeCompare(b.event_date);
-    });
-  }, [customerId, docDateMs, openUnpaidEvents, performanceIds]);
+    return sortEventsForReceiptMatching(base);
+  }, [customerId, openUnpaidEvents]);
 
   const evSearch = eventSearch.trim().toLowerCase();
   const searchedEvents = useMemo(
@@ -232,17 +261,61 @@ export function ManualReceiptForm({
         : candidateEvents,
     [candidateEvents, evSearch],
   );
-  const visibleEvents = evSearch ? searchedEvents : searchedEvents.slice(0, 25);
-  const isTruncatedList = !evSearch && searchedEvents.length > 25;
+  const { visible: visibleEvents, hiddenCount: hiddenFutureCount } = useMemo(
+    () =>
+      sliceReceiptEventsForDisplay(searchedEvents, {
+        referenceDateIso,
+        showAll: showAllEvents || Boolean(evSearch),
+        minVisible: 25,
+        minFutureBuffer: 5,
+      }),
+    [evSearch, referenceDateIso, searchedEvents, showAllEvents],
+  );
   const showEventSearch = candidateEvents.length > 6;
+
+  const pastOrDueCandidateIds = useMemo(
+    () =>
+      customerId
+        ? candidateEvents
+            .filter((ev) => ev.event_date <= referenceDateIso)
+            .map((ev) => ev.id)
+        : [],
+    [candidateEvents, customerId, referenceDateIso],
+  );
+
+  const parsedAmountIls = useMemo(() => parsePositiveAmount(amountRaw), [amountRaw]);
+  const selectedEvents = useMemo(() => {
+    const idSet = new Set(performanceIds);
+    return candidateEvents.filter((ev) => idSet.has(ev.id));
+  }, [candidateEvents, performanceIds]);
+  const selectedTotalIls = useMemo(
+    () => selectedEvents.reduce((sum, ev) => sum + (ev.price_ils ?? 0), 0),
+    [selectedEvents],
+  );
+  const selectedHasPrices = useMemo(
+    () => selectedEvents.some((ev) => ev.price_ils !== null && ev.price_ils > 0),
+    [selectedEvents],
+  );
+  const selectedMatchesReceipt =
+    parsedAmountIls !== null &&
+    selectedEvents.length > 0 &&
+    selectedHasPrices &&
+    Math.abs(selectedTotalIls - parsedAmountIls) <= 0.5;
+
+  const clearSuggestionFeedback = () => {
+    if (suggestionResult) setSuggestionResult(null);
+    if (suggestionError) setSuggestionError(null);
+  };
 
   const handleCustomerChange = (customer: Customer | null) => {
     setIsExternalCustomer(false);
     setExternalCustomerName("");
     setCustomerId(customer ? customer.id : null);
     setPerformanceIds([]);
+    setShowAllEvents(false);
     setCustomerError(null);
     setAssignmentError(null);
+    clearSuggestionFeedback();
     if (
       customer &&
       !amountRaw.trim() &&
@@ -258,8 +331,10 @@ export function ManualReceiptForm({
     setIsExternalCustomer(true);
     setCustomerId(null);
     setPerformanceIds([]);
+    setShowAllEvents(false);
     setCustomerError(null);
     setAssignmentError(null);
+    clearSuggestionFeedback();
     if (action === "match_events" || action === "prepaid_bundle") {
       setAction(incomeSheetConfigured ? "append_sheet" : "pending");
     }
@@ -271,6 +346,7 @@ export function ManualReceiptForm({
     setExternalCustomerName("");
     setCustomerError(null);
     setAssignmentError(null);
+    clearSuggestionFeedback();
     queueMicrotask(() => customerComboboxRef.current?.focus());
   };
 
@@ -301,6 +377,21 @@ export function ManualReceiptForm({
     }
   };
 
+  const handleSelectAllPastEvents = () => {
+    setAssignmentError(null);
+    setPerformanceIds(pastOrDueCandidateIds);
+    if (!amountRaw.trim() && pastOrDueCandidateIds.length > 0) {
+      const idSet = new Set(pastOrDueCandidateIds);
+      const sum = candidateEvents
+        .filter((ev) => idSet.has(ev.id) && ev.price_ils !== null && ev.price_ils > 0)
+        .reduce((acc, ev) => acc + (ev.price_ils ?? 0), 0);
+      if (sum > 0) {
+        setAmountRaw(String(sum));
+        setAmountError(null);
+      }
+    }
+  };
+
   const validateDate = (val: string): string | null =>
     /^\d{4}-\d{2}-\d{2}$/.test(val.trim()) ? null : "יש לבחור תאריך קבלה תקין";
 
@@ -319,9 +410,92 @@ export function ManualReceiptForm({
       : "יש לבחור לקוח/תלמיד מהרשימה (או ללחוץ על 'לקוח חיצוני' להזנת שם חופשי)";
   };
 
+  const handleSuggest = async () => {
+    if (!onSuggest || suggesting || submitting) return;
+
+    const dErr = validateDate(docDate);
+    const aErr = validateAmount(amountRaw);
+    setDateError(dErr);
+    setAmountError(aErr);
+    setSuggestionError(null);
+    setAssignmentError(null);
+
+    if (dErr) {
+      dateRef.current?.focus();
+      return;
+    }
+    if (aErr) {
+      amountRef.current?.focus();
+      return;
+    }
+    if (!customerId && !resolvedCustomerName && !description.trim()) {
+      setCustomerError("יש לבחור לקוח/תלמיד או להזין שם/תיאור לפני חיפוש התאמה אוטומטית");
+      if (isExternalCustomer) {
+        externalNameRef.current?.focus();
+      } else {
+        customerComboboxRef.current?.focus();
+      }
+      return;
+    }
+
+    const amountIls = parsePositiveAmount(amountRaw)!;
+    setSuggesting(true);
+    try {
+      const res = await onSuggest({
+        doc_date: docDate.trim(),
+        amount_ils: amountIls,
+        customer_id: isExternalCustomer ? null : customerId,
+        customer_name: resolvedCustomerName,
+        description: description.trim(),
+        payment_method: paymentMethod,
+      });
+      setSuggestionResult(res);
+
+      const sug = res.suggestion;
+      if (sug) {
+        const validEventIds = new Set(openUnpaidEvents.map((ev) => ev.id));
+        const filteredPerfIds = sug.performance_ids.filter((id) => validEventIds.has(id));
+
+        if (sug.customer_id !== null && customers.some((c) => c.id === sug.customer_id)) {
+          setIsExternalCustomer(false);
+          setExternalCustomerName("");
+          setCustomerId(sug.customer_id);
+          setCustomerError(null);
+        }
+
+        if (
+          sug.action === "match_events" ||
+          sug.action === "prepaid_bundle" ||
+          sug.action === "append_sheet"
+        ) {
+          setAction(sug.action);
+        }
+
+        if (sug.action === "match_events" || sug.action === "prepaid_bundle") {
+          setPerformanceIds(filteredPerfIds);
+        } else {
+          setPerformanceIds([]);
+        }
+
+        if (sug.action === "prepaid_bundle" && sug.bundle_lesson_count) {
+          setBundleCount(String(Math.max(1, Math.min(100, sug.bundle_lesson_count))));
+        }
+
+        if (sug.sheet_title && sug.sheet_title.trim()) {
+          setSheetTitle(sug.sheet_title.trim());
+        }
+      }
+    } catch (err) {
+      setSuggestionResult(null);
+      setSuggestionError(err instanceof Error ? err.message : "חיפוש התאמה אוטומטית נכשל");
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || suggesting) return;
 
     const dErr = validateDate(docDate);
     const aErr = validateAmount(amountRaw);
@@ -395,8 +569,10 @@ export function ManualReceiptForm({
     if (action !== "match_events" || performanceIds.length === 0) return null;
     const selectedSet = new Set(performanceIds);
     const selected = openUnpaidEvents.filter((ev) => selectedSet.has(ev.id));
-    return assessReceiptEventsAmountMismatch(parsePositiveAmount(amountRaw), selected);
-  }, [action, amountRaw, openUnpaidEvents, performanceIds]);
+    return assessReceiptEventsAmountMismatch(parsedAmountIls, selected);
+  }, [action, openUnpaidEvents, parsedAmountIls, performanceIds]);
+
+  const controlsDisabled = submitting || suggesting;
 
   return (
     <form
@@ -433,13 +609,14 @@ export function ManualReceiptForm({
               type="date"
               dir="ltr"
               required
-              disabled={submitting}
+              disabled={controlsDisabled}
               aria-invalid={dateError ? "true" : "false"}
               aria-describedby={dateError ? dateErrorId : undefined}
               value={docDate}
               onChange={(e) => {
                 setDocDate(e.target.value);
                 if (dateError) setDateError(null);
+                clearSuggestionFeedback();
               }}
               onBlur={() => setDateError(validateDate(docDate))}
             />
@@ -465,13 +642,14 @@ export function ManualReceiptForm({
               autoComplete="off"
               placeholder="למשל 180"
               required
-              disabled={submitting}
+              disabled={controlsDisabled}
               aria-invalid={amountError ? "true" : "false"}
               aria-describedby={amountError ? amountErrorId : undefined}
               value={amountRaw}
               onChange={(e) => {
                 setAmountRaw(e.target.value);
                 if (amountError) setAmountError(null);
+                clearSuggestionFeedback();
               }}
               onBlur={() => {
                 if (amountRaw.trim()) setAmountError(validateAmount(amountRaw));
@@ -496,7 +674,7 @@ export function ManualReceiptForm({
               dir="ltr"
               autoComplete="off"
               placeholder="למשל 1042"
-              disabled={submitting}
+              disabled={controlsDisabled}
               aria-invalid={docNumberError ? "true" : "false"}
               aria-describedby={docNumberError ? docNumberErrorId : undefined}
               value={docNumberRaw}
@@ -524,7 +702,7 @@ export function ManualReceiptForm({
                   name="payment_method"
                   value={method}
                   checked={paymentMethod === method}
-                  disabled={submitting}
+                  disabled={controlsDisabled}
                   onChange={() => setPaymentMethod(method)}
                 />
                 <span>{MANUAL_PAYMENT_METHOD_LABELS[method]}</span>
@@ -543,7 +721,7 @@ export function ManualReceiptForm({
                 <button
                   type="button"
                   className="ghost btn-sm"
-                  disabled={submitting}
+                  disabled={controlsDisabled}
                   onClick={switchToCrmCustomer}
                 >
                   בחר לקוח מהמערכת
@@ -557,13 +735,14 @@ export function ManualReceiptForm({
                 enterKeyHint="next"
                 placeholder="למשל: הופעה פרטית / שם המשלם"
                 required
-                disabled={submitting}
+                disabled={controlsDisabled}
                 aria-invalid={customerError ? "true" : "false"}
                 aria-describedby={customerError ? customerErrorId : undefined}
                 value={externalCustomerName}
                 onChange={(e) => {
                   setExternalCustomerName(e.target.value);
                   if (customerError) setCustomerError(null);
+                  clearSuggestionFeedback();
                 }}
                 onBlur={() => {
                   if (externalCustomerName.trim()) setCustomerError(null);
@@ -579,13 +758,13 @@ export function ManualReceiptForm({
               label="לקוח / תלמיד *"
               placeholder="חיפוש ובחירת תלמיד או לקוח (מסנן את השיעורים למטה)…"
               priorityCustomerIds={priorityCustomerIds}
-              disabled={submitting}
+              disabled={controlsDisabled}
               onChange={handleCustomerChange}
               trailingSlot={
                 <button
                   type="button"
                   className="ghost btn-sm"
-                  disabled={submitting}
+                  disabled={controlsDisabled}
                   onClick={switchToExternalCustomer}
                   title="הזנת שם חופשי עבור הכנסה מלקוח שאינו שמור במערכת"
                 >
@@ -609,9 +788,12 @@ export function ManualReceiptForm({
             type="text"
             enterKeyHint="done"
             placeholder="למשל: שיעור פיתוח קול במזומן · פנקס קבלות"
-            disabled={submitting}
+            disabled={controlsDisabled}
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              clearSuggestionFeedback();
+            }}
           />
         </div>
       </fieldset>
@@ -619,35 +801,86 @@ export function ManualReceiptForm({
       <fieldset className="manual-receipt-section">
         <legend>שיוך הקבלה</legend>
 
-        <div className="sumit-action-radios" role="radiogroup" aria-label="שיוך הקבלה הידנית">
-          {(
-            [
-              ["match_events", "התאם לאירוע/שיעורים"],
-              ["prepaid_bundle", "כרטיסייה (מראש)"],
-              ["append_sheet", "שורה חדשה באקסל"],
-              ["pending", "שמור בממתינות"],
-            ] as const
-          ).map(([val, label]) => (
-            <label key={val} className="radio-pill">
-              <input
-                type="radio"
-                name="manual_receipt_action"
-                value={val}
-                checked={action === val}
-                disabled={submitting}
-                onChange={() => {
-                  setAction(val);
-                  setAssignmentError(null);
-                  if ((val === "match_events" || val === "prepaid_bundle") && isExternalCustomer) {
-                    setIsExternalCustomer(false);
-                    setExternalCustomerName("");
-                  }
-                }}
-              />
-              <span>{label}</span>
-            </label>
-          ))}
+        <div className="manual-receipt-assign-bar">
+          <div className="sumit-action-radios" role="radiogroup" aria-label="שיוך הקבלה הידנית">
+            {(
+              [
+                ["match_events", "התאם לאירוע/שיעורים"],
+                ["prepaid_bundle", "כרטיסייה (מראש)"],
+                ["append_sheet", "שורה חדשה באקסל"],
+                ["pending", "שמור בממתינות"],
+              ] as const
+            ).map(([val, label]) => (
+              <label key={val} className="radio-pill">
+                <input
+                  type="radio"
+                  name="manual_receipt_action"
+                  value={val}
+                  checked={action === val}
+                  disabled={controlsDisabled}
+                  onChange={() => {
+                    setAction(val);
+                    setAssignmentError(null);
+                    if ((val === "match_events" || val === "prepaid_bundle") && isExternalCustomer) {
+                      setIsExternalCustomer(false);
+                      setExternalCustomerName("");
+                    }
+                  }}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+
+          {onSuggest && (
+            <button
+              type="button"
+              id="suggestManualReceiptBtn"
+              className="ghost btn-sm"
+              disabled={controlsDisabled}
+              onClick={() => void handleSuggest()}
+              title="מאתר אוטומטית את השיעורים או הפעולה המתאימה לפי תאריך, סכום, לקוח ותיאור"
+            >
+              <Icon name="sparkles" size={14} />
+              <span>
+                {suggesting
+                  ? "מחפש התאמה…"
+                  : geminiConfigured
+                    ? "הצע התאמה אוטומטית (AI)"
+                    : "הצע התאמה אוטומטית"}
+              </span>
+            </button>
+          )}
         </div>
+
+        {suggestionError && (
+          <div className="manual-field-error" role="alert">
+            {suggestionError}
+          </div>
+        )}
+
+        {suggestionResult && (
+          <div className="sumit-ai-box" role="status" aria-live="polite">
+            {suggestionResult.suggestion ? (
+              <>
+                <span className="sumit-ai-badge">
+                  {suggestionResult.source === "ai" ? "הצעת AI" : "התאמה אוטומטית"} ·{" "}
+                  {SUGGESTION_CONFIDENCE_LABELS[suggestionResult.suggestion.confidence]}
+                </span>
+                <span>{suggestionResult.suggestion.reason || "הוצעה התאמה לקבלה."}</span>
+              </>
+            ) : (
+              <>
+                <span className="sumit-ai-badge">ללא התאמה אוטומטית</span>
+                <span>
+                  {suggestionResult.warning
+                    ? `לא ניתן להשלים הצעת AI (${suggestionResult.warning}) — ניתן לבחור שיעורים ידנית למטה.`
+                    : "לא נמצאה התאמה אוטומטית חד-משמעית — ניתן לבחור שיעורים ידנית למטה."}
+                </span>
+              </>
+            )}
+          </div>
+        )}
 
         {action === "prepaid_bundle" && (
           <div className="manual-receipt-bundle-row">
@@ -659,7 +892,7 @@ export function ManualReceiptForm({
                 type="text"
                 inputMode="numeric"
                 dir="ltr"
-                disabled={submitting}
+                disabled={controlsDisabled}
                 value={bundleCount}
                 onChange={(e) => setBundleCount(e.target.value)}
               />
@@ -670,15 +903,56 @@ export function ManualReceiptForm({
         {(action === "match_events" || action === "prepaid_bundle") &&
           (candidateEvents.length > 0 ? (
             <div className="sumit-event-checklist">
-              <span className="field-hint">
-                {action === "prepaid_bundle"
-                  ? selectedCustomer
-                    ? `שיעורים פתוחים של ${selectedCustomer.full_name} שיסומנו כשולמו (היתרה תישמר כקרדיט):`
-                    : "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
-                  : selectedCustomer
-                    ? `שיעורים / אירועים פתוחים של ${selectedCustomer.full_name} (בחירה של יותר מ-1 תאחד לשורה אחת באקסל):`
-                    : "בחר/י לקוח למעלה לסינון לפי תלמיד, או סמני שיעור/אירוע פתוח מהרשימה:"}
-              </span>
+              <div className="sumit-checklist-header">
+                <span className="field-hint">
+                  {action === "prepaid_bundle"
+                    ? selectedCustomer
+                      ? `שיעורים פתוחים של ${selectedCustomer.full_name} שיסומנו כשולמו (היתרה תישמר כקרדיט):`
+                      : "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
+                    : selectedCustomer
+                      ? `שיעורים / אירועים פתוחים של ${selectedCustomer.full_name} לפי תאריך (אירועים שחלפו קודם):`
+                      : "בחר/י לקוח למעלה לסינון לפי תלמיד, או סמני שיעור/אירוע פתוח מהרשימה:"}
+                </span>
+                {action === "match_events" && pastOrDueCandidateIds.length >= 2 && (
+                  <div className="sumit-checklist-quick-actions">
+                    <button
+                      type="button"
+                      className="ghost compact-btn"
+                      disabled={controlsDisabled}
+                      onClick={handleSelectAllPastEvents}
+                    >
+                      בחר {pastOrDueCandidateIds.length} מפגשים עד תאריך הקבלה
+                    </button>
+                    {performanceIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="ghost compact-btn muted-btn"
+                        disabled={controlsDisabled}
+                        onClick={() => setPerformanceIds([])}
+                      >
+                        נקה בחירה
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {action === "match_events" && selectedEvents.length > 0 && (
+                <div
+                  className={`sumit-selected-summary tabular-nums${selectedMatchesReceipt ? " is-exact" : ""}`}
+                  role="status"
+                >
+                  <span>
+                    {selectedEvents.length === 1
+                      ? "נבחר מפגש 1"
+                      : `נבחרו ${selectedEvents.length} מפגשים`}
+                    {selectedHasPrices ? ` · סה״כ ${fmtCurrencyIls(selectedTotalIls)}` : ""}
+                  </span>
+                  {selectedMatchesReceipt && (
+                    <span className="sumit-match-ok">תואם לסכום הקבלה ✓</span>
+                  )}
+                </div>
+              )}
 
               {showEventSearch && (
                 <div className="sumit-checklist-search">
@@ -693,30 +967,45 @@ export function ManualReceiptForm({
                 </div>
               )}
 
-              {isTruncatedList && (
-                <span className="field-hint">
-                  מוצגים 25 האירועים הקרובים ביותר לתאריך הקבלה — בחרי לקוח/תלמיד למעלה לצמצום
-                </span>
-              )}
-
               {visibleEvents.length === 0 ? (
                 <p className="field-hint">לא נמצאו אירועים תואמים לסינון.</p>
               ) : (
-                visibleEvents.map((ev) => (
-                  <label key={ev.id} className="check-row">
-                    <input
-                      type="checkbox"
-                      disabled={submitting}
-                      checked={performanceIds.includes(ev.id)}
-                      onChange={() => handleToggleEvent(ev)}
-                    />
-                    <span className="tabular-nums">
-                      {ev.customer_name} · {fmtDateFull(ev.event_date)}
-                      {ev.event_time ? ` ${ev.event_time}` : ""}
-                      {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
-                    </span>
-                  </label>
-                ))
+                <>
+                  {visibleEvents.map((ev) => {
+                    const isFuture = ev.event_date > referenceDateIso;
+                    return (
+                      <label key={ev.id} className="check-row">
+                        <input
+                          type="checkbox"
+                          disabled={controlsDisabled}
+                          checked={performanceIds.includes(ev.id)}
+                          onChange={() => handleToggleEvent(ev)}
+                        />
+                        <span className="tabular-nums">
+                          {ev.customer_name} · {fmtDateFull(ev.event_date)}
+                          {ev.event_time ? ` ${ev.event_time}` : ""}
+                          {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
+                          {isDeferredPaymentTerms(ev.payment_terms) && (
+                            <span className="perf-terms-pill sumit-terms-tag">
+                              {PAYMENT_TERMS_LABELS[ev.payment_terms!]}
+                            </span>
+                          )}
+                          {isFuture && <span className="sumit-future-tag">עתידי</span>}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {hiddenFutureCount > 0 && (
+                    <button
+                      type="button"
+                      className="ghost compact-btn sumit-checklist-expand-btn"
+                      disabled={controlsDisabled}
+                      onClick={() => setShowAllEvents(true)}
+                    >
+                      הצג עוד {hiddenFutureCount} אירועים עתידיים
+                    </button>
+                  )}
+                </>
               )}
             </div>
           ) : (
@@ -731,8 +1020,8 @@ export function ManualReceiptForm({
 
         {action === "pending" && (
           <p className="field-hint">
-            הקבלה תישמר תחת &quot;ממתינות לאישור&quot; ותוצע אוטומטית לשיוך בעת קביעת השיעור הבא של
-            התלמיד/ה.
+            הקבלה תישמר תחת &quot;ממתינות לאישור&quot; עם הצעת התאמה אוטומטית (במידה וקיימת) ותוצע
+            לשיוך גם בעת קביעת השיעור הבא של התלמיד/ה.
           </p>
         )}
 
@@ -744,7 +1033,7 @@ export function ManualReceiptForm({
               name="sheet_title"
               type="text"
               placeholder={description.trim() || resolvedCustomerName || "הכנסה מקבלה ידנית"}
-              disabled={submitting}
+              disabled={controlsDisabled}
               value={sheetTitle}
               onChange={(e) => setSheetTitle(e.target.value)}
             />
@@ -784,10 +1073,15 @@ export function ManualReceiptForm({
       </fieldset>
 
       <div className="sumit-card-footer manual-receipt-footer">
-        <button type="button" className="ghost" disabled={submitting} onClick={onCancel}>
+        <button type="button" className="ghost" disabled={controlsDisabled} onClick={onCancel}>
           ביטול
         </button>
-        <button type="submit" id="saveManualReceiptBtn" className="primary" disabled={submitting}>
+        <button
+          type="submit"
+          id="saveManualReceiptBtn"
+          className="primary"
+          disabled={controlsDisabled}
+        >
           <Icon name="check-circle" size={15} />
           <span>{submitting ? "שומר קבלה…" : "שמור קבלה ידנית"}</span>
         </button>

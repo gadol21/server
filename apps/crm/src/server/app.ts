@@ -46,6 +46,7 @@ import {
   settingsSchema,
   snoozePaymentReminderSchema,
   statusSchema,
+  suggestManualReceiptSchema,
   unassignSumitReceiptSchema,
   updateActivitySchema,
   updateCustomerSchema,
@@ -585,6 +586,14 @@ export function createApp({
     });
     const parsed = createManualReceiptSchema.parse(body);
     return c.json(await service.createManualReceipt(parsed), 201);
+  });
+
+  app.post("/api/sumit/receipts/manual/suggest", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = suggestManualReceiptSchema.parse(body);
+    return c.json(await service.suggestManualReceiptMatch(parsed));
   });
 
   app.delete("/api/sumit/receipts/:docId", async (c) => {

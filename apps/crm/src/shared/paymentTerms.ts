@@ -242,14 +242,15 @@ export function getInstallmentSummary(
 }
 
 export function deriveAggregatePaymentFromInstallments(
-  installments: readonly Pick<
+  installments: readonly (Pick<
     PaymentInstallment,
     "payment_status" | "payment_source" | "paid_at" | "sumit_doc_id" | "sumit_doc_number"
-  >[],
+  > & { amount_ils?: number })[],
 ): {
   payment_status: PaymentStatus;
   payment_source: PaymentSource;
   paid_at: string | null;
+  paid_amount_ils: number;
   sumit_doc_id: number | null;
   sumit_doc_number: number | null;
 } {
@@ -258,21 +259,26 @@ export function deriveAggregatePaymentFromInstallments(
       payment_status: "unpaid",
       payment_source: "none",
       paid_at: null,
+      paid_amount_ils: 0,
       sumit_doc_id: null,
       sumit_doc_number: null,
     };
   }
   const hasUnpaid = installments.some((i) => i.payment_status !== "paid");
-  if (hasUnpaid) {
+  const paidItems = installments.filter((i) => i.payment_status === "paid");
+  const paidAgorot = paidItems.reduce((sum, i) => sum + toAgorot(i.amount_ils ?? 0), 0);
+  const paidAmountIls = fromAgorot(paidAgorot);
+
+  if (paidItems.length === 0) {
     return {
       payment_status: "unpaid",
       payment_source: "none",
       paid_at: null,
+      paid_amount_ils: 0,
       sumit_doc_id: null,
       sumit_doc_number: null,
     };
   }
-  const paidItems = installments.filter((i) => i.payment_status === "paid");
   const paidDates = paidItems
     .map((i) => i.paid_at)
     .filter((d): d is string => Boolean(d))
@@ -294,9 +300,10 @@ export function deriveAggregatePaymentFromInstallments(
     .find((i) => i.sumit_doc_id !== null && i.sumit_doc_id !== undefined);
 
   return {
-    payment_status: "paid",
+    payment_status: hasUnpaid ? "partially_paid" : "paid",
     payment_source: paymentSource,
     paid_at: latestPaidAt,
+    paid_amount_ils: paidAmountIls,
     sumit_doc_id: latestWithDoc?.sumit_doc_id ?? null,
     sumit_doc_number: latestWithDoc?.sumit_doc_number ?? null,
   };

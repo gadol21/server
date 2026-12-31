@@ -7,6 +7,13 @@ import {
   type SortKey,
 } from "../shared/filters.js";
 import {
+  getRemainingBalanceIls,
+  isOpenForPayment,
+  isOpenPaymentStatus,
+  roundIls,
+} from "../shared/paymentBalance.js";
+import { sortInstallmentsByDate } from "../shared/paymentTerms.js";
+import {
   assessPendingReceiptForLesson,
   findPendingReceiptsForCustomer,
   formatReceiptNumberLabel,
@@ -160,6 +167,10 @@ export type CrmStorePort = Pick<
   | "markInstallmentPayment"
   | "clearInstallmentsForSumitDoc"
   | "markPerformancePaymentRequest"
+  | "recordPerformanceReceiptPayment"
+  | "deletePerformanceReceiptPayment"
+  | "deleteAllPerformanceReceiptPayments"
+  | "listPerformanceReceiptPayments"
   | "markPerformancePaymentLinkSent"
   | "markPerformanceReminderSent"
   | "dismissPerformanceReminder"
@@ -854,13 +865,13 @@ export class CrmService {
       }
       return out;
     }
-    if ((p.payment_status ?? "unpaid") !== "unpaid") return [];
+    if (!isOpenPaymentStatus(p.payment_status)) return [];
     const loc = this.locatorOf(p, cfg);
     return loc ? [loc] : [];
   }
 
   private isEventEligibleForRollingSheetSync(p: Performance): boolean {
-    if (p.status === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid") return false;
+    if (p.status === "canceled" || !isOpenPaymentStatus(p.payment_status)) return false;
     if (p.sheet_consolidated_by_doc_id) return false;
     if (!p.series_id) return true;
     const rollingEnd = shiftIsoDate(todayIso(this.store.tz), REPEATING_SHEET_ROLLING_DAYS);
@@ -946,11 +957,12 @@ export class CrmService {
 
       if (fresh.sheet_synced_at) return undefined;
       const tab = desc.year || this.resolveYearTab(fresh.event_date);
+      const remainingAmount = getRemainingBalanceIls(fresh);
       await this.incomeSheet.appendUnpaidRow({
         tab,
         customer: desc.customer,
-        grossAmount: desc.amount,
-        netAmount: desc.amount,
+        grossAmount: remainingAmount,
+        netAmount: remainingAmount,
         title: desc.title,
         eventDate: desc.date,
         ...(fresh.payment_request_doc_id ? { preservedColF: "כן" } : {}),
@@ -1095,7 +1107,7 @@ export class CrmService {
         }
         return undefined;
       }
-      if (locator && (prev.payment_status ?? "unpaid") === "unpaid") {
+      if (locator && isOpenPaymentStatus(prev.payment_status)) {
         try {
           await this.incomeSheet.deleteMatchingRows([locator]);
           await this.store.updatePerformanceSheetSync(next.id, {
@@ -1437,32 +1449,35 @@ export class CrmService {
       return undefined;
     }
 
-    // Unpaid event not yet synced to Sheet (e.g., uncanceled, or recurring lesson moved into the
-    // 7-day rolling window in-app or via Google Calendar): sync immediately as "טרם" if eligible.
-    if (!locator && !next.sheet_synced_at && nextPaymentStatus === "unpaid") {
+    // Unpaid/partially paid event not yet synced to Sheet (e.g., uncanceled, or recurring lesson moved
+    // into the 7-day rolling window in-app or via Google Calendar): sync immediately as "טרם" if eligible.
+    if (!locator && !next.sheet_synced_at && isOpenPaymentStatus(nextPaymentStatus)) {
       if (this.isEventEligibleForRollingSheetSync(next)) {
         return this.syncNewUnpaidEventToSheet(next, cfg);
       }
       return undefined;
     }
 
-    // Unpaid synced event (staying unpaid): update in place (or move across calendar year tabs).
-    if (locator && prevPaymentStatus === "unpaid" && nextPaymentStatus === "unpaid") {
+    // Unpaid or partially paid synced event staying open: update the remaining "טרם" row in place
+    // (or move across calendar year tabs), using the remaining balance.
+    if (locator && isOpenPaymentStatus(prevPaymentStatus) && isOpenPaymentStatus(nextPaymentStatus)) {
       const prevDesc = buildSheetRowDescriptor(prev, cfg);
       const desc = buildSheetRowDescriptor(next, cfg);
       const targetTab = desc.year || this.resolveYearTab(next.event_date);
+      const prevRemaining = getRemainingBalanceIls(prev);
+      const nextRemaining = getRemainingBalanceIls(next);
       const changed =
         targetTab !== locator.tab ||
         desc.customer !== locator.customer ||
         desc.date !== locator.date ||
         desc.title !== locator.title ||
-        next.price_ils !== prev.price_ils;
+        nextRemaining !== prevRemaining;
       if (changed) {
         const nextRowInput = {
           tab: targetTab,
           customer: desc.customer,
-          grossAmount: desc.amount,
-          netAmount: desc.amount,
+          grossAmount: nextRemaining,
+          netAmount: nextRemaining,
           title: desc.title,
           eventDate: desc.date,
         };
@@ -1715,7 +1730,7 @@ export class CrmService {
             ? formattedPaidDate
             : `שולם ${formattedPaidDate}`;
     const receiptIssued = opts.hasReceipt || opts.source === "sumit" ? "כן" : "להנפיק קבלה";
-    const amount = opts.grossAmount ?? desc.amount;
+    const amount = opts.grossAmount !== undefined ? opts.grossAmount : desc.amount;
     const customer = opts.customerOverride?.trim() || desc.customer;
     const locator = opts.locatorOverride !== undefined ? opts.locatorOverride : this.locatorOf(p, cfg);
 
@@ -1901,17 +1916,81 @@ export class CrmService {
     if (prevStatus === nextStatus) return undefined;
 
     if (nextStatus === "paid" && next.payment_source !== "bundle") {
+      // If price was lowered on a partially_paid event so already-paid >= price, just delete the obsolete "טרם" row
+      // without appending another paid row (previous partial receipts already cover the full amount).
+      if (
+        prevStatus === "partially_paid" &&
+        next.price_ils !== null &&
+        (prev.paid_amount_ils ?? 0) >= next.price_ils - 0.005
+      ) {
+        const locator = this.locatorOf(prev, cfg);
+        if (locator) {
+          try {
+            await this.incomeSheet.deleteMatchingRows([locator]);
+            await this.store.updatePerformanceSheetSync(next.id, {
+              sheet_synced_at: null,
+              sheet_row_tab: null,
+              sheet_row_customer: null,
+              sheet_row_date: null,
+              sheet_row_title: null,
+            });
+          } catch (err) {
+            return this.recordSheetWarning(
+              next.customer_id,
+              `הסרת שורת יתרה לאחר עדכון מחיר עבור ${next.customer_name}`,
+              err,
+            );
+          }
+        }
+        return undefined;
+      }
+
       const source: PaymentSource =
         next.payment_source && next.payment_source !== "none" ? next.payment_source : "manual";
+      const remainingToSettle =
+        prevStatus === "partially_paid" ? getRemainingBalanceIls(prev) : undefined;
       const res = await this.syncPaidEventToSheet(next, cfg, {
         paidDateIso: next.paid_at || todayIso(this.store.tz),
         source,
+        ...(remainingToSettle !== undefined ? { grossAmount: remainingToSettle } : {}),
         locatorOverride: this.locatorOf(prev, cfg),
       });
       return res.warning;
     }
 
     if (nextStatus === "unpaid") {
+      // Reverting from partially_paid back to unpaid: update the existing "טרם" row back to full price.
+      if (prevStatus === "partially_paid") {
+        const locator = this.locatorOf(prev, cfg);
+        const desc = buildSheetRowDescriptor(next, cfg);
+        const eventTab = desc.year || this.resolveYearTab(next.event_date);
+        if (locator) {
+          try {
+            const updated = await this.incomeSheet.updateUnpaidRow(locator, {
+              tab: eventTab,
+              customer: desc.customer,
+              grossAmount: desc.amount,
+              netAmount: desc.amount,
+              title: desc.title,
+              eventDate: desc.date,
+            });
+            if (updated) {
+              await this.store.updatePerformanceSheetSync(next.id, {
+                sheet_synced_at: nowIso(this.store.tz),
+                sheet_row_tab: eventTab,
+                sheet_row_customer: desc.customer,
+                sheet_row_date: desc.date,
+                sheet_row_title: desc.title,
+              });
+              return undefined;
+            }
+          } catch (err) {
+            return this.recordSheetWarning(next.customer_id, `החזרה ל'טרם' עבור ${next.customer_name}`, err);
+          }
+        }
+        return this.syncNewUnpaidEventToSheet(next, cfg);
+      }
+
       // Reverting from paid back to unpaid.
       if (prevStatus === "paid" && prev.payment_source !== "bundle") {
         const locator = this.locatorOf(prev, cfg);
@@ -4194,6 +4273,9 @@ export class CrmService {
   ): Promise<
     Performance & { sheet_warning?: string; calendar_warning?: string; refunded_credit?: boolean }
   > {
+    if (input.payment_status === "partially_paid") {
+      throw new ApiError("לרישום תשלום חלקי יש לשייך קבלה מתאימה (במסך קבלות והתאמות)", 400);
+    }
     const cfg = await this.store.loadRuntimeConfig();
     const paidAt =
       input.payment_status === "paid"
@@ -4215,12 +4297,20 @@ export class CrmService {
       if (shouldRefund) {
         await this.store.adjustCustomerPrepaidCredits(lockedPrev.customer_id, 1, conn);
       }
+      if (input.payment_status !== "paid") {
+        await this.store.deleteAllPerformanceReceiptPayments(id, conn);
+      }
+      const paidAmount =
+        input.payment_status === "paid"
+          ? lockedPrev.price_ils ?? lockedPrev.paid_amount_ils ?? null
+          : 0;
       const updated = await this.store.markPerformancePayment(
         id,
         {
           payment_status: input.payment_status,
           payment_source: source,
           paid_at: paidAt,
+          paid_amount_ils: paidAmount,
           clear_payment_links: input.payment_status !== "paid",
         },
         conn,
@@ -4234,9 +4324,12 @@ export class CrmService {
         sheetWarning = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
       }
     } else if (input.payment_status === "paid" && source !== "bundle" && next.status !== "canceled") {
+      const remainingToSettle =
+        prev.payment_status === "partially_paid" ? getRemainingBalanceIls(prev) : undefined;
       const res = await this.syncPaidEventToSheet(prev, cfg, {
         paidDateIso: paidAt!,
         source,
+        ...(remainingToSettle !== undefined ? { grossAmount: remainingToSettle } : {}),
       });
       sheetWarning = res.warning;
     } else if (input.payment_status !== (prev.payment_status ?? "unpaid")) {
@@ -4263,6 +4356,9 @@ export class CrmService {
     installmentId: number,
     input: { payment_status: PaymentStatus; payment_source?: PaymentSource; paid_at?: string | null },
   ): Promise<Performance & { sheet_warning?: string; calendar_warning?: string }> {
+    if (input.payment_status === "partially_paid") {
+      throw new ApiError("לא ניתן לסמן תשלום מפוצל בודד כשולם חלקית", 400);
+    }
     const cfg = await this.store.loadRuntimeConfig();
     const paidAt =
       input.payment_status === "paid"
@@ -4459,7 +4555,7 @@ export class CrmService {
         }
 
         const paymentRequest = isPaymentRequestDoc(receipt);
-        const openUnpaid = await this.store.listPerformances({ paymentStatus: "unpaid" });
+        const openUnpaid = await this.store.listPerformances({ openForPayment: true });
         const det = findDeterministicMatch(receipt, customers, openUnpaid);
 
         if (det.matched && det.performance) {
@@ -4472,6 +4568,7 @@ export class CrmService {
             await this.autoMatchSumitReceiptEvents(receipt, [det.performance], cfg, {
               source: "deterministic",
               reason: det.reason,
+              installmentId: det.installment_id ?? null,
             });
           }
           ingested += 1;
@@ -4480,8 +4577,9 @@ export class CrmService {
         }
 
         // Ambiguous, bundle/כרטיסייה, parent-name variant, or unmatched -> ask Gemini AI.
-        // If AI returns a high-confidence `match_events` whose event prices sum to the document amount,
-        // auto-match without requiring manual approval; otherwise queue for review.
+        // If AI returns a high-confidence `match_events` whose event prices sum to the document amount
+        // (or matches a single pre-split installment for a receipt), auto-match without requiring manual
+        // approval; otherwise queue for review.
         const { suggestion: aiSuggestion, error: aiError } = await runReceiptAiCorrelator(
           this.aiCorrelator,
           receipt,
@@ -4495,7 +4593,7 @@ export class CrmService {
           aiSuggestion.confidence === "high" &&
           aiSuggestion.performance_ids.length > 0
         ) {
-          const freshOpenUnpaid = await this.store.listPerformances({ paymentStatus: "unpaid" });
+          const freshOpenUnpaid = await this.store.listPerformances({ openForPayment: true });
           const aiAutoMatch = selectHighConfidenceAiAutoMatch(
             receipt,
             aiSuggestion,
@@ -4511,6 +4609,7 @@ export class CrmService {
               await this.autoMatchSumitReceiptEvents(receipt, aiAutoMatch.performances, cfg, {
                 source: "ai",
                 aiSuggestion,
+                installmentId: aiAutoMatch.installment_id ?? null,
               });
             }
             ingested += 1;
@@ -4712,8 +4811,8 @@ export class CrmService {
     targets: readonly Performance[],
     cfg: RuntimeConfig,
     origin:
-      | { source: "deterministic"; reason: string }
-      | { source: "ai"; aiSuggestion: SumitAiSuggestion },
+      | { source: "deterministic"; reason: string; installmentId?: number | null }
+      | { source: "ai"; aiSuggestion: SumitAiSuggestion; installmentId?: number | null },
   ): Promise<void> {
     const firstTarget = targets[0]!;
     const amountShekels = Math.abs(receipt.total_agorot) / 100;
@@ -4722,34 +4821,145 @@ export class CrmService {
       receipt.customer || firstTarget.customer_payer_name || firstTarget.customer_name;
     const sheetTab = this.resolveYearTab(receipt.date);
     const aiSuggestion = origin.source === "ai" ? origin.aiSuggestion : null;
+    const installmentId = origin.installmentId ?? null;
 
     let sheetSyncedAt: string | null = null;
     let sheetWarning: string | undefined;
     let sheetRowDate: string | null = null;
     let sheetRowTitle: string | null = null;
+    let resolutionAction: "match_events" | "partial_payment" = "match_events";
+    let matchedInstallmentNoteSuffix = "";
 
     if (targets.length === 1) {
       const target = firstTarget;
-      await this.store.markPerformancePayment(target.id, {
-        payment_status: "paid",
-        payment_source: "sumit",
-        paid_at: receipt.date,
-        sumit_doc_id: receipt.doc_id,
-        sumit_doc_number: receipt.number ?? null,
-      });
       const desc = buildSheetRowDescriptor(target, cfg);
-      const sheetResult = await this.syncPaidEventToSheet(target, cfg, {
-        paidDateIso: receipt.date,
-        source: "sumit",
-        grossAmount: amountShekels,
-        customerOverride: sheetCustomer,
-      });
-      if (sheetResult.ok) {
-        sheetSyncedAt = nowIso(this.store.tz);
-        sheetRowDate = desc.date;
-        sheetRowTitle = desc.title;
+
+      if (installmentId !== null && this.isInstallmentEvent(target)) {
+        const prevAllInsts = target.payment_installments ?? [];
+        const instIdx = prevAllInsts.findIndex((i) => i.id === installmentId);
+        const prevInst = instIdx >= 0 ? prevAllInsts[instIdx]! : null;
+        const updatedPerf = await this.store.markInstallmentPayment(target.id, installmentId, {
+          payment_status: "paid",
+          payment_source: "sumit",
+          paid_at: receipt.date,
+          sumit_doc_id: receipt.doc_id,
+          sumit_doc_number: receipt.number ?? null,
+        });
+        const nextInst =
+          updatedPerf.payment_installments?.find((i) => i.id === installmentId) ?? prevInst;
+        const remainingAfter = getRemainingBalanceIls(updatedPerf) ?? 0;
+        const isStillPartial =
+          updatedPerf.payment_status === "partially_paid" && remainingAfter > 0.005;
+        if (isStillPartial) {
+          resolutionAction = "partial_payment";
+        }
+        const instLabel = prevInst?.label?.trim() ? ` (${prevInst.label.trim()})` : "";
+        matchedInstallmentNoteSuffix = isStillPartial
+          ? ` · תשלום מפוצל${instLabel}, נותרה יתרה ₪${remainingAfter}`
+          : ` · השלמת תשלום מפוצל${instLabel}`;
+
+        if (this.incomeSheet.enabled && nextInst && instIdx >= 0) {
+          const sheetResult = await this.syncPaidInstallmentToSheet(
+            updatedPerf,
+            nextInst,
+            prevInst,
+            instIdx,
+            prevAllInsts.length,
+            cfg,
+            {
+              paidDateIso: receipt.date,
+              source: "sumit",
+              hasReceipt: true,
+              grossAmount: amountShekels,
+              customerOverride: sheetCustomer,
+            },
+          );
+          if (sheetResult.ok) {
+            sheetSyncedAt = nowIso(this.store.tz);
+            sheetRowDate = desc.date;
+            sheetRowTitle = buildInstallmentSheetTitle(
+              desc.title,
+              nextInst,
+              instIdx,
+              prevAllInsts.length,
+            );
+          }
+          sheetWarning = sheetResult.warning;
+        }
+      } else if (this.isInstallmentEvent(target)) {
+        // Full remaining installment sum settled in a single receipt: consolidate unpaid installment rows.
+        const unpaidInsts = (target.payment_installments ?? []).filter(
+          (i) => i.payment_status === "unpaid",
+        );
+        const unpaidLocators = this.unpaidLocatorsOf(target, cfg);
+        await this.store.markPerformancePayment(target.id, {
+          payment_status: "paid",
+          payment_source: "sumit",
+          paid_at: receipt.date,
+          paid_amount_ils: target.price_ils ?? amountShekels,
+          sumit_doc_id: receipt.doc_id,
+          sumit_doc_number: receipt.number ?? null,
+          ...(unpaidInsts.length > 1 ? { sheet_consolidated_by_doc_id: receipt.doc_id } : {}),
+        });
+        if (this.incomeSheet.enabled) {
+          try {
+            await this.incomeSheet.appendPaidRow({
+              tab: sheetTab,
+              receivedText: formatSheetDate(receipt.date),
+              customer: sheetCustomer,
+              grossAmount: amountShekels,
+              netAmount: amountShekels,
+              receiptIssued: "כן",
+              title: desc.title,
+              eventDate: desc.date,
+              ...(target.payment_request_doc_id ? { preservedColF: "כן" } : {}),
+            });
+            sheetSyncedAt = nowIso(this.store.tz);
+            sheetRowDate = desc.date;
+            sheetRowTitle = desc.title;
+            this.sheetSweepBackoffUntilMs = 0;
+            if (unpaidLocators.length > 0) {
+              await this.incomeSheet.deleteMatchingRows(unpaidLocators);
+            }
+            for (const inst of unpaidInsts) {
+              await this.store.updateInstallmentSheetSync(inst.id, {
+                sheet_synced_at: null,
+                sheet_row_tab: null,
+                sheet_row_customer: null,
+                sheet_row_date: null,
+                sheet_row_title: null,
+              });
+            }
+          } catch (err) {
+            sheetWarning = await this.recordSheetWarning(
+              target.customer_id,
+              "עדכון אקסל ההכנסות לאחר איחוד תשלומים מפוצלים",
+              err,
+            );
+          }
+        }
+      } else {
+        await this.store.markPerformancePayment(target.id, {
+          payment_status: "paid",
+          payment_source: "sumit",
+          paid_at: receipt.date,
+          paid_amount_ils: target.price_ils ?? amountShekels,
+          sumit_doc_id: receipt.doc_id,
+          sumit_doc_number: receipt.number ?? null,
+        });
+        const sheetResult = await this.syncPaidEventToSheet(target, cfg, {
+          paidDateIso: receipt.date,
+          source: "sumit",
+          grossAmount: amountShekels,
+          customerOverride: sheetCustomer,
+        });
+        if (sheetResult.ok) {
+          sheetSyncedAt = nowIso(this.store.tz);
+          sheetRowDate = desc.date;
+          sheetRowTitle = desc.title;
+        }
+        sheetWarning = sheetResult.warning;
       }
-      sheetWarning = sheetResult.warning;
     } else {
       await this.store.withTransaction(async (conn) => {
         for (const target of targets) {
@@ -4823,7 +5033,7 @@ export class CrmService {
 
     let baseNote: string;
     if (origin.source === "deterministic") {
-      baseNote = `הותאם אוטומטית (${origin.reason})`;
+      baseNote = `הותאם אוטומטית (${origin.reason})${matchedInstallmentNoteSuffix}`;
     } else {
       const aiReasonSuffix = origin.aiSuggestion.reason.trim()
         ? `: ${origin.aiSuggestion.reason.trim()}`
@@ -4831,7 +5041,7 @@ export class CrmService {
       baseNote =
         targets.length > 1
           ? `הותאם אוטומטית ע״י AI ל-${targets.length} מפגשים (ודאות גבוהה${aiReasonSuffix})`
-          : `הותאם אוטומטית ע״י AI (ודאות גבוהה${aiReasonSuffix})`;
+          : `הותאם אוטומטית ע״י AI (ודאות גבוהה${aiReasonSuffix})${matchedInstallmentNoteSuffix}`;
     }
     const resolutionNote = sheetWarning
       ? `${baseNote} – אך עדכון האקסל נכשל: ${sheetWarning}`
@@ -4854,7 +5064,7 @@ export class CrmService {
       matched_performance_ids: targets.map((t) => t.id),
       ai_suggestion: aiSuggestion,
       resolution_note: resolutionNote,
-      resolution_action: "match_events",
+      resolution_action: resolutionAction,
       bundle_lesson_count: null,
       sheet_synced_at: sheetSyncedAt,
       sheet_row_tab: sheetSyncedAt ? sheetTab : null,
@@ -4896,6 +5106,8 @@ export class CrmService {
       action: SumitAiAction;
       customer_id?: number | null;
       performance_ids?: number[];
+      partial_payment?: boolean;
+      installment_id?: number | null;
       bundle_lesson_count?: number | null;
       sheet_title?: string;
       note?: string;
@@ -4918,6 +5130,8 @@ export class CrmService {
       action: SumitAiAction;
       customer_id?: number | null;
       performance_ids?: number[];
+      partial_payment?: boolean;
+      installment_id?: number | null;
       bundle_lesson_count?: number | null;
       sheet_title?: string;
       note?: string;
@@ -4948,6 +5162,10 @@ export class CrmService {
       receipt.items.map((i) => i.name).filter(Boolean).join(" + ") ||
       receipt.description ||
       (isManualReceipt(receipt) ? "הכנסה מקבלה ידנית" : "הכנסה מ-Sumit");
+
+    if (input.partial_payment && input.action !== "match_events") {
+      throw new ApiError("תשלום חלקי נתמך רק בעת שיוך לאירוע או שיעור אחד", 400);
+    }
 
     if (input.action === "ignore") {
       return this.store.withTransaction(async (conn) => {
@@ -5032,6 +5250,9 @@ export class CrmService {
       if (ids.length === 0) {
         throw new ApiError("יש לבחור לפחות אירוע אחד להתאמה", 400);
       }
+      if (input.partial_payment && ids.length !== 1) {
+        throw new ApiError("תשלום חלקי נתמך רק בעת שיוך לאירוע או שיעור אחד", 400);
+      }
       const events: Performance[] = [];
       for (const pid of ids) {
         const ev = await this.store.getPerformance(pid);
@@ -5049,15 +5270,30 @@ export class CrmService {
         const isInstallments = this.isInstallmentEvent(single);
         const allInstallments = isInstallments ? (single.payment_installments ?? []) : [];
         const unpaidInstallments = allInstallments.filter((i) => i.payment_status === "unpaid");
-        const matchedInstallment = isInstallments
-          ? unpaidInstallments.find((i) => Math.abs(i.amount_ils - amountShekels) <= 0.5) ??
-            (unpaidInstallments.length === 1 ? unpaidInstallments[0]! : null)
-          : null;
+
+        let matchedInstallment: PaymentInstallment | null = null;
+        if (input.installment_id != null) {
+          if (!isInstallments) {
+            throw new ApiError("מזהה תשלום מפוצל נתמך רק באירועים עם תשלום מפוצל", 400);
+          }
+          const found = unpaidInstallments.find((i) => i.id === input.installment_id) ?? null;
+          if (!found) {
+            throw new ApiError("התשלום המפוצל שנבחר לא נמצא או שכבר שולם", 409);
+          }
+          matchedInstallment = found;
+        } else if (isInstallments && unpaidInstallments.length > 1) {
+          matchedInstallment =
+            unpaidInstallments.find((i) => Math.abs(i.amount_ils - amountShekels) <= 0.5) ?? null;
+        } else if (isInstallments && unpaidInstallments.length === 1) {
+          matchedInstallment = unpaidInstallments[0]!;
+        }
         const matchedInstallmentIdx = matchedInstallment
           ? allInstallments.findIndex((i) => i.id === matchedInstallment.id)
           : -1;
         const isMultiInstallmentConsolidation =
           isInstallments && !matchedInstallment && unpaidInstallments.length > 1;
+        const isInstallmentPartial =
+          matchedInstallment !== null && unpaidInstallments.length > 1;
 
         const desc = buildSheetRowDescriptor(single, cfg);
         const customer =
@@ -5071,6 +5307,145 @@ export class CrmService {
                 allInstallments.length,
               )
             : desc.title;
+
+        const prevStatus = single.payment_status ?? "unpaid";
+        const prevPaid = prevStatus === "partially_paid" ? (single.paid_amount_ils ?? 0) : 0;
+        const nextPaid = roundIls(prevPaid + amountShekels);
+        const adHocNextRemaining =
+          single.price_ils !== null ? roundIls(Math.max(0, single.price_ils - nextPaid)) : null;
+        const isAdHocPartialSplit =
+          !isInstallments &&
+          Boolean(input.partial_payment) &&
+          (adHocNextRemaining === null || adHocNextRemaining > 0.005);
+        const wasAlreadyPartiallyPaid =
+          prevStatus === "partially_paid" || (single.partial_payments?.length ?? 0) > 0;
+
+        if (isAdHocPartialSplit) {
+          // Ad-hoc manual partial payment on a non-installment event:
+          // append a separate paid row for this receipt FIRST (zero data loss),
+          // then update (or create) the remaining "טרם" row with the reduced balance.
+          const eventTab = desc.year || this.resolveYearTab(single.event_date);
+          let sheetSyncedAt: string | null = null;
+          let unpaidRowSynced = false;
+          let sheetWarning: string | undefined;
+
+          if (this.incomeSheet.enabled) {
+            try {
+              await this.incomeSheet.appendPaidRow({
+                tab: receiptTab,
+                receivedText: sheetReceivedText,
+                customer,
+                grossAmount: amountShekels,
+                netAmount: amountShekels,
+                receiptIssued: "כן",
+                title: desc.title,
+                eventDate: desc.date,
+                ...(single.payment_request_doc_id ? { preservedColF: "כן" } : {}),
+              });
+              sheetSyncedAt = nowIso(this.store.tz);
+            } catch (err) {
+              throw new ApiError(
+                `עדכון אקסל ההכנסות נכשל (הקבלה והאירוע לא שונו – ניתן לנסות שוב): ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+                502,
+              );
+            }
+
+            try {
+              const locator = this.locatorOf(single, cfg);
+              const unpaidRowInput = {
+                tab: eventTab,
+                customer: desc.customer,
+                grossAmount: adHocNextRemaining,
+                netAmount: adHocNextRemaining,
+                title: desc.title,
+                eventDate: desc.date,
+              };
+              let updated = false;
+              if (locator) {
+                updated = await this.incomeSheet.updateUnpaidRow(locator, unpaidRowInput);
+              }
+              if (!updated) {
+                await this.incomeSheet.appendUnpaidRow(unpaidRowInput);
+              }
+              unpaidRowSynced = true;
+            } catch (err) {
+              sheetWarning = await this.recordSheetWarning(
+                single.customer_id,
+                `עדכון יתרת שורת 'טרם' לאחר תשלום חלקי (השורה המשולמת של ₪${amountShekels} נוספה בהצלחה)`,
+                err,
+              );
+            }
+          }
+
+          const defaultPartialNote =
+            adHocNextRemaining !== null && single.price_ils !== null
+              ? `תשלום חלקי (₪${amountShekels} מתוך ₪${single.price_ils}, נותרה יתרה ₪${adHocNextRemaining})`
+              : `תשלום חלקי (₪${amountShekels})`;
+
+          const resolved = await this.store.withTransaction(async (conn) => {
+            const locked = await this.store.getSumitReceiptForUpdate(docId, conn);
+            if (!locked) throw new ApiError("הקבלה לא נמצאה", 404);
+            if (locked.status !== "pending_review") {
+              throw new ApiError("הקבלה כבר טופלה בעבר – לא ניתן לבצע שוב כדי למנוע כפילות", 409);
+            }
+            await this.store.recordPerformanceReceiptPayment(
+              {
+                performance_id: single.id,
+                doc_id: receipt.doc_id,
+                doc_number: receipt.doc_number,
+                amount_ils: amountShekels,
+                paid_at: receipt.doc_date,
+                payment_source: resolvedPaymentSource,
+              },
+              conn,
+            );
+            await this.store.markPerformancePayment(
+              single.id,
+              {
+                payment_status: "partially_paid",
+                payment_source: resolvedPaymentSource,
+                paid_at: receipt.doc_date,
+                paid_amount_ils: nextPaid,
+                sumit_doc_id: receipt.doc_id,
+                sumit_doc_number: receipt.doc_number,
+              },
+              conn,
+            );
+            if (unpaidRowSynced && sheetSyncedAt) {
+              await this.store.updatePerformanceSheetSync(
+                single.id,
+                {
+                  sheet_synced_at: sheetSyncedAt,
+                  sheet_row_tab: eventTab,
+                  sheet_row_customer: desc.customer,
+                  sheet_row_date: desc.date,
+                  sheet_row_title: desc.title,
+                },
+                conn,
+              );
+            }
+            return this.store.updateSumitReceiptResolution(
+              docId,
+              {
+                status: "approved",
+                matched_customer_id: single.customer_id,
+                matched_performance_ids: [single.id],
+                resolution_note: input.note?.trim() || defaultPartialNote,
+                resolution_action: "partial_payment",
+                bundle_lesson_count: null,
+                sheet_synced_at: sheetSyncedAt,
+                sheet_row_tab: sheetSyncedAt ? receiptTab : null,
+                sheet_row_customer: sheetSyncedAt ? customer : null,
+                sheet_row_date: sheetSyncedAt ? desc.date : null,
+                sheet_row_title: sheetSyncedAt ? desc.title : null,
+              },
+              conn,
+            );
+          });
+          return sheetWarning ? { ...resolved, sheet_warning: sheetWarning } : resolved;
+        }
 
         let sheetSyncedAt: string | null = null;
         if (this.incomeSheet.enabled) {
@@ -5160,6 +5535,22 @@ export class CrmService {
           }
         }
 
+        const installmentRemainingAfter = matchedInstallment
+          ? roundIls(
+              unpaidInstallments
+                .filter((i) => i.id !== matchedInstallment!.id)
+                .reduce((sum, i) => sum + i.amount_ils, 0),
+            )
+          : 0;
+        const instLabel = matchedInstallment?.label?.trim()
+          ? ` (${matchedInstallment.label.trim()})`
+          : "";
+        const defaultNote = isInstallmentPartial
+          ? `תשלום מפוצל${instLabel} (₪${amountShekels}, נותרה יתרה ₪${installmentRemainingAfter})`
+          : wasAlreadyPartiallyPaid
+            ? "השלמת יתרת תשלום ואישור ידני"
+            : "הותאם ואושר ידנית";
+
         return this.store.withTransaction(async (conn) => {
           const locked = await this.store.getSumitReceiptForUpdate(docId, conn);
           if (!locked) throw new ApiError("הקבלה לא נמצאה", 404);
@@ -5193,12 +5584,30 @@ export class CrmService {
               );
             }
           } else {
+            if (!isInstallments && wasAlreadyPartiallyPaid) {
+              await this.store.recordPerformanceReceiptPayment(
+                {
+                  performance_id: single.id,
+                  doc_id: receipt.doc_id,
+                  doc_number: receipt.doc_number,
+                  amount_ils: amountShekels,
+                  paid_at: receipt.doc_date,
+                  payment_source: resolvedPaymentSource,
+                },
+                conn,
+              );
+            }
             await this.store.markPerformancePayment(
               single.id,
               {
                 payment_status: "paid",
                 payment_source: resolvedPaymentSource,
                 paid_at: receipt.doc_date,
+                paid_amount_ils: isInstallments
+                  ? single.price_ils ?? nextPaid
+                  : wasAlreadyPartiallyPaid
+                    ? nextPaid
+                    : amountShekels,
                 sumit_doc_id: receipt.doc_id,
                 sumit_doc_number: receipt.doc_number,
                 ...(isMultiInstallmentConsolidation
@@ -5242,8 +5651,8 @@ export class CrmService {
               status: "approved",
               matched_customer_id: single.customer_id,
               matched_performance_ids: [single.id],
-              resolution_note: input.note?.trim() || "הותאם ואושר ידנית",
-              resolution_action: "match_events",
+              resolution_note: input.note?.trim() || defaultNote,
+              resolution_action: isInstallmentPartial ? "partial_payment" : "match_events",
               bundle_lesson_count: null,
               sheet_synced_at: sheetSyncedAt,
               sheet_row_tab: sheetSyncedAt ? receiptTab : null,
@@ -5311,12 +5720,31 @@ export class CrmService {
           throw new ApiError("הקבלה כבר טופלה בעבר – לא ניתן לבצע שוב כדי למנוע כפילות", 409);
         }
         for (const e of events) {
+          const wasPartial =
+            e.payment_status === "partially_paid" || (e.partial_payments?.length ?? 0) > 0;
+          const remaining = getRemainingBalanceIls(e) ?? 0;
+          if (wasPartial) {
+            await this.store.recordPerformanceReceiptPayment(
+              {
+                performance_id: e.id,
+                doc_id: receipt.doc_id,
+                doc_number: receipt.doc_number,
+                amount_ils: remaining,
+                paid_at: receipt.doc_date,
+                payment_source: resolvedPaymentSource,
+              },
+              conn,
+            );
+          }
           await this.store.markPerformancePayment(
             e.id,
             {
               payment_status: "paid",
               payment_source: resolvedPaymentSource,
               paid_at: receipt.doc_date,
+              paid_amount_ils: wasPartial
+                ? roundIls((e.paid_amount_ils ?? 0) + remaining)
+                : e.price_ils ?? null,
               sumit_doc_id: receipt.doc_id,
               sumit_doc_number: receipt.doc_number,
               sheet_consolidated_by_doc_id: receipt.doc_id,
@@ -5742,26 +6170,73 @@ export class CrmService {
       const linkedPerfs = await this.store.listPerformancesBySumitDocId(docId, conn, {
         forUpdate: true,
       });
-      const paidLinked = linkedPerfs.filter(
-        (p) =>
-          (p.payment_status ?? "unpaid") === "paid" ||
-          Boolean(p.payment_installments?.some((i) => i.sumit_doc_id === docId)),
-      );
+      const activeLinked = linkedPerfs.filter((p) => {
+        const st = p.payment_status ?? "unpaid";
+        return (
+          st === "paid" ||
+          st === "partially_paid" ||
+          Boolean(p.payment_installments?.some((i) => i.sumit_doc_id === docId))
+        );
+      });
 
-      const bundleCount = this.inferReceiptBundleLessonCount(locked, paidLinked);
+      const bundleCount = this.inferReceiptBundleLessonCount(locked, activeLinked);
       const isBundle = bundleCount !== null;
       const isConsolidated =
         isBundle ||
-        paidLinked.some((p) => p.sheet_consolidated_by_doc_id === docId) ||
+        activeLinked.some((p) => p.sheet_consolidated_by_doc_id === docId) ||
         locked.matched_performance_ids.length > 1;
 
-      const pairs: Array<{ prev: Performance; next: Performance }> = [];
-      for (const prevPerf of paidLinked) {
+      const pairs: Array<{
+        prev: Performance;
+        next: Performance;
+        hadPaymentEntry: boolean;
+        hadInstallmentLink: boolean;
+      }> = [];
+      for (const prevPerf of activeLinked) {
         const hasInstallments =
           prevPerf.payment_terms === "installments" &&
           Boolean(prevPerf.payment_installments?.some((i) => i.sumit_doc_id === docId));
+        const prevEntries = await this.store.listPerformanceReceiptPayments(prevPerf.id, conn);
+        const hadPaymentEntry = prevEntries.some((entry) => entry.doc_id === docId);
+
         if (hasInstallments) {
           await this.store.clearInstallmentsForSumitDoc(prevPerf.id, docId, conn);
+        } else if (hadPaymentEntry) {
+          await this.store.deletePerformanceReceiptPayment(prevPerf.id, docId, conn);
+          const remainingEntries = prevEntries.filter((entry) => entry.doc_id !== docId);
+          const nextPaidAmount = roundIls(
+            remainingEntries.reduce((sum, entry) => sum + entry.amount_ils, 0),
+          );
+
+          if (remainingEntries.length === 0) {
+            await this.store.markPerformancePayment(
+              prevPerf.id,
+              {
+                payment_status: "unpaid",
+                payment_source: "none",
+                paid_at: null,
+                paid_amount_ils: 0,
+                clear_payment_links: true,
+              },
+              conn,
+            );
+          } else {
+            const latest = remainingEntries[remainingEntries.length - 1]!;
+            const stillPaid =
+              prevPerf.price_ils !== null && nextPaidAmount >= prevPerf.price_ils - 0.005;
+            await this.store.markPerformancePayment(
+              prevPerf.id,
+              {
+                payment_status: stillPaid ? "paid" : "partially_paid",
+                payment_source: latest.payment_source,
+                paid_at: latest.paid_at,
+                paid_amount_ils: nextPaidAmount,
+                sumit_doc_id: latest.doc_id,
+                sumit_doc_number: latest.doc_number,
+              },
+              conn,
+            );
+          }
         } else {
           await this.store.markPerformancePayment(
             prevPerf.id,
@@ -5769,11 +6244,13 @@ export class CrmService {
               payment_status: "unpaid",
               payment_source: "none",
               paid_at: null,
+              paid_amount_ils: 0,
               clear_payment_links: true,
             },
             conn,
           );
         }
+
         if (prevPerf.sheet_consolidated_by_doc_id === docId || isConsolidated) {
           // Old individual "טרם" rows were deleted during consolidation; clear stale sync fields so they re-sync cleanly.
           await this.store.updatePerformanceSheetSync(
@@ -5805,7 +6282,12 @@ export class CrmService {
           }
         }
         const nextPerf = await this.store.getPerformance(prevPerf.id, conn);
-        pairs.push({ prev: prevPerf, next: nextPerf });
+        pairs.push({
+          prev: prevPerf,
+          next: nextPerf,
+          hadPaymentEntry,
+          hadInstallmentLink: hasInstallments,
+        });
       }
 
       let creditWarn: string | undefined;
@@ -5856,12 +6338,13 @@ export class CrmService {
     const paidDateFormatted = formatSheetDate(previousReceipt.doc_date);
     const previousReceivedText = this.receiptSheetReceivedText(previousReceipt);
     const receiptTab = previousReceipt.sheet_row_tab || this.resolveYearTab(previousReceipt.doc_date);
+    const prevAmountShekels = Math.abs(previousReceipt.total_agorot) / 100;
 
     if (this.incomeSheet.enabled && previousReceipt.status !== "ignored") {
       if (previousReceipt.status === "appended_to_sheet" || wasConsolidated || wasBundle) {
         // Re-add unpaid "טרם" rows for reverted non-canceled events FIRST so unpaid tracking is never lost.
         for (const { next } of revertedPairs) {
-          if (next.status !== "canceled") {
+          if (next.status !== "canceled" && isOpenPaymentStatus(next.payment_status)) {
             const w = await this.syncNewUnpaidEventToSheet(next, cfg);
             if (w) sheetWarnings.push(w);
           }
@@ -5893,6 +6376,7 @@ export class CrmService {
           try {
             const deleted = await this.incomeSheet.deletePaidRow(receiptLocator, {
               receivedText: previousReceivedText,
+              grossAmount: prevAmountShekels,
             });
             if (!deleted) {
               sheetWarnings.push(
@@ -5909,55 +6393,157 @@ export class CrmService {
           }
         }
       } else if (revertedPairs.length > 0) {
-        // Single 1:1 matched performance(s)
-        for (const { prev, next } of revertedPairs) {
-          if (next.status !== "canceled") {
-            const w = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
-            if (w) sheetWarnings.push(w);
-          } else if (this.isInstallmentEvent(prev)) {
-            const prevInsts = prev.payment_installments ?? [];
-            for (let i = 0; i < prevInsts.length; i += 1) {
-              const prevInst = prevInsts[i]!;
-              if (prevInst.sumit_doc_id !== docId) continue;
-              const instLoc = this.installmentLocatorOf(prev, prevInst, i, prevInsts.length, cfg);
-              if (!instLoc) continue;
+        const isAdHocPartialUnassign =
+          !revertedPairs.some(({ prev }) => this.isInstallmentEvent(prev)) &&
+          (previousReceipt.resolution_action === "partial_payment" ||
+            revertedPairs.some(
+              ({ prev, next, hadPaymentEntry }) =>
+                hadPaymentEntry &&
+                (prev.payment_status === "partially_paid" || next.payment_status === "partially_paid"),
+            ));
+
+        if (isAdHocPartialUnassign) {
+          for (const { prev, next } of revertedPairs) {
+            const desc = buildSheetRowDescriptor(next, cfg);
+            const eventTab = desc.year || this.resolveYearTab(next.event_date);
+            const nextRemaining = getRemainingBalanceIls(next);
+            const receiptLocator: SheetRowLocator | null =
+              previousReceipt.sheet_row_tab &&
+              previousReceipt.sheet_row_customer &&
+              previousReceipt.sheet_row_date
+                ? {
+                    tab: previousReceipt.sheet_row_tab,
+                    customer: previousReceipt.sheet_row_customer,
+                    date: previousReceipt.sheet_row_date,
+                    title: previousReceipt.sheet_row_title ?? desc.title,
+                  }
+                : {
+                    tab: receiptTab,
+                    customer: previousReceipt.customer_name || desc.customer,
+                    date: desc.date,
+                    title: previousReceipt.sheet_row_title ?? desc.title,
+                  };
+
+            // Step 1: Ensure the "טרם" row reflects the restored remaining balance FIRST (zero data loss).
+            if (next.status !== "canceled" && isOpenPaymentStatus(next.payment_status)) {
+              const unpaidRowInput = {
+                tab: eventTab,
+                customer: desc.customer,
+                grossAmount: nextRemaining,
+                netAmount: nextRemaining,
+                title: desc.title,
+                eventDate: desc.date,
+              };
               try {
-                await this.incomeSheet.deletePaidRow(instLoc, { receivedText: previousReceivedText });
-                await this.store.updateInstallmentSheetSync(prevInst.id, {
-                  sheet_synced_at: null,
-                  sheet_row_tab: null,
-                  sheet_row_customer: null,
-                  sheet_row_date: null,
-                  sheet_row_title: null,
+                let updatedUnpaid = false;
+                if (prev.payment_status === "partially_paid") {
+                  const unpaidLocator = this.locatorOf(prev, cfg);
+                  if (unpaidLocator) {
+                    updatedUnpaid = await this.incomeSheet.updateUnpaidRow(
+                      unpaidLocator,
+                      unpaidRowInput,
+                    );
+                  }
+                }
+                if (!updatedUnpaid) {
+                  await this.incomeSheet.appendUnpaidRow(unpaidRowInput);
+                }
+                await this.store.updatePerformanceSheetSync(next.id, {
+                  sheet_synced_at: nowIso(this.store.tz),
+                  sheet_row_tab: eventTab,
+                  sheet_row_customer: desc.customer,
+                  sheet_row_date: desc.date,
+                  sheet_row_title: desc.title,
                 });
               } catch (err) {
                 const w = await this.recordSheetWarning(
                   prev.customer_id,
-                  `הסרת שורת קבלה שבוטלה עבור ${prev.customer_name}`,
+                  `עדכון שורת 'טרם' לאחר ביטול תשלום חלקי עבור ${prev.customer_name}`,
                   err,
                 );
                 sheetWarnings.push(w);
               }
             }
-          } else {
-            const locator = this.locatorOf(prev, cfg);
-            if (locator) {
+
+            // Step 2: Delete ONLY this receipt's paid row (leaving other partial receipt rows intact).
+            if (receiptLocator && (previousReceipt.sheet_synced_at || previousReceipt.sheet_row_tab)) {
               try {
-                await this.incomeSheet.deletePaidRow(locator, { receivedText: previousReceivedText });
-                await this.store.updatePerformanceSheetSync(next.id, {
-                  sheet_synced_at: null,
-                  sheet_row_tab: null,
-                  sheet_row_customer: null,
-                  sheet_row_date: null,
-                  sheet_row_title: null,
+                const deleted = await this.incomeSheet.deletePaidRow(receiptLocator, {
+                  receivedText: previousReceivedText,
+                  grossAmount: prevAmountShekels,
                 });
+                if (!deleted) {
+                  sheetWarnings.push(
+                    "השורה הישנה באקסל ההכנסות לא נמצאה להסרה אוטומטית – מומלץ לוודא באקסל שאין כפילות",
+                  );
+                }
               } catch (err) {
                 const w = await this.recordSheetWarning(
                   prev.customer_id,
-                  `הסרת שורת קבלה שבוטלה עבור ${prev.customer_name}`,
+                  `הסרת שורת קבלה ${formatReceiptNumberLabel(previousReceipt)} מאקסל ההכנסות`,
                   err,
                 );
                 sheetWarnings.push(w);
+              }
+            }
+          }
+        } else {
+          // Single 1:1 matched performance(s) (including individual pre-split installment rows)
+          for (const { prev, next } of revertedPairs) {
+            if (next.status !== "canceled") {
+              const w = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
+              if (w) sheetWarnings.push(w);
+            } else if (this.isInstallmentEvent(prev)) {
+              const prevInsts = prev.payment_installments ?? [];
+              for (let i = 0; i < prevInsts.length; i += 1) {
+                const prevInst = prevInsts[i]!;
+                if (prevInst.sumit_doc_id !== docId) continue;
+                const instLoc = this.installmentLocatorOf(prev, prevInst, i, prevInsts.length, cfg);
+                if (!instLoc) continue;
+                try {
+                  await this.incomeSheet.deletePaidRow(instLoc, {
+                    receivedText: previousReceivedText,
+                    grossAmount: prevAmountShekels,
+                  });
+                  await this.store.updateInstallmentSheetSync(prevInst.id, {
+                    sheet_synced_at: null,
+                    sheet_row_tab: null,
+                    sheet_row_customer: null,
+                    sheet_row_date: null,
+                    sheet_row_title: null,
+                  });
+                } catch (err) {
+                  const w = await this.recordSheetWarning(
+                    prev.customer_id,
+                    `הסרת שורת קבלה שבוטלה עבור ${prev.customer_name}`,
+                    err,
+                  );
+                  sheetWarnings.push(w);
+                }
+              }
+            } else {
+              const locator = this.locatorOf(prev, cfg);
+              if (locator) {
+                try {
+                  await this.incomeSheet.deletePaidRow(locator, {
+                    receivedText: previousReceivedText,
+                    grossAmount: prevAmountShekels,
+                  });
+                  await this.store.updatePerformanceSheetSync(next.id, {
+                    sheet_synced_at: null,
+                    sheet_row_tab: null,
+                    sheet_row_customer: null,
+                    sheet_row_date: null,
+                    sheet_row_title: null,
+                  });
+                } catch (err) {
+                  const w = await this.recordSheetWarning(
+                    prev.customer_id,
+                    `הסרת שורת קבלה שבוטלה עבור ${prev.customer_name}`,
+                    err,
+                  );
+                  sheetWarnings.push(w);
+                }
               }
             }
           }
@@ -5996,6 +6582,8 @@ export class CrmService {
       action: SumitAiAction;
       customer_id?: number | null;
       performance_ids?: number[];
+      partial_payment?: boolean;
+      installment_id?: number | null;
       bundle_lesson_count?: number | null;
       sheet_title?: string;
       note?: string;
@@ -6024,6 +6612,8 @@ export class CrmService {
       action: SumitAiAction;
       customer_id?: number | null;
       performance_ids?: number[];
+      partial_payment?: boolean;
+      installment_id?: number | null;
       bundle_lesson_count?: number | null;
       sheet_title?: string;
       note?: string;
@@ -6043,6 +6633,14 @@ export class CrmService {
     if (receipt.is_credit && input.action !== "ignore") {
       throw new ApiError("זיכוי מ-Sumit דורש טיפול ידני – ניתן רק לסמן כטופל", 400);
     }
+    if (input.partial_payment && input.action !== "match_events") {
+      throw new ApiError("תשלום חלקי נתמך רק בעת שיוך לאירוע או שיעור אחד", 400);
+    }
+
+    const isLinkedToCurrentDoc = (ev: Performance): boolean =>
+      ev.sumit_doc_id === docId ||
+      Boolean(ev.partial_payments?.some((entry) => entry.doc_id === docId)) ||
+      Boolean(ev.payment_installments?.some((inst) => inst.sumit_doc_id === docId));
 
     const paymentRequest = isPaymentRequestDoc(receipt);
     if (paymentRequest && input.action !== "match_events" && input.action !== "ignore") {
@@ -6057,6 +6655,9 @@ export class CrmService {
       const ids = Array.from(new Set(input.performance_ids ?? []));
       if (ids.length === 0) {
         throw new ApiError("יש לבחור לפחות אירוע אחד להתאמה", 400);
+      }
+      if (input.partial_payment && ids.length !== 1) {
+        throw new ApiError("תשלום חלקי נתמך רק בעת שיוך לאירוע או שיעור אחד", 400);
       }
       for (const pid of ids) {
         const ev = await this.store.getPerformance(pid);
@@ -6075,7 +6676,7 @@ export class CrmService {
               409,
             );
           }
-        } else if ((ev.payment_status ?? "unpaid") === "paid" && ev.sumit_doc_id !== docId) {
+        } else if ((ev.payment_status ?? "unpaid") === "paid" && !isLinkedToCurrentDoc(ev)) {
           throw new ApiError(
             `האירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר מסומן כשולם`,
             409,
@@ -6096,7 +6697,7 @@ export class CrmService {
         if (ev.status === "canceled") {
           throw new ApiError(`לא ניתן לשייך קבלה לאירוע מבוטל (${ev.event_date})`, 409);
         }
-        if ((ev.payment_status ?? "unpaid") === "paid" && ev.sumit_doc_id !== docId) {
+        if ((ev.payment_status ?? "unpaid") === "paid" && !isLinkedToCurrentDoc(ev)) {
           throw new ApiError(
             `האירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר מסומן כשולם`,
             409,
@@ -6194,7 +6795,7 @@ export class CrmService {
     const [cfg, customers, openUnpaid] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.listCustomers(),
-      this.store.listPerformances({ paymentStatus: "unpaid" }),
+      this.store.listPerformances({ openForPayment: true }),
     ]);
 
     const explicitCustomerId = input.customer_id ?? null;
@@ -6304,6 +6905,8 @@ export class CrmService {
     description?: string;
     action?: "pending" | "match_events" | "prepaid_bundle" | "append_sheet";
     performance_ids?: number[];
+    partial_payment?: boolean;
+    installment_id?: number | null;
     bundle_lesson_count?: number | null;
     sheet_title?: string;
     note?: string;
@@ -6313,6 +6916,9 @@ export class CrmService {
     const totalAgorot = Math.round(input.amount_ils * 100);
     if (!Number.isFinite(totalAgorot) || totalAgorot <= 0) {
       throw new ApiError("הסכום חייב להיות גדול מ-0", 400);
+    }
+    if (input.partial_payment && action !== "match_events") {
+      throw new ApiError("תשלום חלקי נתמך רק בעת שיוך לאירוע או שיעור אחד", 400);
     }
 
     const perfIds = Array.from(new Set(input.performance_ids ?? []));
@@ -6328,6 +6934,9 @@ export class CrmService {
     if (action === "match_events") {
       if (perfIds.length === 0) {
         throw new ApiError("יש לבחור לפחות אירוע אחד להתאמה", 400);
+      }
+      if (input.partial_payment && perfIds.length !== 1) {
+        throw new ApiError("תשלום חלקי נתמך רק בעת שיוך לאירוע או שיעור אחד", 400);
       }
       for (const pid of perfIds) {
         const ev = await this.store.getPerformance(pid);
@@ -6430,6 +7039,8 @@ export class CrmService {
         action,
         customer_id: customerId,
         performance_ids: perfIds,
+        partial_payment: input.partial_payment,
+        installment_id: input.installment_id,
         bundle_lesson_count: action === "prepaid_bundle" ? input.bundle_lesson_count : null,
         sheet_title: input.sheet_title,
         note: input.note,

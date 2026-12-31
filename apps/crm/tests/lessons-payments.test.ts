@@ -347,7 +347,10 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     return removed;
   }
 
-  async deletePaidRow(locator: SheetRowLocator, opts: { receivedText: string }): Promise<boolean> {
+  async deletePaidRow(
+    locator: SheetRowLocator,
+    opts: { receivedText: string; grossAmount?: number | null },
+  ): Promise<boolean> {
     this.consumeFailureIfArmed();
     const list = this.tabs.get(locator.tab) ?? [];
     const targetReceived = opts.receivedText.trim().toLowerCase();
@@ -355,7 +358,12 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     const targetCustomer = locator.customer.trim().toLowerCase();
     const targetDate = locator.date.trim().toLowerCase();
     const targetTitle = locator.title?.trim().toLowerCase() ?? "";
+    const targetGross =
+      typeof opts.grossAmount === "number" && Number.isFinite(opts.grossAmount)
+        ? Math.round(opts.grossAmount * 100)
+        : null;
     const candidates: number[] = [];
+    const amountMatched: number[] = [];
     for (let i = 0; i < list.length; i += 1) {
       const r = list[i]!;
       if (r.dateA.trim().toLowerCase() !== targetReceived) continue;
@@ -363,10 +371,14 @@ class RecordingIncomeSheet implements IncomeSheetClient {
       if (r.eventDateI.trim().toLowerCase() !== targetDate) continue;
       if (targetTitle && r.titleH.trim().toLowerCase() !== targetTitle) continue;
       candidates.push(i);
+      if (targetGross !== null && r.grossD !== null && Math.round(r.grossD * 100) === targetGross) {
+        amountMatched.push(i);
+      }
     }
-    if (candidates.length === 0) return false;
-    if (!targetTitle && candidates.length > 1) return false;
-    list.splice(candidates[candidates.length - 1]!, 1);
+    const chosen = targetGross !== null && amountMatched.length > 0 ? amountMatched : candidates;
+    if (chosen.length === 0) return false;
+    if (!targetTitle && chosen.length > 1) return false;
+    list.splice(chosen[chosen.length - 1]!, 1);
     return true;
   }
 }

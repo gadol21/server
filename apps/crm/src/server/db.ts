@@ -46,11 +46,13 @@ import {
   type PaymentStatus,
   type PaymentTerms,
   type Performance,
+  type PerformancePaymentEntry,
   type PerformanceStatus,
   type ProductConfig,
   type ProductKind,
   type PushNotificationPreferences,
   type PushSubscriptionSummary,
+  type ReceiptResolutionAction,
   type ReceiptSource,
   type RecurrenceIntervalWeeks,
   type RecurringLessonSeries,
@@ -258,6 +260,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     payment_terms VARCHAR(32) NOT NULL DEFAULT 'same_day',
     payment_due_date VARCHAR(20) NULL,
     paid_at VARCHAR(20) NULL,
+    paid_amount_ils DECIMAL(12, 2) NOT NULL DEFAULT 0,
     sumit_doc_id BIGINT NULL,
     sumit_doc_number BIGINT NULL,
     payment_request_doc_id BIGINT NULL,
@@ -308,6 +311,17 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     updated_at VARCHAR(32) NULL,
     INDEX idx_perf_installments_perf (performance_id, due_date, id),
     INDEX idx_perf_installments_sumit (sumit_doc_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS performance_receipt_payments (
+    performance_id BIGINT NOT NULL,
+    doc_id BIGINT NOT NULL,
+    doc_number BIGINT NULL,
+    amount_ils DECIMAL(12, 2) NOT NULL,
+    paid_at VARCHAR(20) NOT NULL,
+    payment_source VARCHAR(32) NOT NULL DEFAULT 'sumit',
+    created_at VARCHAR(32) NOT NULL,
+    PRIMARY KEY (performance_id, doc_id),
+    INDEX idx_perf_receipt_payments_doc (doc_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS sumit_receipts (
     doc_id BIGINT PRIMARY KEY,
@@ -658,6 +672,7 @@ interface PerformanceRow extends RowDataPacket {
   payment_terms?: string;
   payment_due_date?: string | null;
   paid_at?: string | null;
+  paid_amount_ils?: string | number | null;
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
   payment_request_doc_id?: number | null;
@@ -702,6 +717,16 @@ interface PerformanceInstallmentRow extends RowDataPacket {
   sheet_row_title: string | null;
   created_at: string;
   updated_at: string | null;
+}
+
+interface PerformanceReceiptPaymentRow extends RowDataPacket {
+  performance_id: number;
+  doc_id: number;
+  doc_number: number | null;
+  amount_ils: string | number;
+  paid_at: string;
+  payment_source: string;
+  created_at: string;
 }
 
 interface SumitReceiptRow extends RowDataPacket {
@@ -979,15 +1004,14 @@ function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
   };
 }
 
+function normalizePaymentSource(raw: string | undefined | null): PaymentSource {
+  return raw === "sumit" || raw === "manual" || raw === "manual_cash" || raw === "bundle"
+    ? raw
+    : "none";
+}
+
 function rowToInstallment(row: PerformanceInstallmentRow): PaymentInstallment {
   const paymentStatus: PaymentStatus = row.payment_status === "paid" ? "paid" : "unpaid";
-  const paymentSource: PaymentSource =
-    row.payment_source === "sumit" ||
-    row.payment_source === "manual" ||
-    row.payment_source === "manual_cash" ||
-    row.payment_source === "bundle"
-      ? row.payment_source
-      : "none";
   return {
     id: Number(row.id),
     performance_id: Number(row.performance_id),
@@ -995,7 +1019,7 @@ function rowToInstallment(row: PerformanceInstallmentRow): PaymentInstallment {
     amount_ils: Number(row.amount_ils),
     label: row.label ?? "",
     payment_status: paymentStatus,
-    payment_source: paymentSource,
+    payment_source: normalizePaymentSource(row.payment_source),
     paid_at: row.paid_at ?? null,
     sumit_doc_id:
       row.sumit_doc_id === null || row.sumit_doc_id === undefined ? null : Number(row.sumit_doc_id),
@@ -1014,16 +1038,24 @@ function rowToInstallment(row: PerformanceInstallmentRow): PaymentInstallment {
   };
 }
 
+function rowToPerformancePaymentEntry(row: PerformanceReceiptPaymentRow): PerformancePaymentEntry {
+  return {
+    doc_id: Number(row.doc_id),
+    doc_number:
+      row.doc_number === null || row.doc_number === undefined ? null : Number(row.doc_number),
+    amount_ils: Number(row.amount_ils) || 0,
+    paid_at: row.paid_at,
+    payment_source: normalizePaymentSource(row.payment_source),
+  };
+}
+
 function rowToPerformance(row: PerformanceRow): Performance {
   const eventKind: EventKind = row.event_kind === "lesson" ? "lesson" : "performance";
-  const paymentStatus: PaymentStatus = row.payment_status === "paid" ? "paid" : "unpaid";
-  const paymentSource: PaymentSource =
-    row.payment_source === "sumit" ||
-    row.payment_source === "manual" ||
-    row.payment_source === "manual_cash" ||
-    row.payment_source === "bundle"
-      ? row.payment_source
-      : "none";
+  const paymentStatus: PaymentStatus =
+    row.payment_status === "paid" || row.payment_status === "partially_paid"
+      ? row.payment_status
+      : "unpaid";
+  const paymentSource: PaymentSource = normalizePaymentSource(row.payment_source);
   const legacyReminders = Boolean(row.payment_reminders_enabled);
   const beforeEnabled =
     row.payment_reminder_before_enabled !== undefined
@@ -1033,6 +1065,7 @@ function rowToPerformance(row: PerformanceRow): Performance {
     row.payment_reminder_after_enabled !== undefined
       ? Boolean(row.payment_reminder_after_enabled)
       : legacyReminders;
+  const paidAmountIls = parseNullableNumber(row.paid_amount_ils) ?? 0;
   return {
     id: Number(row.id),
     customer_id: Number(row.lead_id),
@@ -1064,6 +1097,7 @@ function rowToPerformance(row: PerformanceRow): Performance {
     payment_terms: normalizePaymentTerms(row.payment_terms),
     payment_due_date: row.payment_due_date ?? null,
     paid_at: row.paid_at ?? null,
+    paid_amount_ils: paidAmountIls > 0 ? paidAmountIls : 0,
     sumit_doc_id:
       row.sumit_doc_id === null || row.sumit_doc_id === undefined ? null : Number(row.sumit_doc_id),
     sumit_doc_number:
@@ -1126,8 +1160,9 @@ function rowToSumitReceipt(row: SumitReceiptRow): SumitReceiptRecord {
       aiSuggestion = null;
     }
   }
-  const resolutionAction: SumitAiAction | null =
+  const resolutionAction: ReceiptResolutionAction | null =
     row.resolution_action === "match_events" ||
+    row.resolution_action === "partial_payment" ||
     row.resolution_action === "prepaid_bundle" ||
     row.resolution_action === "append_sheet" ||
     row.resolution_action === "ignore"
@@ -1356,6 +1391,7 @@ export interface PerformanceListFilters {
   status?: PerformanceStatus;
   eventKind?: EventKind;
   paymentStatus?: PaymentStatus;
+  openForPayment?: boolean;
 }
 
 export interface PerformanceCreateData {
@@ -1466,7 +1502,7 @@ export interface SumitReceiptInsertData {
   matched_performance_ids: number[];
   ai_suggestion: SumitAiSuggestion | null;
   resolution_note: string;
-  resolution_action?: SumitAiAction | null;
+  resolution_action?: ReceiptResolutionAction | null;
   bundle_lesson_count?: number | null;
   sheet_synced_at: string | null;
   sheet_row_tab?: string | null;
@@ -1679,6 +1715,7 @@ export class CrmStore {
       ["payment_terms", "ALTER TABLE performances ADD COLUMN payment_terms VARCHAR(32) NOT NULL DEFAULT 'same_day'"],
       ["payment_due_date", "ALTER TABLE performances ADD COLUMN payment_due_date VARCHAR(20) NULL"],
       ["paid_at", "ALTER TABLE performances ADD COLUMN paid_at VARCHAR(20) NULL"],
+      ["paid_amount_ils", "ALTER TABLE performances ADD COLUMN paid_amount_ils DECIMAL(12, 2) NOT NULL DEFAULT 0"],
       ["sumit_doc_id", "ALTER TABLE performances ADD COLUMN sumit_doc_id BIGINT NULL"],
       ["sumit_doc_number", "ALTER TABLE performances ADD COLUMN sumit_doc_number BIGINT NULL"],
       ["payment_request_doc_id", "ALTER TABLE performances ADD COLUMN payment_request_doc_id BIGINT NULL"],
@@ -2724,6 +2761,8 @@ export class CrmStore {
     if (filters.paymentStatus) {
       clauses.push("p.payment_status = ?");
       params.push(filters.paymentStatus);
+    } else if (filters.openForPayment) {
+      clauses.push("p.payment_status IN ('unpaid', 'partially_paid')");
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const [rows] = await this.pool.query<PerformanceRow[]>(
@@ -2740,7 +2779,44 @@ export class CrmStore {
        ORDER BY p.event_date ASC, COALESCE(p.event_time, '99:99') ASC, p.id ASC`,
       params,
     );
-    return this.attachInstallmentsToPerformances(rows.map(rowToPerformance));
+    return this.hydratePerformances(rows.map(rowToPerformance));
+  }
+
+  private async hydratePerformances(
+    performances: Performance[],
+    conn?: PoolConnection,
+  ): Promise<Performance[]> {
+    const withInstallments = await this.attachInstallmentsToPerformances(performances, conn);
+    return this.attachPartialPayments(withInstallments, conn);
+  }
+
+  private async attachPartialPayments(
+    performances: Performance[],
+    conn?: PoolConnection,
+  ): Promise<Performance[]> {
+    if (performances.length === 0) return performances;
+    const q = conn ?? this.pool;
+    const ids = performances.map((p) => p.id);
+    const placeholders = ids.map(() => "?").join(", ");
+    const [rows] = await q.query<PerformanceReceiptPaymentRow[]>(
+      `SELECT performance_id, doc_id, doc_number, amount_ils, paid_at, payment_source, created_at
+       FROM performance_receipt_payments
+       WHERE performance_id IN (${placeholders})
+       ORDER BY paid_at ASC, doc_id ASC`,
+      ids,
+    );
+    if (rows.length === 0) return performances;
+    const byPerf = new Map<number, PerformancePaymentEntry[]>();
+    for (const r of rows) {
+      const pid = Number(r.performance_id);
+      const list = byPerf.get(pid) ?? [];
+      list.push(rowToPerformancePaymentEntry(r));
+      byPerf.set(pid, list);
+    }
+    return performances.map((p) => {
+      const entries = byPerf.get(p.id);
+      return entries && entries.length > 0 ? { ...p, partial_payments: entries } : p;
+    });
   }
 
   async getPerformance(performanceId: number, conn?: PoolConnection): Promise<Performance> {
@@ -2760,7 +2836,7 @@ export class CrmStore {
     );
     const row = rows[0];
     if (!row) throw new ApiError("האירוע לא נמצא", 404);
-    const [hydrated] = await this.attachInstallmentsToPerformances([rowToPerformance(row)], conn);
+    const [hydrated] = await this.hydratePerformances([rowToPerformance(row)], conn);
     return hydrated!;
   }
 
@@ -3294,6 +3370,17 @@ export class CrmStore {
         if (data.payment_status !== undefined) {
           updates.push("payment_status = ?");
           values.push(data.payment_status);
+        } else if (
+          existing.payment_status === "partially_paid" &&
+          data.price_ils !== undefined &&
+          data.price_ils !== null &&
+          (existing.paid_amount_ils ?? 0) >= data.price_ils - 0.005
+        ) {
+          // Lowering price to <= already-paid amount settles the remaining balance automatically.
+          updates.push("payment_status = ?");
+          values.push("paid");
+          updates.push("payment_reminder_snoozed_until = ?");
+          values.push(null);
         }
         if (data.payment_source !== undefined) {
           updates.push("payment_source = ?");
@@ -3312,18 +3399,23 @@ export class CrmStore {
         }
         if (
           data.payment_status !== undefined &&
-          data.payment_status !== "paid" &&
-          existing.payment_status === "paid"
+          data.payment_status === "unpaid" &&
+          (existing.payment_status === "paid" || existing.payment_status === "partially_paid")
         ) {
-          if (existing.payment_source === "bundle") {
+          if (existing.payment_status === "paid" && existing.payment_source === "bundle") {
             await this.adjustCustomerPrepaidCredits(existing.customer_id, 1, conn);
           }
+          updates.push("paid_amount_ils = ?");
+          values.push(0);
           updates.push("sumit_doc_id = ?");
           values.push(null);
           updates.push("sumit_doc_number = ?");
           values.push(null);
           updates.push("sheet_consolidated_by_doc_id = ?");
           values.push(null);
+          await conn.execute("DELETE FROM performance_receipt_payments WHERE performance_id = ?", [
+            performanceId,
+          ]);
         }
       }
 
@@ -3371,12 +3463,13 @@ export class CrmStore {
           const agg = deriveAggregatePaymentFromInstallments(synced);
           await conn.execute(
             `UPDATE performances
-             SET payment_status = ?, payment_source = ?, paid_at = ?, sumit_doc_id = ?, sumit_doc_number = ?, updated_at = ?
+             SET payment_status = ?, payment_source = ?, paid_at = ?, paid_amount_ils = ?, sumit_doc_id = ?, sumit_doc_number = ?, updated_at = ?
              WHERE id = ?`,
             [
               agg.payment_status,
               agg.payment_source,
               agg.paid_at,
+              agg.paid_amount_ils,
               agg.sumit_doc_id,
               agg.sumit_doc_number,
               nowIso(this.tz),
@@ -3414,6 +3507,9 @@ export class CrmStore {
         );
       }
       await conn.execute("DELETE FROM performance_payment_installments WHERE performance_id = ?", [
+        performanceId,
+      ]);
+      await conn.execute("DELETE FROM performance_receipt_payments WHERE performance_id = ?", [
         performanceId,
       ]);
       await conn.execute("DELETE FROM performances WHERE id = ?", [performanceId]);
@@ -4076,6 +4172,7 @@ export class CrmStore {
       payment_status: PaymentStatus;
       payment_source: PaymentSource;
       paid_at: string | null;
+      paid_amount_ils?: number | null;
       sumit_doc_id?: number | null;
       sumit_doc_number?: number | null;
       sheet_consolidated_by_doc_id?: number | null;
@@ -4085,12 +4182,13 @@ export class CrmStore {
   ): Promise<Performance> {
     const q = conn ?? this.pool;
     const updatedAt = nowIso(this.tz);
-    if (data.clear_payment_links || data.payment_status !== "paid") {
+    if (data.clear_payment_links || data.payment_status === "unpaid") {
       await q.execute(
         `UPDATE performances
          SET payment_status = ?,
              payment_source = ?,
              paid_at = ?,
+             paid_amount_ils = 0,
              sumit_doc_id = NULL,
              sumit_doc_number = NULL,
              sheet_consolidated_by_doc_id = NULL,
@@ -4124,12 +4222,36 @@ export class CrmStore {
           [data.payment_source, data.paid_at, updatedAt, performanceId],
         );
       }
+    } else if (data.payment_status === "partially_paid") {
+      const paidAmount = Math.max(0, Number(data.paid_amount_ils ?? 0) || 0);
+      await q.execute(
+        `UPDATE performances
+         SET payment_status = 'partially_paid',
+             payment_source = ?,
+             paid_at = ?,
+             paid_amount_ils = ?,
+             sumit_doc_id = ?,
+             sumit_doc_number = ?,
+             sheet_consolidated_by_doc_id = NULL,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          data.payment_source,
+          data.paid_at,
+          paidAmount,
+          data.sumit_doc_id ?? null,
+          data.sumit_doc_number ?? null,
+          updatedAt,
+          performanceId,
+        ],
+      );
     } else {
       await q.execute(
         `UPDATE performances
          SET payment_status = ?,
              payment_source = ?,
              paid_at = ?,
+             paid_amount_ils = COALESCE(?, paid_amount_ils),
              sumit_doc_id = COALESCE(?, sumit_doc_id),
              sumit_doc_number = COALESCE(?, sumit_doc_number),
              sheet_consolidated_by_doc_id = COALESCE(?, sheet_consolidated_by_doc_id),
@@ -4140,6 +4262,7 @@ export class CrmStore {
           data.payment_status,
           data.payment_source,
           data.paid_at,
+          data.paid_amount_ils ?? null,
           data.sumit_doc_id ?? null,
           data.sumit_doc_number ?? null,
           data.sheet_consolidated_by_doc_id ?? null,
@@ -4241,15 +4364,17 @@ export class CrmStore {
        SET payment_status = ?,
            payment_source = ?,
            paid_at = ?,
+           paid_amount_ils = ?,
            sumit_doc_id = ?,
            sumit_doc_number = ?,
-           ${agg.payment_status !== "unpaid" ? "payment_reminder_snoozed_until = NULL," : ""}
+           ${agg.payment_status === "paid" ? "payment_reminder_snoozed_until = NULL," : ""}
            updated_at = ?
        WHERE id = ?`,
       [
         agg.payment_status,
         agg.payment_source,
         agg.paid_at,
+        agg.paid_amount_ils,
         agg.sumit_doc_id,
         agg.sumit_doc_number,
         updatedAt,
@@ -4291,6 +4416,7 @@ export class CrmStore {
          SET payment_status = ?,
              payment_source = ?,
              paid_at = ?,
+             paid_amount_ils = ?,
              sumit_doc_id = ?,
              sumit_doc_number = ?,
              sheet_consolidated_by_doc_id = NULL,
@@ -4300,6 +4426,7 @@ export class CrmStore {
           agg.payment_status,
           agg.payment_source,
           agg.paid_at,
+          agg.paid_amount_ils,
           agg.sumit_doc_id,
           agg.sumit_doc_number,
           updatedAt,
@@ -4337,6 +4464,77 @@ export class CrmStore {
       ],
     );
     return this.getPerformance(performanceId, conn);
+  }
+
+  async recordPerformanceReceiptPayment(
+    data: {
+      performance_id: number;
+      doc_id: number;
+      doc_number: number | null;
+      amount_ils: number;
+      paid_at: string;
+      payment_source: PaymentSource;
+    },
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    const createdAt = nowIso(this.tz);
+    await q.execute(
+      `INSERT INTO performance_receipt_payments
+        (performance_id, doc_id, doc_number, amount_ils, paid_at, payment_source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         doc_number = VALUES(doc_number),
+         amount_ils = VALUES(amount_ils),
+         paid_at = VALUES(paid_at),
+         payment_source = VALUES(payment_source)`,
+      [
+        data.performance_id,
+        data.doc_id,
+        data.doc_number,
+        data.amount_ils,
+        data.paid_at,
+        data.payment_source,
+        createdAt,
+      ],
+    );
+  }
+
+  async deletePerformanceReceiptPayment(
+    performanceId: number,
+    docId: number,
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute(
+      "DELETE FROM performance_receipt_payments WHERE performance_id = ? AND doc_id = ?",
+      [performanceId, docId],
+    );
+  }
+
+  async deleteAllPerformanceReceiptPayments(
+    performanceId: number,
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute("DELETE FROM performance_receipt_payments WHERE performance_id = ?", [
+      performanceId,
+    ]);
+  }
+
+  async listPerformanceReceiptPayments(
+    performanceId: number,
+    conn?: PoolConnection,
+  ): Promise<PerformancePaymentEntry[]> {
+    const q = conn ?? this.pool;
+    const [rows] = await q.query<PerformanceReceiptPaymentRow[]>(
+      `SELECT performance_id, doc_id, doc_number, amount_ils, paid_at, payment_source, created_at
+       FROM performance_receipt_payments
+       WHERE performance_id = ?
+       ORDER BY paid_at ASC, doc_id ASC`,
+      [performanceId],
+    );
+    return rows.map(rowToPerformancePaymentEntry);
   }
   async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
     const now = nowIso(this.tz);
@@ -4499,7 +4697,7 @@ export class CrmStore {
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.status != 'canceled'
-         AND p.payment_status = 'unpaid'
+         AND p.payment_status IN ('unpaid', 'partially_paid')
          AND p.sheet_consolidated_by_doc_id IS NULL
          AND (p.series_id IS NULL OR p.event_date <= ?)
          AND (
@@ -4517,7 +4715,7 @@ export class CrmStore {
        ORDER BY p.event_date ASC, p.id ASC`,
       [rollingWindowEndIso],
     );
-    return this.attachInstallmentsToPerformances(rows.map(rowToPerformance));
+    return this.hydratePerformances(rows.map(rowToPerformance));
   }
 
   async updatePerformanceGoogleSync(
@@ -4967,8 +5165,9 @@ export class CrmStore {
         `SELECT id FROM performances
          WHERE sumit_doc_id = ?
             OR id IN (SELECT performance_id FROM performance_payment_installments WHERE sumit_doc_id = ?)
+            OR id IN (SELECT performance_id FROM performance_receipt_payments WHERE doc_id = ?)
          FOR UPDATE`,
-        [docId, docId],
+        [docId, docId, docId],
       );
     }
     const [rows] = await q.query<PerformanceRow[]>(
@@ -4986,10 +5185,14 @@ export class CrmStore {
             SELECT 1 FROM performance_payment_installments pi
             WHERE pi.performance_id = p.id AND pi.sumit_doc_id = ?
           )
+          OR EXISTS (
+            SELECT 1 FROM performance_receipt_payments prp
+            WHERE prp.performance_id = p.id AND prp.doc_id = ?
+          )
        ORDER BY p.event_date ASC, p.id ASC`,
-      [docId, docId],
+      [docId, docId, docId],
     );
-    return this.attachInstallmentsToPerformances(rows.map(rowToPerformance), conn);
+    return this.hydratePerformances(rows.map(rowToPerformance), conn);
   }
 
   async listPerformancesByPaymentRequestDocId(
@@ -5108,7 +5311,7 @@ export class CrmStore {
       matched_customer_id?: number | null;
       matched_performance_ids?: number[];
       resolution_note?: string;
-      resolution_action?: SumitAiAction | null;
+      resolution_action?: ReceiptResolutionAction | null;
       bundle_lesson_count?: number | null;
       sheet_synced_at?: string | null;
       sheet_row_tab?: string | null;

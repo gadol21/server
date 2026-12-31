@@ -281,7 +281,19 @@ export function buildCalendarEventInput(
     customerOrg && customerOrg !== customerName ? `${customerName} (${customerOrg})` : customerName;
   const summary = customerLabel ? `${baseTitle} – ${customerLabel}` : baseTitle;
 
-  const paymentStatusLabel = performance.payment_status === "paid" ? "שולם" : "לא שולם";
+  const paidAmount = performance.paid_amount_ils ?? 0;
+  const remainingAmount =
+    performance.price_ils !== null && performance.price_ils !== undefined
+      ? Math.max(0, Math.round((performance.price_ils - paidAmount) * 100) / 100)
+      : null;
+  const paymentStatusLabel =
+    performance.payment_status === "paid"
+      ? "שולם"
+      : performance.payment_status === "partially_paid"
+        ? remainingAmount !== null
+          ? `שולם חלקית (שולם ₪${paidAmount.toLocaleString("he-IL")}, יתרה ₪${remainingAmount.toLocaleString("he-IL")})`
+          : `שולם חלקית (שולם ₪${paidAmount.toLocaleString("he-IL")})`
+        : "לא שולם";
 
   const lines: string[] = [
     `שירות: ${baseTitle}`,

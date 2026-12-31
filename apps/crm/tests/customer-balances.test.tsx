@@ -442,4 +442,60 @@ describe("CustomerBalancesView and PaymentWhatsappDialog (balance_request)", () 
     );
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("includes partially_paid events using remaining balance in totals, WhatsApp text, and CustomerBalancesView", () => {
+    const now = new Date(2027, 0, 15, 19, 0, 0);
+    const customers = [makeCustomer({ id: 1, full_name: "נועה כהן", phone: "052-4189230" })];
+    const performances = [
+      makePerf({
+        id: 50,
+        customer_id: 1,
+        customer_name: "נועה כהן",
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2027-01-10",
+        price_ils: 1000,
+        payment_status: "partially_paid",
+        paid_amount_ils: 400,
+      }),
+    ];
+    const summary = computeMonthlyCustomerBalances(customers, performances, PRODUCTS, "2027-01", now, "2027-01-15");
+    expect(summary.rows).toHaveLength(1);
+    expect(summary.rows[0]!.occurredAmount).toBe(600);
+    expect(summary.rows[0]!.totalAmount).toBe(600);
+    expect(summary.rows[0]!.events[0]!.paidAmount).toBe(400);
+    expect(summary.rows[0]!.events[0]!.remainingAmount).toBe(600);
+    expect(summary.totals.occurredAmount).toBe(600);
+
+    const msg = buildBalanceRequestMessage({
+      recipientName: "נועה כהן",
+      selectedEvents: summary.rows[0]!.events,
+      products: PRODUCTS,
+      businessName: "רותי",
+    });
+    expect(msg.totalAmount).toBe(600);
+    expect(msg.text).toContain("₪600");
+    expect(msg.text).toContain("שולם ₪400 מתוך ₪1,000");
+
+    render(
+      <CustomerBalancesView
+        monthIso="2027-01"
+        rows={summary.rows}
+        totals={summary.totals}
+        totalInMonth={summary.rows.length}
+        products={PRODUCTS}
+        onChangeMonth={vi.fn()}
+        onClearFilters={vi.fn()}
+        onOpenCustomer={vi.fn()}
+        onMarkPaid={vi.fn()}
+        onRequestPayment={vi.fn()}
+      />,
+    );
+
+    const toggleBtn = screen.getByRole("button", { expanded: false });
+    fireEvent.click(toggleBtn);
+    expect(screen.getByText("שולם חלקית")).toBeTruthy();
+    expect(screen.getByText(/שולם ₪400 מתוך ₪1,000/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /סמן יתרה כשולמה/ })).toBeTruthy();
+  });
 });

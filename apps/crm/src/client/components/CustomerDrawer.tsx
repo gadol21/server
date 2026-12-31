@@ -10,6 +10,7 @@ import {
   type PointerEvent,
 } from "react";
 import { resolveCustomerContact } from "../../shared/contact.js";
+import { getRemainingBalanceIls, isOpenPaymentStatus } from "../../shared/paymentBalance.js";
 import type {
   AppConfigProductSummary,
   Customer,
@@ -1166,7 +1167,9 @@ export function CustomerDrawer({
                                 <div className="drawer-perf-side">
                                   {p.price_ils !== null && (
                                     <span className="drawer-perf-price tabular-nums">
-                                      {fmtCurrencyIls(p.price_ils)}
+                                      {p.payment_status === "partially_paid"
+                                        ? `${fmtCurrencyIls(p.price_ils)} · יתרה ${fmtCurrencyIls(getRemainingBalanceIls(p) ?? p.price_ils)}`
+                                        : fmtCurrencyIls(p.price_ils)}
                                     </span>
                                   )}
                                   <span className={`perf-status-pill ${meta.toneClass}`}>
@@ -1186,7 +1189,7 @@ export function CustomerDrawer({
                                     </span>
                                   )}
                                   {p.status !== "canceled" &&
-                                    (p.payment_status ?? "unpaid") === "unpaid" &&
+                                    isOpenPaymentStatus(p.payment_status) &&
                                     p.payment_reminder_snoozed_until &&
                                     p.payment_reminder_snoozed_until > todayIso && (
                                       <span

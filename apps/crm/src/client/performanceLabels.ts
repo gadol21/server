@@ -1,3 +1,4 @@
+import { getRemainingBalanceIls, isOpenPaymentStatus } from "../shared/paymentBalance.js";
 import {
   computeAutoEventStatus,
   hasEventEnded,
@@ -63,12 +64,12 @@ export function formatPaymentTermsBadge(
 }
 
 export function getEventUnpaidAmountIls(
-  p: Pick<Performance, "payment_status" | "payment_terms" | "payment_installments" | "price_ils">,
+  p: Pick<
+    Performance,
+    "payment_status" | "payment_terms" | "payment_installments" | "price_ils" | "paid_amount_ils"
+  >,
 ): number {
-  if ((p.payment_status ?? "unpaid") !== "unpaid") return 0;
-  const summary = getInstallmentSummary(p);
-  if (summary.hasInstallments) return summary.unpaidAmountIls;
-  return p.price_ils ?? 0;
+  return getRemainingBalanceIls(p) ?? 0;
 }
 
 export const PERFORMANCE_STATUS_META: Record<
@@ -85,6 +86,7 @@ export const PAYMENT_STATUS_META: Record<
   { label: string; toneClass: string }
 > = {
   unpaid: { label: "טרם שולם", toneClass: "pay-tone-unpaid" },
+  partially_paid: { label: "שולם חלקית", toneClass: "pay-tone-partial" },
   paid: { label: "שולם", toneClass: "pay-tone-paid" },
 };
 
@@ -226,7 +228,7 @@ export function isUnpaidOverdueEvent(
   todayIso: string = localTodayIso(now),
 ): boolean {
   if (p.status === "canceled") return false;
-  if ((p.payment_status ?? "unpaid") !== "unpaid") return false;
+  if (!isOpenPaymentStatus(p.payment_status)) return false;
   if (p.payment_reminder_snoozed_until && todayIso < p.payment_reminder_snoozed_until) {
     return false;
   }

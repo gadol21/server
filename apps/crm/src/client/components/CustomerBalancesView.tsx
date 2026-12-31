@@ -448,12 +448,20 @@ export function CustomerBalancesView({
                                 : "התקיים"
                               : "צפוי";
 
+                          const isPartial = p.payment_status === "partially_paid";
+                          const remaining = item.remainingAmount;
+
                           return (
                             <div key={p.id} className="balances-event-item">
                               <div className="balances-event-info">
                                 <span className={`balances-pill ${bucketPillClass}`}>
                                   {bucketLabel}
                                 </span>
+                                {isPartial && (
+                                  <span className="balances-pill pay-tone-partial">
+                                    שולם חלקית
+                                  </span>
+                                )}
                                 {item.isPriorMonth && (
                                   <span className="balances-pill balances-pill-neutral">
                                     מחודש קודם
@@ -482,15 +490,21 @@ export function CustomerBalancesView({
                               </div>
 
                               <div className="balances-event-side">
-                                <span className="balances-event-price tabular-nums">
-                                  {item.totalInstallmentsCount > 0
-                                    ? item.paidAmount > 0
-                                      ? `${fmtCurrencyIls(item.unpaidAmount)} יתרה`
-                                      : fmtCurrencyIls(item.unpaidAmount)
-                                    : p.price_ils !== null
-                                      ? fmtCurrencyIls(p.price_ils)
+                                <div className="balances-event-price-stack tabular-nums">
+                                  <span className="balances-event-price">
+                                    {remaining !== null
+                                      ? isPartial || item.paidAmount > 0
+                                        ? `יתרה ${fmtCurrencyIls(remaining)}`
+                                        : fmtCurrencyIls(remaining)
                                       : "ללא מחיר"}
-                                </span>
+                                  </span>
+                                  {(isPartial || item.paidAmount > 0) && item.paidAmount > 0 && (
+                                    <span className="balances-event-partial-sub">
+                                      שולם {fmtCurrencyIls(item.paidAmount)}
+                                      {p.price_ils !== null ? ` מתוך ${fmtCurrencyIls(p.price_ils)}` : ""}
+                                    </span>
+                                  )}
+                                </div>
                                 {onMarkPaid && (
                                   <button
                                     type="button"
@@ -499,7 +513,13 @@ export function CustomerBalancesView({
                                     onClick={() => onMarkPaid(p)}
                                   >
                                     <Icon name="check-circle" size={13} />
-                                    <span>{isMarking ? "מסמן…" : "סמן כשולם"}</span>
+                                    <span>
+                                      {isMarking
+                                        ? "מסמן…"
+                                        : isPartial
+                                          ? "סמן יתרה כשולמה"
+                                          : "סמן כשולם"}
+                                    </span>
                                   </button>
                                 )}
                               </div>

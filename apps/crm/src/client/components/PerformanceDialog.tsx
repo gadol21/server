@@ -8,6 +8,11 @@ import {
   type FormEvent,
 } from "react";
 import { resolveCustomerContact } from "../../shared/contact.js";
+import {
+  getPaidAmountIls,
+  getRemainingBalanceIls,
+  isOpenPaymentStatus,
+} from "../../shared/paymentBalance.js";
 import { resolveProductPaymentLink } from "../../shared/paymentLinks.js";
 import {
   fromAgorot,
@@ -938,10 +943,17 @@ export function PerformanceDialog({
     nextSource: PaymentSource = "manual",
   ) => {
     if (!performance || paymentBusy) return;
-    if (nextStatus === "unpaid" && form.paymentSource === "sumit") {
+    const hasLinkedReceipts =
+      form.paymentSource === "sumit" ||
+      form.paymentStatus === "partially_paid" ||
+      (performance.partial_payments?.length ?? 0) > 0;
+    if (nextStatus === "unpaid" && hasLinkedReceipts) {
       const ok = await confirm({
-        title: "החזרת תשלום מ-Sumit לטרם שולם",
-        message: "אירוע זה הותאם לקבלה מ-Sumit. להחזיר אותו לסטטוס 'טרם שולם'?",
+        title: "החזרת האירוע לטרם שולם",
+        message:
+          (performance.partial_payments?.length ?? 0) > 0
+            ? "לאירוע זה שויכו תשלומים חלקיים. להחזיר אותו לסטטוס 'טרם שולם' ולאפס את הסכום ששולם?"
+            : "אירוע זה הותאם לקבלה מ-Sumit. להחזיר אותו לסטטוס 'טרם שולם'?",
         details: incomeSheetConfigured
           ? "הסטטוס יעודכן גם באקסל ההכנסות חזרה ל-'טרם'."
           : undefined,
@@ -3026,10 +3038,27 @@ export function PerformanceDialog({
                       {liveInstallmentsSummary.isPartiallyPaid
                         ? `שולם חלקית (${liveInstallmentsSummary.paidCount}/${liveInstallmentsSummary.totalCount} · ${fmtCurrencyIls(liveInstallmentsSummary.paidAmountIls)} מתוך ${fmtCurrencyIls(liveInstallmentsSummary.totalAmountIls)})`
                         : paymentMeta.label}
-                      {form.paymentStatus === "paid" && PAYMENT_SOURCE_LABELS[form.paymentSource]
+                      {!liveInstallmentsSummary.isPartiallyPaid &&
+                      (form.paymentStatus === "paid" || form.paymentStatus === "partially_paid") &&
+                      PAYMENT_SOURCE_LABELS[form.paymentSource]
                         ? ` · ${PAYMENT_SOURCE_LABELS[form.paymentSource]}`
                         : ""}
                     </span>
+                    {!liveInstallmentsSummary.hasInstallments &&
+                      form.paymentStatus === "partially_paid" &&
+                      (() => {
+                        const paidNow = getPaidAmountIls(performance);
+                        const remainingNow = getRemainingBalanceIls(performance);
+                        return (
+                          <span className="perf-price-pill tabular-nums">
+                            שולם {fmtCurrencyIls(paidNow)}
+                            {performance.price_ils !== null
+                              ? ` מתוך ${fmtCurrencyIls(performance.price_ils)}`
+                              : ""}
+                            {remainingNow !== null ? ` · יתרה ${fmtCurrencyIls(remainingNow)}` : ""}
+                          </span>
+                        );
+                      })()}
                     <span className="perf-terms-pill tabular-nums">
                       תנאי תשלום: {PAYMENT_TERMS_LABELS[form.paymentTerms]}
                       {isDeferredTerms && paymentDueDatePreview && form.paymentTerms !== "installments"
@@ -3038,13 +3067,16 @@ export function PerformanceDialog({
                     </span>
                     {paidAt && (
                       <span className="muted-inline tabular-nums">
-                        תאריך תשלום: {fmtDateWithWeekday(paidAt)}
+                        {form.paymentStatus === "partially_paid" ? "תשלום אחרון:" : "תאריך תשלום:"}{" "}
+                        {fmtDateWithWeekday(paidAt)}
                       </span>
                     )}
-                    {receiptBadgeLabel && (
-                      <span className="muted-inline tabular-nums">{receiptBadgeLabel}</span>
-                    )}
-                    {form.paymentStatus === "unpaid" &&
+                    {receiptBadgeLabel &&
+                      !liveInstallmentsSummary.hasInstallments &&
+                      (!performance.partial_payments || performance.partial_payments.length <= 1) && (
+                        <span className="muted-inline tabular-nums">{receiptBadgeLabel}</span>
+                      )}
+                    {isOpenPaymentStatus(form.paymentStatus) &&
                       !liveInstallmentsSummary.hasInstallments &&
                       snoozedUntil &&
                       snoozedUntil > localTodayIso() && (
@@ -3106,9 +3138,7 @@ export function PerformanceDialog({
                                   isInstOverdue ? "pay-tone-overdue" : instMeta.toneClass
                                 }`}
                               >
-                                {isInstOverdue
-                                  ? "באיחור"
-                                  : instMeta.label}
+                                {isInstOverdue ? "באיחור" : instMeta.label}
                                 {inst.payment_status === "paid" &&
                                 PAYMENT_SOURCE_LABELS[inst.payment_source]
                                   ? ` · ${PAYMENT_SOURCE_LABELS[inst.payment_source]}`
@@ -3169,6 +3199,36 @@ export function PerformanceDialog({
                     </div>
                   )}
 
+                  {!liveInstallmentsSummary.hasInstallments &&
+                    performance.partial_payments &&
+                    performance.partial_payments.length > 0 && (
+                      <div className="partial-payments-box tabular-nums">
+                        <div className="partial-payments-title">
+                          קבלות ותשלומים ששויכו ({performance.partial_payments.length}):
+                        </div>
+                        <ul className="partial-payments-list">
+                          {performance.partial_payments.map((entry) => {
+                            const docLbl =
+                              entry.doc_number !== null
+                                ? `קבלה #${entry.doc_number}`
+                                : entry.doc_id >= MANUAL_RECEIPT_DOC_ID_BASE
+                                  ? "קבלה ידנית"
+                                  : `קבלה #${entry.doc_id}`;
+                            const srcLbl = PAYMENT_SOURCE_LABELS[entry.payment_source];
+                            return (
+                              <li key={entry.doc_id} className="partial-payment-item">
+                                <span>
+                                  <strong>{docLbl}</strong> · {fmtDateFull(entry.paid_at)}
+                                  {srcLbl ? ` (${srcLbl})` : ""}
+                                </span>
+                                <strong>{fmtCurrencyIls(entry.amount_ils)}</strong>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
+
                   <p className="field-hint">
                     פעולות התשלום למטה מתעדכנות מיידית (ואין צורך ללחוץ על &quot;שמור שינויים&quot; עבורן).
                   </p>
@@ -3183,7 +3243,11 @@ export function PerformanceDialog({
                           onClick={() => void handleSendPaymentLink(performance.id)}
                         >
                           <Icon name="whatsapp" size={14} />
-                          <span>שלח קישור תשלום בוואטסאפ</span>
+                          <span>
+                            {form.paymentStatus === "partially_paid"
+                              ? "שלח קישור תשלום ליתרה בוואטסאפ"
+                              : "שלח קישור תשלום בוואטסאפ"}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -3195,7 +3259,9 @@ export function PerformanceDialog({
                           <span>
                             {liveInstallmentsSummary.hasInstallments
                               ? "סמן את כל התשלומים כשולמו"
-                              : "סמן כשולם"}
+                              : form.paymentStatus === "partially_paid"
+                                ? "סמן יתרה כשולמה"
+                                : "סמן כשולם"}
                           </span>
                         </button>
                         {onOpenManualReceipt && (

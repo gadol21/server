@@ -1,5 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  getPaidAmountIls,
+  getRemainingBalanceIls,
+  roundIls,
+} from "../../shared/paymentBalance.js";
+import {
   assessReceiptEventsAmountMismatch,
   MANUAL_PAYMENT_METHOD_LABELS,
   sliceReceiptEventsForDisplay,
@@ -41,6 +46,8 @@ export interface ManualReceiptSubmitPayload {
   description: string;
   action: ManualReceiptAction;
   performance_ids: number[];
+  installment_id?: number | null;
+  partial_payment?: boolean;
   bundle_lesson_count: number | null;
   sheet_title?: string;
 }
@@ -160,6 +167,8 @@ export function ManualReceiptForm({
   const [performanceIds, setPerformanceIds] = useState<number[]>(() =>
     prefill?.performanceIds ? [...prefill.performanceIds] : [],
   );
+  const [installmentId, setInstallmentId] = useState<number | null>(null);
+  const [partialPayment, setPartialPayment] = useState<boolean>(false);
   const [bundleCount, setBundleCount] = useState<string>("3");
   const [sheetTitle, setSheetTitle] = useState<string>("");
   const [eventSearch, setEventSearch] = useState<string>("");
@@ -209,6 +218,8 @@ export function ManualReceiptForm({
     setExternalCustomerName(external ? prefill.customerName ?? "" : "");
     setDescription(prefill.description ?? "");
     setPerformanceIds(prefill.performanceIds ? [...prefill.performanceIds] : []);
+    setInstallmentId(null);
+    setPartialPayment(false);
     autoMatchedKeyRef.current = null;
     selectionAutoAppliedRef.current = false;
     userTouchedSelectionRef.current = Boolean(prefill.performanceIds?.length);
@@ -324,6 +335,7 @@ export function ManualReceiptForm({
     if (!hasDeterministicInputs) {
       if (selectionAutoAppliedRef.current) {
         setPerformanceIds([]);
+        setInstallmentId(null);
         selectionAutoAppliedRef.current = false;
       }
       return;
@@ -333,6 +345,7 @@ export function ManualReceiptForm({
       const validIds = new Set(openUnpaidEvents.map((ev) => ev.id));
       const matchedIds = deterministicMatch.performance_ids.filter((id) => validIds.has(id));
       setPerformanceIds(matchedIds);
+      setInstallmentId(deterministicMatch.installment_id ?? null);
       selectionAutoAppliedRef.current = true;
       setAssignmentError(null);
       setSuggestionError(null);
@@ -342,6 +355,7 @@ export function ManualReceiptForm({
 
     if (selectionAutoAppliedRef.current) {
       setPerformanceIds([]);
+      setInstallmentId(null);
       selectionAutoAppliedRef.current = false;
     }
     setSuggestionResult((prev) => (prev?.source === "deterministic" ? null : prev));
@@ -368,7 +382,7 @@ export function ManualReceiptForm({
     return candidateEvents.filter((ev) => idSet.has(ev.id));
   }, [candidateEvents, performanceIds]);
   const selectedTotalIls = useMemo(
-    () => selectedEvents.reduce((sum, ev) => sum + (ev.price_ils ?? 0), 0),
+    () => selectedEvents.reduce((sum, ev) => sum + (getRemainingBalanceIls(ev) ?? 0), 0),
     [selectedEvents],
   );
   const selectedHasPrices = useMemo(
@@ -380,6 +394,45 @@ export function ManualReceiptForm({
     selectedEvents.length > 0 &&
     selectedHasPrices &&
     Math.abs(selectedTotalIls - parsedAmountIls) <= 0.5;
+  const singleSelectedEvent =
+    action === "match_events" && selectedEvents.length === 1 ? selectedEvents[0]! : null;
+  const singleSelectedRemaining = singleSelectedEvent
+    ? getRemainingBalanceIls(singleSelectedEvent)
+    : null;
+  const selectableInstallments = useMemo(() => {
+    if (
+      !singleSelectedEvent ||
+      singleSelectedEvent.payment_terms !== "installments" ||
+      !singleSelectedEvent.payment_installments ||
+      singleSelectedEvent.payment_installments.length === 0
+    ) {
+      return [];
+    }
+    return singleSelectedEvent.payment_installments.filter(
+      (inst) => inst.payment_status === "unpaid",
+    );
+  }, [singleSelectedEvent]);
+  const isInstallmentsEvent =
+    singleSelectedEvent?.payment_terms === "installments" &&
+    Boolean(singleSelectedEvent.payment_installments?.length);
+  const canChooseInstallment = isInstallmentsEvent && selectableInstallments.length > 1;
+  const activeInstallment = useMemo(
+    () =>
+      canChooseInstallment && installmentId !== null
+        ? selectableInstallments.find((inst) => inst.id === installmentId) ?? null
+        : null,
+    [canChooseInstallment, installmentId, selectableInstallments],
+  );
+  const canChoosePartialPayment =
+    singleSelectedEvent !== null &&
+    !isInstallmentsEvent &&
+    parsedAmountIls !== null &&
+    parsedAmountIls > 0 &&
+    (singleSelectedRemaining === null || parsedAmountIls < singleSelectedRemaining - 0.5);
+  const projectedRemainingAfterPartial =
+    singleSelectedRemaining !== null && parsedAmountIls !== null
+      ? roundIls(Math.max(0, singleSelectedRemaining - parsedAmountIls))
+      : null;
 
   const clearSuggestionFeedback = () => {
     if (suggestionResult) setSuggestionResult(null);
@@ -391,6 +444,8 @@ export function ManualReceiptForm({
     setExternalCustomerName("");
     setCustomerId(customer ? customer.id : null);
     setPerformanceIds([]);
+    setInstallmentId(null);
+    setPartialPayment(false);
     selectionAutoAppliedRef.current = false;
     userTouchedSelectionRef.current = false;
     setShowAllEvents(false);
@@ -412,6 +467,8 @@ export function ManualReceiptForm({
     setIsExternalCustomer(true);
     setCustomerId(null);
     setPerformanceIds([]);
+    setInstallmentId(null);
+    setPartialPayment(false);
     selectionAutoAppliedRef.current = false;
     userTouchedSelectionRef.current = false;
     setShowAllEvents(false);
@@ -444,6 +501,25 @@ export function ManualReceiptForm({
       ? performanceIds.filter((id) => id !== ev.id)
       : [...performanceIds, ev.id];
     setPerformanceIds(nextIds);
+    if (nextIds.length !== 1) {
+      setPartialPayment(false);
+      setInstallmentId(null);
+    } else {
+      const onlyEv = openUnpaidEvents.find((item) => item.id === nextIds[0]);
+      if (
+        onlyEv &&
+        onlyEv.payment_terms === "installments" &&
+        onlyEv.payment_installments &&
+        parsedAmountIls !== null
+      ) {
+        const unpaid = onlyEv.payment_installments.filter((i) => i.payment_status === "unpaid");
+        const matched = unpaid.filter((i) => Math.abs(i.amount_ils - parsedAmountIls) <= 0.5);
+        setInstallmentId(matched.length === 1 ? matched[0]!.id : null);
+        setPartialPayment(false);
+      } else {
+        setInstallmentId(null);
+      }
+    }
 
     if (!exists) {
       if (!customerId) {
@@ -454,8 +530,8 @@ export function ManualReceiptForm({
       }
       if (!amountRaw.trim()) {
         const selectedSum = openUnpaidEvents
-          .filter((item) => nextIds.includes(item.id) && item.price_ils !== null && item.price_ils > 0)
-          .reduce((acc, item) => acc + (item.price_ils ?? 0), 0);
+          .filter((item) => nextIds.includes(item.id))
+          .reduce((acc, item) => acc + (getRemainingBalanceIls(item) ?? 0), 0);
         if (selectedSum > 0) {
           setAmountRaw(String(selectedSum));
           setAmountError(null);
@@ -545,10 +621,12 @@ export function ManualReceiptForm({
 
         if (sug.action === "match_events" || sug.action === "prepaid_bundle") {
           setPerformanceIds(filteredPerfIds);
+          setInstallmentId(sug.action === "match_events" ? sug.installment_id ?? null : null);
           selectionAutoAppliedRef.current = true;
           userTouchedSelectionRef.current = false;
         } else {
           setPerformanceIds([]);
+          setInstallmentId(null);
           selectionAutoAppliedRef.current = false;
           userTouchedSelectionRef.current = false;
         }
@@ -626,6 +704,14 @@ export function ManualReceiptForm({
       action,
       performance_ids:
         action === "match_events" || action === "prepaid_bundle" ? performanceIds : [],
+      installment_id:
+        action === "match_events" && performanceIds.length === 1 && activeInstallment
+          ? activeInstallment.id
+          : null,
+      partial_payment:
+        action === "match_events" && performanceIds.length === 1 && canChoosePartialPayment
+          ? partialPayment
+          : false,
       bundle_lesson_count:
         action === "prepaid_bundle"
           ? Math.max(1, Math.min(100, Number.parseInt(bundleCount, 10) || 1))
@@ -896,6 +982,10 @@ export function ManualReceiptForm({
                   disabled={controlsDisabled}
                   onChange={() => {
                     setAction(val);
+                    if (val !== "match_events") {
+                      setPartialPayment(false);
+                      setInstallmentId(null);
+                    }
                     setAssignmentError(null);
                     if ((val === "match_events" || val === "prepaid_bundle") && isExternalCustomer) {
                       setIsExternalCustomer(false);
@@ -991,6 +1081,8 @@ export function ManualReceiptForm({
                       disabled={controlsDisabled}
                       onClick={() => {
                         setPerformanceIds([]);
+                        setInstallmentId(null);
+                        setPartialPayment(false);
                         selectionAutoAppliedRef.current = false;
                         userTouchedSelectionRef.current = false;
                       }}
@@ -1010,7 +1102,9 @@ export function ManualReceiptForm({
                     {selectedEvents.length === 1
                       ? "נבחר אירוע 1"
                       : `נבחרו ${selectedEvents.length} אירועים`}
-                    {selectedHasPrices ? ` · סה״כ ${fmtCurrencyIls(selectedTotalIls)}` : ""}
+                    {selectedHasPrices
+                      ? ` · ${selectedEvents.some((ev) => ev.payment_status === "partially_paid") ? "יתרה פתוחה" : "סה״כ"} ${fmtCurrencyIls(selectedTotalIls)}`
+                      : ""}
                   </span>
                   {selectedMatchesReceipt && (
                     <span className="sumit-match-ok">תואם לסכום הקבלה ✓</span>
@@ -1037,6 +1131,9 @@ export function ManualReceiptForm({
                 <div className="sumit-event-checklist-rows">
                   {visibleEvents.map((ev) => {
                     const isFuture = ev.event_date > referenceDateIso;
+                    const isPartial = ev.payment_status === "partially_paid";
+                    const paid = getPaidAmountIls(ev);
+                    const remaining = getRemainingBalanceIls(ev);
                     return (
                       <label key={ev.id} className="check-row">
                         <input
@@ -1048,7 +1145,18 @@ export function ManualReceiptForm({
                         <span className="tabular-nums">
                           {ev.customer_name} · {fmtDateFull(ev.event_date)}
                           {ev.event_time ? ` ${ev.event_time}` : ""}
-                          {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
+                          {isPartial
+                            ? remaining !== null
+                              ? ` · יתרה ${fmtCurrencyIls(remaining)} (שולם ${fmtCurrencyIls(paid)} מתוך ${fmtCurrencyIls(ev.price_ils ?? 0)})`
+                              : ` · שולם ${fmtCurrencyIls(paid)}`
+                            : ev.price_ils !== null
+                              ? ` · ${fmtCurrencyIls(ev.price_ils)}`
+                              : ""}
+                          {isPartial && (
+                            <span className="perf-pay-pill pay-tone-partial sumit-partial-tag">
+                              שולם חלקית
+                            </span>
+                          )}
                           {isDeferredPaymentTerms(ev.payment_terms) && (
                             <span className="perf-terms-pill sumit-terms-tag">
                               {formatPaymentTermsBadge(ev)}
@@ -1082,6 +1190,124 @@ export function ManualReceiptForm({
             </p>
           ))}
 
+        {canChooseInstallment && singleSelectedEvent && (
+          <fieldset className="sumit-partial-choice tabular-nums">
+            <legend>האירוע פוצל לתשלומים מראש — לאיזה תשלום לשייך את הקבלה?</legend>
+            <div className="sumit-partial-choice-options">
+              {selectableInstallments.map((inst) => {
+                const allInsts = singleSelectedEvent.payment_installments ?? selectableInstallments;
+                const totalCount = allInsts.length;
+                const instOrdinal = Math.max(1, allInsts.findIndex((x) => x.id === inst.id) + 1);
+                const isSelected = activeInstallment?.id === inst.id;
+                const remainingAfter =
+                  singleSelectedRemaining !== null
+                    ? roundIls(Math.max(0, singleSelectedRemaining - inst.amount_ils))
+                    : null;
+                return (
+                  <label
+                    key={inst.id}
+                    className={`sumit-partial-option${isSelected ? " is-selected" : ""}`}
+                  >
+                    <input
+                      type="radio"
+                      name="manual_installment_mode"
+                      checked={isSelected}
+                      disabled={controlsDisabled}
+                      onChange={() => {
+                        setInstallmentId(inst.id);
+                        setPartialPayment(false);
+                      }}
+                    />
+                    <span className="sumit-partial-option-body">
+                      <strong>
+                        תשלום {instOrdinal}/{totalCount}
+                        {inst.label ? ` — ${inst.label}` : ""} · {fmtCurrencyIls(inst.amount_ils)}{" "}
+                        (יעד {fmtDateFull(inst.due_date)})
+                      </strong>
+                      <span className="field-hint">
+                        {remainingAfter !== null && remainingAfter > 0.01
+                          ? `יסמן תשלום זה כשולם (תישאר יתרה ${fmtCurrencyIls(remainingAfter)}) ויעדכן את שורת התשלום באקסל.`
+                          : "יסמן תשלום זה כשולם ויסגור את האירוע במלואו."}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+              <label
+                className={`sumit-partial-option${activeInstallment === null ? " is-selected" : ""}`}
+              >
+                <input
+                  type="radio"
+                  name="manual_installment_mode"
+                  checked={activeInstallment === null}
+                  disabled={controlsDisabled}
+                  onChange={() => {
+                    setInstallmentId(null);
+                    setPartialPayment(false);
+                  }}
+                />
+                <span className="sumit-partial-option-body">
+                  <strong>
+                    סגור את כל היתרה הפתוחה ({selectableInstallments.length} תשלומים
+                    {singleSelectedRemaining !== null
+                      ? ` · ${fmtCurrencyIls(singleSelectedRemaining)}`
+                      : ""}
+                    )
+                  </strong>
+                  <span className="field-hint">
+                    יסמן את כל התשלומים הפתוחים כשולמו במלואם
+                    {parsedAmountIls !== null ? ` (${fmtCurrencyIls(parsedAmountIls)})` : ""}.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+        )}
+
+        {canChoosePartialPayment && parsedAmountIls !== null && (
+          <fieldset className="sumit-partial-choice tabular-nums">
+            <legend>
+              {singleSelectedRemaining !== null
+                ? `סכום הקבלה (${fmtCurrencyIls(parsedAmountIls)}) נמוך מהיתרה הפתוחה (${fmtCurrencyIls(singleSelectedRemaining)}) — כיצד לשייך?`
+                : "אופן שיוך הקבלה לאירוע"}
+            </legend>
+            <div className="sumit-partial-choice-options">
+              <label className={`sumit-partial-option${partialPayment ? " is-selected" : ""}`}>
+                <input
+                  type="radio"
+                  name="manual_partial_mode"
+                  checked={partialPayment}
+                  disabled={controlsDisabled}
+                  onChange={() => setPartialPayment(true)}
+                />
+                <span className="sumit-partial-option-body">
+                  <strong>תשלום חלקי (מקדמה / תשלום ראשון)</strong>
+                  <span className="field-hint">
+                    {projectedRemainingAfterPartial !== null
+                      ? `יסמן כשולם חלקית, יפחית ${fmtCurrencyIls(parsedAmountIls)} (תישאר יתרה ${fmtCurrencyIls(projectedRemainingAfterPartial)}), ויפצל את שורת ה״טרם״ באקסל לשתיים.`
+                      : `יסמן כשולם חלקית ויוסיף שורה משולמת של ${fmtCurrencyIls(parsedAmountIls)} באקסל לצד שורת ה״טרם״.`}
+                  </span>
+                </span>
+              </label>
+              <label className={`sumit-partial-option${!partialPayment ? " is-selected" : ""}`}>
+                <input
+                  type="radio"
+                  name="manual_partial_mode"
+                  checked={!partialPayment}
+                  disabled={controlsDisabled}
+                  onChange={() => setPartialPayment(false)}
+                />
+                <span className="sumit-partial-option-body">
+                  <strong>תשלום מלא (סגור יתרה)</strong>
+                  <span className="field-hint">
+                    יסמן את האירוע כשולם במלואו בסכום הקבלה ({fmtCurrencyIls(parsedAmountIls)}).
+                  </span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+        )}
+
         {action === "pending" && (
           <p className="field-hint">
             הקבלה תישמר תחת &quot;ממתינות לאישור&quot; עם הצעת התאמה אוטומטית (במידה וקיימת) ותוצע
@@ -1104,19 +1330,34 @@ export function ManualReceiptForm({
           </div>
         )}
 
-        {amountMismatch && (
-          <div className="perf-pending-receipt-warn tabular-nums" role="status">
-            <div className="perf-pending-receipt-warn-row">
-              <Icon name="alert-triangle" size={14} />
-              <span>
-                שים לב: סכום הקבלה ({fmtCurrencyIls(amountMismatch.receiptAmountIls)}) שונה{" "}
-                {amountMismatch.selectedCount === 1
-                  ? `ממחיר האירוע שנבחר (${fmtCurrencyIls(amountMismatch.selectedSumIls)})`
-                  : `מסכום ${amountMismatch.selectedCount} האירועים שנבחרו (${fmtCurrencyIls(amountMismatch.selectedSumIls)})`}
-                . עדיין ניתן לשמור.
-              </span>
+        {activeInstallment && parsedAmountIls !== null ? (
+          Math.abs(parsedAmountIls - activeInstallment.amount_ils) > 0.5 && (
+            <div className="perf-pending-receipt-warn tabular-nums" role="status">
+              <div className="perf-pending-receipt-warn-row">
+                <Icon name="alert-triangle" size={14} />
+                <span>
+                  שים לב: סכום הקבלה ({fmtCurrencyIls(parsedAmountIls)}) שונה מסכום התשלום שנבחר (
+                  {fmtCurrencyIls(activeInstallment.amount_ils)}). עדיין ניתן לשמור.
+                </span>
+              </div>
             </div>
-          </div>
+          )
+        ) : (
+          amountMismatch &&
+          !(canChoosePartialPayment && partialPayment) && (
+            <div className="perf-pending-receipt-warn tabular-nums" role="status">
+              <div className="perf-pending-receipt-warn-row">
+                <Icon name="alert-triangle" size={14} />
+                <span>
+                  שים לב: סכום הקבלה ({fmtCurrencyIls(amountMismatch.receiptAmountIls)}) שונה{" "}
+                  {amountMismatch.selectedCount === 1
+                    ? `מהיתרה הפתוחה של האירוע שנבחר (${fmtCurrencyIls(amountMismatch.selectedSumIls)})`
+                    : `מסכום ${amountMismatch.selectedCount} האירועים שנבחרו (${fmtCurrencyIls(amountMismatch.selectedSumIls)})`}
+                  . עדיין ניתן לשמור.
+                </span>
+              </div>
+            </div>
+          )
         )}
 
         {assignmentError && (
@@ -1129,8 +1370,31 @@ export function ManualReceiptForm({
           <div className="manual-receipt-preview tabular-nums">
             <Icon name="info" size={14} />
             <span>
-              יעודכן באקסל ההכנסות: התקבל <strong>{previewReceivedCell}</strong> · הנפקתי קבלה:{" "}
-              <strong>כן</strong>
+              {activeInstallment && parsedAmountIls !== null ? (
+                <>
+                  יעודכן באקסל ההכנסות: שורת התשלום תסומן כשולמה —{" "}
+                  <strong>{previewReceivedCell}</strong> ({fmtCurrencyIls(parsedAmountIls)}, קבלה:{" "}
+                  <strong>כן</strong>)
+                  {singleSelectedRemaining !== null &&
+                  roundIls(Math.max(0, singleSelectedRemaining - activeInstallment.amount_ils)) > 0
+                    ? ` · יתרת שאר התשלומים: ${fmtCurrencyIls(roundIls(Math.max(0, singleSelectedRemaining - activeInstallment.amount_ils)))}`
+                    : ""}
+                </>
+              ) : canChoosePartialPayment && partialPayment && parsedAmountIls !== null ? (
+                <>
+                  יעודכן באקסל ההכנסות: שורת ה״טרם״ תתפצל — שורה משולמת{" "}
+                  <strong>{previewReceivedCell}</strong> ({fmtCurrencyIls(parsedAmountIls)}, קבלה:{" "}
+                  <strong>כן</strong>)
+                  {projectedRemainingAfterPartial !== null
+                    ? ` + שורת ״טרם״ ליתרה (${fmtCurrencyIls(projectedRemainingAfterPartial)})`
+                    : " + שורת ״טרם״ ליתרה"}
+                </>
+              ) : (
+                <>
+                  יעודכן באקסל ההכנסות: התקבל <strong>{previewReceivedCell}</strong> · הנפקתי קבלה:{" "}
+                  <strong>כן</strong>
+                </>
+              )}
             </span>
           </div>
         )}

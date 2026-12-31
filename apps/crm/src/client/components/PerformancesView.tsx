@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { getRemainingBalanceIls, isOpenPaymentStatus } from "../../shared/paymentBalance.js";
 import {
   PERFORMANCE_STATUSES,
   type AppConfigProductSummary,
@@ -100,7 +101,7 @@ function matchesFilters(
 ): boolean {
   if (statusFilter !== "all" && effectiveStatus !== statusFilter) return false;
   if (productFilter !== "all" && (p.product_key ?? "") !== productFilter) return false;
-  if (unpaidOnly && (effectiveStatus === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid")) {
+  if (unpaidOnly && (effectiveStatus === "canceled" || !isOpenPaymentStatus(p.payment_status))) {
     return false;
   }
   if (queryLower) {
@@ -598,7 +599,11 @@ export function PerformancesView({
               </span>
             )}
             {p.price_ils !== null && (
-              <span className="perf-price-pill tabular-nums">{fmtCurrencyIls(p.price_ils)}</span>
+              <span className="perf-price-pill tabular-nums">
+                {p.payment_status === "partially_paid"
+                  ? `${fmtCurrencyIls(p.price_ils)} · יתרה ${fmtCurrencyIls(getRemainingBalanceIls(p) ?? p.price_ils)}`
+                  : fmtCurrencyIls(p.price_ils)}
+              </span>
             )}
           </div>
 

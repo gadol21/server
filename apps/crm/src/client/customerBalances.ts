@@ -1,4 +1,9 @@
 import { firstName, normalizePhoneForWa, resolveCustomerContact } from "../shared/contact.js";
+import {
+  getPaidAmountIls,
+  getRemainingBalanceIls,
+  isOpenForPayment,
+} from "../shared/paymentBalance.js";
 import { resolveProductPaymentLink } from "../shared/paymentLinks.js";
 import type { AppConfigProductSummary, Customer, Performance } from "../shared/types.js";
 import { fmtCurrencyIls, fmtDayMonth, localTodayIso } from "./dateUtils.js";
@@ -24,6 +29,7 @@ export interface CustomerBalanceEvent {
   unpaidAmount: number;
   overdueAmount: number;
   paidAmount: number;
+  remainingAmount: number | null;
   paidInstallmentsCount: number;
   totalInstallmentsCount: number;
 }
@@ -148,8 +154,8 @@ export function summarizeBalanceRows(rows: readonly CustomerMonthlyBalance[]): B
 
 /**
  * Computes per-customer unpaid balances through the end of a selected calendar month (`YYYY-MM`),
- * including any unpaid events from previous months, split into `occurred` ("התקיים") and
- * `expected` ("צפוי").
+ * including any unpaid or partially paid events from previous months, split into `occurred` ("התקיים")
+ * and `expected` ("צפוי"). For partially paid events, only the remaining balance is summed.
  */
 export function computeMonthlyCustomerBalances(
   customers: readonly Customer[],
@@ -168,13 +174,12 @@ export function computeMonthlyCustomerBalances(
   const grouped = new Map<number, CustomerBalanceEvent[]>();
 
   for (const p of performances) {
-    if (p.status === "canceled") continue;
-    if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
+    if (!isOpenForPayment(p)) continue;
 
     const dueDate = computePerformanceDueDate(p);
     const eventMonth = p.event_date.slice(0, 7);
     const dueMonth = dueDate.slice(0, 7);
-    // Include everything unpaid up through the end of `monthIso` (including advance due dates in `monthIso`).
+    // Include everything open up through the end of `monthIso` (including advance due dates in `monthIso`).
     if (eventMonth > monthIso && dueMonth > monthIso) continue;
 
     const summary = getInstallmentSummary(p, todayIso);
@@ -182,11 +187,13 @@ export function computeMonthlyCustomerBalances(
     const ended = hasLessonEnded(p, now, todayIso);
     const isOverdue = isUnpaidOverdueEvent(p, now, todayIso);
     const bucket: BalanceEventBucket = ended || isOverdue ? "occurred" : "expected";
-    const unpaidAmount = summary.hasInstallments ? summary.unpaidAmountIls : (p.price_ils ?? 0);
+    const paidAmount = getPaidAmountIls(p);
+    const remainingAmount = getRemainingBalanceIls(p);
+    const unpaidAmount = remainingAmount ?? 0;
     const overdueAmount = summary.hasInstallments
       ? summary.overdueAmountIls
       : isOverdue
-        ? (p.price_ils ?? 0)
+        ? unpaidAmount
         : 0;
 
     const entry: CustomerBalanceEvent = {
@@ -197,7 +204,8 @@ export function computeMonthlyCustomerBalances(
       dueDate,
       unpaidAmount,
       overdueAmount,
-      paidAmount: summary.hasInstallments ? summary.paidAmountIls : 0,
+      paidAmount,
+      remainingAmount,
       paidInstallmentsCount: summary.paidCount,
       totalInstallmentsCount: summary.totalCount,
     };
@@ -232,8 +240,8 @@ export function computeMonthlyCustomerBalances(
 
     for (const item of events) {
       const p = item.performance;
-      const price = p.price_ils;
-      if (item.totalInstallmentsCount === 0 && (price === null || price === undefined)) {
+      const remaining = item.remainingAmount;
+      if (item.totalInstallmentsCount === 0 && (remaining === null || remaining === undefined)) {
         missingPriceCount += 1;
       }
       const numericPrice = item.unpaidAmount;
@@ -438,11 +446,19 @@ export function buildBalanceRequestMessage(options: {
       const suffix = paidAmount > 0 ? ` (יתרה לאחר תשלום ${fmtCurrencyIls(paidAmount)})` : "";
       return `• ${title} (${dateStr}) — ${fmtCurrencyIls(unpaidAmount)}${suffix}`;
     }
-    if (performance.price_ils !== null && performance.price_ils !== undefined) {
-      totalAmount += performance.price_ils;
-      return `• ${title} (${dateStr}) — ${fmtCurrencyIls(performance.price_ils)}`;
+    const remaining = getRemainingBalanceIls(performance);
+    const paid = getPaidAmountIls(performance);
+    if (remaining !== null && remaining !== undefined) {
+      totalAmount += remaining;
+      if (performance.payment_status === "partially_paid" && paid > 0 && performance.price_ils !== null) {
+        return `• ${title} (${dateStr}) — יתרה ${fmtCurrencyIls(remaining)} (שולם ${fmtCurrencyIls(paid)} מתוך ${fmtCurrencyIls(performance.price_ils)})`;
+      }
+      return `• ${title} (${dateStr}) — ${fmtCurrencyIls(remaining)}`;
     }
     hasMissingPrices = true;
+    if (performance.payment_status === "partially_paid" && paid > 0) {
+      return `• ${title} (${dateStr}) — שולם חלקית (${fmtCurrencyIls(paid)})`;
+    }
     return `• ${title} (${dateStr})`;
   });
 

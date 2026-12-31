@@ -4599,9 +4599,9 @@ dialog.drawer-dialog::backdrop {
   border: 1px solid var(--ok-border);
 }
 .pay-tone-partial {
-  background: var(--accent-soft);
-  color: var(--accent-soft-ink);
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line-soft));
+  background: var(--mail-soft);
+  color: var(--mail-soft-ink);
+  border: 1px solid var(--mail-border);
 }
 .pay-tone-overdue {
   background: color-mix(in srgb, var(--danger) 12%, var(--card));
@@ -5637,6 +5637,110 @@ dialog.drawer-dialog::backdrop {
   color: var(--muted);
   font-size: 11px;
   font-weight: 500;
+}
+.sumit-partial-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--mail-soft);
+  border: 1px solid var(--mail-border);
+  color: var(--mail-soft-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sumit-partial-choice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--mail-border);
+  background: color-mix(in srgb, var(--mail-soft) 55%, var(--card));
+  display: grid;
+  gap: 8px;
+}
+.sumit-partial-choice legend {
+  padding-inline: 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.sumit-partial-choice-options {
+  display: grid;
+  gap: 6px;
+}
+.sumit-partial-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-soft);
+  background: var(--card);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.sumit-partial-option input[type="radio"] {
+  margin-block-start: 3px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+.sumit-partial-option.is-selected {
+  border-color: var(--mail-border);
+  background: var(--mail-soft);
+  color: var(--mail-soft-ink);
+}
+.sumit-partial-option:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.partial-payments-box {
+  display: grid;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--mail-border);
+  background: color-mix(in srgb, var(--mail-soft) 45%, var(--card));
+}
+.partial-payments-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--mail-soft-ink);
+}
+.partial-payments-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.partial-payment-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+@media (forced-colors: active) {
+  .pay-tone-partial,
+  .sumit-partial-tag,
+  .sumit-partial-choice,
+  .sumit-partial-option.is-selected,
+  .partial-payments-box {
+    border: 1px solid CanvasText;
+  }
+  .sumit-partial-option.is-selected {
+    outline: 2px solid Highlight;
+  }
 }
 .sumit-checklist-expand-btn {
   justify-self: start;
@@ -8357,6 +8461,16 @@ input[type="checkbox"][switch].push-switch-input:focus-visible {
   font-size: 13.5px;
   font-weight: 700;
   color: var(--ink);
+}
+.balances-event-price-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.balances-event-partial-sub {
+  font-size: 11.5px;
+  color: var(--mail-soft-ink);
 }
 
 .balances-detail-footer {

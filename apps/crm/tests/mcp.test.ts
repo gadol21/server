@@ -456,6 +456,10 @@ class InMemoryCrmStore implements CrmStorePort {
     return this.getPerformance(performanceId);
   }
 
+  async autoCompletePastPerformances(): Promise<number> {
+    return 0;
+  }
+
   async createPerformance(
     data: PerformanceCreateData,
     cfg: RuntimeConfig,

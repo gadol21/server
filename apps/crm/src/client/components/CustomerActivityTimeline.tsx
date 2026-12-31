@@ -15,7 +15,11 @@ import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDateTime, fmtDateWithWeekday } from "../dateUtils.js";
 import { applyDatePreset } from "../filters.js";
 import type { IconName } from "../icons.js";
-import { PERFORMANCE_STATUS_META, performanceTitle } from "../performanceLabels.js";
+import {
+  getEffectivePerformanceStatus,
+  PERFORMANCE_STATUS_META,
+  performanceTitle,
+} from "../performanceLabels.js";
 import { clearTimelineDraft, loadTimelineDraft, saveTimelineDraft } from "../timelineDraft.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
@@ -596,7 +600,7 @@ export function CustomerActivityTimeline({
             {filteredItems.map((item) => {
               if (item.item_type === "performance") {
                 const p = item.performance;
-                const statusMeta = PERFORMANCE_STATUS_META[p.status];
+                const statusMeta = PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p)];
                 const title = performanceTitle(p, products);
                 return (
                   <li

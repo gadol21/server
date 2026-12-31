@@ -1,4 +1,9 @@
 import {
+  computeAutoEventStatus,
+  hasEventEnded,
+  resolveEffectiveEventStatus,
+} from "../shared/eventStatus.js";
+import {
   computePaymentDueDate,
   isDeferredPaymentTerms,
   normalizePaymentTerms,
@@ -8,6 +13,7 @@ import { productTracksMissingNextEvent } from "../shared/productCapabilities.js"
 import type {
   AppConfigProductSummary,
   Customer,
+  EventKind,
   PaymentSource,
   PaymentStatus,
   Performance,
@@ -86,13 +92,14 @@ export function isVocalStudent(
 
 /**
  * Returns true if an active vocal student currently has no upcoming scheduled lesson on or after today.
- * Past non-canceled lessons count as done even before manually clicked "התקיים".
+ * Past non-canceled lessons count as done automatically.
  */
 export function isStudentMissingNextLesson(
   customer: Customer,
   performances: readonly Performance[],
   products: Record<string, AppConfigProductSummary>,
   todayIso: string,
+  now?: Date,
 ): boolean {
   if (customer.status === "irrelevant") return false;
   const tracksByProduct = customer.products.some((k) =>
@@ -100,14 +107,17 @@ export function isStudentMissingNextLesson(
   );
   const hasCredits = (customer.prepaid_lesson_credits ?? 0) > 0;
   if (!tracksByProduct && !hasCredits) return false;
-  const hasUpcoming = performances.some(
-    (p) =>
-      p.customer_id === customer.id &&
-      (isVocalLessonEvent(p, products) ||
-        (p.product_key ? productTracksMissingNextEvent(products[p.product_key], p.product_key) : false)) &&
-      p.status === "scheduled" &&
-      p.event_date >= todayIso,
-  );
+  const hasUpcoming = performances.some((p) => {
+    if (p.customer_id !== customer.id) return false;
+    if (
+      !isVocalLessonEvent(p, products) &&
+      !(p.product_key ? productTracksMissingNextEvent(products[p.product_key], p.product_key) : false)
+    ) {
+      return false;
+    }
+    const status = now ? getEffectivePerformanceStatus(p, now, todayIso) : p.status;
+    return status === "scheduled" && p.event_date >= todayIso;
+  });
   return !hasUpcoming;
 }
 
@@ -123,28 +133,35 @@ export function hasLessonEnded(
   now: Date = new Date(),
   todayIso: string = localTodayIso(now),
 ): boolean {
-  if (p.status === "canceled") return false;
-  if (p.event_date < todayIso) return true;
-  if (p.event_date > todayIso) return false;
-  if (p.status === "completed") return true;
+  return hasEventEnded(p, todayIso, now.getHours() * 60 + now.getMinutes());
+}
 
-  const timeStr = p.event_time?.trim() ?? "";
-  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr);
-  if (!match) return false;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return false;
+/**
+ * Returns the live effective lifecycle status for display and filtering.
+ * Any `scheduled` event whose scheduled end time has already passed resolves to `completed`.
+ */
+export function getEffectivePerformanceStatus(
+  p: Pick<Performance, "event_date" | "event_time" | "duration_minutes" | "status" | "event_kind">,
+  now: Date = new Date(),
+  todayIso: string = localTodayIso(now),
+): PerformanceStatus {
+  return resolveEffectiveEventStatus(p, todayIso, now.getHours() * 60 + now.getMinutes());
+}
 
-  const fallbackDuration = p.event_kind === "performance" ? 60 : 45;
-  const duration =
-    typeof p.duration_minutes === "number" &&
-    Number.isFinite(p.duration_minutes) &&
-    p.duration_minutes > 0
-      ? p.duration_minutes
-      : fallbackDuration;
-  const endMinutes = hours * 60 + minutes + duration;
-  const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  return nowMinutes >= endMinutes;
+/**
+ * Computes the automatic active lifecycle status (`scheduled` or `completed`) for a given schedule.
+ */
+export function computeAutoPerformanceStatus(
+  event: {
+    event_date: string;
+    event_time: string | null | undefined;
+    duration_minutes: number | null | undefined;
+    event_kind?: EventKind;
+  },
+  now: Date = new Date(),
+  todayIso: string = localTodayIso(now),
+): "scheduled" | "completed" {
+  return computeAutoEventStatus(event, todayIso, now.getHours() * 60 + now.getMinutes());
 }
 
 /**

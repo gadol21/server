@@ -137,6 +137,7 @@ export type CrmStorePort = Pick<
   | "listPerformances"
   | "getPerformance"
   | "getPerformanceForUpdate"
+  | "autoCompletePastPerformances"
   | "createPerformance"
   | "updatePerformance"
   | "deletePerformance"
@@ -422,6 +423,7 @@ export class CrmService {
 
   async getState(): Promise<AppStateResponse> {
     await this.store.ensureSeriesHorizon();
+    await this.store.autoCompletePastPerformances();
     const [
       cfg,
       customers,
@@ -640,6 +642,7 @@ export class CrmService {
 
   async getCustomerTimeline(id: number): Promise<CustomerTimelineResponse> {
     await this.store.getCustomer(id);
+    await this.store.autoCompletePastPerformances();
     const [activities, messages, performances] = await Promise.all([
       this.store.listActivities(id),
       this.store.getMessageLog(id),
@@ -2064,32 +2067,8 @@ export class CrmService {
           continue;
         }
 
-        if (perf.event_kind === "lesson") {
-          // Scheduled/unpaid or bundle-paid scheduled lesson -> delete in CRM (refunds bundle credit & records series skip).
-          await this.store.deletePerformance(perf.id);
-          const locator = this.locatorOf(perf, cfg);
-          if (
-            this.incomeSheet.enabled &&
-            locator &&
-            (perf.payment_status ?? "unpaid") === "unpaid"
-          ) {
-            try {
-              await this.incomeSheet.deleteMatchingRows([locator]);
-            } catch (err) {
-              const cancelSheetWarn = await this.recordSheetWarning(
-                perf.customer_id,
-                `הסרת שיעור שנמחק מיומן Google (${perf.customer_name})`,
-                err,
-              );
-              if (cancelSheetWarn && !firstWarning) firstWarning = cancelSheetWarn;
-            }
-          }
-          pulledCanceled += 1;
-          continue;
-        }
-
-        // Scheduled/unpaid performance -> cancel in CRM and sync side effects.
-        // Routine user-initiated calendar cancellations sync silently (any Sheet sync error still notifies).
+        // Scheduled/unpaid or bundle-paid event -> cancel in CRM (preserves history & refunds bundle credit if any)
+        // and sync side effects. Routine user-initiated calendar cancellations sync silently (Sheet sync errors still notify).
         const canceled = await this.store.updatePerformance(perf.id, { status: "canceled" }, cfg);
         await this.store.updatePerformanceGoogleSync(perf.id, {
           google_event_id: null,
@@ -2637,6 +2616,7 @@ export class CrmService {
   // ------------------------------------------------------------ performances
   async listPerformances(filters: PerformanceListFilters = {}): Promise<Performance[]> {
     await this.store.ensureSeriesHorizon();
+    await this.store.autoCompletePastPerformances();
     return this.store.listPerformances(filters);
   }
 
@@ -2856,37 +2836,12 @@ export class CrmService {
       sheet_warning?: string;
       calendar_warning?: string;
       refunded_credit?: boolean;
-      deleted?: boolean;
     }
   > {
     const [cfg, prev] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.getPerformance(id),
     ]);
-    const effectiveKind = data.event_kind ?? prev.event_kind;
-    if (effectiveKind === "lesson" && data.status === "canceled") {
-      const delRes = await this.deletePerformance(id);
-      return {
-        ...prev,
-        status: "canceled",
-        ...(delRes.refunded_credit
-          ? {
-              payment_status: "unpaid" as const,
-              payment_source: "none" as const,
-              paid_at: null,
-              sumit_doc_id: null,
-              sumit_doc_number: null,
-              sheet_consolidated_by_doc_id: null,
-            }
-          : {}),
-        google_event_id: null,
-        google_synced_at: null,
-        deleted: true,
-        ...(delRes.sheet_warning ? { sheet_warning: delRes.sheet_warning } : {}),
-        ...(delRes.calendar_warning ? { calendar_warning: delRes.calendar_warning } : {}),
-        ...(delRes.refunded_credit ? { refunded_credit: true } : {}),
-      };
-    }
     const next = await this.store.updatePerformance(id, data, cfg);
     const refundedCredit =
       (prev.payment_status ?? "unpaid") === "paid" &&

@@ -23,6 +23,7 @@ import {
 } from "../dateUtils.js";
 import {
   computePaymentDueDate,
+  getEffectivePerformanceStatus,
   isDeferredPaymentTerms,
   PAYMENT_STATUS_META,
   PAYMENT_TERMS_LABELS,
@@ -38,6 +39,7 @@ export interface PerformancesViewProps {
   performances: readonly Performance[];
   products: Record<string, AppConfigProductSummary>;
   todayIso: string;
+  nowDate?: Date;
   monthIso: string;
   weekStartIso?: string;
   viewMode: PerformanceViewMode;
@@ -88,16 +90,21 @@ function comparePerformanceTime(a: Performance, b: Performance): number {
 
 function matchesFilters(
   p: Performance,
+  effectiveStatus: PerformanceStatus,
   kindFilter: PerfKindFilter,
   unpaidOnly: boolean,
   statusFilter: PerfStatusFilter,
   queryLower: string,
   products: Record<string, AppConfigProductSummary>,
+  hideCanceledByDefault = false,
 ): boolean {
-  if (statusFilter !== "all" && p.status !== statusFilter) return false;
+  if (hideCanceledByDefault && statusFilter !== "canceled" && effectiveStatus === "canceled") {
+    return false;
+  }
+  if (statusFilter !== "all" && effectiveStatus !== statusFilter) return false;
   if (kindFilter === "lesson" && p.event_kind !== "lesson") return false;
   if (kindFilter === "performance" && p.event_kind === "lesson") return false;
-  if (unpaidOnly && (p.status === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid")) {
+  if (unpaidOnly && (effectiveStatus === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid")) {
     return false;
   }
   if (queryLower) {
@@ -123,6 +130,7 @@ export function PerformancesView({
   performances,
   products,
   todayIso,
+  nowDate,
   monthIso,
   weekStartIso: controlledWeekStart,
   viewMode,
@@ -145,6 +153,7 @@ export function PerformancesView({
   pendingCalendarLessonsCount = 0,
   onOpenCalendarLessons,
 }: PerformancesViewProps) {
+  const refNow = nowDate ?? new Date();
   const [statusFilter, setStatusFilter] = useState<PerfStatusFilter>("all");
   const [kindFilter, setKindFilter] = useState<PerfKindFilter>("all");
   const [unpaidOnly, setUnpaidOnly] = useState(false);
@@ -239,9 +248,18 @@ export function PerformancesView({
   const filteredMonthPerformances = useMemo(
     () =>
       monthPerformancesAll.filter((p) =>
-        matchesFilters(p, kindFilter, unpaidOnly, statusFilter, queryLower, products),
+        matchesFilters(
+          p,
+          getEffectivePerformanceStatus(p, refNow, todayIso),
+          kindFilter,
+          unpaidOnly,
+          statusFilter,
+          queryLower,
+          products,
+          true,
+        ),
       ),
-    [kindFilter, monthPerformancesAll, products, queryLower, statusFilter, unpaidOnly],
+    [kindFilter, monthPerformancesAll, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly],
   );
 
   const byDate = useMemo(() => {
@@ -269,9 +287,18 @@ export function PerformancesView({
   const filteredWeekPerformances = useMemo(
     () =>
       weekPerformancesAll.filter((p) =>
-        matchesFilters(p, kindFilter, unpaidOnly, statusFilter, queryLower, products),
+        matchesFilters(
+          p,
+          getEffectivePerformanceStatus(p, refNow, todayIso),
+          kindFilter,
+          unpaidOnly,
+          statusFilter,
+          queryLower,
+          products,
+          true,
+        ),
       ),
-    [kindFilter, products, queryLower, statusFilter, unpaidOnly, weekPerformancesAll],
+    [kindFilter, products, queryLower, refNow, statusFilter, todayIso, unpaidOnly, weekPerformancesAll],
   );
 
   const weekByDate = useMemo(() => {
@@ -407,7 +434,8 @@ export function PerformancesView({
   const { upcomingList, pastOrCanceledList } = useMemo(() => {
     const allFiltered = performances
       .filter((p) => {
-        if (!matchesFilters(p, kindFilter, unpaidOnly, statusFilter, queryLower, products)) {
+        const effStatus = getEffectivePerformanceStatus(p, refNow, todayIso);
+        if (!matchesFilters(p, effStatus, kindFilter, unpaidOnly, statusFilter, queryLower, products)) {
           return false;
         }
         if (listWindow === "week") {
@@ -422,7 +450,8 @@ export function PerformancesView({
     const upcoming: Performance[] = [];
     const past: Performance[] = [];
     for (const p of allFiltered) {
-      if (p.status === "scheduled" && p.event_date >= todayIso) {
+      const effStatus = getEffectivePerformanceStatus(p, refNow, todayIso);
+      if (effStatus === "scheduled" && p.event_date >= todayIso) {
         upcoming.push(p);
       } else {
         past.push(p);
@@ -439,6 +468,7 @@ export function PerformancesView({
     performances,
     products,
     queryLower,
+    refNow,
     statusFilter,
     todayIso,
     unpaidOnly,
@@ -485,7 +515,8 @@ export function PerformancesView({
   }
 
   const renderPerformanceCard = (p: Performance) => {
-    const statusMeta = PERFORMANCE_STATUS_META[p.status];
+    const effStatus = getEffectivePerformanceStatus(p, refNow, todayIso);
+    const statusMeta = PERFORMANCE_STATUS_META[effStatus];
     const payStatus = p.payment_status ?? "unpaid";
     const payMeta = PAYMENT_STATUS_META[payStatus];
     const isLesson = p.event_kind === "lesson";
@@ -1032,7 +1063,8 @@ export function PerformancesView({
 
                     <div className="perf-cal-events">
                       {shown.map((p) => {
-                        const meta = PERFORMANCE_STATUS_META[p.status];
+                        const meta =
+                          PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
                         const isLesson = p.event_kind === "lesson";
                         const isPaid = p.payment_status === "paid";
                         const show = performanceTitle(p, products);
@@ -1163,9 +1195,10 @@ export function PerformancesView({
                           {dayPerfs.slice(0, 3).map((p) => (
                             <span
                               key={p.id}
-                              className={`perf-mobile-dot ${PERFORMANCE_STATUS_META[p.status].toneClass}${
-                                p.event_kind === "lesson" ? " is-lesson" : ""
-                              }`}
+                              className={`perf-mobile-dot ${
+                                PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)]
+                                  .toneClass
+                              }${p.event_kind === "lesson" ? " is-lesson" : ""}`}
                             />
                           ))}
                         </span>
@@ -1215,9 +1248,12 @@ export function PerformancesView({
           eventsByDate={weekByDate}
           products={products}
           todayIso={todayIso}
+          nowDate={refNow}
           selectedDayIso={selectedDayIso}
           hasActiveFilters={hasActiveFilters}
-          totalUnfilteredWeekCount={weekPerformancesAll.length}
+          totalUnfilteredWeekCount={
+            statusFilter === "canceled" ? weekPerformancesAll.length : weekStats.count
+          }
           onResetFilters={resetAllFilters}
           onSelectDayIso={(dayIso) => setSelectedDayIso(dayIso)}
           onCreateEvent={(dateIso, timeHHMM) => onCreatePerformance(dateIso, timeHHMM)}

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
+import { computeAutoEventStatus, hasEventEnded } from "../shared/eventStatus.js";
 import { normalizePaymentLinksByDuration } from "../shared/paymentLinks.js";
 import { normalizePaymentTerms } from "../shared/paymentTerms.js";
 import { receiptToPaymentSource } from "../shared/pendingReceipts.js";
@@ -57,7 +58,16 @@ import {
   DEFAULT_VOCAL_LESSON_PRODUCT,
 } from "./defaults.js";
 import * as ingest from "./ingest.js";
-import { addDaysIso, daysBetweenIso, isoWeekday, nowIso, shiftIsoDate, todayIso, todayStamp } from "./time.js";
+import {
+  addDaysIso,
+  daysBetweenIso,
+  isoWeekday,
+  localDateTimeParts,
+  nowIso,
+  shiftIsoDate,
+  todayIso,
+  todayStamp,
+} from "./time.js";
 
 export class ApiError extends Error {
   readonly code: number;
@@ -2536,6 +2546,66 @@ export class CrmStore {
     return receipt;
   }
 
+  /**
+   * Automatically transitions `scheduled` lessons and performances whose scheduled end time
+   * has passed to `completed`. Intentionally preserves `updated_at` so Google Calendar sync
+   * does not treat automatic status progression as a user schedule edit.
+   */
+  async autoCompletePastPerformances(now = new Date()): Promise<number> {
+    const { date: today, minutesOfDay } = localDateTimeParts(now, this.tz);
+    const [rows] = await this.pool.query<
+      Array<
+        RowDataPacket & {
+          id: number;
+          event_date: string;
+          event_time: string | null;
+          duration_minutes: number;
+          event_kind: EventKind;
+          status: PerformanceStatus;
+        }
+      >
+    >(
+      `SELECT id, event_date, event_time, duration_minutes, event_kind, status
+       FROM performances
+       WHERE status = 'scheduled' AND event_date <= ?`,
+      [today],
+    );
+
+    const idsToComplete: number[] = [];
+    for (const r of rows) {
+      if (
+        hasEventEnded(
+          {
+            event_date: r.event_date,
+            event_time: r.event_time,
+            duration_minutes:
+              Number(r.duration_minutes) || (r.event_kind === "performance" ? 60 : 45),
+            event_kind: r.event_kind,
+            status: r.status,
+          },
+          today,
+          minutesOfDay,
+        )
+      ) {
+        idsToComplete.push(Number(r.id));
+      }
+    }
+    if (idsToComplete.length === 0) return 0;
+
+    const placeholders = idsToComplete.map(() => "?").join(", ");
+    const [result] = await this.pool.execute<ResultSetHeader>(
+      `UPDATE performances
+       SET status = 'completed'
+       WHERE status = 'scheduled' AND id IN (${placeholders})`,
+      idsToComplete,
+    );
+    const updated = Number(result.affectedRows ?? 0);
+    if (updated > 0) {
+      console.log(`[db] auto-completed ${updated} past event(s)`);
+    }
+    return updated;
+  }
+
   async createPerformance(
     data: PerformanceCreateData,
     cfg: RuntimeConfig,
@@ -2545,6 +2615,21 @@ export class CrmStore {
       throw new ApiError("מוצר לא קיים במערכת", 400);
     }
     const eventKind = inferEventKind(productKey, data.event_kind, cfg);
+    const durationMinutes = data.duration_minutes ?? (eventKind === "lesson" ? 45 : 60);
+    const nowParts = localDateTimeParts(new Date(), this.tz);
+    const initialStatus: PerformanceStatus =
+      data.status === "canceled" || data.status === "completed"
+        ? data.status
+        : computeAutoEventStatus(
+            {
+              event_date: data.event_date,
+              event_time: data.event_time ?? null,
+              duration_minutes: durationMinutes,
+              event_kind: eventKind,
+            },
+            nowParts.date,
+            nowParts.minutesOfDay,
+          );
 
     return this.withTransaction(async (conn) => {
       const previous = await this.getCustomer(data.customer_id, conn);
@@ -2564,7 +2649,7 @@ export class CrmStore {
       let lockedReceipt: SumitReceiptRecord | null = null;
 
       if (typeof data.settle_sumit_doc_id === "number") {
-        if ((data.status ?? "scheduled") === "canceled") {
+        if (initialStatus === "canceled") {
           throw new ApiError("לא ניתן לשייך קבלה לאירוע מבוטל", 400);
         }
         if (paymentStatus !== "unpaid") {
@@ -2589,7 +2674,7 @@ export class CrmStore {
       if (
         usesPrepaidCredits &&
         paymentStatus === "unpaid" &&
-        (data.status ?? "scheduled") !== "canceled"
+        initialStatus !== "canceled"
       ) {
         const consumed = await this.consumeOnePrepaidCredit(data.customer_id, conn);
         if (consumed) {
@@ -2614,10 +2699,10 @@ export class CrmStore {
           eventKind,
           data.event_date,
           data.event_time ?? null,
-          data.duration_minutes ?? (eventKind === "lesson" ? 45 : 60),
+          durationMinutes,
           data.location ?? "",
           data.price_ils ?? null,
-          data.status ?? "scheduled",
+          initialStatus,
           data.notes ?? "",
           data.skip_automations ? 1 : 0,
           reminderFlags.combined ? 1 : 0,
@@ -2724,9 +2809,54 @@ export class CrmStore {
         updates.push("price_ils = ?");
         values.push(data.price_ils);
       }
-      if (data.status !== undefined) {
+      const nextKind: EventKind =
+        data.event_kind ??
+        (data.product_key !== undefined
+          ? inferEventKind(data.product_key, undefined, cfg)
+          : existing.event_kind ?? "performance");
+      const nextDate = data.event_date ?? existing.event_date;
+      const nextTime = data.event_time !== undefined ? data.event_time : existing.event_time;
+      const nextDuration = data.duration_minutes ?? existing.duration_minutes;
+      const scheduleTimeChanged =
+        data.event_date !== undefined ||
+        data.event_time !== undefined ||
+        data.duration_minutes !== undefined;
+
+      let resolvedStatus: PerformanceStatus | undefined;
+      if (data.status === "canceled" || data.status === "completed") {
+        resolvedStatus = data.status;
+      } else if (data.status === "scheduled") {
+        const nowParts = localDateTimeParts(new Date(), this.tz);
+        resolvedStatus = computeAutoEventStatus(
+          {
+            event_date: nextDate,
+            event_time: nextTime,
+            duration_minutes: nextDuration,
+            event_kind: nextKind,
+          },
+          nowParts.date,
+          nowParts.minutesOfDay,
+        );
+      } else if (existing.status !== "canceled" && scheduleTimeChanged) {
+        const nowParts = localDateTimeParts(new Date(), this.tz);
+        const autoStatus = computeAutoEventStatus(
+          {
+            event_date: nextDate,
+            event_time: nextTime,
+            duration_minutes: nextDuration,
+            event_kind: nextKind,
+          },
+          nowParts.date,
+          nowParts.minutesOfDay,
+        );
+        if (autoStatus !== existing.status) {
+          resolvedStatus = autoStatus;
+        }
+      }
+
+      if (resolvedStatus !== undefined) {
         updates.push("status = ?");
-        values.push(data.status);
+        values.push(resolvedStatus);
       }
       if (data.notes !== undefined) {
         updates.push("notes = ?");
@@ -2761,7 +2891,7 @@ export class CrmStore {
       // Refund prepaid bundle credit when canceling a bundle-paid lesson so credits are never lost.
       const cancelingBundleLesson =
         existing.status !== "canceled" &&
-        data.status === "canceled" &&
+        resolvedStatus === "canceled" &&
         existing.payment_status === "paid" &&
         existing.payment_source === "bundle";
 
@@ -2970,7 +3100,8 @@ export class CrmStore {
 
     const createdIds: number[] = [];
     const createdAt = nowIso(this.tz);
-    const today = todayIso(this.tz);
+    const nowParts = localDateTimeParts(new Date(), this.tz);
+    const today = nowParts.date;
     let pendingReceiptForFirst = initialSumitReceipt ?? null;
 
     while (cursor <= effectiveEnd) {
@@ -3009,6 +3140,16 @@ export class CrmStore {
             : series.payment_reminders_enabled;
         const combinedEnabled = beforeEnabled || afterEnabled;
         const seriesPaymentTerms = normalizePaymentTerms(series.payment_terms);
+        const occurrenceStatus = computeAutoEventStatus(
+          {
+            event_date: cursor,
+            event_time: series.event_time,
+            duration_minutes: series.duration_minutes,
+            event_kind: seriesEventKind,
+          },
+          nowParts.date,
+          nowParts.minutesOfDay,
+        );
 
         const [res] = await conn.execute<ResultSetHeader>(
           `INSERT INTO performances
@@ -3017,7 +3158,7 @@ export class CrmStore {
              payment_reminders_enabled, payment_reminder_before_enabled, payment_reminder_after_enabled,
              payment_status, payment_source, payment_terms, paid_at, sumit_doc_id, sumit_doc_number,
              sheet_consolidated_by_doc_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'scheduled', ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           [
             series.customer_id,
             series.product_key,
@@ -3027,6 +3168,7 @@ export class CrmStore {
             series.duration_minutes,
             series.location,
             series.price_ils,
+            occurrenceStatus,
             series.notes,
             series.id,
             cursor,
@@ -3278,7 +3420,7 @@ export class CrmStore {
         ],
       );
 
-      // Select unmodified future unpaid scheduled occurrences from fromDate onward,
+      // Select unmodified unpaid non-canceled occurrences from fromDate onward,
       // plus the anchor occurrence at fromDate itself even if it was previously customized.
       const [rows] = await conn.query<PerformanceRow[]>(
         `SELECT p.*,
@@ -3292,7 +3434,7 @@ export class CrmStore {
          INNER JOIN leads l ON l.id = p.lead_id
          WHERE p.series_id = ?
            AND p.event_date >= ?
-           AND p.status = 'scheduled'
+           AND p.status != 'canceled'
            AND p.payment_status = 'unpaid'
            AND (p.series_exception = 0 OR p.event_date = ?)
          ORDER BY p.event_date ASC`,
@@ -3302,6 +3444,7 @@ export class CrmStore {
       const previousSnapshots = new Map<number, Performance>();
       const updatedIds: number[] = [];
       const removedPerformances: Performance[] = [];
+      const nowParts = localDateTimeParts(new Date(), this.tz);
 
       for (const row of rows) {
         const prev = rowToPerformance(row);
@@ -3320,11 +3463,22 @@ export class CrmStore {
           continue;
         }
 
+        const nextOccStatus = computeAutoEventStatus(
+          {
+            event_date: shiftedDate,
+            event_time: nextTime,
+            duration_minutes: nextDuration,
+            event_kind: prev.event_kind,
+          },
+          nowParts.date,
+          nowParts.minutesOfDay,
+        );
+
         previousSnapshots.set(prev.id, prev);
         await conn.execute(
           `UPDATE performances
            SET product_key = ?, event_date = ?, series_original_date = ?, series_exception = 0,
-               event_time = ?, duration_minutes = ?, location = ?, price_ils = ?, notes = ?,
+               event_time = ?, duration_minutes = ?, location = ?, price_ils = ?, status = ?, notes = ?,
                payment_terms = ?, payment_reminders_enabled = ?, payment_reminder_before_enabled = ?,
                payment_reminder_after_enabled = ?, updated_at = ?
            WHERE id = ?`,
@@ -3336,6 +3490,7 @@ export class CrmStore {
             nextDuration,
             nextLocation,
             nextPrice,
+            nextOccStatus,
             nextNotes,
             nextPaymentTerms,
             nextReminders.combined ? 1 : 0,
@@ -3368,9 +3523,9 @@ export class CrmStore {
   }
 
   /**
-   * "Cancel/delete this occurrence onwards": ends the series before `fromDate`, deletes all future
-   * unpaid (and auto-consumed prepaid bundle) scheduled occurrences on or after `fromDate`,
-   * refunds canceled bundle credits back to the student, and keeps individually paid/completed history intact.
+   * "Cancel/delete this occurrence onwards": ends the series before `fromDate`, deletes all non-canceled
+   * unpaid (and auto-consumed prepaid bundle) occurrences on or after `fromDate`,
+   * refunds canceled bundle credits back to the student, and keeps individually paid and prior history intact.
    */
   async cancelRecurringSeriesFromDate(
     seriesId: number,
@@ -3406,7 +3561,7 @@ export class CrmStore {
          INNER JOIN leads l ON l.id = p.lead_id
          WHERE p.series_id = ?
            AND p.event_date >= ?
-           AND p.status = 'scheduled'
+           AND p.status != 'canceled'
            AND (p.payment_status = 'unpaid' OR (p.payment_status = 'paid' AND p.payment_source = 'bundle'))
          ORDER BY p.event_date ASC`,
         [seriesId, fromDate],

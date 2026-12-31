@@ -1977,7 +1977,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(l1.payment_source).toBe("bundle");
     expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(2);
 
-    // Cancel l1 -> deletes lesson AND refunds +1 credit (back to 3), so double-refund cannot happen
+    // Cancel l1 -> soft-cancels lesson (keeps history record) AND refunds +1 credit (back to 3)
     const cancelL1Res = await app.request(`/api/performances/${l1.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -1986,18 +1986,21 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(cancelL1Res.status).toBe(200);
     const canceledL1 = (await cancelL1Res.json()) as Performance & {
       refunded_credit?: boolean;
-      deleted?: boolean;
     };
-    expect(canceledL1.deleted).toBe(true);
+    expect(canceledL1.status).toBe("canceled");
     expect(canceledL1.refunded_credit).toBe(true);
     expect(canceledL1.payment_status).toBe("unpaid");
     expect(canceledL1.payment_source).toBe("none");
     expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
-    expect((await store.listPerformances({ customerId: student.id })).find((p) => p.id === l1.id)).toBeUndefined();
+    expect((await store.listPerformances({ customerId: student.id })).find((p) => p.id === l1.id)?.status).toBe(
+      "canceled",
+    );
 
-    // Deleting already-deleted l1 returns 404 and must NOT double-refund!
+    // Permanently deleting already-canceled l1 succeeds (200) and must NOT double-refund!
     const delCanceledRes = await app.request(`/api/performances/${l1.id}`, { method: "DELETE" });
-    expect(delCanceledRes.status).toBe(404);
+    expect(delCanceledRes.status).toBe(200);
+    const delCanceledBody = (await delCanceledRes.json()) as { ok: boolean; refunded_credit?: boolean };
+    expect(delCanceledBody.refunded_credit).toBeUndefined();
     expect((await store.getCustomer(student.id)).prepaid_lesson_credits).toBe(3);
 
     // 2. Create l2 (consumes 1 -> 2 left) and delete directly -> refunds +1 (back to 3)
@@ -3613,6 +3616,120 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     });
     expect(unsnoozeRes.status).toBe(200);
     expect(((await unsnoozeRes.json()) as Performance).payment_reminder_snoozed_until).toBeNull();
+  });
+
+  it("auto-completes past lessons & performances, updates status on reschedule, and preserves canceled history on cancel/restore", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "תמר אבני",
+        phone: "052-8881122",
+        products: ["vocal_lesson", "sing_along"],
+      }),
+    });
+    expect(custRes.status).toBe(200);
+    const customer = (await custRes.json()) as Customer;
+
+    const pastDate = "2025-05-10";
+    const futureDate = "2099-05-10";
+
+    // 1. Creating a backdated lesson automatically marks it completed
+    const backdatedRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "lesson",
+        product_key: "vocal_lesson",
+        event_date: pastDate,
+        event_time: "17:00",
+        duration_minutes: 45,
+        price_ils: 200,
+      }),
+    });
+    expect(backdatedRes.status).toBe(201);
+    const backdated = ((await backdatedRes.json()) as { performance: Performance }).performance;
+    expect(backdated.status).toBe("completed");
+
+    // 2. Rescheduling a completed event into the future automatically reverts it to scheduled
+    const rescheduledFutureRes = await app.request(`/api/performances/${backdated.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_date: futureDate, event_time: "18:00" }),
+    });
+    expect(rescheduledFutureRes.status).toBe(200);
+    expect(((await rescheduledFutureRes.json()) as Performance).status).toBe("scheduled");
+
+    // 3. Create future lesson & future performance, then run autoCompletePastPerformances with a future `now`
+    const futurePerfRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        event_kind: "performance",
+        product_key: "sing_along",
+        event_date: futureDate,
+        event_time: "20:00",
+        duration_minutes: 60,
+        price_ils: 3500,
+      }),
+    });
+    expect(futurePerfRes.status).toBe(201);
+    const futurePerf = ((await futurePerfRes.json()) as { performance: Performance }).performance;
+    expect(futurePerf.status).toBe("scheduled");
+    expect(futurePerf.updated_at).toBeNull();
+
+    // At 2099-05-10 19:30 Asia/Jerusalem (16:30 UTC in May DST):
+    // lesson (18:00-18:45) has ended -> completed; performance (20:00-21:00) has NOT ended -> still scheduled
+    const completedCount1 = await store.autoCompletePastPerformances(
+      new Date("2099-05-10T16:30:00Z"),
+    );
+    expect(completedCount1).toBe(1);
+    expect((await store.getPerformance(backdated.id)).status).toBe("completed");
+    expect((await store.getPerformance(futurePerf.id)).status).toBe("scheduled");
+
+    // At 2099-05-10 21:05 Asia/Jerusalem (18:05 UTC): performance has now ended -> completed (without bumping updated_at!)
+    const completedCount2 = await store.autoCompletePastPerformances(
+      new Date("2099-05-10T18:05:00Z"),
+    );
+    expect(completedCount2).toBe(1);
+    const autoCompletedPerf = await store.getPerformance(futurePerf.id);
+    expect(autoCompletedPerf.status).toBe("completed");
+    expect(autoCompletedPerf.updated_at).toBeNull();
+
+    // 4. Soft-cancel preserves record, removes unpaid Sheet row; restore resolves status by schedule
+    const cancelRes = await app.request(`/api/performances/${backdated.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "canceled" }),
+    });
+    expect(cancelRes.status).toBe(200);
+    expect(((await cancelRes.json()) as Performance).status).toBe("canceled");
+    expect((await store.getPerformance(backdated.id)).status).toBe("canceled");
+
+    // Restore future canceled lesson -> scheduled
+    const restoreFutureRes = await app.request(`/api/performances/${backdated.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "scheduled" }),
+    });
+    expect(restoreFutureRes.status).toBe(200);
+    expect(((await restoreFutureRes.json()) as Performance).status).toBe("scheduled");
+
+    // Move back to past, cancel, and restore -> automatically resolves to completed
+    await app.request(`/api/performances/${backdated.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_date: pastDate, status: "canceled" }),
+    });
+    const restorePastRes = await app.request(`/api/performances/${backdated.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "scheduled" }),
+    });
+    expect(restorePastRes.status).toBe(200);
+    expect(((await restorePastRes.json()) as Performance).status).toBe("completed");
   });
 });
 

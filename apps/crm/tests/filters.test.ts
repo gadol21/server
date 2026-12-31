@@ -8,6 +8,8 @@ import {
   type TableFilters,
 } from "../src/client/filters.js";
 import {
+  computeAutoPerformanceStatus,
+  getEffectivePerformanceStatus,
   groupUnpaidEndedVocalLessons,
   hasLessonEnded,
   isUnpaidEndedVocalLesson,
@@ -501,5 +503,43 @@ describe("Unpaid ended vocal lessons detection", () => {
     expect(Array.from(grouped.keys()).sort((a, b) => a - b)).toEqual([10, 15]);
     expect(grouped.get(10)?.map((p) => p.id)).toEqual([10, 11]);
     expect(grouped.get(15)?.map((p) => p.id)).toEqual([16]);
+  });
+
+  it("resolves effective and automatic status for lessons and performances based on end time", () => {
+    const now1045 = new Date(2026, 11, 26, 10, 45);
+    const now1044 = new Date(2026, 11, 26, 10, 44);
+
+    const endedLesson = makeLesson({
+      id: 1,
+      customer_id: 1,
+      event_date: "2026-12-26",
+      event_time: "10:00",
+      duration_minutes: 45,
+      status: "scheduled",
+    });
+    expect(getEffectivePerformanceStatus(endedLesson, now1044)).toBe("scheduled");
+    expect(getEffectivePerformanceStatus(endedLesson, now1045)).toBe("completed");
+
+    const canceledPast = makeLesson({
+      id: 2,
+      customer_id: 1,
+      event_date: "2026-12-20",
+      event_time: "10:00",
+      status: "canceled",
+    });
+    expect(getEffectivePerformanceStatus(canceledPast, now1045)).toBe("canceled");
+
+    expect(
+      computeAutoPerformanceStatus(
+        { event_date: "2026-12-26", event_time: "10:00", duration_minutes: 60, event_kind: "performance" },
+        now1045,
+      ),
+    ).toBe("scheduled");
+    expect(
+      computeAutoPerformanceStatus(
+        { event_date: "2026-12-26", event_time: "09:45", duration_minutes: 60, event_kind: "performance" },
+        now1045,
+      ),
+    ).toBe("completed");
   });
 });

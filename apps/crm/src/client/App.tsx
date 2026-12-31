@@ -63,6 +63,7 @@ import {
 } from "./filters.js";
 import {
   computePaymentDueDate,
+  getEffectivePerformanceStatus,
   groupUnpaidOverdueEvents,
   isStudentMissingNextLesson,
   isVocalStudent,
@@ -481,12 +482,12 @@ function CrmWorkspace() {
       performances
         .filter(
           (p) =>
-            p.status === "scheduled" &&
+            getEffectivePerformanceStatus(p, nowDate, todayIso) === "scheduled" &&
             p.event_date >= todayIso &&
             p.event_date <= upcomingEndIso,
         )
         .sort((a, b) => a.event_date.localeCompare(b.event_date)),
-    [performances, todayIso, upcomingEndIso],
+    [nowDate, performances, todayIso, upcomingEndIso],
   );
 
   const drawerPerformances = useMemo(
@@ -1342,6 +1343,7 @@ function CrmWorkspace() {
                   performances={performances}
                   products={config.products}
                   todayIso={todayIso}
+                  nowDate={nowDate}
                   monthIso={calendarMonth}
                   weekStartIso={calendarWeekStart}
                   viewMode={perfView}

@@ -1,9 +1,11 @@
+import { computePaymentDueDate, normalizePaymentTerms } from "./paymentTerms.js";
 import {
   MANUAL_RECEIPT_DOC_ID_BASE,
   type Customer,
   type ManualPaymentMethod,
   type PaymentSource,
   type Performance,
+  type SumitAiSuggestion,
   type SumitReceiptItem,
   type SumitReceiptRecord,
 } from "./types.js";
@@ -375,4 +377,272 @@ export function sliceReceiptEventsForDisplay<
     pastCount,
   };
 }
+
+function daysBetweenIsoDates(fromIso: string, toIso: string): number {
+  const fromMs = Date.parse(`${fromIso.trim()}T00:00:00Z`);
+  const toMs = Date.parse(`${toIso.trim()}T00:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return Number.POSITIVE_INFINITY;
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
+function sumPositiveEventPrices(events: readonly Pick<Performance, "price_ils">[]): number | null {
+  if (events.length === 0) return null;
+  let total = 0;
+  for (const ev of events) {
+    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) {
+      return null;
+    }
+    total += ev.price_ils;
+  }
+  return total;
+}
+
+function previousMonthIsoPrefix(isoDate: string): string | null {
+  const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(isoDate.trim());
+  if (!m) return null;
+  let year = Number.parseInt(m[1]!, 10);
+  let month = Number.parseInt(m[2]!, 10) - 1;
+  if (month <= 0) {
+    month = 12;
+    year -= 1;
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+}
+
+function formatIlsSummary(amount: number): string {
+  const rounded = Math.round(amount * 100) / 100;
+  return `₪${Number.isInteger(rounded) ? rounded.toLocaleString("he-IL") : rounded.toFixed(2)}`;
+}
+
+export interface DeterministicManualReceiptInput {
+  doc_date: string;
+  amount_ils: number;
+  customer_id?: number | null;
+  customer_name?: string;
+  customer_phone?: string | null;
+  customer_email?: string | null;
+  description?: string;
+  items?: readonly Pick<SumitReceiptItem, "name" | "quantity">[];
+}
+
+/**
+ * Pure deterministic receipt-to-lessons matcher shared between client (`ManualReceiptForm`) and
+ * server (`sumitCorrelator` / `CrmService.suggestManualReceiptMatch`).
+ *
+ * Returns a `high`-confidence suggestion when code can match unambiguously (exact 1:1 lesson/event,
+ * all passed unpaid lessons summing to the receipt, or full/same/previous calendar month summing
+ * to the receipt), a `medium`-confidence suggestion for ambiguous/FIFO cases, or `null` when
+ * AI / manual selection is needed.
+ */
+export function suggestDeterministicManualReceiptMatch(
+  input: DeterministicManualReceiptInput,
+  customers: readonly MatchableCustomer[],
+  openUnpaidEvents: readonly Performance[],
+): SumitAiSuggestion | null {
+  const docDate = input.doc_date.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(docDate)) return null;
+  if (!Number.isFinite(input.amount_ils) || input.amount_ils <= 0) return null;
+
+  const description = (input.description ?? "").trim();
+  const items = input.items ?? (description ? [{ name: description, quantity: 1 }] : []);
+  if (looksLikeBundleReceiptContent({ description, items })) return null;
+
+  let targetCustomer: MatchableCustomer | null = null;
+  if (input.customer_id !== undefined && input.customer_id !== null) {
+    targetCustomer = customers.find((c) => c.id === input.customer_id) ?? null;
+  } else {
+    const rPhone = normalizePendingReceiptPhone(input.customer_phone);
+    const rEmail = normalizePendingReceiptEmail(input.customer_email);
+    const rName = normalizePendingReceiptText(input.customer_name);
+    if (rPhone || rEmail || rName) {
+      const matched = customers.filter((c) => {
+        if (
+          rPhone &&
+          (normalizePendingReceiptPhone(c.phone) === rPhone ||
+            normalizePendingReceiptPhone(c.payer_phone) === rPhone)
+        ) {
+          return true;
+        }
+        if (
+          rEmail &&
+          (normalizePendingReceiptEmail(c.email) === rEmail ||
+            normalizePendingReceiptEmail(c.payer_email) === rEmail)
+        ) {
+          return true;
+        }
+        if (rName) {
+          if (normalizePendingReceiptText(c.full_name) === rName) return true;
+          if (c.payer_name && normalizePendingReceiptText(c.payer_name) === rName) return true;
+          if (c.organization && normalizePendingReceiptText(c.organization) === rName) return true;
+        }
+        return false;
+      });
+      if (matched.length === 1) {
+        targetCustomer = matched[0]!;
+      }
+    }
+  }
+  if (!targetCustomer) return null;
+
+  const amountIls = input.amount_ils;
+  const matchesAmount = (sum: number | null): boolean =>
+    sum !== null && Math.abs(sum - amountIls) <= 0.5;
+
+  const customerAllOpen = sortEventsForReceiptMatching(
+    openUnpaidEvents.filter(
+      (e) =>
+        e.customer_id === targetCustomer.id &&
+        e.status !== "canceled" &&
+        (e.payment_status ?? "unpaid") === "unpaid",
+    ),
+  );
+  if (customerAllOpen.length === 0) return null;
+
+  // 1. Exact 1:1 deterministic match within the event / payment-terms window
+  const exactCandidates = customerAllOpen.filter((p) => {
+    if (p.price_ils === null || Math.abs(p.price_ils - amountIls) > 0.5) return false;
+    const terms = normalizePaymentTerms(p.payment_terms);
+    if (terms === "same_day") {
+      return Math.abs(daysBetweenIsoDates(p.event_date, docDate)) <= 14;
+    }
+    const dueDate = computePaymentDueDate(p.event_date, terms);
+    return (
+      daysBetweenIsoDates(p.event_date, docDate) >= -14 &&
+      daysBetweenIsoDates(dueDate, docDate) <= 14
+    );
+  });
+
+  const canAutoPickSingle =
+    exactCandidates.length === 1 ||
+    (exactCandidates.length > 1 && exactCandidates.every((e) => e.event_kind === "lesson"));
+
+  if (canAutoPickSingle) {
+    const candidate = exactCandidates[0]!;
+    const hasOverdueUnpaidLesson =
+      candidate.event_kind === "lesson" &&
+      customerAllOpen.some(
+        (p) =>
+          p.event_kind === "lesson" &&
+          daysBetweenIsoDates(computePaymentDueDate(p.event_date, p.payment_terms), docDate) > 14,
+      );
+    const otherRecent = customerAllOpen.filter((p) => {
+      if (p.id === candidate.id || p.price_ils === null || p.price_ils <= 0) return false;
+      const terms = normalizePaymentTerms(p.payment_terms);
+      if (terms === "same_day") {
+        return Math.abs(daysBetweenIsoDates(p.event_date, docDate)) <= 31;
+      }
+      const dueDate = computePaymentDueDate(p.event_date, terms);
+      return (
+        daysBetweenIsoDates(p.event_date, docDate) >= -14 &&
+        daysBetweenIsoDates(dueDate, docDate) <= 31
+      );
+    });
+    const otherMultiSumMatches =
+      otherRecent.length >= 2 &&
+      Math.abs(otherRecent.reduce((acc, e) => acc + (e.price_ils ?? 0), 0) - amountIls) <= 0.5;
+
+    if (!hasOverdueUnpaidLesson && !otherMultiSumMatches) {
+      const kindLabel = candidate.event_kind === "lesson" ? "שיעור" : "אירוע";
+      return {
+        action: "match_events",
+        customer_id: candidate.customer_id,
+        performance_ids: [candidate.id],
+        bundle_lesson_count: null,
+        confidence: "high",
+        reason: `התאמה מדויקת ל${kindLabel} מתאריך ${candidate.event_date} (${formatIlsSummary(candidate.price_ils ?? amountIls)})`,
+      };
+    }
+  }
+
+  const customerPastEvents = customerAllOpen.filter((e) => e.event_date <= docDate);
+
+  // 2a. All passed/up-to-date unpaid events sum exactly to the receipt amount
+  if (matchesAmount(sumPositiveEventPrices(customerPastEvents))) {
+    const count = customerPastEvents.length;
+    return {
+      action: "match_events",
+      customer_id: targetCustomer.id,
+      performance_ids: customerPastEvents.map((e) => e.id),
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason:
+        count === 1
+          ? `נמצא מפגש פתוח אחד עד תאריך הקבלה (${customerPastEvents[0]!.event_date}) התואם בדיוק לסכום (${formatIlsSummary(amountIls)})`
+          : `נמצאו ${count} מפגשים פתוחים עד תאריך הקבלה שסכומם תואם בדיוק לסכום הקבלה (${formatIlsSummary(amountIls)})`,
+    };
+  }
+
+  const hasDescriptionHint = description.length > 0;
+
+  // 2b. Full calendar month of the receipt (including any remaining lessons later in that same month)
+  const docMonth = docDate.slice(0, 7);
+  const fullMonthEvents = customerAllOpen.filter((e) => e.event_date.startsWith(docMonth));
+  if (fullMonthEvents.length > 0 && matchesAmount(sumPositiveEventPrices(fullMonthEvents))) {
+    return {
+      action: "match_events",
+      customer_id: targetCustomer.id,
+      performance_ids: fullMonthEvents.map((e) => e.id),
+      bundle_lesson_count: null,
+      confidence: hasDescriptionHint ? "medium" : "high",
+      reason: `נמצאו ${fullMonthEvents.length} מפגשים פתוחים בחודש ${docMonth} שסכומם תואם לסכום הקבלה (${formatIlsSummary(amountIls)})`,
+    };
+  }
+
+  const sameMonthPastEvents = customerPastEvents.filter((e) => e.event_date.startsWith(docMonth));
+  if (
+    sameMonthPastEvents.length > 0 &&
+    sameMonthPastEvents.length !== fullMonthEvents.length &&
+    matchesAmount(sumPositiveEventPrices(sameMonthPastEvents))
+  ) {
+    return {
+      action: "match_events",
+      customer_id: targetCustomer.id,
+      performance_ids: sameMonthPastEvents.map((e) => e.id),
+      bundle_lesson_count: null,
+      confidence: hasDescriptionHint ? "medium" : "high",
+      reason: `נמצאו ${sameMonthPastEvents.length} מפגשים פתוחים מחודש ${docMonth} עד תאריך הקבלה שסכומם תואם לסכום הקבלה (${formatIlsSummary(amountIls)})`,
+    };
+  }
+
+  const dayOfMonth = Number.parseInt(docDate.slice(8, 10), 10);
+  if (Number.isFinite(dayOfMonth) && dayOfMonth <= 15) {
+    const prevMonth = previousMonthIsoPrefix(docDate);
+    if (prevMonth) {
+      const prevMonthEvents = customerPastEvents.filter((e) => e.event_date.startsWith(prevMonth));
+      if (prevMonthEvents.length > 0 && matchesAmount(sumPositiveEventPrices(prevMonthEvents))) {
+        return {
+          action: "match_events",
+          customer_id: targetCustomer.id,
+          performance_ids: prevMonthEvents.map((e) => e.id),
+          bundle_lesson_count: null,
+          confidence: hasDescriptionHint ? "medium" : "high",
+          reason: `נמצאו ${prevMonthEvents.length} מפגשים פתוחים מחודש ${prevMonth} שסכומם תואם לסכום הקבלה (${formatIlsSummary(amountIls)})`,
+        };
+      }
+    }
+  }
+
+  // 2c. Oldest chronological FIFO prefix summing to the receipt amount (medium confidence)
+  const fifoPrefix: Performance[] = [];
+  let runningSum = 0;
+  for (const ev of customerPastEvents) {
+    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) break;
+    runningSum += ev.price_ils;
+    fifoPrefix.push(ev);
+    if (Math.abs(runningSum - amountIls) <= 0.5) {
+      return {
+        action: "match_events",
+        customer_id: targetCustomer.id,
+        performance_ids: fifoPrefix.map((e) => e.id),
+        bundle_lesson_count: null,
+        confidence: "medium",
+        reason: `נבחרו ${fifoPrefix.length} המפגשים הפתוחים המוקדמים ביותר שסכומם תואם לסכום הקבלה (${formatIlsSummary(amountIls)})`,
+      };
+    }
+    if (runningSum > amountIls + 0.5) break;
+  }
+
+  return null;
+}
+
 

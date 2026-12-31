@@ -1,7 +1,7 @@
 import { computePaymentDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
 import {
   looksLikeBundleReceiptContent,
-  sortEventsForReceiptMatching,
+  suggestDeterministicManualReceiptMatch,
 } from "../shared/pendingReceipts.js";
 import type {
   Customer,
@@ -221,40 +221,9 @@ export function findDeterministicMatch(
   };
 }
 
-function sumPositivePrices(events: readonly Performance[]): number | null {
-  if (events.length === 0) return null;
-  let total = 0;
-  for (const ev of events) {
-    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) {
-      return null;
-    }
-    total += ev.price_ils;
-  }
-  return total;
-}
-
-function previousMonthPrefix(isoDate: string): string | null {
-  const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(isoDate.trim());
-  if (!m) return null;
-  let year = Number.parseInt(m[1]!, 10);
-  let month = Number.parseInt(m[2]!, 10) - 1;
-  if (month <= 0) {
-    month = 12;
-    year -= 1;
-  }
-  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
-}
-
-function formatIlsInline(amount: number): string {
-  const rounded = Math.round(amount * 100) / 100;
-  return `₪${Number.isInteger(rounded) ? rounded.toLocaleString("he-IL") : rounded.toFixed(2)}`;
-}
-
 /**
  * Produces an interactive deterministic match suggestion for a manual receipt (always reviewed by
- * the user before saving). Handles 1:1 exact matches via `findDeterministicMatch` as well as
- * multi-lesson postpaid settlements (all passed unpaid lessons, same/previous month unpaid lessons,
- * or oldest chronological FIFO prefix summing to the receipt amount).
+ * the user before saving), delegating to the shared client/server matcher in `pendingReceipts.ts`.
  */
 export function findDeterministicReceiptSuggestion(
   receipt: IncomingSumitReceipt,
@@ -265,142 +234,20 @@ export function findDeterministicReceiptSuggestion(
   } = {},
 ): SumitAiSuggestion | null {
   if (receipt.is_credit || receipt.total_agorot <= 0) return null;
-  if (looksLikeBundleReceipt(receipt)) return null;
-
-  const explicitCustomer =
-    opts.explicitCustomerId !== undefined && opts.explicitCustomerId !== null
-      ? customers.find((c) => c.id === opts.explicitCustomerId) ?? null
-      : null;
-
-  const scopedCustomers = explicitCustomer ? [explicitCustomer] : customers;
-  const scopedEvents = openUnpaidEvents.filter(
-    (e) =>
-      e.status !== "canceled" &&
-      (e.payment_status ?? "unpaid") === "unpaid" &&
-      (!explicitCustomer || e.customer_id === explicitCustomer.id),
+  return suggestDeterministicManualReceiptMatch(
+    {
+      doc_date: receipt.date,
+      amount_ils: receipt.total_agorot / 100,
+      customer_id: opts.explicitCustomerId ?? null,
+      customer_name: receipt.customer,
+      customer_phone: receipt.customer_phone ?? null,
+      customer_email: receipt.customer_email ?? null,
+      description: receipt.description ?? "",
+      items: receipt.items,
+    },
+    customers,
+    openUnpaidEvents,
   );
-
-  // 1. Exact 1:1 deterministic match
-  const det = findDeterministicMatch(receipt, scopedCustomers, scopedEvents);
-  if (det.matched && det.performance) {
-    const ev = det.performance;
-    const kindLabel = ev.event_kind === "lesson" ? "שיעור" : "אירוע";
-    return {
-      action: "match_events",
-      customer_id: ev.customer_id,
-      performance_ids: [ev.id],
-      bundle_lesson_count: null,
-      confidence: "high",
-      reason: `התאמה מדויקת ל${kindLabel} מתאריך ${ev.event_date} (${formatIlsInline(ev.price_ils ?? receipt.total_agorot / 100)})`,
-    };
-  }
-
-  // 2. Multi-event / postpaid settlement match for a single resolved customer
-  const targetCustomer =
-    explicitCustomer ??
-    (det.customer_id !== null ? customers.find((c) => c.id === det.customer_id) ?? null : null);
-  if (!targetCustomer) return null;
-
-  const receiptShekels = receipt.total_agorot / 100;
-  const matchesAmount = (sum: number | null): boolean =>
-    sum !== null && Math.abs(sum - receiptShekels) <= 0.5;
-
-  const customerAllOpen = sortEventsForReceiptMatching(
-    scopedEvents.filter((e) => e.customer_id === targetCustomer.id),
-  );
-  if (customerAllOpen.length === 0) return null;
-
-  const customerPastEvents = customerAllOpen.filter((e) => e.event_date <= receipt.date);
-
-  // 2a. All passed/up-to-date unpaid events sum exactly to the receipt amount
-  const allPastSum = sumPositivePrices(customerPastEvents);
-  if (matchesAmount(allPastSum)) {
-    const count = customerPastEvents.length;
-    return {
-      action: "match_events",
-      customer_id: targetCustomer.id,
-      performance_ids: customerPastEvents.map((e) => e.id),
-      bundle_lesson_count: null,
-      confidence: "high",
-      reason:
-        count === 1
-          ? `נמצא מפגש פתוח אחד עד תאריך הקבלה (${customerPastEvents[0]!.event_date}) התואם בדיוק לסכום (${formatIlsInline(receiptShekels)})`
-          : `נמצאו ${count} מפגשים פתוחים עד תאריך הקבלה שסכומם תואם בדיוק לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
-    };
-  }
-
-  const hasDescriptionHint = Boolean(receipt.description && receipt.description.trim().length > 0);
-
-  // 2b. Full calendar month of the receipt (including any remaining lessons later in that same month)
-  // — handles monthly payments received a few days before month-end.
-  const docMonth = receipt.date.slice(0, 7);
-  const fullMonthEvents = customerAllOpen.filter((e) => e.event_date.startsWith(docMonth));
-  if (fullMonthEvents.length > 0 && matchesAmount(sumPositivePrices(fullMonthEvents))) {
-    return {
-      action: "match_events",
-      customer_id: targetCustomer.id,
-      performance_ids: fullMonthEvents.map((e) => e.id),
-      bundle_lesson_count: null,
-      confidence: hasDescriptionHint ? "medium" : "high",
-      reason: `נמצאו ${fullMonthEvents.length} מפגשים פתוחים בחודש ${docMonth} שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
-    };
-  }
-
-  const sameMonthPastEvents = customerPastEvents.filter((e) => e.event_date.startsWith(docMonth));
-  if (
-    sameMonthPastEvents.length > 0 &&
-    sameMonthPastEvents.length !== fullMonthEvents.length &&
-    matchesAmount(sumPositivePrices(sameMonthPastEvents))
-  ) {
-    return {
-      action: "match_events",
-      customer_id: targetCustomer.id,
-      performance_ids: sameMonthPastEvents.map((e) => e.id),
-      bundle_lesson_count: null,
-      confidence: hasDescriptionHint ? "medium" : "high",
-      reason: `נמצאו ${sameMonthPastEvents.length} מפגשים פתוחים מחודש ${docMonth} עד תאריך הקבלה שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
-    };
-  }
-
-  const dayOfMonth = Number.parseInt(receipt.date.slice(8, 10), 10);
-  if (Number.isFinite(dayOfMonth) && dayOfMonth <= 15) {
-    const prevMonth = previousMonthPrefix(receipt.date);
-    if (prevMonth) {
-      const prevMonthEvents = customerPastEvents.filter((e) => e.event_date.startsWith(prevMonth));
-      if (prevMonthEvents.length > 0 && matchesAmount(sumPositivePrices(prevMonthEvents))) {
-        return {
-          action: "match_events",
-          customer_id: targetCustomer.id,
-          performance_ids: prevMonthEvents.map((e) => e.id),
-          bundle_lesson_count: null,
-          confidence: hasDescriptionHint ? "medium" : "high",
-          reason: `נמצאו ${prevMonthEvents.length} מפגשים פתוחים מחודש ${prevMonth} שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
-        };
-      }
-    }
-  }
-
-  // 2c. Oldest chronological FIFO prefix summing to the receipt amount (medium confidence so AI can inspect description if configured)
-  const fifoPrefix: Performance[] = [];
-  let runningSum = 0;
-  for (const ev of customerPastEvents) {
-    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) break;
-    runningSum += ev.price_ils;
-    fifoPrefix.push(ev);
-    if (Math.abs(runningSum - receiptShekels) <= 0.5) {
-      return {
-        action: "match_events",
-        customer_id: targetCustomer.id,
-        performance_ids: fifoPrefix.map((e) => e.id),
-        bundle_lesson_count: null,
-        confidence: "medium",
-        reason: `נבחרו ${fifoPrefix.length} המפגשים הפתוחים המוקדמים ביותר שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
-      };
-    }
-    if (runningSum > receiptShekels + 0.5) break;
-  }
-
-  return null;
 }
 
 export interface ReceiptAiCorrelationOutcome {

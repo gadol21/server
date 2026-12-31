@@ -47,10 +47,15 @@ import {
   findPendingReceiptsForCustomer,
   formatReceiptNumberLabel,
   isManualReceipt,
+  isPaymentRequestDoc,
+  isSettleablePendingReceipt,
   pickDefaultPendingReceiptDocId,
   receiptToPaymentSource,
 } from "../src/shared/pendingReceipts.js";
-import { MANUAL_RECEIPT_DOC_ID_BASE } from "../src/shared/types.js";
+import {
+  MANUAL_RECEIPT_DOC_ID_BASE,
+  SUMIT_DOC_TYPE_PAYMENT_REQUEST,
+} from "../src/shared/types.js";
 import {
   findDeterministicMatch,
   GeminiReceiptAiCorrelator,
@@ -87,6 +92,7 @@ interface RecordedSheetRow {
   customerB: string;
   grossD: number | null;
   netE: number | null;
+  paymentRequestF: string;
   receiptG: string;
   titleH: string;
   eventDateI: string;
@@ -146,7 +152,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
         "",
         r.grossD === null ? "" : String(r.grossD),
         r.netE === null ? "" : String(r.netE),
-        "",
+        r.paymentRequestF,
         r.receiptG,
         r.titleH,
         r.eventDateI,
@@ -165,6 +171,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
       customerB: row.customer,
       grossD: row.grossAmount,
       netE: row.netAmount,
+      paymentRequestF: row.preservedColF ?? "",
       receiptG: row.preservedColG ?? "",
       titleH: row.title,
       eventDateI: row.eventDate,
@@ -180,6 +187,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
       customerB: row.customer,
       grossD: row.grossAmount,
       netE: row.netAmount,
+      paymentRequestF: row.preservedColF ?? "",
       receiptG: row.receiptIssued,
       titleH: row.title,
       eventDateI: row.eventDate,
@@ -216,7 +224,8 @@ class RecordingIncomeSheet implements IncomeSheetClient {
         eventDateI: next.eventDate,
       };
     } else if (srcIdx >= 0) {
-      await this.appendUnpaidRow(next);
+      const src = this.tabs.get(locator.tab)![srcIdx]!;
+      await this.appendUnpaidRow({ ...next, preservedColF: src.paymentRequestF });
     } else {
       return false;
     }
@@ -237,6 +246,17 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     return true;
   }
 
+  async setPaymentRequestIssued(locator: SheetRowLocator, issued: string): Promise<boolean> {
+    this.consumeFailureIfArmed();
+    let idx = this.findIdx(locator.tab, locator, { unpaidOnly: true });
+    if (idx < 0) {
+      idx = this.findIdx(locator.tab, locator, {});
+    }
+    if (idx < 0) return false;
+    this.tabs.get(locator.tab)![idx]!.paymentRequestF = issued;
+    return true;
+  }
+
   async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean> {
     this.consumeFailureIfArmed();
     if (locator.tab === paid.targetTab) {
@@ -244,6 +264,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
       if (idx < 0) return false;
       const target = this.tabs.get(paid.targetTab)![idx]!;
       target.dateA = paid.receivedText;
+      if (paid.paymentRequestIssued) target.paymentRequestF = paid.paymentRequestIssued;
       target.receiptG = paid.receiptIssued;
       target.boldRed = false;
       if (paid.grossAmount !== undefined) target.grossD = paid.grossAmount;
@@ -258,6 +279,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
     if (destIdx >= 0) {
       const target = this.tabs.get(paid.targetTab)![destIdx]!;
       target.dateA = paid.receivedText;
+      if (paid.paymentRequestIssued) target.paymentRequestF = paid.paymentRequestIssued;
       target.receiptG = paid.receiptIssued;
       target.boldRed = false;
       if (paid.grossAmount !== undefined) target.grossD = paid.grossAmount;
@@ -272,6 +294,7 @@ class RecordingIncomeSheet implements IncomeSheetClient {
         customer: paid.customer ?? src.customerB,
         grossAmount: paid.grossAmount !== undefined ? paid.grossAmount : src.grossD,
         netAmount: paid.netAmount !== undefined ? paid.netAmount : src.netE,
+        preservedColF: paid.paymentRequestIssued || src.paymentRequestF,
         receiptIssued: paid.receiptIssued || src.receiptG,
         title: paid.title ?? src.titleH,
         eventDate: paid.eventDate ?? src.eventDateI,
@@ -4474,6 +4497,250 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(mismatchBody.pending_review).toBe(1);
     expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
   });
+
+  it("correlates Sumit payment requests (doc_type 13) deterministically, via AI, and via manual choice, marking Col F 'כן' without marking paid", async () => {
+    const orgCustomer = await service.createCustomer({
+      full_name: "מתנ״ס תל אביב",
+      organization: "מתנ״ס תל אביב",
+      phone: "052-8881111",
+      email: "matnas@example.com",
+      status: "active",
+      products: ["band"],
+    });
+    const today = todayIso(TZ);
+    const futureEventDate = shiftIsoDate(today, 25);
+    const perf1 = (
+      await service.createPerformance({
+        customer_id: orgCustomer.id,
+        event_date: futureEventDate,
+        event_time: "18:00",
+        duration_minutes: 60,
+        product_key: "band",
+        location: "אולם ראשי",
+        price_ils: 1500,
+        notes: "",
+        skip_automations: false,
+        activate_customer: false,
+      })
+    ).performance;
+    expect(sheet.rows.length).toBe(1);
+    expect(sheet.rows[0]!.dateA).toBe("טרם");
+    expect(sheet.rows[0]!.paymentRequestF).toBe("");
+
+    // 1. Deterministic 1:1 payment request issued 25 days BEFORE the performance -> auto-linked & Col F = "כן", still unpaid!
+    const detResp = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9801,
+            number: 5001,
+            date: today,
+            customer: "מתנ״ס תל אביב",
+            total_agorot: 150000,
+            doc_type: SUMIT_DOC_TYPE_PAYMENT_REQUEST,
+            is_credit: false,
+            items: [],
+          },
+        ],
+      }),
+    });
+    expect(detResp.status).toBe(200);
+    const detSummary = (await detResp.json()) as { auto_matched: number; pending_review: number };
+    expect(detSummary).toMatchObject({ auto_matched: 1, pending_review: 0 });
+
+    const perf1AfterPr = await store.getPerformance(perf1.id);
+    expect(perf1AfterPr.payment_status).toBe("unpaid");
+    expect(perf1AfterPr.sumit_doc_id).toBeNull();
+    expect(perf1AfterPr.payment_request_doc_id).toBe(9801);
+    expect(perf1AfterPr.payment_request_doc_number).toBe(5001);
+    expect(perf1AfterPr.payment_request_issued_at).toBe(today);
+    expect(sheet.rows.length).toBe(1);
+    expect(sheet.rows[0]!.dateA).toBe("טרם");
+    expect(sheet.rows[0]!.paymentRequestF).toBe("כן");
+    expect(sheet.rows[0]!.receiptG).toBe("");
+
+    // 2. When the actual receipt arrives later, Col F ("כן") is preserved while Col A & Col G become paid!
+    const receiptResp = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9802,
+            number: 5002,
+            date: futureEventDate,
+            customer: "מתנ״ס תל אביב",
+            total_agorot: 150000,
+            doc_type: 2,
+            is_credit: false,
+            items: [{ name: "הופעה", quantity: 1, total: 1500 }],
+          },
+        ],
+      }),
+    });
+    expect(receiptResp.status).toBe(200);
+    const perf1Paid = await store.getPerformance(perf1.id);
+    expect(perf1Paid.payment_status).toBe("paid");
+    expect(perf1Paid.sumit_doc_id).toBe(9802);
+    expect(perf1Paid.payment_request_doc_id).toBe(9801);
+    expect(sheet.rows[0]!.paymentRequestF).toBe("כן");
+    expect(sheet.rows[0]!.receiptG).toBe("כן");
+
+    // 3. Multi-lesson payment request with name variant: AI high-confidence match auto-links both lessons & marks Col F "כן"
+    const ganCustomer = await service.createCustomer({
+      full_name: "גן שמש",
+      organization: "גן שמש",
+      phone: "052-8882222",
+      email: "gan@example.com",
+      status: "active",
+      products: ["vocal_lesson"],
+    });
+    const l1 = (
+      await service.createPerformance({
+        customer_id: ganCustomer.id,
+        event_date: shiftIsoDate(today, -7),
+        event_time: "10:00",
+        duration_minutes: 45,
+        product_key: "vocal_lesson",
+        location: "גן שמש",
+        price_ils: 300,
+        notes: "",
+        skip_automations: false,
+        activate_customer: false,
+      })
+    ).performance;
+    const l2 = (
+      await service.createPerformance({
+        customer_id: ganCustomer.id,
+        event_date: today,
+        event_time: "10:00",
+        duration_minutes: 45,
+        product_key: "vocal_lesson",
+        location: "גן שמש",
+        price_ils: 300,
+        notes: "",
+        skip_automations: false,
+        activate_customer: false,
+      })
+    ).performance;
+    const l3 = (
+      await service.createPerformance({
+        customer_id: ganCustomer.id,
+        event_date: shiftIsoDate(today, 7),
+        event_time: "10:00",
+        duration_minutes: 45,
+        product_key: "vocal_lesson",
+        location: "גן שמש",
+        price_ils: 300,
+        notes: "",
+        skip_automations: false,
+        activate_customer: false,
+      })
+    ).performance;
+
+    nextAiSuggestion = {
+      action: "match_events",
+      customer_id: ganCustomer.id,
+      performance_ids: [l1.id, l2.id],
+      bundle_lesson_count: null,
+      confidence: "high",
+      reason: "דרישת תשלום חודשית עבור שני השיעורים שכבר התקיימו בגן שמש",
+    };
+    const aiAutoResp = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9803,
+            number: 5003,
+            date: today,
+            customer: "עמותת גן שמש בע״מ",
+            total_agorot: 60000,
+            doc_type: SUMIT_DOC_TYPE_PAYMENT_REQUEST,
+            is_credit: false,
+            items: [],
+          },
+        ],
+      }),
+    });
+    expect(aiAutoResp.status).toBe(200);
+    expect(await aiAutoResp.json()).toMatchObject({ auto_matched: 1, pending_review: 0 });
+    expect((await store.getPerformance(l1.id)).payment_request_doc_id).toBe(9803);
+    expect((await store.getPerformance(l2.id)).payment_request_doc_id).toBe(9803);
+    expect((await store.getPerformance(l1.id)).payment_status).toBe("unpaid");
+    expect((await store.getPerformance(l2.id)).payment_status).toBe("unpaid");
+
+    const l1Row = sheet.rows.find((r) => r.eventDateI === formatSheetDate(l1.event_date));
+    const l2Row = sheet.rows.find((r) => r.eventDateI === formatSheetDate(l2.event_date));
+    expect(l1Row?.paymentRequestF).toBe("כן");
+    expect(l2Row?.paymentRequestF).toBe("כן");
+
+    // 4. Medium-confidence AI suggestion -> stays pending_review for user to choose
+    nextAiSuggestion = {
+      action: "match_events",
+      customer_id: ganCustomer.id,
+      performance_ids: [l3.id],
+      bundle_lesson_count: null,
+      confidence: "medium",
+      reason: "התאמה אפשרית אך לא ודאית",
+    };
+    const pendingResp = await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9804,
+            number: 5004,
+            date: today,
+            customer: "גני שמש",
+            total_agorot: 30000,
+            doc_type: SUMIT_DOC_TYPE_PAYMENT_REQUEST,
+            is_credit: false,
+            items: [],
+          },
+        ],
+      }),
+    });
+    expect(pendingResp.status).toBe(200);
+    expect(await pendingResp.json()).toMatchObject({ auto_matched: 0, pending_review: 1 });
+    expect((await store.getPerformance(l3.id)).payment_request_doc_id).toBeNull();
+
+    // Invalid actions for payment requests are rejected cleanly
+    const badAction = await app.request("/api/sumit/receipts/9804/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "prepaid_bundle", customer_id: ganCustomer.id }),
+    });
+    expect(badAction.status).toBe(400);
+
+    // User chooses l3 -> links and marks Col F = "כן" without marking paid
+    const resolveResp = await app.request("/api/sumit/receipts/9804/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "match_events", performance_ids: [l3.id] }),
+    });
+    expect(resolveResp.status).toBe(200);
+    expect((await store.getPerformance(l3.id)).payment_request_doc_id).toBe(9804);
+    expect((await store.getPerformance(l3.id)).payment_status).toBe("unpaid");
+    const l3Row = sheet.rows.find((r) => r.eventDateI === formatSheetDate(l3.event_date));
+    expect(l3Row?.paymentRequestF).toBe("כן");
+
+    // 5. Unassigning payment request 9804 clears payment_request_doc_id and clears Col F back to ""
+    const unassignResp = await app.request("/api/sumit/receipts/9804/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(unassignResp.status).toBe(200);
+    expect((await store.getPerformance(l3.id)).payment_request_doc_id).toBeNull();
+    expect(
+      sheet.rows.find((r) => r.eventDateI === formatSheetDate(l3.event_date))?.paymentRequestF,
+    ).toBe("");
+  });
 });
 
 describe("Pending Sumit receipt matching & lesson settlement schemas", () => {
@@ -4701,5 +4968,150 @@ describe("Pending Sumit receipt matching & lesson settlement schemas", () => {
       selectedSumIls: 360,
       differenceIls: -60,
     });
+  });
+
+  it("excludes Sumit payment requests from settleable pending receipts and matches them deterministically/via AI", () => {
+    const prRecord = makeReceipt({
+      doc_id: 9901,
+      doc_number: 601,
+      doc_type: SUMIT_DOC_TYPE_PAYMENT_REQUEST,
+      customer_name: baseCustomer.full_name,
+      total_agorot: 150000,
+    });
+    expect(isPaymentRequestDoc(prRecord)).toBe(true);
+    expect(isSettleablePendingReceipt(prRecord)).toBe(false);
+    expect(doesPendingReceiptMatchCustomer(prRecord, baseCustomer)).toBe(false);
+
+    const perf1: Performance = {
+      id: 501,
+      customer_id: baseCustomer.id,
+      customer_name: baseCustomer.full_name,
+      customer_organization: "",
+      customer_phone: baseCustomer.phone,
+      product_key: "live_show",
+      event_kind: "performance",
+      event_date: "2027-02-15",
+      event_time: "18:00",
+      duration_minutes: 60,
+      location: "תל אביב",
+      price_ils: 1500,
+      status: "scheduled",
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status: "unpaid",
+      payment_source: "none",
+      payment_terms: "same_day",
+      paid_at: null,
+      sumit_doc_id: null,
+      sumit_doc_number: null,
+      payment_request_doc_id: null,
+      payment_request_doc_number: null,
+      payment_request_issued_at: null,
+      created_at: "2027-01-01T10:00:00",
+      updated_at: null,
+    };
+
+    const incomingPr: IncomingSumitReceipt = {
+      doc_id: 9901,
+      number: 601,
+      date: "2027-01-20", // 26 days before the performance
+      customer: baseCustomer.full_name,
+      total_agorot: 150000,
+      doc_type: SUMIT_DOC_TYPE_PAYMENT_REQUEST,
+      is_credit: false,
+      items: [],
+    };
+
+    // Single unpaid performance 26 days ahead -> deterministic match
+    const det = findDeterministicMatch(incomingPr, [baseCustomer], [perf1]);
+    expect(det.matched).toBe(true);
+    expect(det.performance?.id).toBe(501);
+
+    // Two same-price performances -> payment request defers to AI/user choice
+    const perf2: Performance = { ...perf1, id: 502, event_date: "2027-02-22" };
+    const detAmb = findDeterministicMatch(incomingPr, [baseCustomer], [perf1, perf2]);
+    expect(detAmb.matched).toBe(false);
+    expect(detAmb.reason).toBe("multiple_matching_events");
+
+    // Performance already linked to another payment request -> skipped by deterministic & AI auto-match
+    const alreadyLinked: Performance = { ...perf1, payment_request_doc_id: 8888 };
+    const detLinked = findDeterministicMatch(incomingPr, [baseCustomer], [alreadyLinked]);
+    expect(detLinked.matched).toBe(false);
+    expect(
+      selectHighConfidenceAiAutoMatch(
+        incomingPr,
+        {
+          action: "match_events",
+          customer_id: baseCustomer.id,
+          performance_ids: [alreadyLinked.id],
+          bundle_lesson_count: null,
+          confidence: "high",
+          reason: "match",
+        },
+        [alreadyLinked],
+      ),
+    ).toBeNull();
+  });
+
+  it("GoogleIncomeSheetClient.setPaymentRequestIssued updates only Col F ('הנפקתי דרישת תשלום?') in place", async () => {
+    const { privateKey } = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    const saJson = JSON.stringify({
+      client_email: "bot@test.iam.gserviceaccount.com",
+      private_key: privateKey,
+    });
+    const putCalls: Array<{ url: string; values: unknown[][] }> = [];
+    const client = new GoogleIncomeSheetClient(
+      { serviceAccountRaw: saJson, sheetId: "sheet-pr-1" },
+      async (input, init) => {
+        const url = String(input);
+        if (url.includes("oauth2.googleapis.com")) {
+          return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), {
+            status: 200,
+          });
+        }
+        if (url.includes("fields=sheets.properties")) {
+          return new Response(
+            JSON.stringify({
+              sheets: [{ properties: { sheetId: 1, title: "2027", rightToLeft: true, gridProperties: { rowCount: 100 } } }],
+            }),
+            { status: 200 },
+          );
+        }
+        if ((init?.method ?? "GET") === "GET" && url.includes("/values/")) {
+          return new Response(
+            JSON.stringify({
+              values: [
+                ["התקבל לח' בתאריך", "שם הלקוח", "קבלה מנגן", "סכום ברוטו", "סכום נטו", "הנפקתי דרישת תשלום?", "הנפקתי קבלה?", "שם המופע", "תאריך המופע"],
+                ["טרם", "מתנ״ס תל אביב", "", "1500", "1500", "", "", "הופעה מתנ״ס תל אביב", "15.2.27"],
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (init?.method === "PUT" && url.includes("/values/")) {
+          const parsed = JSON.parse(String(init.body)) as { values: unknown[][] };
+          putCalls.push({ url: decodeURIComponent(url), values: parsed.values });
+          return new Response(JSON.stringify({}), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      },
+    );
+
+    const updated = await client.setPaymentRequestIssued(
+      { tab: "2027", customer: "מתנ״ס תל אביב", date: "15.2.27", title: "הופעה מתנ״ס תל אביב" },
+      "כן",
+    );
+    expect(updated).toBe(true);
+    expect(putCalls).toHaveLength(1);
+    expect(putCalls[0]!.url).toContain("'2027'!F2");
+    expect(putCalls[0]!.values).toEqual([["כן"]]);
   });
 });

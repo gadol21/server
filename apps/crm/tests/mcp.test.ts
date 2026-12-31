@@ -899,6 +899,22 @@ class InMemoryCrmStore implements CrmStorePort {
     return this.withCustomerInfo(p);
   }
 
+  async markPerformancePaymentRequest(
+    performanceId: number,
+    data: {
+      payment_request_doc_id: number | null;
+      payment_request_doc_number: number | null;
+      payment_request_issued_at: string | null;
+    },
+  ): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    p.payment_request_doc_id = data.payment_request_doc_id;
+    p.payment_request_doc_number = data.payment_request_doc_number;
+    p.payment_request_issued_at = data.payment_request_issued_at;
+    return this.withCustomerInfo(p);
+  }
+
   async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
     const p = this.performances.find((x) => x.id === performanceId);
     if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
@@ -1173,6 +1189,12 @@ class InMemoryCrmStore implements CrmStorePort {
   async listPerformancesBySumitDocId(docId: number): Promise<Performance[]> {
     return this.performances
       .filter((p) => p.sumit_doc_id === docId)
+      .map((p) => this.withCustomerInfo(p));
+  }
+
+  async listPerformancesByPaymentRequestDocId(docId: number): Promise<Performance[]> {
+    return this.performances
+      .filter((p) => p.payment_request_doc_id === docId)
       .map((p) => this.withCustomerInfo(p));
   }
 

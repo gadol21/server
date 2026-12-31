@@ -5452,6 +5452,11 @@ dialog.drawer-dialog::backdrop {
   color: var(--ok-ink, var(--ok, #166534));
   border: 1px solid var(--ok-border, #bbf7d0);
 }
+.receipt-source-badge.is-payment-request {
+  background: var(--warn-bg, var(--warn-soft, #fef3c7));
+  color: var(--warn-ink, var(--warn, #92400e));
+  border: 1px solid var(--warn-border, #fde68a);
+}
 .danger-text-btn {
   color: var(--err-ink, var(--danger, #b91c1c));
 }

@@ -2725,6 +2725,96 @@ describe("React CRM client", () => {
     });
   });
 
+  it("renders Sumit payment requests (doc_type 13) with dedicated badge, match-only controls, and approves linking", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    state.performances = [
+      {
+        id: 88,
+        customer_id: 1,
+        customer_name: "דנה לוי",
+        customer_organization: "גן שמש",
+        customer_phone: "050-1112222",
+        product_key: "live_show",
+        event_kind: "performance",
+        event_date: "2027-01-15",
+        event_time: "18:00",
+        duration_minutes: 60,
+        location: "תל אביב",
+        price_ils: 1500,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        payment_terms: "same_day",
+        paid_at: null,
+        sumit_doc_id: null,
+        sumit_doc_number: null,
+        payment_request_doc_id: null,
+        payment_request_doc_number: null,
+        payment_request_issued_at: null,
+        created_at: "2026-12-20T10:00:00",
+        updated_at: null,
+      },
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7050,
+        doc_number: 505,
+        doc_date: "2026-12-25",
+        customer_name: "עמותת גן שמש",
+        customer_phone: null,
+        customer_email: null,
+        description: "",
+        total_agorot: 150000,
+        doc_type: 13,
+        is_credit: false,
+        items: [],
+        status: "pending_review",
+        matched_customer_id: 1,
+        matched_performance_ids: [88],
+        ai_suggestion: {
+          action: "match_events",
+          customer_id: 1,
+          performance_ids: [88],
+          bundle_lesson_count: null,
+          confidence: "medium",
+          reason: "התאמה אפשרית לפי שם ארגון וסכום",
+        },
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerInboxBtn")!);
+    const inboxDlg = document.getElementById("inboxSheetDialog")!;
+    expect(within(inboxDlg).getByText("דרישת תשלום אחת ממתינה לאישור")).toBeTruthy();
+
+    await user.click(within(inboxDlg).getByRole("button", { name: "בדוק קבלות" }));
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+    expect(dlg.hasAttribute("open")).toBe(true);
+
+    expect(within(dlg).getByText("דרישת תשלום")).toBeTruthy();
+    expect(within(dlg).queryByText("כרטיסייה (מראש)")).toBeNull();
+    expect(within(dlg).queryByText("שורה חדשה באקסל")).toBeNull();
+    expect(within(dlg).getByText("תואם לסכום דרישת התשלום ✓")).toBeTruthy();
+
+    await user.click(within(dlg).getByRole("button", { name: "קשר וסמן 'כן' באקסל" }));
+    await waitFor(() => {
+      expect(within(dlg).getByText("אין קבלות שממתינות לאישור כרגע.")).toBeTruthy();
+    });
+  });
+
   it("does not flash loading state or double-fetch receipts when ignoring a Sumit receipt", async () => {
     const user = userEvent.setup();
     state.config.sumit_sync_configured = true;

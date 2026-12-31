@@ -1,6 +1,7 @@
 import { computePaymentDueDate, normalizePaymentTerms } from "./paymentTerms.js";
 import {
   MANUAL_RECEIPT_DOC_ID_BASE,
+  SUMIT_DOC_TYPE_PAYMENT_REQUEST,
   type Customer,
   type ManualPaymentMethod,
   type PaymentSource,
@@ -16,6 +17,10 @@ export const MANUAL_PAYMENT_METHOD_LABELS: Record<ManualPaymentMethod, string> =
   bit_paybox: "ביט / פייבוקס",
   other: "אחר",
 };
+
+export function isPaymentRequestDoc(doc: { doc_type?: number | null }): boolean {
+  return doc.doc_type === SUMIT_DOC_TYPE_PAYMENT_REQUEST;
+}
 
 export function isManualReceipt(
   receipt: Pick<SumitReceiptRecord, "doc_id" | "source">,
@@ -128,7 +133,12 @@ export function looksLikeBundleReceiptContent(input: {
 }
 
 export function isSettleablePendingReceipt(receipt: SumitReceiptRecord): boolean {
-  return receipt.status === "pending_review" && !receipt.is_credit && receipt.total_agorot > 0;
+  return (
+    receipt.status === "pending_review" &&
+    !receipt.is_credit &&
+    !isPaymentRequestDoc(receipt) &&
+    receipt.total_agorot > 0
+  );
 }
 
 type MatchableCustomer = Pick<

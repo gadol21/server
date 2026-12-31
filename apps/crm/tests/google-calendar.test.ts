@@ -541,6 +541,22 @@ class MiniCalendarStore implements CrmStorePort {
     p.updated_at = nowIso(this.tz);
     return this.hydrate(p);
   }
+  async markPerformancePaymentRequest(
+    performanceId: number,
+    data: {
+      payment_request_doc_id: number | null;
+      payment_request_doc_number: number | null;
+      payment_request_issued_at: string | null;
+    },
+  ): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("אירוע לא נמצא", 404);
+    p.payment_request_doc_id = data.payment_request_doc_id;
+    p.payment_request_doc_number = data.payment_request_doc_number;
+    p.payment_request_issued_at = data.payment_request_issued_at;
+    p.updated_at = nowIso(this.tz);
+    return this.hydrate(p);
+  }
   async markPerformancePaymentLinkSent(id: number): Promise<Performance> {
     return this.getPerformance(id);
   }
@@ -755,6 +771,9 @@ class MiniCalendarStore implements CrmStorePort {
     return 0;
   }
   async listPerformancesBySumitDocId() {
+    return [];
+  }
+  async listPerformancesByPaymentRequestDocId() {
     return [];
   }
   async insertSumitReceipt(): Promise<never> {
@@ -1365,6 +1384,7 @@ describe("Two-way Google Calendar pull sync", () => {
         return true;
       }),
       updatePaidRow: vi.fn(async () => true),
+      setPaymentRequestIssued: vi.fn(async () => true),
       markRowPaid: vi.fn(async () => true),
       revertRowToUnpaid: vi.fn(async () => true),
       deleteMatchingRows: vi.fn(async () => 1),
@@ -1542,6 +1562,9 @@ describe("Two-way Google Calendar pull sync", () => {
         target[8] = next.eventDate;
         if (next.title !== undefined) target[7] = next.title;
         if (next.customer !== undefined) target[1] = next.customer;
+        return true;
+      },
+      async setPaymentRequestIssued() {
         return true;
       },
       async markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput) {
@@ -1781,6 +1804,7 @@ describe("Two-way Google Calendar pull sync", () => {
       appendPaidRow: vi.fn(async () => {}),
       updateUnpaidRow: vi.fn(async () => true),
       updatePaidRow: vi.fn(async () => true),
+      setPaymentRequestIssued: vi.fn(async () => true),
       markRowPaid: vi.fn(async () => true),
       revertRowToUnpaid: vi.fn(async () => true),
       deleteMatchingRows: vi.fn(async (locs) => {

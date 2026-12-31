@@ -247,6 +247,9 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     paid_at VARCHAR(20) NULL,
     sumit_doc_id BIGINT NULL,
     sumit_doc_number BIGINT NULL,
+    payment_request_doc_id BIGINT NULL,
+    payment_request_doc_number BIGINT NULL,
+    payment_request_issued_at VARCHAR(20) NULL,
     payment_link_sent_at VARCHAR(32) NULL,
     payment_reminder_before_sent_at VARCHAR(32) NULL,
     payment_reminder_after_sent_at VARCHAR(32) NULL,
@@ -617,6 +620,9 @@ interface PerformanceRow extends RowDataPacket {
   paid_at?: string | null;
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
+  payment_request_doc_id?: number | null;
+  payment_request_doc_number?: number | null;
+  payment_request_issued_at?: string | null;
   payment_link_sent_at?: string | null;
   payment_reminder_before_sent_at?: string | null;
   payment_reminder_after_sent_at?: string | null;
@@ -964,6 +970,15 @@ function rowToPerformance(row: PerformanceRow): Performance {
       row.sumit_doc_number === null || row.sumit_doc_number === undefined
         ? null
         : Number(row.sumit_doc_number),
+    payment_request_doc_id:
+      row.payment_request_doc_id === null || row.payment_request_doc_id === undefined
+        ? null
+        : Number(row.payment_request_doc_id),
+    payment_request_doc_number:
+      row.payment_request_doc_number === null || row.payment_request_doc_number === undefined
+        ? null
+        : Number(row.payment_request_doc_number),
+    payment_request_issued_at: row.payment_request_issued_at ?? null,
     payment_link_sent_at: row.payment_link_sent_at ?? null,
     payment_reminder_before_sent_at: row.payment_reminder_before_sent_at ?? null,
     payment_reminder_after_sent_at: row.payment_reminder_after_sent_at ?? null,
@@ -1559,6 +1574,9 @@ export class CrmStore {
       ["paid_at", "ALTER TABLE performances ADD COLUMN paid_at VARCHAR(20) NULL"],
       ["sumit_doc_id", "ALTER TABLE performances ADD COLUMN sumit_doc_id BIGINT NULL"],
       ["sumit_doc_number", "ALTER TABLE performances ADD COLUMN sumit_doc_number BIGINT NULL"],
+      ["payment_request_doc_id", "ALTER TABLE performances ADD COLUMN payment_request_doc_id BIGINT NULL"],
+      ["payment_request_doc_number", "ALTER TABLE performances ADD COLUMN payment_request_doc_number BIGINT NULL"],
+      ["payment_request_issued_at", "ALTER TABLE performances ADD COLUMN payment_request_issued_at VARCHAR(20) NULL"],
       ["payment_link_sent_at", "ALTER TABLE performances ADD COLUMN payment_link_sent_at VARCHAR(32) NULL"],
       ["payment_reminder_before_sent_at", "ALTER TABLE performances ADD COLUMN payment_reminder_before_sent_at VARCHAR(32) NULL"],
       ["payment_reminder_after_sent_at", "ALTER TABLE performances ADD COLUMN payment_reminder_after_sent_at VARCHAR(32) NULL"],
@@ -3670,6 +3688,35 @@ export class CrmStore {
     return this.getPerformance(performanceId, conn);
   }
 
+  async markPerformancePaymentRequest(
+    performanceId: number,
+    data: {
+      payment_request_doc_id: number | null;
+      payment_request_doc_number: number | null;
+      payment_request_issued_at: string | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<Performance> {
+    const q = conn ?? this.pool;
+    const updatedAt = nowIso(this.tz);
+    await q.execute(
+      `UPDATE performances
+       SET payment_request_doc_id = ?,
+           payment_request_doc_number = ?,
+           payment_request_issued_at = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [
+        data.payment_request_doc_id,
+        data.payment_request_doc_number,
+        data.payment_request_issued_at,
+        updatedAt,
+        performanceId,
+      ],
+    );
+    return this.getPerformance(performanceId, conn);
+  }
+
   async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
     const now = nowIso(this.tz);
     await this.pool.execute(
@@ -4231,6 +4278,35 @@ export class CrmStore {
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.sumit_doc_id = ?
+       ORDER BY p.event_date ASC, p.id ASC`,
+      [docId],
+    );
+    return rows.map(rowToPerformance);
+  }
+
+  async listPerformancesByPaymentRequestDocId(
+    docId: number,
+    conn?: PoolConnection,
+    opts?: { forUpdate?: boolean },
+  ): Promise<Performance[]> {
+    const q = conn ?? this.pool;
+    if (opts?.forUpdate && conn) {
+      await conn.query(
+        "SELECT id FROM performances WHERE payment_request_doc_id = ? FOR UPDATE",
+        [docId],
+      );
+    }
+    const [rows] = await q.query<PerformanceRow[]>(
+      `SELECT p.*,
+              l.full_name AS customer_name,
+              l.organization AS customer_organization,
+              l.phone AS customer_phone,
+              l.payer_name AS customer_payer_name,
+              l.payer_phone AS customer_payer_phone,
+              l.payer_email AS customer_payer_email
+       FROM performances p
+       INNER JOIN leads l ON l.id = p.lead_id
+       WHERE p.payment_request_doc_id = ?
        ORDER BY p.event_date ASC, p.id ASC`,
       [docId],
     );

@@ -44,9 +44,12 @@ pub const DEFAULT_HOUR: u32 = 19;
 /// Credit documents (refunds): credit invoice (5), credit receipt (6), credit invoice-receipt
 /// (7) and donation-receipt credit (14). Sumit does not say which receipt one undoes.
 const CREDIT_TYPES: [i64; 4] = [5, 6, 7, 14];
-/// Everything a poll asks Sumit for: receipts (InvoiceAndReceipt 1, Receipt 2, DonationReceipt 4)
-/// and the credits.
-const DOC_TYPES: [i64; 7] = [1, 2, 4, 5, 6, 7, 14];
+/// Payment request (דרישת תשלום). Fetched in the same `documents/list` call with 0 extra
+/// `getdetails` calls; never imported as budget income, only forwarded to the CRM.
+pub const PAYMENT_REQUEST_TYPE: i64 = 13;
+/// Everything a poll asks Sumit for: receipts (InvoiceAndReceipt 1, Receipt 2, DonationReceipt 4),
+/// the credits, and payment requests (PaymentRequest 13).
+const DOC_TYPES: [i64; 8] = [1, 2, 4, 5, 6, 7, 13, 14];
 const MAX_PAGES: usize = 3;
 const MAX_SEEN: usize = 1500;
 const MAX_NOTICES: usize = 30;
@@ -54,6 +57,10 @@ const MAX_RECEIPTS: usize = 200;
 
 pub fn is_credit(doc: &DocSummary) -> bool {
     CREDIT_TYPES.contains(&doc.doc_type)
+}
+
+pub fn is_payment_request(doc: &DocSummary) -> bool {
+    doc.doc_type == PAYMENT_REQUEST_TYPE
 }
 
 #[derive(Clone)]
@@ -271,7 +278,8 @@ fn doc_type_of(v: &Value) -> i64 {
             "CreditInvoice" => 5,
             "CreditReceipt" => 6,
             "CreditInvoiceAndReceipt" => 7,
-            "DonationReceiptCredit" => 14,
+            "PaymentRequest" => 13,
+            "DonationReceiptCredit" | "CreditDonationReceipt" => 14,
             other => other.parse().unwrap_or(-1),
         },
         _ => -1,
@@ -926,6 +934,8 @@ pub struct PollSummary {
     pub new_receipts: usize,
     /// Credit documents imported as negative income.
     pub refunds: usize,
+    /// Payment requests (דרישות תשלום) cached and forwarded to CRM with 0 extra `getdetails` calls.
+    pub payment_requests: usize,
     pub transactions: usize,
     pub calls: u32,
 }
@@ -1040,6 +1050,21 @@ async fn run_poll(
     let mut notices: Vec<Notice> = load(db, NOTICES_KEY).await?;
     let mut failed: Option<anyhow::Error> = None;
     for doc in fresh {
+        if is_payment_request(&doc) {
+            // Payment requests carry customer name, date, and amount in `documents/list` already:
+            // skip `getdetails` (0 extra Sumit API calls) and never import as budget income.
+            let id = doc.id;
+            let d = doc.date.to_string();
+            if state.last_date.as_deref().is_none_or(|l| l < d.as_str()) {
+                state.last_date = Some(d);
+            }
+            state.seen.push(id);
+            state.watermark = state.watermark.max(Some(id));
+            let rec = build_receipt_record(&doc, &DocDetails::default(), Vec::new(), |_| None);
+            upsert_receipt_record(&mut recs, rec);
+            summary.payment_requests += 1;
+            continue;
+        }
         if let Err(e) = spend_call(db, cfg.monthly_limit, now).await {
             failed = Some(e);
             break;
@@ -1358,9 +1383,10 @@ pub async fn poll_and_notify(
     match crate::oplog::as_sync(poll_once(db, api, cfg, Utc::now())).await {
         Ok(s) => {
             tracing::info!(
-                "sumit: {} new receipts, {} refunds, {} transactions, {} calls",
+                "sumit: {} new receipts, {} refunds, {} payment requests, {} transactions, {} calls",
                 s.new_receipts,
                 s.refunds,
+                s.payment_requests,
                 s.transactions,
                 s.calls
             );
@@ -1959,5 +1985,58 @@ mod tests {
         }]);
         assert_eq!(msg.url, "/?action=sumit");
         assert_eq!(msg.tag, "sumit-receipt");
+    }
+
+    #[tokio::test]
+    async fn payment_request_is_forwarded_to_crm_without_details_call_or_income_transaction() {
+        let db = crate::testdb::fresh().await;
+        armed(&db).await;
+        let now: DateTime<Utc> = "2026-11-05T11:00:00Z".parse().unwrap();
+        let doc = DocSummary {
+            id: 95,
+            number: Some(5001),
+            date: NaiveDate::from_ymd_opt(2026, 11, 5).unwrap(),
+            customer: "מתנ״ס תל אביב".into(),
+            total: 1500.0,
+            doc_type: PAYMENT_REQUEST_TYPE,
+        };
+        let api = Fake {
+            docs: vec![doc],
+            lists: Mutex::new(0),
+            details: Mutex::new(0),
+        };
+        let s = poll_once(&db, &api, &cfg(), now).await.unwrap();
+        // Only the single `documents/list` call is spent; 0 `getdetails` calls!
+        assert_eq!(
+            (
+                s.payment_requests,
+                s.new_receipts,
+                s.refunds,
+                s.transactions,
+                s.calls
+            ),
+            (1, 0, 0, 0, 1)
+        );
+        assert_eq!(*api.details.lock().unwrap(), 0);
+        // Never creates budget income transactions, held receipts, or budget-tracking notices.
+        assert!(db.list_transactions().await.unwrap().is_empty());
+        let notices: Vec<Notice> = load(&db, NOTICES_KEY).await.unwrap();
+        assert!(notices.is_empty());
+        // Cached in `sumit_receipts` for CRM forwarding with customer, date, amount, and doc_type 13.
+        let recs: Vec<ReceiptRecord> = load(&db, RECEIPTS_KEY).await.unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].doc_id, 95);
+        assert_eq!(recs[0].number, Some(5001));
+        assert_eq!(recs[0].date, "2026-11-05");
+        assert_eq!(recs[0].customer, "מתנ״ס תל אביב");
+        assert_eq!(recs[0].total_agorot, 150_000);
+        assert_eq!(recs[0].doc_type, 13);
+        assert!(!recs[0].is_credit);
+        assert!(recs[0].items.is_empty());
+        assert!(recs[0].tx_ids.is_empty());
+
+        // Polling again skips the already-seen payment request.
+        let s2 = poll_once(&db, &api, &cfg(), now).await.unwrap();
+        assert_eq!((s2.payment_requests, s2.calls), (0, 1));
     }
 }

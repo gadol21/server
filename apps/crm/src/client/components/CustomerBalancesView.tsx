@@ -118,80 +118,112 @@ export function CustomerBalancesView({
   }
   const occurredSubtext = occurredSubParts.join(" · ");
 
+  const mobileFootnoteParts: string[] = [];
+  if (totals.overdueAmount > 0) {
+    mobileFootnoteParts.push(`${fmtCurrencyIls(totals.overdueAmount)} חלף מועד`);
+  }
+  if (totals.priorMonthCount > 0) {
+    mobileFootnoteParts.push(
+      totals.priorMonthAmount > 0
+        ? `כולל ${fmtCurrencyIls(totals.priorMonthAmount)} מחודשים קודמים`
+        : `כולל ${totals.priorMonthCount} מחודשים קודמים`,
+    );
+  }
+  if (totals.missingPriceCount > 0) {
+    mobileFootnoteParts.push(`${totals.missingPriceCount} ללא מחיר`);
+  }
+
   return (
     <section className="balances-workspace" aria-label={`יתרות לתשלום – ${monthLabel}`}>
       {/* 3-Card Business-Wide Monthly Summary Strip */}
-      <div className="balances-kpi-grid" aria-label="סיכום יתרות חודשי">
-        <div className="balances-kpi-card">
-          <div className="balances-kpi-head">
-            <span className="balances-kpi-label">התקיים (טרם שולם)</span>
-            <span
-              className={`balances-pill tabular-nums ${
-                totals.overdueCount > 0
-                  ? "balances-pill-overdue"
-                  : totals.occurredCount > 0
-                    ? "balances-pill-occurred"
-                    : "balances-pill-neutral"
+      <div className="balances-kpi-wrap">
+        <div className="balances-kpi-grid" aria-label="סיכום יתרות חודשי">
+          <div className="balances-kpi-card">
+            <div className="balances-kpi-head">
+              <span className="balances-kpi-label">
+                <span className="balances-kpi-label-full">התקיים (טרם שולם)</span>
+                <span className="balances-kpi-label-short">התקיים</span>
+              </span>
+              <span
+                className={`balances-pill tabular-nums ${
+                  totals.overdueCount > 0
+                    ? "balances-pill-overdue"
+                    : totals.occurredCount > 0
+                      ? "balances-pill-occurred"
+                      : "balances-pill-neutral"
+                }`}
+              >
+                {totals.occurredCount} {totals.occurredCount === 1 ? "אירוע" : "אירועים"}
+              </span>
+            </div>
+            <div
+              className={`balances-kpi-value tabular-nums ${
+                totals.overdueAmount > 0
+                  ? "tone-overdue"
+                  : totals.occurredAmount > 0
+                    ? "tone-occurred"
+                    : "tone-muted"
               }`}
             >
-              {totals.occurredCount} {totals.occurredCount === 1 ? "אירוע" : "אירועים"}
-            </span>
+              {fmtCurrencyIls(totals.occurredAmount)}
+            </div>
+            <div className="balances-kpi-sub tabular-nums">{occurredSubtext}</div>
           </div>
-          <div
-            className={`balances-kpi-value tabular-nums ${
-              totals.overdueAmount > 0
-                ? "tone-overdue"
-                : totals.occurredAmount > 0
-                  ? "tone-occurred"
-                  : "tone-muted"
-            }`}
-          >
-            {fmtCurrencyIls(totals.occurredAmount)}
-          </div>
-          <div className="balances-kpi-sub tabular-nums">{occurredSubtext}</div>
-        </div>
 
-        <div className="balances-kpi-card">
-          <div className="balances-kpi-head">
-            <span className="balances-kpi-label">צפוי (מתוכנן)</span>
-            <span
-              className={`balances-pill tabular-nums ${
-                totals.expectedCount > 0 ? "balances-pill-expected" : "balances-pill-neutral"
+          <div className="balances-kpi-card">
+            <div className="balances-kpi-head">
+              <span className="balances-kpi-label">
+                <span className="balances-kpi-label-full">צפוי (מתוכנן)</span>
+                <span className="balances-kpi-label-short">צפוי</span>
+              </span>
+              <span
+                className={`balances-pill tabular-nums ${
+                  totals.expectedCount > 0 ? "balances-pill-expected" : "balances-pill-neutral"
+                }`}
+              >
+                {totals.expectedCount} מתוכננים
+              </span>
+            </div>
+            <div
+              className={`balances-kpi-value tabular-nums ${
+                totals.expectedAmount > 0 ? "tone-expected" : "tone-muted"
               }`}
             >
-              {totals.expectedCount} מתוכננים
-            </span>
+              {fmtCurrencyIls(totals.expectedAmount)}
+            </div>
+            <div className="balances-kpi-sub">
+              שיעורים והופעות מתוכננים עד סוף {monthLabel} שטרם שולמו מראש
+            </div>
           </div>
-          <div
-            className={`balances-kpi-value tabular-nums ${
-              totals.expectedAmount > 0 ? "tone-expected" : "tone-muted"
-            }`}
-          >
-            {fmtCurrencyIls(totals.expectedAmount)}
-          </div>
-          <div className="balances-kpi-sub">
-            שיעורים והופעות מתוכננים עד סוף {monthLabel} שטרם שולמו מראש
+
+          <div className="balances-kpi-card">
+            <div className="balances-kpi-head">
+              <span className="balances-kpi-label">
+                <span className="balances-kpi-label-full">סה״כ צפי גבייה</span>
+                <span className="balances-kpi-label-short">סה״כ</span>
+              </span>
+              <span className="balances-pill balances-pill-neutral tabular-nums">
+                {totals.customerCount} {totals.customerCount === 1 ? "לקוח" : "לקוחות"}
+              </span>
+            </div>
+            <div className="balances-kpi-value tabular-nums">
+              {fmtCurrencyIls(totals.totalAmount)}
+            </div>
+            <div className="balances-kpi-sub tabular-nums">
+              עד סוף {monthLabel}
+              {totals.priorMonthCount > 0 ? " (כולל יתרות קודמות)" : ""}
+              {totals.missingPriceCount > 0
+                ? ` · ${totals.missingPriceCount} ללא מחיר`
+                : ""}
+            </div>
           </div>
         </div>
 
-        <div className="balances-kpi-card">
-          <div className="balances-kpi-head">
-            <span className="balances-kpi-label">סה״כ צפי גבייה</span>
-            <span className="balances-pill balances-pill-neutral tabular-nums">
-              {totals.customerCount} {totals.customerCount === 1 ? "לקוח" : "לקוחות"}
-            </span>
+        {mobileFootnoteParts.length > 0 && (
+          <div className="balances-kpi-mobile-note tabular-nums">
+            {mobileFootnoteParts.join(" · ")}
           </div>
-          <div className="balances-kpi-value tabular-nums">
-            {fmtCurrencyIls(totals.totalAmount)}
-          </div>
-          <div className="balances-kpi-sub tabular-nums">
-            עד סוף {monthLabel}
-            {totals.priorMonthCount > 0 ? " (כולל יתרות קודמות)" : ""}
-            {totals.missingPriceCount > 0
-              ? ` · ${totals.missingPriceCount} ללא מחיר`
-              : ""}
-          </div>
-        </div>
+        )}
       </div>
 
       {rows.length === 0 ? (

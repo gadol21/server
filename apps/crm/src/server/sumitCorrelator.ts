@@ -213,6 +213,70 @@ export function findDeterministicMatch(
   };
 }
 
+export interface HighConfidenceAiAutoMatch {
+  customer_id: number;
+  performances: Performance[];
+}
+
+/**
+ * Checks whether an AI receipt correlation suggestion is eligible for automatic matching without
+ * user approval:
+ * - Positive, non-credit receipt
+ * - `action === "match_events"` and `confidence === "high"`
+ * - Non-empty `performance_ids`, all resolving to active unpaid events in `openUnpaidEvents`
+ * - All selected events belong to a single customer (matching `suggestion.customer_id` if set)
+ * - Every selected event has a positive `price_ils`, and their sum equals the receipt amount (±0.5 ILS)
+ */
+export function selectHighConfidenceAiAutoMatch(
+  receipt: IncomingSumitReceipt,
+  suggestion: SumitAiSuggestion | null | undefined,
+  openUnpaidEvents: readonly Performance[],
+): HighConfidenceAiAutoMatch | null {
+  if (!suggestion || receipt.is_credit || receipt.total_agorot <= 0) return null;
+  if (suggestion.action !== "match_events" || suggestion.confidence !== "high") return null;
+
+  const uniqueIds = Array.from(new Set(suggestion.performance_ids));
+  if (uniqueIds.length === 0) return null;
+
+  const openById = new Map<number, Performance>();
+  for (const ev of openUnpaidEvents) {
+    if (ev.status !== "canceled" && (ev.payment_status ?? "unpaid") === "unpaid") {
+      openById.set(ev.id, ev);
+    }
+  }
+
+  const selected: Performance[] = [];
+  for (const id of uniqueIds) {
+    const ev = openById.get(id);
+    if (!ev) return null;
+    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) {
+      return null;
+    }
+    selected.push(ev);
+  }
+
+  const customerIds = new Set(selected.map((ev) => ev.customer_id));
+  if (customerIds.size !== 1) return null;
+  const customerId = selected[0]!.customer_id;
+  if (suggestion.customer_id !== null && suggestion.customer_id !== customerId) {
+    return null;
+  }
+
+  const receiptShekels = receipt.total_agorot / 100;
+  const selectedSum = selected.reduce((acc, ev) => acc + (ev.price_ils ?? 0), 0);
+  if (Math.abs(selectedSum - receiptShekels) > 0.5) return null;
+
+  selected.sort((a, b) => {
+    const dateCmp = a.event_date.localeCompare(b.event_date);
+    if (dateCmp !== 0) return dateCmp;
+    const timeCmp = (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99");
+    if (timeCmp !== 0) return timeCmp;
+    return a.id - b.id;
+  });
+
+  return { customer_id: customerId, performances: selected };
+}
+
 /**
  * Produces an interactive deterministic match suggestion for a manual receipt (always reviewed by
  * the user before saving), delegating to the shared client/server matcher in `pendingReceipts.ts`.
@@ -413,6 +477,7 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
       "or a prepaid bundle/כרטיסייה paid BEFORE lessons take place (e.g. 510 ILS paid in advance for 3 future lessons -> action='prepaid_bundle' with customer_id, bundle_lesson_count=3, and any already-scheduled upcoming performance_ids to cover first). " +
       "Distinguish carefully: postpaid monthly settlement for past/same-month lessons (especially with end_of_month or net_30/45/60 payment_terms) is ALWAYS 'match_events', NEVER 'prepaid_bundle'. " +
       "If the receipt clearly does not belong to any CRM customer/event (e.g. external income), return action='append_sheet' with a concise Hebrew sheet_title. " +
+      "Reserve confidence='high' for unambiguous matches (clear customer identity and unambiguous covered event(s)); use 'medium' or 'low' if another customer or a different set of dates could plausibly explain the payment. " +
       "Only choose IDs that exist in the provided lists. Explain your reasoning concisely in Hebrew.";
 
     const userPayload = {

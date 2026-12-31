@@ -1770,8 +1770,16 @@ export function PerformanceDialog({
                 onClick={() => setActiveTab("payment")}
               >
                 <span>תשלום ותזכורות</span>
-                <span className={`perf-tab-pay-pill ${paymentMeta.toneClass}`}>
-                  {paymentMeta.label}
+                <span
+                  className={`perf-tab-pay-pill ${
+                    liveInstallmentsSummary.isPartiallyPaid
+                      ? "pay-tone-partial"
+                      : paymentMeta.toneClass
+                  }`}
+                >
+                  {liveInstallmentsSummary.isPartiallyPaid
+                    ? `חלקי ${liveInstallmentsSummary.paidCount}/${liveInstallmentsSummary.totalCount}`
+                    : paymentMeta.label}
                 </span>
               </button>
             </div>
@@ -2376,10 +2384,8 @@ export function PerformanceDialog({
                     </div>
 
                     {allowCustomDateTerms && form.paymentTerms === "specific_date" && (
-                      <div className="field-group wide">
-                        <label htmlFor={paymentDueDateId}>
-                          תאריך תשלום <span aria-hidden="true">*</span>
-                        </label>
+                      <div className="field-group">
+                        <label htmlFor={paymentDueDateId}>תאריך תשלום *</label>
                         <input
                           ref={paymentDueDateRef}
                           id={paymentDueDateId}
@@ -2457,7 +2463,7 @@ export function PerformanceDialog({
                                       </span>
                                     )}
                                   </div>
-                                  <div className="installment-row-field">
+                                  <div className="installment-row-field installment-row-date">
                                     <label htmlFor={dateFieldId}>תאריך</label>
                                     <input
                                       id={dateFieldId}

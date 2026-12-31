@@ -4755,24 +4755,69 @@ dialog.drawer-dialog::backdrop {
 }
 
 @media (max-width: 680px) {
+  .installments-editor-box {
+    padding: 10px;
+    gap: 8px;
+  }
   .installment-editor-row {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(156px, 1.55fr) minmax(88px, 1fr);
     align-items: stretch;
+    gap: 6px 8px;
+    padding: 8px 10px;
   }
   .installment-row-num {
-    grid-column: 1 / -1;
+    grid-column: 1;
+    grid-row: 1;
     flex-direction: row;
-    justify-content: space-between;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
     padding-block-end: 0;
+  }
+  .installment-remove-btn {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: center;
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .installment-row-date {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .installment-row-amount {
+    grid-column: 2;
+    grid-row: 2;
   }
   .installment-row-label {
     grid-column: 1 / -1;
+    grid-row: 3;
+  }
+}
+@media (max-width: 360px) {
+  .installment-editor-row {
+    grid-template-columns: 1fr;
+  }
+  .installment-row-num {
+    grid-column: 1;
+    grid-row: 1;
   }
   .installment-remove-btn {
-    grid-column: 1 / -1;
-    justify-self: end;
-    min-height: 44px;
-    min-width: 44px;
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .installment-row-date {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .installment-row-amount {
+    grid-column: 1;
+    grid-row: 3;
+  }
+  .installment-row-label {
+    grid-column: 1;
+    grid-row: 4;
   }
 }
 .perf-ev-paid-mark {
@@ -4890,6 +4935,8 @@ dialog.drawer-dialog::backdrop {
   font-size: 11px;
   font-weight: 700;
   margin-inline-start: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .perf-credits-hint {
   display: inline-flex;
@@ -5813,6 +5860,17 @@ dialog.drawer-dialog::backdrop {
   }
   .perf-dlg-tabs-bar {
     padding: 10px 14px;
+  }
+  .perf-dlg-tabs-bar .seg-tab {
+    padding: 6px 8px;
+    gap: 5px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .perf-dlg-tabs-bar .perf-tab-pay-pill {
+    margin-inline-start: 2px;
+    padding: 1px 6px;
+    font-size: 10.5px;
   }
 }
 

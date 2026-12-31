@@ -62,7 +62,7 @@ export function resolveEventTitle(
   ) {
     return cfg.products[performance.product_key]!.title;
   }
-  return performance.event_kind === "lesson" ? "שיעור פיתוח קול" : "הופעה";
+  return "אירוע";
 }
 
 export function resolvePaymentLink(
@@ -74,21 +74,6 @@ export function resolvePaymentLink(
   if (performance.product_key && cfg.products[performance.product_key]) {
     const resolved = resolveProductPaymentLink(cfg.products[performance.product_key], duration);
     if (resolved.link) return resolved.link;
-  }
-  if (performance.event_kind === "lesson") {
-    if (typeof duration === "number" && Number.isFinite(duration) && duration > 0) {
-      const durKey = String(Math.round(duration));
-      const durationMatchedLesson = cfg.productOrder
-        .map((k) => cfg.products[k])
-        .find((p) => p && p.kind === "lesson" && p.payment_links_by_duration?.[durKey]?.trim());
-      if (durationMatchedLesson) {
-        return durationMatchedLesson.payment_links_by_duration![durKey]!.trim();
-      }
-    }
-    const fallbackLesson = cfg.productOrder
-      .map((k) => cfg.products[k])
-      .find((p) => p && p.kind === "lesson" && p.payment_link?.trim());
-    if (fallbackLesson?.payment_link) return fallbackLesson.payment_link.trim();
   }
   return "";
 }

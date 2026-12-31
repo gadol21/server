@@ -61,7 +61,7 @@ export function performanceTitle(
   if (p.product_key && p.product_key !== "general" && products[p.product_key]?.title) {
     return products[p.product_key]!.title;
   }
-  return p.event_kind === "lesson" ? "שיעור פיתוח קול" : "הופעה";
+  return "אירוע";
 }
 
 export function isLessonProductKey(
@@ -91,8 +91,9 @@ export function isVocalStudent(
 }
 
 /**
- * Returns true if an active vocal student currently has no upcoming scheduled lesson on or after today.
- * Past non-canceled lessons count as done automatically.
+ * Returns true if an active customer with a tracked-recurrence product or prepaid credits
+ * currently has no upcoming scheduled event on or after today.
+ * Past non-canceled events count as done automatically.
  */
 export function isStudentMissingNextLesson(
   customer: Customer,
@@ -109,12 +110,6 @@ export function isStudentMissingNextLesson(
   if (!tracksByProduct && !hasCredits) return false;
   const hasUpcoming = performances.some((p) => {
     if (p.customer_id !== customer.id) return false;
-    if (
-      !isVocalLessonEvent(p, products) &&
-      !(p.product_key ? productTracksMissingNextEvent(products[p.product_key], p.product_key) : false)
-    ) {
-      return false;
-    }
     const status = now ? getEffectivePerformanceStatus(p, now, todayIso) : p.status;
     return status === "scheduled" && p.event_date >= todayIso;
   });

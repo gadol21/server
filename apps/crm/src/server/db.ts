@@ -4,7 +4,12 @@ import { computeAutoEventStatus, hasEventEnded } from "../shared/eventStatus.js"
 import { normalizePaymentLinksByDuration } from "../shared/paymentLinks.js";
 import { normalizePaymentTerms } from "../shared/paymentTerms.js";
 import { receiptToPaymentSource } from "../shared/pendingReceipts.js";
-import { productUsesPrepaidCredits } from "../shared/productCapabilities.js";
+import {
+  productDefaultPaymentTerms,
+  productDefaultReminderAfter,
+  productDefaultReminderBefore,
+  productUsesPrepaidCredits,
+} from "../shared/productCapabilities.js";
 import {
   isManualActivityKind,
   MANUAL_RECEIPT_DOC_ID_BASE,
@@ -2614,8 +2619,10 @@ export class CrmStore {
     if (productKey !== null && !(productKey in cfg.products)) {
       throw new ApiError("מוצר לא קיים במערכת", 400);
     }
+    const productCfg = productKey ? cfg.products[productKey] : undefined;
     const eventKind = inferEventKind(productKey, data.event_kind, cfg);
-    const durationMinutes = data.duration_minutes ?? (eventKind === "lesson" ? 45 : 60);
+    const durationMinutes =
+      data.duration_minutes ?? productCfg?.default_duration_minutes ?? 60;
     const nowParts = localDateTimeParts(new Date(), this.tz);
     const initialStatus: PerformanceStatus =
       data.status === "canceled" || data.status === "completed"
@@ -2633,10 +2640,18 @@ export class CrmStore {
 
     return this.withTransaction(async (conn) => {
       const previous = await this.getCustomer(data.customer_id, conn);
-      const paymentTerms = normalizePaymentTerms(data.payment_terms);
+      const paymentTerms = normalizePaymentTerms(
+        data.payment_terms ?? (productCfg ? productDefaultPaymentTerms(productCfg) : undefined),
+      );
+      const defaultBefore = productCfg
+        ? productDefaultReminderBefore(productCfg, productKey)
+        : eventKind === "lesson";
+      const defaultAfter = productCfg
+        ? productDefaultReminderAfter(productCfg, productKey)
+        : eventKind === "lesson";
       const reminderFlags = resolveReminderFlags(data, {
-        before: eventKind === "lesson" && paymentTerms === "same_day" ? !previous.trusted_student : false,
-        after: eventKind === "lesson",
+        before: defaultBefore && paymentTerms === "same_day" ? !previous.trusted_student : false,
+        after: defaultAfter,
       });
       const createdAt = nowIso(this.tz);
 
@@ -2653,7 +2668,7 @@ export class CrmStore {
           throw new ApiError("לא ניתן לשייך קבלה לאירוע מבוטל", 400);
         }
         if (paymentStatus !== "unpaid") {
-          throw new ApiError("השיעור כבר מסומן כשולם או פטור – לא ניתן לשייך קבלה", 409);
+          throw new ApiError("האירוע כבר מסומן כשולם או פטור – לא ניתן לשייך קבלה", 409);
         }
         lockedReceipt = await this.lockPendingReceiptForLessonSettlement(
           data.settle_sumit_doc_id,
@@ -2666,8 +2681,7 @@ export class CrmStore {
         sumitDocNumber = lockedReceipt.doc_number;
       }
 
-      // Auto-consume a prepaid bundle credit atomically when the product/event uses prepaid credits.
-      const productCfg = productKey ? cfg.products[productKey] : undefined;
+      // Auto-consume a prepaid bundle credit atomically when the product uses prepaid credits.
       const usesPrepaidCredits = productCfg
         ? productUsesPrepaidCredits(productCfg, productKey)
         : eventKind === "lesson";

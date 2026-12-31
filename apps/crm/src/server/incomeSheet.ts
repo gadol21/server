@@ -108,10 +108,13 @@ export function buildSheetRowDescriptor(
 ): { customer: string; date: string; year: string | null; title: string; amount: number | null } {
   const customer = (performance.customer_payer_name || "").trim() || performance.customer_name.trim();
   const baseTitle = resolveEventTitle(performance, cfg);
-  const title =
-    performance.event_kind === "lesson"
-      ? `${baseTitle} ${performance.customer_name}`.trim()
-      : `${baseTitle}${performance.location ? ` – ${performance.location}` : ""}`.trim();
+  const customerName = performance.customer_name.trim();
+  const location = (performance.location || "").trim();
+  const titleWithCustomer =
+    customerName && !baseTitle.includes(customerName)
+      ? `${baseTitle} ${customerName}`.trim()
+      : baseTitle;
+  const title = location ? `${titleWithCustomer} – ${location}` : titleWithCustomer;
   return {
     customer,
     date: formatSheetDate(performance.event_date),
@@ -1232,15 +1235,25 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
       const targetDate = normalizeSheetDateCell(locator.date);
       const targetTitle = locator.title ? normCell(locator.title) : "";
 
-      const candidates: number[] = [];
+      const byReceivedCustomerDate: number[] = [];
+      const exactTitleCandidates: number[] = [];
       for (let i = 1; i < rows.length; i += 1) {
         const r = rows[i] ?? [];
         if (normalizeSheetDateCell(r[0]) !== targetReceived) continue;
         if (normCell(r[1]) !== targetCustomer) continue;
         if (normalizeSheetDateCell(r[8]) !== targetDate) continue;
-        if (targetTitle && normCell(r[7]) !== targetTitle) continue;
-        candidates.push(i);
+        byReceivedCustomerDate.push(i);
+        if (targetTitle && normCell(r[7]) === targetTitle) {
+          exactTitleCandidates.push(i);
+        }
       }
+
+      const candidates =
+        exactTitleCandidates.length > 0
+          ? exactTitleCandidates
+          : byReceivedCustomerDate.length === 1
+            ? byReceivedCustomerDate
+            : [];
 
       if (candidates.length === 0) return false;
       if (!targetTitle && candidates.length > 1) return false;

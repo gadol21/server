@@ -289,7 +289,7 @@ export function buildCalendarEventInput(
         : "לא שולם";
 
   const lines: string[] = [
-    `סוג: ${eventKind === "lesson" ? "שיעור פיתוח קול" : "הופעה / סדנה"} (${baseTitle})`,
+    `שירות: ${baseTitle}`,
     `לקוח: ${customerLabel}`,
   ];
   if (performance.customer_phone) {
@@ -312,9 +312,9 @@ export function buildCalendarEventInput(
     description: lines.join("\n"),
     eventDate: performance.event_date,
     eventTime: performance.event_time,
-    durationMinutes: performance.duration_minutes || (eventKind === "lesson" ? 45 : 60),
+    durationMinutes: performance.duration_minutes || 60,
     timeZone,
-    // Google Calendar palette: "5" (Banana) for all synced performances & vocal lessons.
+    // Google Calendar palette: "5" (Banana) for all synced CRM events.
     colorId: "5",
   };
 }

@@ -4595,10 +4595,6 @@ dialog.drawer-dialog::backdrop {
   color: var(--muted);
   border: 1px solid var(--line-soft);
 }
-.perf-event-chip.is-lesson {
-  background: color-mix(in srgb, var(--meeting) 12%, var(--card));
-  border-color: color-mix(in srgb, var(--meeting) 34%, var(--line-soft));
-}
 .perf-ev-paid-mark {
   display: inline-flex;
   align-items: center;
@@ -4649,9 +4645,6 @@ dialog.drawer-dialog::backdrop {
   display: flex;
   justify-content: center;
   margin-top: 10px;
-}
-.perf-mobile-dot.is-lesson {
-  background: var(--meeting);
 }
 
 .show-pill-credit {
@@ -5933,12 +5926,6 @@ dialog.drawer-dialog::backdrop {
   color: var(--accent-soft-ink);
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line-soft));
   border-inline-start-color: var(--accent);
-}
-.perf-week-event.is-lesson {
-  background: color-mix(in srgb, var(--meeting) 14%, var(--card));
-  color: var(--ink);
-  border-color: color-mix(in srgb, var(--meeting) 38%, var(--line-soft));
-  border-inline-start-color: var(--meeting);
 }
 .perf-week-event.perf-tone-completed {
   background: var(--ok-bg);

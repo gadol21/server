@@ -797,6 +797,78 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     ).toBe(true);
     expect(tabGrids["2028"]).toHaveLength(1);
 
+    // Pre-refactor paid row with legacy title is still deleted when (receivedText, customer, date) is unique
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "20.1.28",
+      customer: "מתנ״ס מרכז",
+      grossAmount: 2500,
+      netAmount: 2500,
+      receiptIssued: "כן",
+      title: "היכל התרבות",
+      eventDate: "20.1.28",
+    });
+    expect(
+      await client.deletePaidRow(
+        {
+          tab: "2028",
+          customer: "מתנ״ס מרכז",
+          date: "20.1.28",
+          title: "שירה בציבור מתנ״ס מרכז – היכל התרבות",
+        },
+        { receivedText: "20.1.28" },
+      ),
+    ).toBe(true);
+    expect(tabGrids["2028"]).toHaveLength(1);
+
+    // Ambiguous multi-row fallback (two paid rows on same customer/date/receivedText, neither matching title) refuses to delete
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "21.1.28",
+      customer: "מתנ״ס מרכז",
+      grossAmount: 2000,
+      netAmount: 2000,
+      receiptIssued: "כן",
+      title: "אירוע א",
+      eventDate: "21.1.28",
+    });
+    await client.appendPaidRow({
+      tab: "2028",
+      receivedText: "21.1.28",
+      customer: "מתנ״ס מרכז",
+      grossAmount: 2500,
+      netAmount: 2500,
+      receiptIssued: "כן",
+      title: "אירוע ב",
+      eventDate: "21.1.28",
+    });
+    expect(
+      await client.deletePaidRow(
+        {
+          tab: "2028",
+          customer: "מתנ״ס מרכז",
+          date: "21.1.28",
+          title: "כותרת אחרת",
+        },
+        { receivedText: "21.1.28" },
+      ),
+    ).toBe(false);
+    expect(tabGrids["2028"]).toHaveLength(3);
+    // Exact title still disambiguates and cleans up both rows cleanly
+    expect(
+      await client.deletePaidRow(
+        { tab: "2028", customer: "מתנ״ס מרכז", date: "21.1.28", title: "אירוע ב" },
+        { receivedText: "21.1.28" },
+      ),
+    ).toBe(true);
+    expect(
+      await client.deletePaidRow(
+        { tab: "2028", customer: "מתנ״ס מרכז", date: "21.1.28", title: "אירוע א" },
+        { receivedText: "21.1.28" },
+      ),
+    ).toBe(true);
+    expect(tabGrids["2028"]).toHaveLength(1);
+
     // 4. Concurrent writes serialize via writeLock AND auto-expand rowCount (> 3 triggers appendDimension)!
     await Promise.all([
       client.appendUnpaidRow({
@@ -1260,9 +1332,9 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(buildPaymentLinkPreview(lesson30, cfg).payment_link).toBe(
       "https://app.sumit.co.il/pay/default",
     );
-    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
+    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("");
 
-    // Payment reminders also resolve per-lesson duration link
+    // Payment reminders also resolve per-product duration link
     const reminders = computePendingPaymentReminders([lesson45, lesson60, lesson30], cfg, today);
     expect(reminders.find((r) => r.performance_id === 101)?.payment_link).toBe(
       "https://app.sumit.co.il/pay/vocal-45",
@@ -1277,7 +1349,7 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     // Product with ONLY duration-based links (blank default payment_link)
     cfg.products.vocal_lesson = { ...cfg.products.vocal_lesson!, payment_link: "" };
     expect(resolvePaymentLink(lesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
-    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("https://app.sumit.co.il/pay/vocal-60");
+    expect(resolvePaymentLink(unlinkedLesson60, cfg)).toBe("");
     expect(resolvePaymentLink(lesson30, cfg)).toBe("");
 
     // Zod productSchema validation
@@ -1460,17 +1532,39 @@ describe("Vocal lessons, payment reminders, Income Sheet, and Sumit correlation 
     expect(boundaryMatch.matched).toBe(true);
     expect(boundaryMatch.performance?.id).toBe(47);
 
-    // Two unpaid performances (non-lessons) with same price -> still ambiguous -> defer to AI / user approval
+    // Two unpaid events of any kind with same price -> auto-matches earliest unpaid in window (FIFO)
     const secondPerfEvent: Performance = { ...perfEvent, id: 53, event_date: "2026-05-20" };
-    const multiPerf = findDeterministicMatch(perfReceipt, customers, [perfEvent, secondPerfEvent]);
-    expect(multiPerf.matched).toBe(false);
-    expect(multiPerf.reason).toBe("multiple_matching_events");
+    const multiPerf = findDeterministicMatch(perfReceipt, customers, [secondPerfEvent, perfEvent]);
+    expect(multiPerf.matched).toBe(true);
+    expect(multiPerf.performance?.id).toBe(perfEvent.id);
+    expect(multiPerf.reason).toBe("earliest_unpaid_lesson_in_window");
 
-    // Sheet row descriptor uses payer_name if set and formats date as D.M.YY
+    // Overdue (>14 days) debt guardrail applies universally to non-lesson events too
+    const overduePerfEvent: Performance = { ...perfEvent, id: 54, event_date: "2026-04-20" };
+    const overduePerfRes = findDeterministicMatch(perfReceipt, customers, [overduePerfEvent, perfEvent]);
+    expect(overduePerfRes.matched).toBe(false);
+    expect(overduePerfRes.reason).toBe("overdue_unpaid_lesson_requires_approval");
+
+    // Sheet row descriptor uses payer_name if set, formats date as D.M.YY,
+    // and includes both customer name and optional location for all events.
     const desc = buildSheetRowDescriptor(unpaidPerf, cfg);
     expect(desc.customer).toBe("שרה אברהמי");
     expect(desc.date).toBe("12.5.26");
     expect(desc.amount).toBe(200);
+    expect(desc.title).toContain(unpaidPerf.customer_name);
+
+    const descWithLocation = buildSheetRowDescriptor(
+      { ...unpaidPerf, location: "זום" },
+      cfg,
+    );
+    expect(descWithLocation.title).toBe(`${desc.title} – זום`);
+
+    const perfDescWithLocation = buildSheetRowDescriptor(
+      { ...perfEvent, location: "אולם התרבות" },
+      cfg,
+    );
+    expect(perfDescWithLocation.title).toContain(perfEvent.customer_name);
+    expect(perfDescWithLocation.title).toContain("אולם התרבות");
   });
 });
 

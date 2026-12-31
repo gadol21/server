@@ -135,22 +135,15 @@ export function findDeterministicMatch(
       return a.id - b.id;
     });
 
-  const canAutoPick =
-    exactCandidates.length === 1 ||
-    (exactCandidates.length > 1 && exactCandidates.every((e) => e.event_kind === "lesson"));
-
-  if (canAutoPick) {
+  if (exactCandidates.length >= 1) {
     const candidate = exactCandidates[0]!;
-    // If the student has any unpaid lesson whose payment due date passed > 14 days before the
+    // If the customer has any unpaid event whose payment due date passed > 14 days before the
     // receipt date, defer to approval so an older debt isn't accidentally skipped.
-    const hasOverdueUnpaidLesson =
-      candidate.event_kind === "lesson" &&
-      customerOpen.some(
-        (p) =>
-          p.event_kind === "lesson" &&
-          daysBetweenIso(computePaymentDueDate(p.event_date, p.payment_terms), receipt.date) > 14,
-      );
-    if (hasOverdueUnpaidLesson) {
+    const hasOverdueUnpaidEvent = customerOpen.some(
+      (p) =>
+        daysBetweenIso(computePaymentDueDate(p.event_date, p.payment_terms), receipt.date) > 14,
+    );
+    if (hasOverdueUnpaidEvent) {
       return {
         matched: false,
         customer_id: customer.id,
@@ -159,7 +152,7 @@ export function findDeterministicMatch(
       };
     }
     // Safety check: if the customer also has >= 2 other open unpaid events whose prices sum to
-    // the exact receipt amount (e.g. two 200 ILS lessons + one 400 ILS event), defer to AI approval.
+    // the exact receipt amount (e.g. two 200 ILS events + one 400 ILS event), defer to AI approval.
     const others = customerOpen.filter((p) => {
       if (p.id === candidate.id || p.price_ils === null || p.price_ils <= 0) return false;
       const terms = normalizePaymentTerms(p.payment_terms);
@@ -192,11 +185,10 @@ export function findDeterministicMatch(
     };
   }
 
-  // If no single event matched and total looks like a multiple of the student's single lesson price,
-  // classify clearly as a multi-lesson/bundle candidate for AI + approval.
+  // If no single event matched and total looks like a multiple of the customer's single-event price,
+  // classify clearly as a multi-event/bundle candidate for AI + approval.
   const singleLessonPrice =
     customer.lesson_default_price_ils ??
-    customerOpen.find((e) => e.event_kind === "lesson" && e.price_ils && e.price_ils > 0)?.price_ils ??
     customerOpen.find((e) => e.price_ils && e.price_ils > 0)?.price_ils ??
     null;
   if (

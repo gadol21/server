@@ -35,7 +35,6 @@ import {
   getEffectivePerformanceStatus,
   isDeferredPaymentTerms,
   isUnpaidOverdueEvent,
-  isVocalStudent,
   PAYMENT_STATUS_META,
   PAYMENT_TERMS_LABELS,
   PERFORMANCE_STATUS_META,
@@ -958,8 +957,8 @@ export function CustomerDrawer({
                                 <Icon name="receipt" size={12} />
                                 <span>
                                   {pendingReceipts.length === 1
-                                    ? `קבלה #${pendingReceipts[0]!.doc_number ?? pendingReceipts[0]!.doc_id} (${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)}) — תשויך בקביעת שיעור`
-                                    : `${pendingReceipts.length} קבלות ממתינות — ניתנות לשיוך בקביעת שיעור`}
+                                    ? `קבלה #${pendingReceipts[0]!.doc_number ?? pendingReceipts[0]!.doc_id} (${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)}) — תשויך בקביעת אירוע`
+                                    : `${pendingReceipts.length} קבלות ממתינות — ניתנות לשיוך בקביעת אירוע`}
                                 </span>
                               </span>
                             </span>
@@ -970,7 +969,7 @@ export function CustomerDrawer({
                             <span className="read-label">תזכורות תשלום</span>
                             <span className="read-value">
                               <span className="show-pill show-pill-trusted">
-                                תלמיד/ה מהימן/ת — ללא תזכורת לפני שיעור
+                                לקוח מהימן — ללא תזכורת לפני המפגש
                               </span>
                             </span>
                           </div>
@@ -1095,33 +1094,24 @@ export function CustomerDrawer({
                     </div>
                   </div>
 
-                  {/* Linked Performances & Lessons Summary */}
+                  {/* Linked Events Summary */}
                   <div className="read-block">
                     <div className="read-block-head">
                       <span className="read-block-title">
-                        הופעות ושיעורים ({performances.length})
+                        אירועים ומפגשים ({performances.length})
                       </span>
                       <div className="drawer-perf-head-btns">
-                        {onScheduleLesson && isVocalStudent(customer, products) && (
-                          <button
-                            type="button"
-                            id="scheduleCustomerLessonBtn"
-                            className="link-inline"
-                            onClick={() => onScheduleLesson(customer.id)}
-                          >
-                            <Icon name="plus" size={13} />
-                            <span>קבע שיעור</span>
-                          </button>
-                        )}
-                        {onSchedulePerformance && (
+                        {(onSchedulePerformance || onScheduleLesson) && (
                           <button
                             type="button"
                             id="scheduleCustomerPerfBtn"
                             className="link-inline"
-                            onClick={() => onSchedulePerformance(customer.id)}
+                            onClick={() =>
+                              (onSchedulePerformance ?? onScheduleLesson)!(customer.id)
+                            }
                           >
                             <Icon name="plus" size={13} />
-                            <span>קבע הופעה</span>
+                            <span>קבע אירוע</span>
                           </button>
                         )}
                       </div>

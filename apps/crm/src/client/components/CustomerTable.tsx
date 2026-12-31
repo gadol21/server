@@ -1,5 +1,10 @@
 import { resolveCustomerContact } from "../../shared/contact.js";
-import type { PaymentReminderSnoozePreset } from "../../shared/paymentTerms.js";
+import {
+  computeReminderSnoozeDate,
+  PAYMENT_REMINDER_SNOOZE_LABELS,
+  PAYMENT_REMINDER_SNOOZE_PRESETS,
+  type PaymentReminderSnoozePreset,
+} from "../../shared/paymentTerms.js";
 import type {
   AppConfigProductSummary,
   Customer,
@@ -12,14 +17,13 @@ import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, nextContactUrgency } from "..
 import {
   computePaymentDueDate,
   isDeferredPaymentTerms,
-  isStudentMissingNextLesson,
   isVocalStudent,
   PAYMENT_TERMS_LABELS,
 } from "../performanceLabels.js";
 import { statusToneClass } from "../statusTone.js";
 import type { WorkspaceTab } from "../urlState.js";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu.js";
 import { Icon } from "./Icon.js";
-import { SnoozeReminderMenu } from "./SnoozeReminderMenu.js";
 
 export interface CustomerTableProps {
   customers: readonly Customer[];
@@ -30,6 +34,7 @@ export interface CustomerTableProps {
   totalCount: number;
   activeCount: number;
   workspaceTab: WorkspaceTab;
+  isGlobalSearchActive?: boolean;
   hasFilters?: boolean;
   statuses: readonly StatusConfig[];
   products: Record<string, AppConfigProductSummary>;
@@ -62,50 +67,35 @@ export interface CustomerTableProps {
   onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
 }
 
-function formatSubtitle(c: Customer): string {
-  const parts = [c.role, c.organization, c.city]
-    .map((p) => p.trim())
-    .filter(Boolean);
-  // Deduplicate identical adjacent tokens (e.g. role & organization both equal "ועד עובדים")
-  const unique: string[] = [];
-  for (const part of parts) {
-    if (!unique.some((existing) => existing === part)) {
-      unique.push(part);
-    }
-  }
-  if (c.payer_name?.trim()) {
-    unique.push(`משלם: ${c.payer_name.trim()}`);
-  }
-  return unique.join(" · ");
-}
-
-function formatAutoEmailDate(iso: string | null): string {
-  if (!iso) return "";
-  return fmtDayMonth(iso);
+function formatCompactContext(c: Customer, isStudent: boolean): string {
+  const parts: string[] = [];
+  const primary = c.organization.trim() || c.role.trim() || (isStudent ? "תלמיד/ת פיתוח קול" : "");
+  if (primary) parts.push(primary);
+  if (c.city.trim() && c.city.trim() !== primary) parts.push(c.city.trim());
+  if (c.payer_name?.trim()) parts.push(`משלם: ${c.payer_name.trim()}`);
+  return parts.join(" · ");
 }
 
 export function CustomerTable({
   customers,
-  performances = [],
   unpaidLessonsByCustomerId,
   afterPaymentReminderByPerfId,
   pendingReceiptsByCustomerId,
   totalCount,
   activeCount,
   workspaceTab,
+  isGlobalSearchActive = false,
   hasFilters = false,
   statuses,
   products,
   todayIso,
   loading = false,
   loadError = null,
-  updatingStatusId = null,
   snoozingId = null,
   snoozingUnpaidCustomerId = null,
   markingPaidId = null,
   onRetryLoad,
   onOpenCustomer,
-  onStatusChange,
   onSnoozeCustomer,
   onSnoozeUnpaidEvents,
   onMarkLessonPaid,
@@ -180,7 +170,7 @@ export function CustomerTable({
           </div>
           <div className="empty-title">היום טופל במלואו!</div>
           <p className="empty-sub">
-            אין כרגע שיחות באיחור, תזכורות פתוחות או שיעורים והופעות שמועד תשלומם חלף. אפשר לעבור לכל הלקוחות והתלמידים או להוסיף פנייה חדשה.
+            אין כרגע שיחות באיחור, תזכורות פתוחות או שיעורים והופעות שמועד תשלומם חלף. אפשר לעבור לכל הלקוחות או להוסיף פנייה חדשה.
           </p>
           <div className="empty-actions">
             <button
@@ -208,7 +198,7 @@ export function CustomerTable({
         </div>
         <p className="empty-sub">
           {workspaceTab === "archive"
-            ? "רשומות שתסמני כ\"לא רלוונטי\" יופיעו כאן כדי לשמור על רשימת העבודה נקייה."
+            ? 'רשומות שתסמני כ"לא רלוונטי" יופיעו כאן כדי לשמור על רשימת העבודה נקייה.'
             : "נסי לנקות את החיפוש או לעבור לכל הלקוחות."}
         </p>
         <div className="empty-actions">
@@ -221,96 +211,283 @@ export function CustomerTable({
   }
 
   const statusMap = new Map(statuses.map((s) => [s.key, s.label]));
+  const isFocusQueue = workspaceTab === "today" && !isGlobalSearchActive;
 
+  // Quiet Directory view for All Customers, Archive, and global search results
+  if (!isFocusQueue) {
+    return (
+      <div className="directory-card" role="region" aria-label="רשימת לקוחות">
+        <div className="directory-list">
+          {customers.map((c) => {
+            const statusLabel = statusMap.get(c.status) ?? c.status;
+            const toneCls = statusToneClass(c.status, statusLabel);
+            const studentFlag = isVocalStudent(c, products);
+            const context = formatCompactContext(c, studentFlag);
+            const urgency = nextContactUrgency(c.next_contact_date, todayIso);
+            const unpaidList =
+              workspaceTab !== "archive" ? (unpaidLessonsByCustomerId?.get(c.id) ?? []) : [];
+            const pendingReceipts = pendingReceiptsByCustomerId?.get(c.id) ?? [];
+
+            return (
+              <article
+                key={c.id}
+                data-customer-id={c.id}
+                className="directory-row"
+                onClick={() => onOpenCustomer(c.id)}
+              >
+                <div className="directory-main">
+                  <div className="directory-title-line">
+                    <button
+                      type="button"
+                      className="name-link"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenCustomer(c.id);
+                      }}
+                    >
+                      {c.full_name}
+                    </button>
+                    <span className={`status-pill ${toneCls}`}>{statusLabel}</span>
+                    {unpaidList.length > 0 && (
+                      <span className="directory-flag is-danger tabular-nums">
+                        תשלום פתוח
+                      </span>
+                    )}
+                    {pendingReceipts.length > 0 && (
+                      <span className="directory-flag is-receipt tabular-nums">
+                        {pendingReceipts.length === 1
+                          ? `קבלה ממתינה · ${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)}`
+                          : `${pendingReceipts.length} קבלות ממתינות`}
+                      </span>
+                    )}
+                  </div>
+                  {context && <span className="directory-sub">{context}</span>}
+                </div>
+
+                <div className="directory-side tabular-nums">
+                  {c.next_contact_date ? (
+                    <span
+                      className={
+                        urgency === "is-overdue"
+                          ? "directory-date is-overdue"
+                          : urgency === "is-today"
+                            ? "directory-date is-today"
+                            : "directory-date"
+                      }
+                    >
+                      {urgency === "is-overdue"
+                        ? `באיחור · ${fmtDayMonth(c.next_contact_date)}`
+                        : urgency === "is-today"
+                          ? "היום"
+                          : fmtDateFull(c.next_contact_date)}
+                    </span>
+                  ) : (
+                    <span className="directory-date is-empty">—</span>
+                  )}
+                  <Icon name="chevron-left" size={16} className="directory-chevron" />
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // Action-First Today Focus Queue: 1 clear reason + 2 tailored actions per card
   return (
-    <div className="agenda-card" role="region" aria-label="רשימת לקוחות">
-      <div className="agenda-list">
-        {customers.map((c) => {
-          const urgency = nextContactUrgency(c.next_contact_date, todayIso);
-          const isDue = urgency === "is-overdue" || urgency === "is-today";
-          const unpaidLessons =
-            workspaceTab !== "archive" ? (unpaidLessonsByCustomerId?.get(c.id) ?? []) : [];
-          const hasUnpaidLessons = unpaidLessons.length > 0;
-          const oldestUnpaid = unpaidLessons[0] ?? null;
-          const singleUnpaid = unpaidLessons.length === 1 ? oldestUnpaid : null;
-          const isMarkingPaid = singleUnpaid !== null && markingPaidId === singleUnpaid.id;
-          const allUnpaidLessons =
-            hasUnpaidLessons && unpaidLessons.every((ev) => ev.event_kind === "lesson");
-          const allUnpaidPerformances =
-            hasUnpaidLessons && unpaidLessons.every((ev) => ev.event_kind !== "lesson");
-          const singleUnpaidDeferred = Boolean(
-            singleUnpaid && isDeferredPaymentTerms(singleUnpaid.payment_terms),
-          );
-          const singleUnpaidDueDate = singleUnpaid
-            ? computePaymentDueDate(singleUnpaid.event_date, singleUnpaid.payment_terms)
-            : "";
-          const unpaidSingleDateLabel = oldestUnpaid
-            ? oldestUnpaid.event_date === todayIso
-              ? "היום"
-              : fmtDayMonth(oldestUnpaid.event_date)
-            : "";
-          const unpaidTotalIls = unpaidLessons.reduce(
-            (sum, lesson) => sum + (lesson.price_ils ?? 0),
-            0,
-          );
-          const hasAnyUnpaidPrice = unpaidLessons.some((lesson) => lesson.price_ils !== null);
-          const unpaidDateList = unpaidLessons
-            .map((lesson) =>
-              lesson.event_date === todayIso ? "היום" : fmtDayMonth(lesson.event_date),
-            )
-            .join(", ");
-          const multiUnpaidSummary = allUnpaidLessons
-            ? `${unpaidLessons.length} שיעורים לא שולמו`
-            : allUnpaidPerformances
-              ? `${unpaidLessons.length} הופעות לא שולמו`
-              : `${unpaidLessons.length} אירועים לא שולמו`;
-          const multiUnpaidSideLabel = allUnpaidLessons
-            ? `לא שולמו ${unpaidLessons.length} שיעורים`
-            : allUnpaidPerformances
-              ? `לא שולמו ${unpaidLessons.length} הופעות`
-              : `לא שולמו ${unpaidLessons.length} אירועים`;
+    <div className="focus-queue" role="region" aria-label="רשימת לקוחות">
+      {customers.map((c) => {
+        const contact = resolveCustomerContact(c);
+        const urgency = nextContactUrgency(c.next_contact_date, todayIso);
+        const unpaidLessons = unpaidLessonsByCustomerId?.get(c.id) ?? [];
+        const hasUnpaid = unpaidLessons.length > 0;
+        const oldestUnpaid = unpaidLessons[0] ?? null;
+        const singleUnpaid = unpaidLessons.length === 1 ? oldestUnpaid : null;
+        const isMarkingPaid = singleUnpaid !== null && markingPaidId === singleUnpaid.id;
+        const isSnoozing = snoozingId === c.id;
+        const isSnoozingUnpaid = snoozingUnpaidCustomerId === c.id;
+        const studentFlag = isVocalStudent(c, products);
+        const pendingReceipts = pendingReceiptsByCustomerId?.get(c.id) ?? [];
+        const context = formatCompactContext(c, studentFlag);
+        const phoneHref = contact.phone ? `tel:${contact.phone.replace(/[^\d+]/g, "")}` : undefined;
 
-          const subtitle = formatSubtitle(c);
-          const statusLabel = statusMap.get(c.status) ?? c.status;
-          const toneCls = statusToneClass(c.status, statusLabel);
-          const hasOnlyGeneral =
-            c.products.length === 1 && c.products[0] === "general";
-          const displayShows = c.products
-            .filter((k) => k !== "general")
-            .map((k) => products[k]?.title ?? k);
-          const autoEmailDate = formatAutoEmailDate(c.followup_due_at);
-          const isUpdatingStatus = updatingStatusId === c.id;
-          const isSnoozing = snoozingId === c.id;
-          const studentFlag = isVocalStudent(c, products);
-          const missingNextLesson = isStudentMissingNextLesson(c, performances, products, todayIso);
-          const credits = c.prepaid_lesson_credits ?? 0;
-          const pendingReceipts = pendingReceiptsByCustomerId?.get(c.id) ?? [];
-          const contact = resolveCustomerContact(c);
+        const unpaidTotalIls = unpaidLessons.reduce((sum, ev) => sum + (ev.price_ils ?? 0), 0);
+        const hasAnyUnpaidPrice = unpaidLessons.some((ev) => ev.price_ils !== null);
+        const singleUnpaidDeferred = Boolean(
+          singleUnpaid && isDeferredPaymentTerms(singleUnpaid.payment_terms),
+        );
+        const singleUnpaidDueDate = singleUnpaid
+          ? computePaymentDueDate(singleUnpaid.event_date, singleUnpaid.payment_terms)
+          : "";
+        const unpaidSingleDateLabel = oldestUnpaid
+          ? oldestUnpaid.event_date === todayIso
+            ? "היום"
+            : fmtDayMonth(oldestUnpaid.event_date)
+          : "";
 
-          const dueBadgeText =
-            urgency === "is-overdue"
-              ? `באיחור · ${fmtDayMonth(c.next_contact_date)}`
-              : urgency === "is-today"
-                ? `היום · ${fmtDayMonth(c.next_contact_date)}`
-                : c.next_contact_date
-                  ? fmtDateFull(c.next_contact_date)
-                  : "ללא תאריך";
+        const reason = hasUnpaid
+          ? {
+              tone: "is-payment",
+              icon: "receipt" as const,
+              text: singleUnpaid
+                ? `תשלום פתוח${singleUnpaid.price_ils !== null ? ` · ${fmtCurrencyIls(singleUnpaid.price_ils)}` : ""} (${singleUnpaidDeferred ? `מועד ${fmtDayMonth(singleUnpaidDueDate)}` : unpaidSingleDateLabel})`
+                : `${unpaidLessons.length} תשלומים פתוחים${hasAnyUnpaidPrice ? ` · ${fmtCurrencyIls(unpaidTotalIls)}` : ""}`,
+              title: singleUnpaid
+                ? `${singleUnpaid.event_kind === "lesson" ? "שיעור" : "הופעה"} מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaidDeferred ? ` (${PAYMENT_TERMS_LABELS[singleUnpaid.payment_terms!]})` : ""}`
+                : `${unpaidLessons.length} אירועים שמועד תשלומם חלף`,
+            }
+          : urgency === "is-overdue"
+            ? {
+                tone: "is-overdue",
+                icon: "calendar-clock" as const,
+                text: `שיחה באיחור · ${fmtDayMonth(c.next_contact_date)}`,
+                title: `תזכורת שיחה מ-${fmtDateFull(c.next_contact_date)}`,
+              }
+            : {
+                tone: "is-today",
+                icon: "phone" as const,
+                text: "שיחה מתוכננת להיום",
+                title: "תזכורת שיחה להיום",
+              };
 
-          const rowUrgencyClass = urgency || (hasUnpaidLessons ? "is-overdue" : "");
+        // Build contextual menu items
+        const unpaidOverflowItems: ActionMenuItem[] = hasUnpaid
+          ? [
+              ...(onSnoozeUnpaidEvents
+                ? PAYMENT_REMINDER_SNOOZE_PRESETS.map((preset) => {
+                    const untilIso = computeReminderSnoozeDate(todayIso, preset);
+                    return {
+                      id: `snooze-unpaid-${preset}`,
+                      label: `דחה תזכורת: ${PAYMENT_REMINDER_SNOOZE_LABELS[preset]}`,
+                      meta: fmtDayMonth(untilIso),
+                      icon: "clock" as const,
+                      disabled: isMarkingPaid || isSnoozingUnpaid,
+                      onSelect: () => onSnoozeUnpaidEvents(c.id, unpaidLessons, preset, untilIso),
+                    };
+                  })
+                : []),
+              ...(phoneHref
+                ? [
+                    {
+                      id: "call",
+                      label: `התקשר (${contact.phone})`,
+                      icon: "phone" as const,
+                      href: phoneHref,
+                      separatorBefore: true,
+                    },
+                  ]
+                : []),
+              ...(contact.phone
+                ? [
+                    {
+                      id: "wa",
+                      label: "שלח וואטסאפ רגיל",
+                      icon: "whatsapp" as const,
+                      onSelect: () => onOpenWhatsappPreview(c.id),
+                    },
+                  ]
+                : []),
+              ...(contact.email
+                ? [
+                    {
+                      id: "mail",
+                      label: "שלח מייל",
+                      icon: "mail" as const,
+                      onSelect: () => onOpenEmailPreview(c.id),
+                    },
+                  ]
+                : []),
+              ...(studentFlag && onScheduleLesson
+                ? [
+                    {
+                      id: "schedule-lesson",
+                      label: "קבע שיעור הבא",
+                      icon: "calendar-days" as const,
+                      onSelect: () => onScheduleLesson(c.id),
+                    },
+                  ]
+                : []),
+              ...(singleUnpaid && onEditPerformance
+                ? [
+                    {
+                      id: "edit-event",
+                      label: "פתח פרטי אירוע",
+                      icon: "pencil" as const,
+                      onSelect: () => onEditPerformance(singleUnpaid),
+                    },
+                  ]
+                : []),
+            ]
+          : [];
 
-          return (
-            <article
-              key={c.id}
-              data-customer-id={c.id}
-              className={`agenda-row ${rowUrgencyClass}`.trim()}
-              onClick={() => onOpenCustomer(c.id)}
-            >
-              {/* Right column: Identity, status, pre-call note & shows */}
-              <div className="agenda-main">
-                <div className="agenda-title-line">
+        const callSnoozeAndMoreItems: ActionMenuItem[] = !hasUnpaid
+          ? [
+              {
+                id: "snooze-3",
+                label: "דחה ב-3 ימים",
+                icon: "clock",
+                disabled: isSnoozing,
+                onSelect: () => onSnoozeCustomer(c.id, 3),
+              },
+              {
+                id: "snooze-7",
+                label: "דחה בשבוע",
+                icon: "calendar",
+                disabled: isSnoozing,
+                onSelect: () => onSnoozeCustomer(c.id, 7),
+              },
+              ...(phoneHref
+                ? [
+                    {
+                      id: "call",
+                      label: `התקשר (${contact.phone})`,
+                      icon: "phone" as const,
+                      href: phoneHref,
+                      separatorBefore: true,
+                    },
+                  ]
+                : []),
+              ...(contact.email
+                ? [
+                    {
+                      id: "mail",
+                      label: "שלח מייל",
+                      icon: "mail" as const,
+                      onSelect: () => onOpenEmailPreview(c.id),
+                    },
+                  ]
+                : []),
+              ...(studentFlag && onScheduleLesson
+                ? [
+                    {
+                      id: "schedule-lesson",
+                      label: "קבע שיעור",
+                      icon: "calendar-days" as const,
+                      onSelect: () => onScheduleLesson(c.id),
+                    },
+                  ]
+                : []),
+            ]
+          : [];
+
+        const hasAfterReminder = Boolean(
+          singleUnpaid && afterPaymentReminderByPerfId?.has(singleUnpaid.id),
+        );
+
+        return (
+          <article
+            key={c.id}
+            data-customer-id={c.id}
+            className={`focus-card ${hasUnpaid || urgency === "is-overdue" ? "is-urgent" : ""}`.trim()}
+            onClick={() => onOpenCustomer(c.id)}
+          >
+            <div className="focus-card-content">
+              <div className="focus-card-head">
+                <div className="focus-card-identity">
                   <button
                     type="button"
-                    className="name-link"
+                    className="name-link focus-card-name"
                     onClick={(e) => {
                       e.stopPropagation();
                       onOpenCustomer(c.id);
@@ -318,108 +495,37 @@ export function CustomerTable({
                   >
                     {c.full_name}
                   </button>
-                  {subtitle && <span className="agenda-subtitle">{subtitle}</span>}
-                  {workspaceTab === "today" ? (
-                    <span className={`status-pill ${toneCls}`}>{statusLabel}</span>
-                  ) : (
-                    <select
-                      className={`status-inline ${toneCls}`}
-                      aria-label={`סטטוס של ${c.full_name}`}
-                      value={c.status}
-                      disabled={isUpdatingStatus}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => onStatusChange(c.id, e.target.value)}
-                    >
-                      {statuses.map((s) => (
-                        <option key={s.key} value={s.key}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  {context && <span className="focus-card-meta">{context}</span>}
                 </div>
 
-                {c.notes ? (
-                  <p className="agenda-note" title={c.notes}>
-                    {c.notes}
-                  </p>
-                ) : (
-                  <p className="agenda-note agenda-note-empty">
-                    {contact.phone
-                      ? `${c.payer_phone?.trim() ? "טלפון משלם" : "טלפון"}: ${contact.phone}`
-                      : "אין הערה נעוצה עדיין — לחצי לפתיחת הכרטיס"}
-                  </p>
-                )}
-
-                <div className="agenda-tags">
-                  {hasUnpaidLessons && oldestUnpaid && (
+                <div className="focus-card-badges">
+                  {hasUnpaid && singleUnpaid && onEditPerformance ? (
                     <button
                       type="button"
-                      className="show-pill show-pill-danger tabular-nums"
-                      title={
-                        singleUnpaid
-                          ? `${singleUnpaid.event_kind === "lesson" ? "שיעור" : "הופעה"} מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaid.event_time ? ` בשעה ${singleUnpaid.event_time}` : ""} טרם שולם${singleUnpaidDeferred ? ` (${PAYMENT_TERMS_LABELS[singleUnpaid.payment_terms!]} · מועד תשלום ${fmtDateFull(singleUnpaidDueDate)} חלף)` : ""} — לחצי לפתיחה והסדרת התשלום`
-                          : `${multiUnpaidSummary}: ${unpaidDateList} — לחצי לפתיחת הכרטיס והסדרת התשלומים`
-                      }
+                      className={`focus-reason-pill ${reason.tone} tabular-nums`}
+                      title={reason.title}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (singleUnpaid && onEditPerformance) {
-                          onEditPerformance(singleUnpaid);
-                        } else {
-                          onOpenCustomer(c.id);
-                        }
+                        onEditPerformance(singleUnpaid);
                       }}
                     >
-                      <Icon name="receipt" size={12} />
-                      <span>
-                        {singleUnpaid
-                          ? `${singleUnpaid.event_kind === "lesson" ? "שיעור לא שולם" : "הופעה לא שולמה"} · ${unpaidSingleDateLabel}${singleUnpaid.price_ils !== null ? ` · ${fmtCurrencyIls(singleUnpaid.price_ils)}` : ""}`
-                          : `${multiUnpaidSummary}${hasAnyUnpaidPrice ? ` · ${fmtCurrencyIls(unpaidTotalIls)}` : ""}`}
-                      </span>
+                      <Icon name={reason.icon} size={13} />
+                      <span>{reason.text}</span>
                     </button>
-                  )}
-                  {isDue && singleUnpaid && onMarkLessonPaid && (
-                    <button
-                      type="button"
-                      className="show-pill show-pill-pay-action"
-                      disabled={isMarkingPaid}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onMarkLessonPaid(singleUnpaid);
-                      }}
-                    >
-                      <Icon name="check-circle" size={12} />
-                      <span>סמן כשולם</span>
-                    </button>
-                  )}
-                  {hasOnlyGeneral ? (
-                    <span className="show-pill show-pill-warn">דרוש סיווג מופע</span>
                   ) : (
-                    displayShows.slice(0, 3).map((title) => (
-                      <span key={title} className="show-pill">
-                        {title}
-                      </span>
-                    ))
-                  )}
-                  {displayShows.length > 3 && (
-                    <span className="show-pill tabular-nums">+{displayShows.length - 3}</span>
-                  )}
-                  {missingNextLesson && (
-                    <span className="show-pill show-pill-warn">ללא שיעור הבא</span>
-                  )}
-                  {credits > 0 && (
-                    <span className="show-pill show-pill-credit tabular-nums">
-                      כרטיסייה: {credits}
+                    <span
+                      className={`focus-reason-pill ${reason.tone} tabular-nums`}
+                      title={reason.title}
+                    >
+                      <Icon name={reason.icon} size={13} />
+                      <span>{reason.text}</span>
                     </span>
                   )}
+
                   {pendingReceipts.length > 0 && (
                     <span
-                      className="show-pill show-pill-pending-receipt tabular-nums"
-                      title={
-                        pendingReceipts.length === 1
-                          ? `קבלה ממתינה #${pendingReceipts[0]!.doc_number ?? pendingReceipts[0]!.doc_id} (${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)}) — תשויך אוטומטית בקביעת השיעור הבא`
-                          : `${pendingReceipts.length} קבלות ממתינות מ-Sumit — ניתנות לשיוך בקביעת השיעור הבא`
-                      }
+                      className="focus-receipt-tag tabular-nums"
+                      title={`קבלה ממתינה מ-Sumit (${fmtCurrencyIls(Math.abs(pendingReceipts[0]!.total_agorot) / 100)})`}
                     >
                       <Icon name="receipt" size={12} />
                       <span>
@@ -429,151 +535,72 @@ export function CustomerTable({
                       </span>
                     </span>
                   )}
-                  {c.trusted_student && (
-                    <span
-                      className="show-pill show-pill-trusted"
-                      title="תלמיד/ה מהימן/ת — ללא תזכורת תשלום לפני שיעור"
-                    >
-                      תלמיד/ה מהימן/ת
-                    </span>
-                  )}
-                  {autoEmailDate && (
-                    <span className="show-pill show-pill-mail tabular-nums">
-                      <Icon name="mail" size={12} />
-                      <span>מייל מעקב: {autoEmailDate}</span>
-                    </span>
-                  )}
                 </div>
               </div>
 
-              {/* Left column: Due date / Unpaid settlement + Aligned Action Buttons */}
-              <div className="agenda-side" onClick={(e) => e.stopPropagation()}>
-                <div className="agenda-due-col">
-                  {!isDue && hasUnpaidLessons && oldestUnpaid ? (
-                    <>
-                      <span className="due-pill due-overdue tabular-nums">
-                        <Icon name="receipt" size={13} />
-                        <span>
-                          {singleUnpaid
-                            ? singleUnpaidDeferred
-                              ? `חלף מועד תשלום · ${fmtDayMonth(singleUnpaidDueDate)}`
-                              : `לא שולם · ${unpaidSingleDateLabel}`
-                            : multiUnpaidSideLabel}
-                        </span>
-                      </span>
-                      <div
-                        className="snooze-group"
-                        role="group"
-                        aria-label={`הסדרת תשלום ל${c.full_name}`}
-                      >
-                        {singleUnpaid ? (
-                          <>
-                            {onMarkLessonPaid && (
-                              <button
-                                type="button"
-                                className="snooze-btn snooze-btn-pay"
-                                disabled={isMarkingPaid}
-                                onClick={() => onMarkLessonPaid(singleUnpaid)}
-                              >
-                                סמן כשולם
-                              </button>
-                            )}
-                            {onOpenPaymentLink && contact.phone && (
-                              <button
-                                type="button"
-                                className="snooze-btn"
-                                disabled={isMarkingPaid}
-                                onClick={() => onOpenPaymentLink(singleUnpaid.id)}
-                              >
-                                {afterPaymentReminderByPerfId?.has(singleUnpaid.id)
-                                  ? "תזכורת וואטסאפ"
-                                  : "קישור תשלום"}
-                              </button>
-                            )}
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className="snooze-btn snooze-btn-pay"
-                            onClick={() => onOpenCustomer(c.id)}
-                          >
-                            הסדר תשלומים
-                          </button>
-                        )}
-                        {onSnoozeUnpaidEvents && (
-                          <SnoozeReminderMenu
-                            todayIso={todayIso}
-                            disabled={isMarkingPaid || snoozingUnpaidCustomerId === c.id}
-                            variant="compact"
-                            menuLabel={`דחיית תזכורת תשלום ל${c.full_name}`}
-                            onSelect={(preset, until) =>
-                              onSnoozeUnpaidEvents(c.id, unpaidLessons, preset, until)
-                            }
-                          />
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <span
-                        className={`due-pill tabular-nums ${
-                          urgency === "is-overdue"
-                            ? "due-overdue"
-                            : urgency === "is-today"
-                              ? "due-today"
-                              : "due-muted"
-                        }`}
-                      >
-                        <Icon
-                          name={urgency === "is-overdue" ? "calendar-clock" : "calendar"}
-                          size={13}
-                        />
-                        <span>{dueBadgeText}</span>
-                      </span>
-                      {isDue && (
-                        <div
-                          className="snooze-group"
-                          role="group"
-                          aria-label={`דחיית תזכורת ל${c.full_name}`}
-                        >
-                          <button
-                            type="button"
-                            className="snooze-btn"
-                            disabled={isSnoozing}
-                            onClick={() => onSnoozeCustomer(c.id, 3)}
-                          >
-                            +3 ימים
-                          </button>
-                          <button
-                            type="button"
-                            className="snooze-btn"
-                            disabled={isSnoozing}
-                            onClick={() => onSnoozeCustomer(c.id, 7)}
-                          >
-                            +שבוע
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
+              {c.notes && (
+                <p className="focus-card-note" title={c.notes}>
+                  {c.notes}
+                </p>
+              )}
+            </div>
 
-                <div className="agenda-actions-desktop">
-                  {studentFlag && onScheduleLesson && (
+            <div className="focus-card-actions" onClick={(e) => e.stopPropagation()}>
+              {hasUnpaid ? (
+                <>
+                  {singleUnpaid && onMarkLessonPaid ? (
                     <button
                       type="button"
-                      className="btn-lesson-row"
-                      title={`קבע שיעור פיתוח קול ל${c.full_name}`}
-                      onClick={() => onScheduleLesson(c.id)}
+                      className="focus-act-btn is-pay"
+                      disabled={isMarkingPaid}
+                      onClick={() => onMarkLessonPaid(singleUnpaid)}
                     >
-                      <Icon name="calendar-days" size={14} />
-                      <span>קבע שיעור</span>
+                      <Icon name="check-circle" size={15} />
+                      <span>סמן כשולם</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="focus-act-btn is-pay"
+                      onClick={() => onOpenCustomer(c.id)}
+                    >
+                      <span>הסדר תשלומים</span>
                     </button>
                   )}
 
+                  {singleUnpaid && onOpenPaymentLink && contact.phone ? (
+                    <button
+                      type="button"
+                      className="focus-act-btn is-ghost"
+                      disabled={isMarkingPaid}
+                      title={hasAfterReminder ? "שליחת תזכורת תשלום בוואטסאפ" : "שליחת קישור תשלום בוואטסאפ"}
+                      onClick={() => onOpenPaymentLink(singleUnpaid.id)}
+                    >
+                      <Icon name="whatsapp" size={14} />
+                      <span>{hasAfterReminder ? "תזכורת" : "קישור תשלום"}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="focus-act-btn is-ghost"
+                      disabled={!contact.phone}
+                      onClick={() => onOpenWhatsappPreview(c.id)}
+                    >
+                      <Icon name="whatsapp" size={14} />
+                      <span>וואטסאפ</span>
+                    </button>
+                  )}
+
+                  <ActionMenu
+                    menuLabel={`פעולות נוספות ודחייה ל${c.full_name}`}
+                    items={unpaidOverflowItems}
+                  />
+                </>
+              ) : (
+                <>
                   <button
                     type="button"
-                    className="btn-wa-row"
+                    className="focus-act-btn is-wa"
                     disabled={!contact.phone}
                     title={
                       contact.phone
@@ -586,110 +613,18 @@ export function CustomerTable({
                     <span>וואטסאפ</span>
                   </button>
 
-                  <button
-                    type="button"
-                    className="btn-icon-row"
-                    disabled={!contact.email}
-                    aria-label={
-                      contact.email
-                        ? `תצוגה מקדימה ושליחת מייל ל${contact.name}`
-                        : `אין כתובת מייל ל${c.full_name}`
-                    }
-                    title={contact.email ? `תצוגה מקדימה למייל (${contact.email})` : "אין כתובת מייל ללקוח"}
-                    onClick={() => onOpenEmailPreview(c.id)}
-                  >
-                    <Icon name="mail" size={16} />
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn-card-row"
-                    aria-label={`פתח כרטיס לקוח של ${c.full_name}`}
-                    onClick={() => onOpenCustomer(c.id)}
-                  >
-                    כרטיס
-                  </button>
-                </div>
-
-                {/* Mobile 44px thumb-friendly 3-action grid */}
-                <div className="agenda-actions-mobile">
-                  {contact.phone ? (
-                    <a
-                      href={`tel:${contact.phone.replace(/[^\d+]/g, "")}`}
-                      className="m-act-btn m-act-ghost"
-                      aria-label={`התקשר אל ${contact.name}`}
-                    >
-                      <Icon name="phone" size={16} />
-                      <span>התקשר</span>
-                    </a>
-                  ) : (
-                    <button type="button" className="m-act-btn m-act-ghost" disabled>
-                      <Icon name="phone" size={16} />
-                      <span>אין טלפון</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className="m-act-btn m-act-wa"
-                    disabled={!contact.phone}
-                    onClick={() => onOpenWhatsappPreview(c.id)}
-                  >
-                    <Icon name="whatsapp" size={16} />
-                    <span>וואטסאפ</span>
-                  </button>
-
-                  {isDue ? (
-                    <button
-                      type="button"
-                      className="m-act-btn m-act-soft"
-                      disabled={isSnoozing}
-                      onClick={() => onSnoozeCustomer(c.id, 3)}
-                    >
-                      <span>+3 ימים</span>
-                    </button>
-                  ) : singleUnpaid && onMarkLessonPaid ? (
-                    <button
-                      type="button"
-                      className="m-act-btn m-act-pay"
-                      disabled={isMarkingPaid}
-                      onClick={() => onMarkLessonPaid(singleUnpaid)}
-                    >
-                      <Icon name="check-circle" size={16} />
-                      <span>סמן כשולם</span>
-                    </button>
-                  ) : hasUnpaidLessons ? (
-                    <button
-                      type="button"
-                      className="m-act-btn m-act-soft"
-                      onClick={() => onOpenCustomer(c.id)}
-                    >
-                      <span>תשלומים</span>
-                    </button>
-                  ) : contact.email ? (
-                    <button
-                      type="button"
-                      className="m-act-btn m-act-ghost"
-                      onClick={() => onOpenEmailPreview(c.id)}
-                    >
-                      <Icon name="mail" size={16} />
-                      <span>מייל</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="m-act-btn m-act-soft"
-                      onClick={() => onOpenCustomer(c.id)}
-                    >
-                      <span>כרטיס</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </article>
-          );
-        })}
-      </div>
+                  <ActionMenu
+                    triggerLabel="דחה"
+                    menuLabel={`דחיית שיחה ופעולות נוספות ל${c.full_name}`}
+                    disabled={isSnoozing}
+                    items={callSnoozeAndMoreItems}
+                  />
+                </>
+              )}
+            </div>
+          </article>
+        );
+      })}
     </div>
   );
 }

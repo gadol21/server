@@ -16,6 +16,8 @@ export interface PaymentRemindersStripProps {
   incomeSheetConfigured?: boolean;
   /** When true (e.g., on All Customers or Archive tabs), starts collapsed to keep the workspace calm */
   compactDefault?: boolean;
+  /** When true, renders directly inside an expandable summary chip panel without outer banner chrome */
+  embedded?: boolean;
   onUpdated: () => Promise<void>;
   onOpenCustomer?: (customerId: number) => void;
   onOpenPaymentWhatsapp?: (item: PaymentReminderItem) => void;
@@ -40,6 +42,7 @@ export function PaymentRemindersStrip({
   todayIso,
   incomeSheetConfigured = false,
   compactDefault = false,
+  embedded = false,
   onUpdated,
   onOpenCustomer,
   onOpenPaymentWhatsapp,
@@ -54,8 +57,13 @@ export function PaymentRemindersStrip({
   if (reminders.length === 0) return null;
 
   const effectiveTodayIso = todayIso || localTodayIso();
-  const isCollapsed = userCollapsePref !== null ? userCollapsePref : compactDefault;
-  const visibleReminders = showAllRows ? reminders : reminders.slice(0, INITIAL_VISIBLE_ROWS);
+  const isCollapsed = embedded
+    ? false
+    : userCollapsePref !== null
+      ? userCollapsePref
+      : compactDefault;
+  const visibleReminders =
+    embedded || showAllRows ? reminders : reminders.slice(0, INITIAL_VISIBLE_ROWS);
   const hiddenCount = reminders.length - visibleReminders.length;
 
   const toggleCollapsed = () => {
@@ -190,37 +198,45 @@ export function PaymentRemindersStrip({
 
   return (
     <section
-      className={isCollapsed ? "payment-reminders-strip is-collapsed" : "payment-reminders-strip"}
+      className={
+        embedded
+          ? "payment-reminders-strip is-embedded"
+          : isCollapsed
+            ? "payment-reminders-strip is-collapsed"
+            : "payment-reminders-strip"
+      }
       aria-label="תזכורות תשלום ממתינות"
     >
-      <div className="payment-reminders-head">
-        <div className="payment-reminders-head-main">
-          <div className="payment-reminders-title">
-            <Icon name="bell" size={16} />
-            <span>תזכורות תשלום ({reminders.length})</span>
+      {!embedded && (
+        <div className="payment-reminders-head">
+          <div className="payment-reminders-head-main">
+            <div className="payment-reminders-title">
+              <Icon name="bell" size={16} />
+              <span>תזכורות תשלום ({reminders.length})</span>
+            </div>
+            {!isCollapsed && (
+              <span className="payment-reminders-sub">
+                {reminders.every((r) => r.phase === "before")
+                  ? "שיעורים למחר שטרם שולמו — תצוגה מקדימה לפני שליחה בוואטסאפ"
+                  : "לפני או אחרי שיעור שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ"}
+              </span>
+            )}
           </div>
-          {!isCollapsed && (
-            <span className="payment-reminders-sub">
-              {reminders.every((r) => r.phase === "before")
-                ? "שיעורים למחר שטרם שולמו — תצוגה מקדימה לפני שליחה בוואטסאפ"
-                : "לפני או אחרי שיעור שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ"}
-            </span>
-          )}
+          <button
+            type="button"
+            className="ghost btn-sm payment-reminders-toggle"
+            aria-expanded={!isCollapsed}
+            onClick={toggleCollapsed}
+          >
+            <span>{isCollapsed ? "הצג תזכורות" : "כווץ"}</span>
+            <Icon
+              name="chevron-down"
+              size={14}
+              className={isCollapsed ? "" : "icon-rotated-180"}
+            />
+          </button>
         </div>
-        <button
-          type="button"
-          className="ghost btn-sm payment-reminders-toggle"
-          aria-expanded={!isCollapsed}
-          onClick={toggleCollapsed}
-        >
-          <span>{isCollapsed ? "הצג תזכורות" : "כווץ"}</span>
-          <Icon
-            name="chevron-down"
-            size={14}
-            className={isCollapsed ? "" : "icon-rotated-180"}
-          />
-        </button>
-      </div>
+      )}
 
       {!isCollapsed && (
         <>

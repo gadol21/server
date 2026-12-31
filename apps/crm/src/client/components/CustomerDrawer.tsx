@@ -54,6 +54,7 @@ import {
   isValidOptionalEmail,
   type CustomerFormState,
 } from "./CustomerFormFields.js";
+import { ActionMenu } from "./ActionMenu.js";
 import { Icon } from "./Icon.js";
 import { useToast } from "./Toast.js";
 
@@ -621,7 +622,7 @@ export function CustomerDrawer({
     >
       {customer && (
         <div className="drawer-shell">
-          <header className="drawer-header">
+          <header className="drawer-header drawer-header-slim">
             <div className="drawer-title-row">
               <div className="drawer-identity">
                 <div className="drawer-name-line">
@@ -641,7 +642,6 @@ export function CustomerDrawer({
                     ))}
                   </select>
                 </div>
-                {subtitle && <div className="drawer-subtitle">{subtitle}</div>}
               </div>
 
               <div className="drawer-head-controls">
@@ -673,6 +673,24 @@ export function CustomerDrawer({
                   </div>
                 )}
 
+                <button
+                  type="button"
+                  className="icon-close"
+                  aria-label="סגור כרטיס לקוח"
+                  onClick={() => void requestClose()}
+                >
+                  <Icon name="x" size={18} />
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <div className="drawer-content-wrap">
+            {/* Scrollable Context & Action Bar (never consumes sticky viewport on mobile) */}
+            <div className="drawer-context-bar">
+              {subtitle && <div className="drawer-subtitle">{subtitle}</div>}
+
+              <div className="drawer-context-row">
                 <div className="drawer-quick-btns">
                   {contact?.phone ? (
                     <a
@@ -735,80 +753,74 @@ export function CustomerDrawer({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  className="icon-close"
-                  aria-label="סגור כרטיס לקוח"
-                  onClick={() => void requestClose()}
-                >
-                  <Icon name="x" size={18} />
-                </button>
-              </div>
-            </div>
+                {/* Compact 1-Line "Next Step" Strip with single Snooze dropdown */}
+                <div className="drawer-next-step">
+                  <div className="next-step-info">
+                    {customer.next_contact_date ? (
+                      <span
+                        className={`due-pill tabular-nums ${
+                          urgency === "is-overdue"
+                            ? "due-overdue"
+                            : urgency === "is-today"
+                              ? "due-today"
+                              : "due-muted"
+                        }`}
+                      >
+                        <Icon
+                          name={urgency === "is-overdue" ? "calendar-clock" : "calendar"}
+                          size={13}
+                        />
+                        <span>
+                          {urgency === "is-overdue"
+                            ? `באיחור · ${fmtDayMonth(customer.next_contact_date)}`
+                            : urgency === "is-today"
+                              ? `היום · ${fmtDayMonth(customer.next_contact_date)}`
+                              : `שיחה ב-${fmtDateFull(customer.next_contact_date)}`}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="due-pill due-muted">ללא תזכורת שיחה</span>
+                    )}
 
-            {/* Unified "Next Step" Ribbon */}
-            <div className="drawer-next-step">
-              <div className="next-step-info">
-                <span className="next-step-label">הצעד הבא:</span>
-                {customer.next_contact_date ? (
-                  <span
-                    className={`due-pill tabular-nums ${
-                      urgency === "is-overdue"
-                        ? "due-overdue"
-                        : urgency === "is-today"
-                          ? "due-today"
-                          : "due-muted"
-                    }`}
-                  >
-                    <Icon name={urgency === "is-overdue" ? "calendar-clock" : "calendar"} size={13} />
-                    <span>
-                      {urgency === "is-overdue"
-                        ? `באיחור · ${fmtDayMonth(customer.next_contact_date)}`
-                        : urgency === "is-today"
-                          ? `היום · ${fmtDayMonth(customer.next_contact_date)}`
-                          : `שיחה ב-${fmtDateFull(customer.next_contact_date)}`}
-                    </span>
-                  </span>
-                ) : (
-                  <span className="due-pill due-muted">לא נקבעה תזכורת שיחה</span>
-                )}
+                    {customer.followup_due_at && (
+                      <span className="show-pill show-pill-mail tabular-nums">
+                        <Icon name="mail" size={12} />
+                        <span>מייל מעקב: {fmtDayMonth(customer.followup_due_at)}</span>
+                        <button
+                          type="button"
+                          className="pill-cancel-btn"
+                          disabled={cancelingFollowup}
+                          onClick={() => void handleCancelAutoEmail()}
+                        >
+                          בטל
+                        </button>
+                      </span>
+                    )}
+                  </div>
 
-                {customer.followup_due_at && (
-                  <span className="show-pill show-pill-mail tabular-nums">
-                    <Icon name="mail" size={12} />
-                    <span>מייל מעקב אוטומטי ב-{fmtDayMonth(customer.followup_due_at)}</span>
-                    <button
-                      type="button"
-                      className="pill-cancel-btn"
-                      disabled={cancelingFollowup}
-                      onClick={() => void handleCancelAutoEmail()}
-                    >
-                      בטל
-                    </button>
-                  </span>
-                )}
-              </div>
-
-              {onSnoozeCustomer && (
-                <div className="next-step-actions">
-                  <button
-                    type="button"
-                    className="ghost compact-btn"
-                    disabled={snoozing}
-                    onClick={() => void onSnoozeCustomer(customer.id, 3)}
-                  >
-                    דחה ב-3 ימים
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost compact-btn"
-                    disabled={snoozing}
-                    onClick={() => void onSnoozeCustomer(customer.id, 7)}
-                  >
-                    דחה בשבוע
-                  </button>
+                  {onSnoozeCustomer && (
+                    <ActionMenu
+                      triggerLabel="דחה"
+                      menuLabel={`דחיית שיחה ל${customer.full_name}`}
+                      disabled={snoozing}
+                      items={[
+                        {
+                          id: "snooze-3",
+                          label: "דחה ב-3 ימים",
+                          icon: "clock",
+                          onSelect: () => void onSnoozeCustomer(customer.id, 3),
+                        },
+                        {
+                          id: "snooze-7",
+                          label: "דחה בשבוע",
+                          icon: "calendar",
+                          onSelect: () => void onSnoozeCustomer(customer.id, 7),
+                        },
+                      ]}
+                    />
+                  )}
                 </div>
-              )}
+              </div>
             </div>
 
             {/* Clean Underline Mobile Tabs with full ARIA tablist + keyboard support */}
@@ -847,9 +859,8 @@ export function CustomerDrawer({
                 {isDirty && <span className="dirty-dot" aria-label="יש שינויים שלא נשמרו" />}
               </button>
             </div>
-          </header>
 
-          <div className={`drawer-body mobile-tab-${mobileTab}`}>
+            <div className={`drawer-body mobile-tab-${mobileTab}`}>
             {/* Right Pane: Read-First Profile Summary OR Explicit Edit Mode */}
             <section
               id={detailsPanelId}
@@ -1346,6 +1357,7 @@ export function CustomerDrawer({
                 onEditPerformance={onEditPerformance}
               />
             </section>
+            </div>
           </div>
         </div>
       )}

@@ -25,7 +25,7 @@ import { useConfirm } from "./ConfirmDialog.js";
 import { Icon } from "./Icon.js";
 import { useToast } from "./Toast.js";
 
-export type TimelineFilter = "all" | "performances" | "notes_calls" | "messages" | "quotes" | "changes";
+export type TimelineFilter = "all" | "notes_calls" | "events_messages";
 
 export interface CustomerActivityTimelineProps {
   customerId: number;
@@ -82,22 +82,18 @@ const COMPOSER_DATE_PRESETS: ReadonlyArray<{ offset: string; label: string }> = 
 
 const FILTER_OPTIONS: ReadonlyArray<{ key: TimelineFilter; label: string }> = [
   { key: "all", label: "הכל" },
-  { key: "performances", label: "הופעות" },
-  { key: "notes_calls", label: "שיחות, פגישות והערות" },
-  { key: "messages", label: "הודעות" },
-  { key: "quotes", label: "הצעות מחיר" },
-  { key: "changes", label: "שינויים" },
+  { key: "notes_calls", label: "שיחות והערות" },
+  { key: "events_messages", label: "הודעות והופעות" },
 ];
 
 function matchesFilter(item: CustomerTimelineItem, filter: TimelineFilter): boolean {
   if (filter === "all") return true;
-  if (filter === "performances") return item.item_type === "performance";
-  if (filter === "messages") return item.item_type === "message";
+  if (filter === "events_messages") {
+    return item.item_type === "performance" || item.item_type === "message";
+  }
   if (item.item_type !== "activity") return false;
   const kind = item.activity.kind;
-  if (filter === "notes_calls") return kind === "note" || kind === "call" || kind === "meeting";
-  if (filter === "quotes") return kind === "quote";
-  return kind === "status_change" || kind === "next_contact_change";
+  return kind === "note" || kind === "call" || kind === "meeting" || kind === "quote";
 }
 
 function activityIcon(kind: ActivityKind): IconName {
@@ -203,27 +199,19 @@ export function CustomerActivityTimeline({
   const filterCounts = useMemo(() => {
     const counts: Record<TimelineFilter, number> = {
       all: items.length,
-      performances: 0,
       notes_calls: 0,
-      messages: 0,
-      quotes: 0,
-      changes: 0,
+      events_messages: 0,
     };
     for (const item of items) {
-      if (item.item_type === "performance") {
-        counts.performances += 1;
-      } else if (item.item_type === "message") {
-        counts.messages += 1;
-      } else if (item.activity.kind === "quote") {
-        counts.quotes += 1;
+      if (item.item_type === "performance" || item.item_type === "message") {
+        counts.events_messages += 1;
       } else if (
         item.activity.kind === "note" ||
         item.activity.kind === "call" ||
-        item.activity.kind === "meeting"
+        item.activity.kind === "meeting" ||
+        item.activity.kind === "quote"
       ) {
         counts.notes_calls += 1;
-      } else {
-        counts.changes += 1;
       }
     }
     return counts;

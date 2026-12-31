@@ -9,6 +9,7 @@ export interface HeaderProps {
   emailMode: EmailMode;
   section: AppSection;
   upcomingPerformancesCount: number;
+  inboxCount?: number;
   pendingSumitCount?: number;
   pendingCalendarLessonsCount?: number;
   googleCalendarConfigured?: boolean;
@@ -17,6 +18,7 @@ export interface HeaderProps {
   onGoHome: () => void;
   onNewCustomer: () => void;
   onNewPerformance: () => void;
+  onOpenInbox?: () => void;
   onOpenSumitReceipts?: () => void;
   onOpenCalendarLessons?: () => void;
   onOpenImport: () => void;
@@ -32,6 +34,7 @@ export function Header({
   emailMode,
   section,
   upcomingPerformancesCount,
+  inboxCount = 0,
   pendingSumitCount = 0,
   pendingCalendarLessonsCount = 0,
   googleCalendarConfigured = false,
@@ -40,6 +43,7 @@ export function Header({
   onGoHome,
   onNewCustomer,
   onNewPerformance,
+  onOpenInbox,
   onOpenSumitReceipts,
   onOpenCalendarLessons,
   onOpenImport,
@@ -159,35 +163,27 @@ export function Header({
           </div>
 
           <div className="top-actions" ref={menuWrapRef}>
-            {onOpenCalendarLessons && pendingCalendarLessonsCount > 0 && (
+            {onOpenInbox && (
               <button
-                id="headerCalendarLessonsBadgeBtn"
+                id="headerInboxBtn"
                 type="button"
-                className="sumit-header-pill"
-                title="אירועים חדשים מיומן Google הדורשים השלמה לפני יצירת שיעור"
-                onClick={onOpenCalendarLessons}
+                className={inboxCount > 0 ? "header-inbox-btn has-items" : "header-inbox-btn"}
+                aria-label={
+                  inboxCount > 0
+                    ? `תיבת טיפול והתראות (${inboxCount} פריטים)`
+                    : "תיבת טיפול והתראות"
+                }
+                title={
+                  inboxCount > 0
+                    ? `${inboxCount} פריטים ממתינים לטיפול (קבלות, יומן והתראות)`
+                    : "תיבת טיפול, קבלות והתראות"
+                }
+                onClick={onOpenInbox}
               >
-                <Icon name="alert-triangle" size={14} />
-                <span className="sumit-pill-label-full">שיעורים להשלמה</span>
-                <span className="sumit-pill-label-short">יומן</span>
-                <span className="sumit-pill-count tabular-nums">
-                  {pendingCalendarLessonsCount}
-                </span>
-              </button>
-            )}
-
-            {onOpenSumitReceipts && pendingSumitCount > 0 && (
-              <button
-                id="headerSumitBadgeBtn"
-                type="button"
-                className="sumit-header-pill"
-                title="קבלות הממתינות לאישור והתאמה"
-                onClick={onOpenSumitReceipts}
-              >
-                <Icon name="receipt" size={14} />
-                <span className="sumit-pill-label-full">קבלות לאישור</span>
-                <span className="sumit-pill-label-short">קבלות</span>
-                <span className="sumit-pill-count tabular-nums">{pendingSumitCount}</span>
+                <Icon name="bell" size={17} />
+                {inboxCount > 0 && (
+                  <span className="header-inbox-badge tabular-nums">{inboxCount}</span>
+                )}
               </button>
             )}
 

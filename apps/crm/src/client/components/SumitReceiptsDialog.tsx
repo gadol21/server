@@ -231,15 +231,6 @@ function ReceiptAssignmentForm({
     [evSearch, receipt.doc_date, searchedEvents, showAllEvents],
   );
   const showEventSearch = candidateEvents.length > 6;
-  const pastOrDueCandidateIds = useMemo(
-    () =>
-      draft.customerId
-        ? candidateEvents
-            .filter((ev) => ev.event_date <= receipt.doc_date)
-            .map((ev) => ev.id)
-        : [],
-    [candidateEvents, draft.customerId, receipt.doc_date],
-  );
   const selectedEvents = useMemo(() => {
     const idSet = new Set(draft.performanceIds);
     return candidateEvents.filter((ev) => idSet.has(ev.id));
@@ -332,26 +323,16 @@ function ReceiptAssignmentForm({
                     ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
                     : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תסגור את כולם ותאחד לשורה אחת באקסל):"}
                 </span>
-                {draft.action === "match_events" && pastOrDueCandidateIds.length >= 2 && (
+                {draft.action === "match_events" && draft.performanceIds.length > 0 && (
                   <div className="sumit-checklist-quick-actions">
                     <button
                       type="button"
-                      className="ghost compact-btn"
+                      className="ghost compact-btn muted-btn"
                       disabled={isBusy}
-                      onClick={() => onUpdateDraft({ performanceIds: pastOrDueCandidateIds })}
+                      onClick={() => onUpdateDraft({ performanceIds: [] })}
                     >
-                      בחר {pastOrDueCandidateIds.length} מפגשים עד תאריך הקבלה
+                      נקה בחירה
                     </button>
-                    {draft.performanceIds.length > 0 && (
-                      <button
-                        type="button"
-                        className="ghost compact-btn muted-btn"
-                        disabled={isBusy}
-                        onClick={() => onUpdateDraft({ performanceIds: [] })}
-                      >
-                        נקה בחירה
-                      </button>
-                    )}
                   </div>
                 )}
               </div>

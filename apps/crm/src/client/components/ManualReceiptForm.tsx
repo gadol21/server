@@ -273,16 +273,6 @@ export function ManualReceiptForm({
   );
   const showEventSearch = candidateEvents.length > 6;
 
-  const pastOrDueCandidateIds = useMemo(
-    () =>
-      customerId
-        ? candidateEvents
-            .filter((ev) => ev.event_date <= referenceDateIso)
-            .map((ev) => ev.id)
-        : [],
-    [candidateEvents, customerId, referenceDateIso],
-  );
-
   const parsedAmountIls = useMemo(() => parsePositiveAmount(amountRaw), [amountRaw]);
   const selectedEvents = useMemo(() => {
     const idSet = new Set(performanceIds);
@@ -373,21 +363,6 @@ export function ManualReceiptForm({
           setAmountRaw(String(selectedSum));
           setAmountError(null);
         }
-      }
-    }
-  };
-
-  const handleSelectAllPastEvents = () => {
-    setAssignmentError(null);
-    setPerformanceIds(pastOrDueCandidateIds);
-    if (!amountRaw.trim() && pastOrDueCandidateIds.length > 0) {
-      const idSet = new Set(pastOrDueCandidateIds);
-      const sum = candidateEvents
-        .filter((ev) => idSet.has(ev.id) && ev.price_ils !== null && ev.price_ils > 0)
-        .reduce((acc, ev) => acc + (ev.price_ils ?? 0), 0);
-      if (sum > 0) {
-        setAmountRaw(String(sum));
-        setAmountError(null);
       }
     }
   };
@@ -913,26 +888,16 @@ export function ManualReceiptForm({
                       ? `שיעורים / אירועים פתוחים של ${selectedCustomer.full_name} לפי תאריך (אירועים שחלפו קודם):`
                       : "בחר/י לקוח למעלה לסינון לפי תלמיד, או סמני שיעור/אירוע פתוח מהרשימה:"}
                 </span>
-                {action === "match_events" && pastOrDueCandidateIds.length >= 2 && (
+                {action === "match_events" && performanceIds.length > 0 && (
                   <div className="sumit-checklist-quick-actions">
                     <button
                       type="button"
-                      className="ghost compact-btn"
+                      className="ghost compact-btn muted-btn"
                       disabled={controlsDisabled}
-                      onClick={handleSelectAllPastEvents}
+                      onClick={() => setPerformanceIds([])}
                     >
-                      בחר {pastOrDueCandidateIds.length} מפגשים עד תאריך הקבלה
+                      נקה בחירה
                     </button>
-                    {performanceIds.length > 0 && (
-                      <button
-                        type="button"
-                        className="ghost compact-btn muted-btn"
-                        disabled={controlsDisabled}
-                        onClick={() => setPerformanceIds([])}
-                      >
-                        נקה בחירה
-                      </button>
-                    )}
                   </div>
                 )}
               </div>

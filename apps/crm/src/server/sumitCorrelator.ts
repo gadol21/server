@@ -305,12 +305,12 @@ export function findDeterministicReceiptSuggestion(
   const matchesAmount = (sum: number | null): boolean =>
     sum !== null && Math.abs(sum - receiptShekels) <= 0.5;
 
-  const customerPastEvents = sortEventsForReceiptMatching(
-    scopedEvents.filter(
-      (e) => e.customer_id === targetCustomer.id && e.event_date <= receipt.date,
-    ),
+  const customerAllOpen = sortEventsForReceiptMatching(
+    scopedEvents.filter((e) => e.customer_id === targetCustomer.id),
   );
-  if (customerPastEvents.length === 0) return null;
+  if (customerAllOpen.length === 0) return null;
+
+  const customerPastEvents = customerAllOpen.filter((e) => e.event_date <= receipt.date);
 
   // 2a. All passed/up-to-date unpaid events sum exactly to the receipt amount
   const allPastSum = sumPositivePrices(customerPastEvents);
@@ -331,17 +331,34 @@ export function findDeterministicReceiptSuggestion(
 
   const hasDescriptionHint = Boolean(receipt.description && receipt.description.trim().length > 0);
 
-  // 2b. Same-month (or previous-month when receipt is in the first 15 days of a month) exact sum
+  // 2b. Full calendar month of the receipt (including any remaining lessons later in that same month)
+  // — handles monthly payments received a few days before month-end.
   const docMonth = receipt.date.slice(0, 7);
-  const sameMonthEvents = customerPastEvents.filter((e) => e.event_date.startsWith(docMonth));
-  if (sameMonthEvents.length > 0 && matchesAmount(sumPositivePrices(sameMonthEvents))) {
+  const fullMonthEvents = customerAllOpen.filter((e) => e.event_date.startsWith(docMonth));
+  if (fullMonthEvents.length > 0 && matchesAmount(sumPositivePrices(fullMonthEvents))) {
     return {
       action: "match_events",
       customer_id: targetCustomer.id,
-      performance_ids: sameMonthEvents.map((e) => e.id),
+      performance_ids: fullMonthEvents.map((e) => e.id),
       bundle_lesson_count: null,
       confidence: hasDescriptionHint ? "medium" : "high",
-      reason: `נמצאו ${sameMonthEvents.length} מפגשים פתוחים מחודש ${docMonth} שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
+      reason: `נמצאו ${fullMonthEvents.length} מפגשים פתוחים בחודש ${docMonth} שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
+    };
+  }
+
+  const sameMonthPastEvents = customerPastEvents.filter((e) => e.event_date.startsWith(docMonth));
+  if (
+    sameMonthPastEvents.length > 0 &&
+    sameMonthPastEvents.length !== fullMonthEvents.length &&
+    matchesAmount(sumPositivePrices(sameMonthPastEvents))
+  ) {
+    return {
+      action: "match_events",
+      customer_id: targetCustomer.id,
+      performance_ids: sameMonthPastEvents.map((e) => e.id),
+      bundle_lesson_count: null,
+      confidence: hasDescriptionHint ? "medium" : "high",
+      reason: `נמצאו ${sameMonthPastEvents.length} מפגשים פתוחים מחודש ${docMonth} עד תאריך הקבלה שסכומם תואם לסכום הקבלה (${formatIlsInline(receiptShekels)})`,
     };
   }
 

@@ -4415,11 +4415,15 @@ describe("React CRM client", () => {
     await user.click(screen.getByRole("button", { name: /קבלות לאישור/ }));
     const sumitDlg = await screen.findByRole("dialog", { name: /קבלות והתאמה לאקסל הכנסות/ });
 
-    // Click quick-select to choose all 4 April lessons up to receipt date
-    const quickBtn = within(sumitDlg).getByRole("button", {
-      name: "בחר 4 מפגשים עד תאריך הקבלה",
-    });
-    await user.click(quickBtn);
+    // Past-only quick-select button should not be shown
+    expect(within(sumitDlg).queryByRole("button", { name: /מפגשים עד תאריך הקבלה/ })).toBeNull();
+
+    // Select all 4 April lessons directly from the chronological checklist
+    const checkboxes = within(sumitDlg).getAllByRole("checkbox");
+    expect(checkboxes.length).toBeGreaterThanOrEqual(4);
+    for (let i = 0; i < 4; i += 1) {
+      await user.click(checkboxes[i]!);
+    }
 
     expect(within(sumitDlg).getByText(/נבחרו 4 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
     expect(within(sumitDlg).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
@@ -5093,6 +5097,9 @@ describe("React CRM client", () => {
     const customerInput = within(form).getByRole("combobox", { name: /לקוח \/ תלמיד/ });
     await user.click(customerInput);
     await user.click(within(form).getByRole("option", { name: /אילן בלום/ }));
+
+    // Past-only quick-select button should not be shown
+    expect(within(form).queryByRole("button", { name: /מפגשים עד תאריך הקבלה/ })).toBeNull();
 
     // All 5 past lessons must appear first in chronological order (oldest -> newest), ahead of future lessons
     const checklistRows = Array.from(form.querySelectorAll(".sumit-event-checklist .check-row"));

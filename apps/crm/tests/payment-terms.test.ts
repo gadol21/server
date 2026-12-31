@@ -547,6 +547,26 @@ describe("payment terms calculation & overdue alerting", () => {
     expect(fullMonth?.confidence).toBe("high");
     expect(fullMonth?.performance_ids).toEqual(decLessons.map((e) => e.id));
 
+    // 1b. Receipt dated Dec 26 (before Dec 29 lesson happens) for full December total (₪1,600) still matches all 8 December lessons
+    const earlyMonthEnd = findDeterministicReceiptSuggestion(
+      {
+        doc_id: 0,
+        date: "2026-12-26",
+        customer: "אילן בלום",
+        total_agorot: 160000,
+        doc_type: 2,
+        is_credit: false,
+        description: "",
+        items: [],
+      },
+      [customer],
+      allEvents,
+      { explicitCustomerId: 10 },
+    );
+    expect(earlyMonthEnd?.action).toBe("match_events");
+    expect(earlyMonthEnd?.confidence).toBe("high");
+    expect(earlyMonthEnd?.performance_ids).toEqual(decLessons.map((e) => e.id));
+
     // 2. Partial payment (₪600) falls back to chronological oldest 3 FIFO lessons at medium confidence
     const fifoPartial = findDeterministicReceiptSuggestion(
       {

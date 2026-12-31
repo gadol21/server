@@ -355,27 +355,16 @@ export function resolveBalancePaymentLink(
   products: Record<string, AppConfigProductSummary>,
 ): string {
   const links = new Set<string>();
-  const lessonProducts = Object.values(products).filter((p) => p.kind === "lesson");
 
   for (const { performance } of events) {
-    let resolved = "";
     if (performance.product_key && products[performance.product_key]) {
-      resolved = resolveProductPaymentLink(
+      const resolved = resolveProductPaymentLink(
         products[performance.product_key],
         performance.duration_minutes,
       ).link;
-    }
-    if (!resolved && performance.event_kind === "lesson") {
-      for (const lp of lessonProducts) {
-        const candidate = resolveProductPaymentLink(lp, performance.duration_minutes).link;
-        if (candidate) {
-          resolved = candidate;
-          break;
-        }
+      if (resolved) {
+        links.add(resolved);
       }
-    }
-    if (resolved) {
-      links.add(resolved);
     }
   }
 

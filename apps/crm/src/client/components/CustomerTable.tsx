@@ -334,7 +334,7 @@ export function CustomerTable({
                 ? `תשלום פתוח${singleUnpaid.price_ils !== null ? ` · ${fmtCurrencyIls(singleUnpaid.price_ils)}` : ""} (${singleUnpaidDeferred ? `מועד ${fmtDayMonth(singleUnpaidDueDate)}` : unpaidSingleDateLabel})`
                 : `${unpaidLessons.length} תשלומים פתוחים${hasAnyUnpaidPrice ? ` · ${fmtCurrencyIls(unpaidTotalIls)}` : ""}`,
               title: singleUnpaid
-                ? `${singleUnpaid.event_kind === "lesson" ? "שיעור" : "הופעה"} מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaidDeferred ? ` (${PAYMENT_TERMS_LABELS[singleUnpaid.payment_terms!]})` : ""}`
+                ? `אירוע מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaidDeferred ? ` (${PAYMENT_TERMS_LABELS[singleUnpaid.payment_terms!]})` : ""}`
                 : `${unpaidLessons.length} אירועים שמועד תשלומם חלף`,
             }
           : urgency === "is-overdue"
@@ -398,11 +398,11 @@ export function CustomerTable({
                     },
                   ]
                 : []),
-              ...(studentFlag && onScheduleLesson
+              ...(onScheduleLesson
                 ? [
                     {
                       id: "schedule-lesson",
-                      label: "קבע שיעור הבא",
+                      label: "קבע מפגש הבא",
                       icon: "calendar-days" as const,
                       onSelect: () => onScheduleLesson(c.id),
                     },
@@ -458,11 +458,11 @@ export function CustomerTable({
                     },
                   ]
                 : []),
-              ...(studentFlag && onScheduleLesson
+              ...(onScheduleLesson
                 ? [
                     {
                       id: "schedule-lesson",
-                      label: "קבע שיעור",
+                      label: "קבע אירוע",
                       icon: "calendar-days" as const,
                       onSelect: () => onScheduleLesson(c.id),
                     },

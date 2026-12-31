@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useId, useRef, type FormEvent, type KeyboardEvent } from "react";
 import {
   PAYMENT_LINK_DURATION_MAX,
   PAYMENT_LINK_DURATION_MIN,
@@ -210,13 +210,6 @@ export function SettingsProductsSection({
     media: null,
     email: null,
   });
-  const [kindFilter, setKindFilter] = useState<"all" | "performance" | "lesson">("all");
-
-  const hasLessons = products.some((p) => p.kind === "lesson");
-  const filteredProducts =
-    kindFilter === "all"
-      ? products
-      : products.filter((p) => (p.kind ?? "performance") === kindFilter);
 
   const handleSubTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
     let nextIdx: number | null = null;
@@ -256,8 +249,8 @@ export function SettingsProductsSection({
   const productSampleVars: Record<string, string> = {
     first_name: "דנה",
     full_name: "דנה כהן",
-    product_title: productForm.title.trim() || "שם המופע או השיעור",
-    summary: productForm.summary.trim() || "תקציר המופע או השיעור יופיע כאן",
+    product_title: productForm.title.trim() || "שם השירות",
+    summary: productForm.summary.trim() || "תקציר השירות יופיע כאן",
     links:
       prodVideoLines.length > 0
         ? prodVideoLines.join("\n")
@@ -282,9 +275,9 @@ export function SettingsProductsSection({
     <div className="settings-section-stack">
       <div className="settings-section-header">
         <div>
-          <h2 id={`${baseId}-heading`}>מופעים ושיעורים</h2>
+          <h2 id={`${baseId}-heading`}>שירותים ומוצרים</h2>
           <p className="settings-section-sub">
-            ניהול הופעות, סדנאות ושיעורי פיתוח קול — תמחור, קישורי תשלום Sumit, מדיה ומייל הצעה.
+            ניהול כל השירותים — תמחור, משך, חזרה שבועית, תנאי תשלום, קישורי Sumit, מדיה ומייל הצעה.
           </p>
         </div>
         <button
@@ -296,51 +289,20 @@ export function SettingsProductsSection({
           <span className="icon-slot">
             <Icon name="plus" size={15} />
           </span>
-          <span>מופע / שיעור חדש</span>
+          <span>שירות חדש</span>
         </button>
       </div>
 
       <div className="settings-products-layout">
         {/* Catalog List Rail */}
-        <aside className="settings-products-rail" aria-label="רשימת מופעים ושיעורים">
-          {hasLessons && (
-            <div className="settings-rail-filters" role="group" aria-label="סינון לפי סוג שירות">
-              <button
-                type="button"
-                className={kindFilter === "all" ? "rail-filter-btn active" : "rail-filter-btn"}
-                aria-pressed={kindFilter === "all"}
-                onClick={() => setKindFilter("all")}
-              >
-                הכול ({products.length})
-              </button>
-              <button
-                type="button"
-                className={
-                  kindFilter === "performance" ? "rail-filter-btn active" : "rail-filter-btn"
-                }
-                aria-pressed={kindFilter === "performance"}
-                onClick={() => setKindFilter("performance")}
-              >
-                הופעות
-              </button>
-              <button
-                type="button"
-                className={kindFilter === "lesson" ? "rail-filter-btn active" : "rail-filter-btn"}
-                aria-pressed={kindFilter === "lesson"}
-                onClick={() => setKindFilter("lesson")}
-              >
-                שיעורים
-              </button>
-            </div>
-          )}
-
+        <aside className="settings-products-rail" aria-label="רשימת שירותים">
           <ul className="settings-products-list">
             {creatingNewProd && (
               <li>
                 <div className="settings-product-item active creating">
                   <div className="settings-product-item-top">
                     <span className="settings-product-item-title">
-                      {productForm.title.trim() || "מופע / שיעור חדש"}
+                      {productForm.title.trim() || "שירות חדש"}
                     </span>
                     <span className="settings-kind-badge new">חדש</span>
                   </div>
@@ -349,9 +311,8 @@ export function SettingsProductsSection({
               </li>
             )}
 
-            {filteredProducts.map((p) => {
+            {products.map((p) => {
               const isSelected = !creatingNewProd && p.key === selectedProdKey;
-              const isLesson = p.kind === "lesson";
               const metaParts: string[] = [];
               if (p.default_price_ils != null) metaParts.push(`₪${p.default_price_ils}`);
               if (p.default_duration_minutes != null)
@@ -374,11 +335,6 @@ export function SettingsProductsSection({
                   >
                     <div className="settings-product-item-top">
                       <span className="settings-product-item-title">{p.title}</span>
-                      <span
-                        className={isLesson ? "settings-kind-badge lesson" : "settings-kind-badge"}
-                      >
-                        {isLesson ? "שיעור" : "הופעה"}
-                      </span>
                     </div>
                     <span className="settings-product-item-meta tabular-nums">
                       {metaParts.length > 0 ? metaParts.join(" · ") : "ללא מחיר/משך ברירת מחדל"}
@@ -403,18 +359,9 @@ export function SettingsProductsSection({
               <div className="settings-product-title-row">
                 <h3 id={`${baseId}-item-heading`}>
                   {creatingNewProd
-                    ? productForm.title.trim() || "מופע / שיעור חדש"
+                    ? productForm.title.trim() || "שירות חדש"
                     : productForm.title.trim() || "עריכת שירות"}
                 </h3>
-                <span
-                  className={
-                    productForm.kind === "lesson"
-                      ? "settings-kind-badge lesson"
-                      : "settings-kind-badge"
-                  }
-                >
-                  {productForm.kind === "lesson" ? "שיעור פיתוח קול" : "הופעה / סדנה"}
-                </span>
                 {selectedUsageCount > 0 && (
                   <span className="settings-usage-pill tabular-nums">
                     משויך ל-{selectedUsageCount} לקוחות
@@ -425,7 +372,7 @@ export function SettingsProductsSection({
               <div
                 className="settings-sub-tablist"
                 role="tablist"
-                aria-label="אזורי עריכת מופע או שיעור"
+                aria-label="אזורי עריכת שירות"
               >
                 {PRODUCT_SUB_TABS.map((tab, idx) => {
                   const selected = activeSubTab === tab.id;
@@ -460,12 +407,12 @@ export function SettingsProductsSection({
               >
                 <div className="grid">
                   <label className="wide">
-                    <span>שם המופע / הסדנה / השיעור לתצוגה</span>
+                    <span>שם השירות לתצוגה</span>
                     <input
                       ref={productTitleRef}
                       name="title"
                       required
-                      placeholder="למשל: שיעור פיתוח קול 45 דק׳ / סדנת קצב"
+                      placeholder="למשל: שיעור פיתוח קול / סדנת קצב / שירה בציבור"
                       value={productForm.title}
                       onChange={(e) =>
                         onUpdateForm((prev) => ({ ...prev, title: e.target.value }))
@@ -474,23 +421,6 @@ export function SettingsProductsSection({
                   </label>
 
                   <div className="wide settings-product-meta-grid">
-                    <label>
-                      <span>סוג השירות</span>
-                      <select
-                        name="kind"
-                        value={productForm.kind}
-                        onChange={(e) =>
-                          onUpdateForm((prev) => ({
-                            ...prev,
-                            kind: e.target.value === "lesson" ? "lesson" : "performance",
-                          }))
-                        }
-                      >
-                        <option value="performance">הופעה / סדנה</option>
-                        <option value="lesson">שיעור פיתוח קול</option>
-                      </select>
-                    </label>
-
                     <label>
                       <span>מחיר ברירת מחדל (₪)</span>
                       <input
@@ -521,7 +451,7 @@ export function SettingsProductsSection({
                         step="5"
                         dir="ltr"
                         inputMode="numeric"
-                        placeholder={productForm.kind === "lesson" ? "45" : "60"}
+                        placeholder="60"
                         value={productForm.default_duration_minutes}
                         onChange={(e) =>
                           onUpdateForm((prev) => ({
@@ -642,9 +572,7 @@ export function SettingsProductsSection({
 
                   <label className="wide">
                     <span>
-                      {productForm.kind === "lesson"
-                        ? "קישור תשלום Sumit ברירת מחדל (יישלח אם אין קישור ייעודי למשך השיעור)"
-                        : "קישור תשלום Sumit (יישלח בהודעת וואטסאפ ללקוח/תלמיד)"}
+                      קישור תשלום Sumit ברירת מחדל (יישלח אם אין קישור ייעודי למשך האירוע)
                     </span>
                     <input
                       name="payment_link"
@@ -674,7 +602,7 @@ export function SettingsProductsSection({
                   >
                     <legend>קישורי תשלום לפי משך (אופציונלי)</legend>
                     <p id={durationLinksHintId} className="field-hint duration-links-hint">
-                      כאשר משך השיעור או האירוע תואם לאחת השורות (למשל 45 או 60 דקות), הקישור שלה יישלח אוטומטית במקום קישור ברירת המחדל.
+                      כאשר משך האירוע תואם לאחת השורות (למשל 45 או 60 דקות), הקישור שלה יישלח אוטומטית במקום קישור ברירת המחדל.
                     </p>
 
                     {productForm.payment_links_by_duration.length > 0 && (
@@ -740,36 +668,34 @@ export function SettingsProductsSection({
                     )}
 
                     <div className="duration-links-actions">
-                      {productForm.kind === "lesson" &&
-                        !productForm.payment_links_by_duration.some(
-                          (r) => r.duration.trim() === "45",
-                        ) && (
-                          <button
-                            type="button"
-                            className="ghost small"
-                            onClick={() => onAddDurationLinkRow("45")}
-                          >
-                            <span className="icon-slot">
-                              <Icon name="plus" size={14} />
-                            </span>
-                            <span>הוסף 45 דק׳</span>
-                          </button>
-                        )}
-                      {productForm.kind === "lesson" &&
-                        !productForm.payment_links_by_duration.some(
-                          (r) => r.duration.trim() === "60",
-                        ) && (
-                          <button
-                            type="button"
-                            className="ghost small"
-                            onClick={() => onAddDurationLinkRow("60")}
-                          >
-                            <span className="icon-slot">
-                              <Icon name="plus" size={14} />
-                            </span>
-                            <span>הוסף 60 דק׳</span>
-                          </button>
-                        )}
+                      {!productForm.payment_links_by_duration.some(
+                        (r) => r.duration.trim() === "45",
+                      ) && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => onAddDurationLinkRow("45")}
+                        >
+                          <span className="icon-slot">
+                            <Icon name="plus" size={14} />
+                          </span>
+                          <span>הוסף 45 דק׳</span>
+                        </button>
+                      )}
+                      {!productForm.payment_links_by_duration.some(
+                        (r) => r.duration.trim() === "60",
+                      ) && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => onAddDurationLinkRow("60")}
+                        >
+                          <span className="icon-slot">
+                            <Icon name="plus" size={14} />
+                          </span>
+                          <span>הוסף 60 דק׳</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="ghost small"
@@ -778,9 +704,7 @@ export function SettingsProductsSection({
                         <span className="icon-slot">
                           <Icon name="plus" size={14} />
                         </span>
-                        <span>
-                          {productForm.kind === "lesson" ? "הוסף משך אחר" : "הוסף קישור לפי משך"}
-                        </span>
+                        <span>הוסף משך אחר</span>
                       </button>
                     </div>
                   </fieldset>
@@ -987,7 +911,7 @@ export function SettingsProductsSection({
               onClick={onDeleteProduct}
             >
               <Icon name="trash" size={14} />
-              <span>{deletingProduct ? "מוחק…" : "מחק מופע / שיעור"}</span>
+              <span>{deletingProduct ? "מוחק…" : "מחק שירות"}</span>
             </button>
 
             <div className="settings-save-actions">
@@ -1009,8 +933,8 @@ export function SettingsProductsSection({
                 {savingProduct
                   ? "שומר…"
                   : creatingNewProd
-                    ? "צור מופע / שיעור"
-                    : "שמור מופע / שיעור"}
+                    ? "צור שירות"
+                    : "שמור שירות"}
               </button>
             </div>
           </div>

@@ -61,13 +61,9 @@ function tokenize(s: string | null | undefined): string[] {
     .filter((t) => t.length >= 2);
 }
 
-function isLessonProduct(productKey: string | null | undefined, cfg: RuntimeConfig): boolean {
-  if (!productKey) return false;
-  return cfg.products[productKey]?.kind === "lesson";
-}
-
-function isVocalStudentCustomer(c: Customer, cfg: RuntimeConfig): boolean {
-  return c.products.some((k) => isLessonProduct(k, cfg));
+function isCatalogProduct(productKey: string | null | undefined, cfg: RuntimeConfig): boolean {
+  if (!productKey || productKey === "general") return false;
+  return Boolean(cfg.products[productKey]);
 }
 
 function scoreCustomerForCalendarEvent(
@@ -75,7 +71,6 @@ function scoreCustomerForCalendarEvent(
   eventTokens: readonly string[],
   attendeeEmails: ReadonlySet<string>,
   eventDigits: string,
-  cfg: RuntimeConfig,
 ): number {
   let score = 0;
   const cEmail = ingest.emailKey(c.email);
@@ -94,7 +89,6 @@ function scoreCustomerForCalendarEvent(
   for (const tok of eventTokens) {
     if (haystack.includes(tok)) score += 25;
   }
-  if (isVocalStudentCustomer(c, cfg)) score += 15;
   if (c.status !== "irrelevant") score += 5;
   return score;
 }
@@ -135,8 +129,8 @@ export class GeminiCalendarLessonExtractor implements CalendarLessonExtractor {
     const candidateCustomers = [...customers]
       .sort(
         (a, b) =>
-          scoreCustomerForCalendarEvent(b, eventTokens, attendeeEmails, eventDigits, runtimeCfg) -
-          scoreCustomerForCalendarEvent(a, eventTokens, attendeeEmails, eventDigits, runtimeCfg),
+          scoreCustomerForCalendarEvent(b, eventTokens, attendeeEmails, eventDigits) -
+          scoreCustomerForCalendarEvent(a, eventTokens, attendeeEmails, eventDigits),
       )
       .slice(0, 100)
       .map((c) => ({
@@ -146,41 +140,36 @@ export class GeminiCalendarLessonExtractor implements CalendarLessonExtractor {
         phone: c.phone || undefined,
         email: c.email || undefined,
         organization: c.organization || undefined,
-        is_vocal_student: isVocalStudentCustomer(c, runtimeCfg),
-        lesson_products: c.products.filter((k) => isLessonProduct(k, runtimeCfg)),
+        products: c.products.filter((k) => isCatalogProduct(k, runtimeCfg)),
         default_duration_minutes: c.lesson_default_duration ?? undefined,
         default_price_ils: c.lesson_default_price_ils ?? undefined,
         default_location: c.lesson_default_location || undefined,
       }));
 
-    const lessonProducts = runtimeCfg.productOrder
+    const catalogProducts = runtimeCfg.productOrder
       .map((k) => runtimeCfg.products[k])
-      .filter((p): p is NonNullable<typeof p> => Boolean(p && p.kind === "lesson"))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p && p.key !== "general"))
       .map((p) => ({
         key: p.key,
         title: p.title,
         default_duration_minutes: p.default_duration_minutes ?? null,
         default_price_ils: p.default_price_ils ?? null,
+        supports_recurrence: Boolean(p.supports_recurrence),
       }));
 
-    const performanceProducts = runtimeCfg.productOrder
-      .map((k) => runtimeCfg.products[k])
-      .filter((p): p is NonNullable<typeof p> => Boolean(p && p.kind !== "lesson" && p.key !== "general"))
-      .map((p) => ({ key: p.key, title: p.title }));
-
     const systemPrompt =
-      "You are an AI assistant for a Hebrew-speaking vocal teacher & live-music performer CRM. " +
-      "A new event was added to the owner's personal Google Calendar. Your job is to:\n" +
-      "1. Decide if this event is a vocal/music LESSON ('lesson'), clearly NOT a lesson ('not_lesson' — e.g., personal errands, dentist, doctor, family, birthdays, flights, holidays, work admin, or a live performance/show/workshop rather than a lesson), or ambiguous/possibly a lesson ('uncertain').\n" +
-      "2. When it is a 'lesson' or 'uncertain', extract all lesson details and match the student against the provided CRM customers list.\n" +
+      "You are an AI assistant for a Hebrew-speaking music performer & vocal teacher CRM. " +
+      "A new event was added to the owner's dedicated business Google Calendar. Your job is to:\n" +
+      "1. Decide if this event is a business/CRM service event ('lesson' — covering ANY service in catalog_products: vocal lessons, live shows/performances, workshops, kindergarten sessions, etc.), clearly a personal/non-CRM event added by mistake ('not_lesson' — e.g., personal errands, dentist, doctor, family, birthdays, flights, holidays, internal reminders), or ambiguous ('uncertain').\n" +
+      "2. When it is 'lesson' (a business event) or 'uncertain', extract all event details and match the customer against the provided CRM customers list.\n" +
       "Rules:\n" +
-      "- Only return a customer_id that exists in the provided customers list, and ONLY when you are confident it uniquely matches that student (considering Hebrew/English spelling, nicknames, payer names, phone/email). If multiple students match a first name (e.g., two different students named 'נועה'), set customer_id=null and include 'ambiguous_customer' in missing_fields.\n" +
-      "- If a student name appears in the event but is NOT in the CRM customers list, set customer_id=null, fill student_name (and student_phone/student_email if present in description/attendees), and include 'customer' in missing_fields.\n" +
-      "- Only choose product_key from lesson_products (never from performance_products). If there is only one lesson product, pick it when classification is 'lesson'.\n" +
+      "- Only return a customer_id that exists in the provided customers list, and ONLY when you are confident it uniquely matches that customer (considering Hebrew/English spelling, nicknames, organization, payer names, phone/email). If multiple customers match a name (e.g., two different customers named 'נועה'), set customer_id=null and include 'ambiguous_customer' in missing_fields.\n" +
+      "- If a customer/client name appears in the event but is NOT in the CRM customers list, set customer_id=null, fill student_name (and student_phone/student_email if present in description/attendees), and include 'customer' in missing_fields.\n" +
+      "- Choose product_key from catalog_products based on the event text and the matched customer's linked products. If only one product fits or the customer has a single linked product, pick it; otherwise set product_key=null and include 'product_key' in missing_fields.\n" +
       "- Trust parsed_schedule for event_date, event_time, and duration_minutes when the event is timed. Only extract event_time (HH:MM 24h) or duration_minutes from text if the event is all-day (event_time is null) and the text explicitly states a time or duration.\n" +
-      "- Extract price_ils ONLY if explicitly stated in the event text (e.g. '180 ש\"ח', '₪200', '200 שח'); otherwise return null (the CRM will apply the student or product default price).\n" +
-      "- Extract location from text/description only if the event's location field is empty (e.g., 'זום', 'בסטודיו', an address, or Zoom URL).\n" +
-      "- Keep notes concise in Hebrew with any extra lesson context from description/summary (don't repeat student name or price).\n" +
+      "- Extract price_ils ONLY if explicitly stated in the event text (e.g. '180 ש\"ח', '₪200', '200 שח'); otherwise return null (the CRM will apply the customer or product default price).\n" +
+      "- Extract location from text/description only if the event's location field is empty (e.g., 'זום', 'בסטודיו', an address, venue, or Zoom URL).\n" +
+      "- Keep notes concise in Hebrew with any extra event context from description/summary (don't repeat customer name or price).\n" +
       "- Write 'reason' concisely in natural Hebrew explaining your classification, what was matched, and what (if anything) is missing or unclear.";
 
     const userPayload = {
@@ -200,8 +189,7 @@ export class GeminiCalendarLessonExtractor implements CalendarLessonExtractor {
         recurrence: event.recurrence ?? null,
         attendees,
       },
-      lesson_products: lessonProducts,
-      performance_products_for_contrast: performanceProducts,
+      catalog_products: catalogProducts,
       customers: candidateCustomers,
     };
 
@@ -271,7 +259,7 @@ export class GeminiCalendarLessonExtractor implements CalendarLessonExtractor {
         CalendarLessonExtraction & { missing_fields?: unknown }
       >;
       const validCustomerIds = new Set(customers.map((c) => c.id));
-      const validLessonProductKeys = new Set(lessonProducts.map((p) => p.key));
+      const validCatalogProductKeys = new Set(catalogProducts.map((p) => p.key));
 
       const classification =
         parsed.classification === "lesson" ||
@@ -291,7 +279,7 @@ export class GeminiCalendarLessonExtractor implements CalendarLessonExtractor {
           : null;
 
       const productKey =
-        typeof parsed.product_key === "string" && validLessonProductKeys.has(parsed.product_key.trim())
+        typeof parsed.product_key === "string" && validCatalogProductKeys.has(parsed.product_key.trim())
           ? parsed.product_key.trim()
           : null;
 
@@ -557,24 +545,30 @@ export type CalendarLessonEvaluation =
       errorMessage: string;
     };
 
-function pickDefaultLessonProductKey(
+function pickDefaultProductKey(
   customer: Customer | undefined,
   aiProductKey: string | null,
   cfg: RuntimeConfig,
 ): string | null {
-  if (aiProductKey && isLessonProduct(aiProductKey, cfg)) {
+  if (aiProductKey && isCatalogProduct(aiProductKey, cfg)) {
     return aiProductKey;
   }
-  const customerLessonKey = customer?.products.find((k) => isLessonProduct(k, cfg));
-  if (customerLessonKey) return customerLessonKey;
-  if (cfg.products.vocal_lesson?.kind === "lesson") return "vocal_lesson";
-  const firstLesson = cfg.productOrder.find((k) => isLessonProduct(k, cfg));
-  return firstLesson ?? null;
+  const customerCatalogKeys = (customer?.products ?? []).filter((k) =>
+    isCatalogProduct(k, cfg),
+  );
+  if (customerCatalogKeys.length === 1) {
+    return customerCatalogKeys[0]!;
+  }
+  const allCatalogKeys = cfg.productOrder.filter((k) => isCatalogProduct(k, cfg));
+  if (allCatalogKeys.length === 1) {
+    return allCatalogKeys[0]!;
+  }
+  return null;
 }
 
 /**
  * Deterministically validates a Gemini extraction against CRM data and guardrails.
- * Auto-creates single lessons or trivial weekly recurring series when all required fields are
+ * Auto-creates single events or weekly recurring series when all required fields are
  * resolved and non-duplicate; otherwise routes to `needs_review` with explicit missing/problematic fields.
  */
 export function evaluateCalendarLessonExtraction(params: {
@@ -603,7 +597,7 @@ export function evaluateCalendarLessonExtraction(params: {
       decision: "needs_review",
       extracted: outcome.extraction,
       missingFields: Array.from(new Set<CalendarLessonMissingField>(["ai_error", ...outcome.aiMissingFields])),
-      errorMessage: outcome.error || "חילוץ פרטי השיעור באמצעות AI נכשל",
+      errorMessage: outcome.error || "חילוץ פרטי האירוע באמצעות AI נכשל",
     };
   }
 
@@ -612,13 +606,13 @@ export function evaluateCalendarLessonExtraction(params: {
     return {
       decision: "not_lesson",
       extracted: raw,
-      reason: raw.reason || "האירוע זוהה כאירוע אישי שאינו שיעור",
+      reason: raw.reason || "האירוע זוהה כאירוע אישי שאינו שייך לעסק",
     };
   }
 
   const matchedCustomer =
     raw.customer_id !== null ? customers.find((c) => c.id === raw.customer_id) : undefined;
-  const resolvedProductKey = pickDefaultLessonProductKey(matchedCustomer, raw.product_key, cfg);
+  const resolvedProductKey = pickDefaultProductKey(matchedCustomer, raw.product_key, cfg);
   const productCfg = resolvedProductKey ? cfg.products[resolvedProductKey] : undefined;
 
   const resolvedDate = schedule?.event_date && isValidIsoDate(schedule.event_date)
@@ -637,7 +631,7 @@ export function evaluateCalendarLessonExtraction(params: {
       : raw.duration_minutes ??
         matchedCustomer?.lesson_default_duration ??
         productCfg?.default_duration_minutes ??
-        45;
+        60;
 
   const resolvedLocation =
     (event.location || "").trim() ||
@@ -698,7 +692,7 @@ export function evaluateCalendarLessonExtraction(params: {
     recurrenceWarning = parsedRecurrence.reason;
   }
 
-  // Duplicate guard: avoid double-booking if an active lesson or active weekly series already exists.
+  // Duplicate guard: avoid double-booking if an active event or active weekly series already exists.
   if (matchedCustomer && resolvedDate && resolvedTime) {
     const hasDuplicatePerf = existingPerformances.some(
       (p) =>
@@ -760,7 +754,7 @@ export function evaluateCalendarLessonExtraction(params: {
     createData: {
       customer_id: matchedCustomer!.id,
       product_key: resolvedProductKey,
-      event_kind: "lesson",
+      event_kind: productCfg?.kind ?? "performance",
       event_date: resolvedDate!,
       event_time: resolvedTime!,
       duration_minutes: clampedDuration,
@@ -774,16 +768,16 @@ export function evaluateCalendarLessonExtraction(params: {
 }
 
 export const MISSING_FIELD_LABELS_HE: Record<CalendarLessonMissingField, string> = {
-  customer: "לא זוהה תלמיד/ה במערכת",
-  ambiguous_customer: "נמצאו מספר תלמידים מתאימים",
+  customer: "לא זוהה לקוח במערכת",
+  ambiguous_customer: "נמצאו מספר לקוחות מתאימים",
   event_date: "חסר תאריך תקין",
-  event_time: "חסרה שעת שיעור",
-  duration_minutes: "חסר משך שיעור",
-  product_key: "חסר סוג שיעור",
-  price_ils: "חסר מחיר לשיעור",
-  ambiguous_event: "נדרש אישור שהאירוע הוא שיעור",
+  event_time: "חסרה שעת אירוע",
+  duration_minutes: "חסר משך אירוע",
+  product_key: "חסר סוג שירות",
+  price_ils: "חסר מחיר לאירוע",
+  ambiguous_event: "נדרש אישור שהאירוע שייך לעסק",
   recurring_event: "תבנית חזרה לא שבועית מהיומן",
-  duplicate_lesson: "כבר קיים שיעור או סדרה לתלמיד/ה במועד זה",
+  duplicate_lesson: "כבר קיים אירוע או סדרה ללקוח במועד זה",
   ai_error: "חילוץ הנתונים באמצעות AI נכשל",
-  create_failed: "יצירת השיעור ב-CRM נכשלה",
+  create_failed: "יצירת האירוע ב-CRM נכשלה",
 };

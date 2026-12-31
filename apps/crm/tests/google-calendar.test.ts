@@ -2266,6 +2266,157 @@ describe("Gemini calendar lesson extraction & inbound Google Calendar lessons", 
     expect(failOut.error).toContain("429");
   });
 
+  it("passes all active catalog_products (excluding general) to Gemini and auto-creates non-lesson CRM events while rejecting personal events", async () => {
+    const cfg = makeRuntimeConfig();
+    let capturedPromptInput = "";
+
+    const customer: Customer = {
+      id: 14,
+      full_name: "דנה לוי",
+      role: "רכזת תרבות",
+      id_number: "",
+      phone: "054-3334455",
+      email: "dana@matnas.org.il",
+      address: "",
+      city: "חיפה",
+      region: "",
+      organization: "מתנ״ס הכרמל",
+      status: "active",
+      products: ["sing_along"],
+      next_contact_date: null,
+      notes: "",
+      followup_due_at: null,
+      followup_sent_at: null,
+      created_at: "2026-12-01T10:00:00",
+      tags: "",
+      source: "manual",
+    };
+
+    const extractor = new GeminiCalendarLessonExtractor(
+      { apiKey: "test-key", model: "gemini-3.5-flash-lite" },
+      async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { input?: string };
+        capturedPromptInput = String(body.input ?? "");
+        const isPersonal = capturedPromptInput.includes("תור לרופא שיניים");
+        return new Response(
+          JSON.stringify({
+            status: "completed",
+            steps: [
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify(
+                      isPersonal
+                        ? {
+                            classification: "not_lesson",
+                            confidence: "high",
+                            customer_id: null,
+                            student_name: null,
+                            student_phone: null,
+                            student_email: null,
+                            product_key: null,
+                            event_time: null,
+                            duration_minutes: null,
+                            price_ils: null,
+                            location: null,
+                            notes: null,
+                            missing_fields: [],
+                            reason: "אירוע אישי שאינו שירות עסקי",
+                          }
+                        : {
+                            classification: "lesson",
+                            confidence: "high",
+                            customer_id: 14,
+                            student_name: "דנה לוי",
+                            student_phone: null,
+                            student_email: null,
+                            product_key: "sing_along",
+                            event_time: null,
+                            duration_minutes: null,
+                            price_ils: 3500,
+                            location: "אולם מתנ״ס הכרמל",
+                            notes: "להביא מיקרופון אלחוטי",
+                            missing_fields: [],
+                            reason: "זוהתה הופעת שירה בציבור עבור מתנ״ס הכרמל",
+                          },
+                    ),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    );
+
+    // 1. Non-lesson catalog product (sing_along) is included in catalog_products and resolves as ready
+    const perfEvent: GoogleCalendarRemoteEvent = {
+      id: "gcal_sing_along_1",
+      status: "confirmed",
+      updated: "2026-12-28T08:00:00Z",
+      summary: "שירה בציבור מתנ״ס הכרמל",
+      description: '3500 ש"ח, להביא מיקרופון אלחוטי',
+      location: "אולם מתנ״ס הכרמל",
+      start: { dateTime: "2099-06-15T20:00:00+03:00" },
+      end: { dateTime: "2099-06-15T21:30:00+03:00" },
+      crmPerformanceId: null,
+    };
+    const perfSchedule = parseGoogleCalendarSchedule(perfEvent, "Asia/Jerusalem", 60);
+    const perfOut = await extractor.extract(perfEvent, perfSchedule, [customer], cfg);
+
+    const parsedPrompt = JSON.parse(capturedPromptInput) as {
+      catalog_products?: Array<{ key: string; title: string }>;
+    };
+    const catalogKeys = (parsedPrompt.catalog_products ?? []).map((p) => p.key);
+    expect(catalogKeys).toContain("sing_along");
+    expect(catalogKeys).toContain("vocal_lesson");
+    expect(catalogKeys).not.toContain("general");
+
+    const evaluatedPerf = evaluateCalendarLessonExtraction({
+      event: perfEvent,
+      schedule: perfSchedule,
+      outcome: perfOut,
+      customers: [customer],
+      existingPerformances: [],
+      cfg,
+    });
+    expect(evaluatedPerf.decision).toBe("ready");
+    if (evaluatedPerf.decision === "ready") {
+      expect(evaluatedPerf.createData.customer_id).toBe(14);
+      expect(evaluatedPerf.createData.product_key).toBe("sing_along");
+      expect(evaluatedPerf.createData.event_kind).toBe("performance");
+      expect(evaluatedPerf.createData.duration_minutes).toBe(90);
+      expect(evaluatedPerf.createData.price_ils).toBe(3500);
+    }
+
+    // 2. Accidental personal event is still ignored as not_lesson
+    const personalEvent: GoogleCalendarRemoteEvent = {
+      id: "gcal_personal_1",
+      status: "confirmed",
+      updated: "2026-12-28T08:05:00Z",
+      summary: "תור לרופא שיניים",
+      description: "",
+      location: "מרפאה",
+      start: { dateTime: "2099-06-16T10:00:00+03:00" },
+      end: { dateTime: "2099-06-16T11:00:00+03:00" },
+      crmPerformanceId: null,
+    };
+    const personalSchedule = parseGoogleCalendarSchedule(personalEvent, "Asia/Jerusalem", 60);
+    const personalOut = await extractor.extract(personalEvent, personalSchedule, [customer], cfg);
+    const evaluatedPersonal = evaluateCalendarLessonExtraction({
+      event: personalEvent,
+      schedule: personalSchedule,
+      outcome: personalOut,
+      customers: [customer],
+      existingPerformances: [],
+      cfg,
+    });
+    expect(evaluatedPersonal.decision).toBe("not_lesson");
+  });
+
   it("skips historical unlinked events on baseline pull, auto-creates complete new lessons on incremental pull, and ignores personal events", async () => {
     const store = new MiniCalendarStore();
     const calendar = new FakeGoogleCalendarClient("teacher@gmail.com");

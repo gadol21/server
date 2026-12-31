@@ -197,7 +197,7 @@ export function Header({
                 <span className="icon-slot">
                   <Icon name="plus" size={16} />
                 </span>
-                <span>הופעה / שיעור חדש</span>
+                <span>אירוע חדש</span>
               </button>
             ) : (
               <button
@@ -209,7 +209,7 @@ export function Header({
                 <span className="icon-slot">
                   <Icon name="plus" size={16} />
                 </span>
-                <span>לקוח / תלמיד חדש</span>
+                <span>לקוח חדש</span>
               </button>
             )}
 
@@ -254,7 +254,7 @@ export function Header({
                       onClick={() => handleMenuAction(onOpenCalendarLessons)}
                     >
                       <Icon name="calendar" size={16} />
-                      <span>שיעורים מיומן Google</span>
+                      <span>אירועים מיומן Google</span>
                       {pendingCalendarLessonsCount > 0 && (
                         <span className="menu-count-badge tabular-nums">
                           {pendingCalendarLessonsCount}

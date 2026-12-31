@@ -2325,8 +2325,11 @@ export class CrmService {
       const productKey =
         data.product_key !== undefined
           ? data.product_key
-          : customer.products.find((k) => cfg.products[k]?.kind === "lesson") ??
-            (cfg.products.vocal_lesson?.kind === "lesson" ? "vocal_lesson" : null);
+          : customer.products.find((k) => k !== "general" && Boolean(cfg.products[k])) ??
+            cfg.productOrder.find((k) => k !== "general" && Boolean(cfg.products[k])) ??
+            null;
+      const productCfg = productKey ? cfg.products[productKey] : undefined;
+      const fallbackDuration = productCfg?.default_duration_minutes ?? 60;
 
       if (data.create_recurring_weekly) {
         const seriesEndDate = data.series_end_date ?? null;
@@ -2340,7 +2343,7 @@ export class CrmService {
             start_date: data.event_date,
             end_date: seriesEndDate,
             event_time: data.event_time,
-            duration_minutes: data.duration_minutes ?? 45,
+            duration_minutes: data.duration_minutes ?? fallbackDuration,
             location: data.location ?? "",
             price_ils: data.price_ils ?? null,
             notes: data.notes ?? "",
@@ -2384,10 +2387,10 @@ export class CrmService {
         {
           customer_id: data.customer_id,
           product_key: productKey,
-          event_kind: "lesson",
+          event_kind: productCfg?.kind ?? "performance",
           event_date: data.event_date,
           event_time: data.event_time,
-          duration_minutes: data.duration_minutes ?? 45,
+          duration_minutes: data.duration_minutes ?? fallbackDuration,
           location: data.location ?? "",
           price_ils: data.price_ils ?? null,
           status: "scheduled",
@@ -2808,7 +2811,6 @@ export class CrmService {
       settleMode = "approved";
     } else if (
       data.settle_sumit_doc_id === undefined &&
-      eventKind === "lesson" &&
       targetStatus !== "canceled" &&
       targetPaymentStatus === "unpaid"
     ) {

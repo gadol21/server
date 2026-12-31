@@ -138,7 +138,6 @@ export function WeeklyCalendarView({
 
   const renderUntimedChip = (p: Performance) => {
     const meta = PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
-    const isLesson = p.event_kind === "lesson";
     const isPaid = p.payment_status === "paid";
     const show = performanceTitle(p, products);
     return (
@@ -146,9 +145,7 @@ export function WeeklyCalendarView({
         key={p.id}
         type="button"
         data-performance-id={p.id}
-        className={`perf-event-chip perf-week-allday-chip ${meta.toneClass}${
-          isLesson ? " is-lesson" : ""
-        }`}
+        className={`perf-event-chip perf-week-allday-chip ${meta.toneClass}`}
         title={`ללא שעה · ${show} – ${p.customer_name}${isPaid ? " (שולם)" : ""}`}
         onClick={() => onEditPerformance(p)}
       >
@@ -168,7 +165,6 @@ export function WeeklyCalendarView({
   const renderTimedEventBlock = (ev: PlacedWeekEvent, day: WeekDayInfo) => {
     const p = ev.performance;
     const meta = PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
-    const isLesson = p.event_kind === "lesson";
     const isPaid = p.payment_status === "paid";
     const show = performanceTitle(p, products);
     const visualSpanMin = ev.visualEndMinutes - ev.startMinutes;
@@ -195,7 +191,7 @@ export function WeeklyCalendarView({
         data-performance-id={p.id}
         data-start-time={p.event_time ?? ""}
         data-duration={ev.durationMinutes}
-        className={`perf-week-event ${meta.toneClass}${isLesson ? " is-lesson" : ""}${
+        className={`perf-week-event ${meta.toneClass}${
           isCompact ? " is-compact" : ""
         }${ev.totalColumns > 1 ? " is-overlapping" : ""}`}
         style={{
@@ -436,7 +432,7 @@ export function WeeklyCalendarView({
                           className={`perf-mobile-dot ${
                             PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)]
                               .toneClass
-                          }${p.event_kind === "lesson" ? " is-lesson" : ""}`}
+                          }`}
                         />
                       ))}
                     </span>

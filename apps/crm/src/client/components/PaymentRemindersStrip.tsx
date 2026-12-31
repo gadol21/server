@@ -250,9 +250,7 @@ export function PaymentRemindersStrip({
                   ? "מחר"
                   : hasDeferredDueDate
                     ? "חלף מועד תשלום"
-                    : item.event_kind === "performance"
-                      ? "לאחר הופעה"
-                      : "לאחר שיעור";
+                    : "לאחר האירוע";
               return (
                 <div key={`${item.performance_id}-${item.phase}`} className="payment-reminder-row">
                   <div className="payment-reminder-info">

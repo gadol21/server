@@ -55,9 +55,9 @@ const TABS: ReadonlyArray<{ id: WorkspaceTab; label: string; shortLabel: string 
 ];
 
 const AUDIENCE_LABELS: Record<Exclude<AudienceFilter, "all">, string> = {
-  performances: "לקוחות הופעות",
-  students: "תלמידי פיתוח קול",
-  missing_next_lesson: "ללא שיעור הבא",
+  performances: "לקוחות",
+  students: "לקוחות",
+  missing_next_lesson: "ללא מפגש הבא",
 };
 
 export function FilterToolbar({
@@ -376,28 +376,6 @@ export function FilterToolbar({
             </div>
           )}
 
-          {isBalancesTab && onChangeAudienceFilter && (
-            <div className="audience-seg-group balances-audience-seg" role="group" aria-label="סינון לפי סוג איש קשר">
-              {(
-                [
-                  ["all", "כולם"],
-                  ["performances", "הופעות"],
-                  ["students", "תלמידים"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={audienceFilter === key ? "filter-chip active" : "filter-chip"}
-                  aria-pressed={audienceFilter === key}
-                  onClick={() => onChangeAudienceFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-
           {isBalancesTab && onOpenSumitReceipts && (
             <button
               id="balancesReceiptsBtn"
@@ -440,8 +418,8 @@ export function FilterToolbar({
                 >
                   {workspaceTab === "all" && onChangeAudienceFilter && (
                     <div className="more-filters-section">
-                      <span className="more-filters-label">סוג איש קשר</span>
-                      <div className="status-chips-row" role="group" aria-label="סינון לפי סוג איש קשר">
+                      <span className="more-filters-label">מעקב מפגשים</span>
+                      <div className="status-chips-row" role="group" aria-label="סינון לפי מעקב מפגשים">
                         <button
                           type="button"
                           className={
@@ -460,40 +438,6 @@ export function FilterToolbar({
                         <button
                           type="button"
                           className={
-                            audienceFilter === "performances" && !isNoProductFilter
-                              ? "filter-chip active"
-                              : "filter-chip"
-                          }
-                          aria-pressed={audienceFilter === "performances" && !isNoProductFilter}
-                          onClick={() => {
-                            onChangeAudienceFilter(
-                              audienceFilter === "performances" ? "all" : "performances",
-                            );
-                            if (isNoProductFilter) onChangeFilters({ ...filters, product: "" });
-                          }}
-                        >
-                          לקוחות הופעות
-                        </button>
-                        <button
-                          type="button"
-                          className={
-                            audienceFilter === "students" && !isNoProductFilter
-                              ? "filter-chip active"
-                              : "filter-chip"
-                          }
-                          aria-pressed={audienceFilter === "students" && !isNoProductFilter}
-                          onClick={() => {
-                            onChangeAudienceFilter(
-                              audienceFilter === "students" ? "all" : "students",
-                            );
-                            if (isNoProductFilter) onChangeFilters({ ...filters, product: "" });
-                          }}
-                        >
-                          תלמידי פיתוח קול
-                        </button>
-                        <button
-                          type="button"
-                          className={
                             audienceFilter === "missing_next_lesson" && !isNoProductFilter
                               ? "filter-chip active filter-chip-warn"
                               : "filter-chip filter-chip-warn"
@@ -506,7 +450,7 @@ export function FilterToolbar({
                             if (isNoProductFilter) onChangeFilters({ ...filters, product: "" });
                           }}
                         >
-                          <span>ללא שיעור הבא</span>
+                          <span>ללא מפגש הבא</span>
                           {missingNextLessonCount > 0 && (
                             <span className="chip-count tabular-nums">{missingNextLessonCount}</span>
                           )}

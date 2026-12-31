@@ -39,7 +39,7 @@ export function resolveEventDurationMinutes(p: Pick<Performance, "duration_minut
   if (Number.isFinite(p.duration_minutes) && p.duration_minutes > 0) {
     return Math.round(p.duration_minutes);
   }
-  return p.event_kind === "lesson" ? 45 : 60;
+  return 60;
 }
 
 interface TimedItemDraft {

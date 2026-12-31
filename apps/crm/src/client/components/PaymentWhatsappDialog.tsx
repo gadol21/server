@@ -169,12 +169,10 @@ export function PaymentWhatsappDialog({
         Boolean(item.payment_due_date) && item.payment_due_date !== item.event_date;
       const phaseLabel =
         item.phase === "before"
-          ? "תזכורת לפני שיעור"
+          ? "תזכורת לפני אירוע"
           : hasDeferredDueDate
             ? "תזכורת — חלף מועד תשלום"
-            : item.event_kind === "performance"
-              ? "תזכורת לאחר הופעה"
-              : "תזכורת לאחר שיעור";
+            : "תזכורת לאחר אירוע";
       const contextParts = [
         phaseLabel,
         item.event_title,

@@ -886,6 +886,19 @@ describe("React CRM client", () => {
             },
           });
         }
+        if (matchingPast.length > 0) {
+          return jsonResponse({
+            source: "ai",
+            suggestion: {
+              action: "match_events",
+              customer_id: matchingPast[0]!.customer_id,
+              performance_ids: matchingPast.map((p) => p.id),
+              bundle_lesson_count: null,
+              confidence: "high",
+              reason: `הצעת AI: תשלום חודשי מוזל עבור ${matchingPast.length} מפגשים (₪${body.amount_ils})`,
+            },
+          });
+        }
         return jsonResponse({ suggestion: null, source: "none" });
       }
       if (method === "POST" && url === "/api/sumit/receipts/manual") {
@@ -4222,14 +4235,19 @@ describe("React CRM client", () => {
     const docNumberInput = within(dlg).getByLabelText(/מספר קבלה/);
     await user.type(docNumberInput, "1042");
 
-    // Check her open lesson checkbox
-    const lessonCheckbox = within(dlg).getByRole("checkbox", { name: /מאיה מזומן/ });
-    await user.click(lessonCheckbox);
+    // Selecting מאיה מזומן auto-filled ₪180 and deterministically matched her open ₪180 lesson
+    const lessonCheckbox = within(dlg).getByRole("checkbox", {
+      name: /מאיה מזומן/,
+    }) as HTMLInputElement;
+    expect(lessonCheckbox.checked).toBe(true);
 
-    // Changing amount to mismatch shows non-blocking warning while still keeping Save enabled
+    // Changing amount to mismatch (₪150) clears auto-match; manually selecting the lesson shows non-blocking warning while keeping Save enabled
     const amountInput = within(dlg).getByLabelText(/סכום \(₪\)/);
     await user.clear(amountInput);
     await user.type(amountInput, "150");
+    if (!lessonCheckbox.checked) {
+      await user.click(lessonCheckbox);
+    }
     expect(within(dlg).getByText(/שים לב: סכום הקבלה/)).toBeTruthy();
     expect(within(dlg).getByText(/עדיין ניתן לשמור/)).toBeTruthy();
     expect(
@@ -5117,21 +5135,45 @@ describe("React CRM client", () => {
     await user.click(expandBtn);
     expect(form.querySelectorAll(".sumit-event-checklist .check-row").length).toBe(31);
 
-    // Click auto-match button -> calls /api/sumit/receipts/manual/suggest, checks all 5 past lessons, and shows reason banner
+    // Deterministic code match runs automatically when customer + amount (₪1,000 = 5 × ₪200) are filled:
+    // all 5 past lessons are already checked, exact-sum badge is visible, and the AI button stays hidden (0 server suggest calls).
+    expect(within(form).getByText(/נמצאו 5 מפגשים פתוחים עד תאריך הקבלה/)).toBeTruthy();
+    expect(within(form).getByText(/נבחרו 5 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
+    expect(within(form).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
+    expect(document.getElementById("suggestManualReceiptBtn")).toBeNull();
+    const checkedAfterAuto = Array.from(
+      form.querySelectorAll<HTMLInputElement>('.sumit-event-checklist input[type="checkbox"]'),
+    ).filter((cb) => cb.checked);
+    expect(checkedAfterAuto).toHaveLength(5);
+
+    const suggestCallsBeforeAi = fetchMock.mock.calls.filter(
+      ([url]) => String(url) === "/api/sumit/receipts/manual/suggest",
+    ).length;
+    expect(suggestCallsBeforeAi).toBe(0);
+
+    // Changing amount to a discounted monthly flat sum (₪950) cannot be matched deterministically:
+    // auto-selection clears and the AI button now appears.
+    await user.clear(amountInput);
+    await user.type(amountInput, "950");
+
+    const checkedAfterDiscount = Array.from(
+      form.querySelectorAll<HTMLInputElement>('.sumit-event-checklist input[type="checkbox"]'),
+    ).filter((cb) => cb.checked);
+    expect(checkedAfterDiscount).toHaveLength(0);
+
     const suggestBtn = document.getElementById("suggestManualReceiptBtn")!;
-    expect(suggestBtn.textContent).toContain("הצע התאמה אוטומטית (AI)");
+    expect(suggestBtn).toBeTruthy();
+    expect(suggestBtn.textContent).toContain("הצע התאמה עם AI");
     await user.click(suggestBtn);
 
     await waitFor(() => {
-      expect(within(form).getByText(/נמצאו 5 מפגשים פתוחים עד תאריך הקבלה/)).toBeTruthy();
+      expect(within(form).getByText(/הצעת AI: תשלום חודשי מוזל עבור 5 מפגשים/)).toBeTruthy();
     });
-    expect(within(form).getByText(/נבחרו 5 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
-    expect(within(form).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
-
-    const checkedBoxes = Array.from(
+    const checkedAfterAi = Array.from(
       form.querySelectorAll<HTMLInputElement>('.sumit-event-checklist input[type="checkbox"]'),
     ).filter((cb) => cb.checked);
-    expect(checkedBoxes).toHaveLength(5);
+    expect(checkedAfterAi).toHaveLength(5);
+    expect(document.getElementById("suggestManualReceiptBtn")).toBeNull();
   });
 });
 

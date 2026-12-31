@@ -4,6 +4,7 @@ import {
   MANUAL_PAYMENT_METHOD_LABELS,
   sliceReceiptEventsForDisplay,
   sortEventsForReceiptMatching,
+  suggestDeterministicManualReceiptMatch,
 } from "../../shared/pendingReceipts.js";
 import {
   MANUAL_PAYMENT_METHODS,
@@ -170,6 +171,10 @@ export function ManualReceiptForm({
   );
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
 
+  const autoMatchedKeyRef = useRef<string | null>(null);
+  const selectionAutoAppliedRef = useRef<boolean>(false);
+  const userTouchedSelectionRef = useRef<boolean>(Boolean(prefill?.performanceIds?.length));
+
   const [dateError, setDateError] = useState<string | null>(null);
   const [amountError, setAmountError] = useState<string | null>(null);
   const [docNumberError, setDocNumberError] = useState<string | null>(null);
@@ -204,6 +209,9 @@ export function ManualReceiptForm({
     setExternalCustomerName(external ? prefill.customerName ?? "" : "");
     setDescription(prefill.description ?? "");
     setPerformanceIds(prefill.performanceIds ? [...prefill.performanceIds] : []);
+    autoMatchedKeyRef.current = null;
+    selectionAutoAppliedRef.current = false;
+    userTouchedSelectionRef.current = Boolean(prefill.performanceIds?.length);
     setShowAllEvents(false);
     setSuggestionResult(null);
     setSuggestionError(null);
@@ -274,6 +282,87 @@ export function ManualReceiptForm({
   const showEventSearch = candidateEvents.length > 6;
 
   const parsedAmountIls = useMemo(() => parsePositiveAmount(amountRaw), [amountRaw]);
+  const hasValidDocDate = /^\d{4}-\d{2}-\d{2}$/.test(docDate.trim());
+  const hasDeterministicInputs =
+    hasValidDocDate && parsedAmountIls !== null && !isExternalCustomer && customerId !== null;
+
+  const deterministicMatch = useMemo(() => {
+    if (!hasDeterministicInputs || parsedAmountIls === null) return null;
+    return suggestDeterministicManualReceiptMatch(
+      {
+        doc_date: docDate.trim(),
+        amount_ils: parsedAmountIls,
+        customer_id: customerId,
+        customer_name: resolvedCustomerName,
+        description: description.trim(),
+      },
+      customers,
+      openUnpaidEvents,
+    );
+  }, [
+    customers,
+    customerId,
+    description,
+    docDate,
+    hasDeterministicInputs,
+    openUnpaidEvents,
+    parsedAmountIls,
+    resolvedCustomerName,
+  ]);
+
+  const deterministicAutoApplies =
+    deterministicMatch !== null && (deterministicMatch.confidence === "high" || !geminiConfigured);
+
+  const autoMatchKey = `${action}|${docDate.trim()}|${parsedAmountIls ?? ""}|${isExternalCustomer ? `ext:${externalCustomerName.trim()}` : `cid:${customerId ?? ""}`}|${description.trim()}`;
+
+  useEffect(() => {
+    if (autoMatchKey === autoMatchedKeyRef.current) return;
+    autoMatchedKeyRef.current = autoMatchKey;
+
+    if (action !== "match_events" || userTouchedSelectionRef.current) return;
+
+    if (!hasDeterministicInputs) {
+      if (selectionAutoAppliedRef.current) {
+        setPerformanceIds([]);
+        selectionAutoAppliedRef.current = false;
+      }
+      return;
+    }
+
+    if (deterministicAutoApplies && deterministicMatch) {
+      const validIds = new Set(openUnpaidEvents.map((ev) => ev.id));
+      const matchedIds = deterministicMatch.performance_ids.filter((id) => validIds.has(id));
+      setPerformanceIds(matchedIds);
+      selectionAutoAppliedRef.current = true;
+      setAssignmentError(null);
+      setSuggestionError(null);
+      setSuggestionResult({ suggestion: deterministicMatch, source: "deterministic" });
+      return;
+    }
+
+    if (selectionAutoAppliedRef.current) {
+      setPerformanceIds([]);
+      selectionAutoAppliedRef.current = false;
+    }
+    setSuggestionResult((prev) => (prev?.source === "deterministic" ? null : prev));
+  }, [
+    action,
+    autoMatchKey,
+    deterministicAutoApplies,
+    deterministicMatch,
+    hasDeterministicInputs,
+    openUnpaidEvents,
+  ]);
+
+  const showAiSuggestButton =
+    Boolean(onSuggest) &&
+    geminiConfigured &&
+    hasValidDocDate &&
+    parsedAmountIls !== null &&
+    (customerId !== null || resolvedCustomerName.length > 0 || description.trim().length > 0) &&
+    !deterministicAutoApplies &&
+    !(suggestionResult?.source === "ai" && suggestionResult.suggestion !== null);
+
   const selectedEvents = useMemo(() => {
     const idSet = new Set(performanceIds);
     return candidateEvents.filter((ev) => idSet.has(ev.id));
@@ -302,6 +391,8 @@ export function ManualReceiptForm({
     setExternalCustomerName("");
     setCustomerId(customer ? customer.id : null);
     setPerformanceIds([]);
+    selectionAutoAppliedRef.current = false;
+    userTouchedSelectionRef.current = false;
     setShowAllEvents(false);
     setCustomerError(null);
     setAssignmentError(null);
@@ -321,6 +412,8 @@ export function ManualReceiptForm({
     setIsExternalCustomer(true);
     setCustomerId(null);
     setPerformanceIds([]);
+    selectionAutoAppliedRef.current = false;
+    userTouchedSelectionRef.current = false;
     setShowAllEvents(false);
     setCustomerError(null);
     setAssignmentError(null);
@@ -334,6 +427,8 @@ export function ManualReceiptForm({
   const switchToCrmCustomer = () => {
     setIsExternalCustomer(false);
     setExternalCustomerName("");
+    selectionAutoAppliedRef.current = false;
+    userTouchedSelectionRef.current = false;
     setCustomerError(null);
     setAssignmentError(null);
     clearSuggestionFeedback();
@@ -342,6 +437,8 @@ export function ManualReceiptForm({
 
   const handleToggleEvent = (ev: Performance) => {
     setAssignmentError(null);
+    selectionAutoAppliedRef.current = false;
+    userTouchedSelectionRef.current = true;
     const exists = performanceIds.includes(ev.id);
     const nextIds = exists
       ? performanceIds.filter((id) => id !== ev.id)
@@ -404,7 +501,7 @@ export function ManualReceiptForm({
       return;
     }
     if (!customerId && !resolvedCustomerName && !description.trim()) {
-      setCustomerError("יש לבחור לקוח/תלמיד או להזין שם/תיאור לפני חיפוש התאמה אוטומטית");
+      setCustomerError("יש לבחור לקוח/תלמיד או להזין שם/תיאור לפני חיפוש התאמה עם AI");
       if (isExternalCustomer) {
         externalNameRef.current?.focus();
       } else {
@@ -448,8 +545,12 @@ export function ManualReceiptForm({
 
         if (sug.action === "match_events" || sug.action === "prepaid_bundle") {
           setPerformanceIds(filteredPerfIds);
+          selectionAutoAppliedRef.current = true;
+          userTouchedSelectionRef.current = false;
         } else {
           setPerformanceIds([]);
+          selectionAutoAppliedRef.current = false;
+          userTouchedSelectionRef.current = false;
         }
 
         if (sug.action === "prepaid_bundle" && sug.bundle_lesson_count) {
@@ -462,7 +563,7 @@ export function ManualReceiptForm({
       }
     } catch (err) {
       setSuggestionResult(null);
-      setSuggestionError(err instanceof Error ? err.message : "חיפוש התאמה אוטומטית נכשל");
+      setSuggestionError(err instanceof Error ? err.message : "חיפוש התאמה עם AI נכשל");
     } finally {
       setSuggesting(false);
     }
@@ -807,23 +908,17 @@ export function ManualReceiptForm({
             ))}
           </div>
 
-          {onSuggest && (
+          {showAiSuggestButton && (
             <button
               type="button"
               id="suggestManualReceiptBtn"
               className="ghost btn-sm"
               disabled={controlsDisabled}
               onClick={() => void handleSuggest()}
-              title="מאתר אוטומטית את השיעורים או הפעולה המתאימה לפי תאריך, סכום, לקוח ותיאור"
+              title="לא נמצאה התאמה מדויקת אוטומטית — הפעל הצעת AI לפי תאריך, סכום, לקוח ותיאור"
             >
               <Icon name="sparkles" size={14} />
-              <span>
-                {suggesting
-                  ? "מחפש התאמה…"
-                  : geminiConfigured
-                    ? "הצע התאמה אוטומטית (AI)"
-                    : "הצע התאמה אוטומטית"}
-              </span>
+              <span>{suggesting ? "מחפש התאמה עם AI…" : "הצע התאמה עם AI"}</span>
             </button>
           )}
         </div>
@@ -894,7 +989,11 @@ export function ManualReceiptForm({
                       type="button"
                       className="ghost compact-btn muted-btn"
                       disabled={controlsDisabled}
-                      onClick={() => setPerformanceIds([])}
+                      onClick={() => {
+                        setPerformanceIds([]);
+                        selectionAutoAppliedRef.current = false;
+                        userTouchedSelectionRef.current = false;
+                      }}
                     >
                       נקה בחירה
                     </button>

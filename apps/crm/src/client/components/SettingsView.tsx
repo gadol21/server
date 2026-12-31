@@ -509,7 +509,7 @@ export function SettingsView({
     if (isProductDirty) {
       const ok = await confirm({
         title: "שינויים שלא נשמרו",
-        message: "יש שינויים במופע/שיעור הנוכחי שטרם נשמרו.",
+        message: "יש שינויים בשירות הנוכחי שטרם נשמרו.",
         details: "מעבר לפריט אחר יבטל את השינויים.",
         confirmLabel: "עבור בלי לשמור",
         cancelLabel: "חזור לעריכה",
@@ -530,7 +530,7 @@ export function SettingsView({
     if (isProductDirty) {
       const ok = await confirm({
         title: "שינויים שלא נשמרו",
-        message: "יש שינויים במופע/שיעור הנוכחי שטרם נשמרו.",
+        message: "יש שינויים בשירות הנוכחי שטרם נשמרו.",
         details: "פתיחת פריט חדש תבטל את השינויים שביצעת.",
         confirmLabel: "צור חדש",
         cancelLabel: "חזור לעריכה",
@@ -593,7 +593,7 @@ export function SettingsView({
     const title = productForm.title.trim();
     if (!title) {
       setProductSubTab("details");
-      toast("יש להזין שם למופע או לשיעור", "error");
+      toast("יש להזין שם לשירות", "error");
       queueMicrotask(() => productTitleRef.current?.focus());
       return;
     }
@@ -620,7 +620,7 @@ export function SettingsView({
       }
       const mins = Number.parseInt(rawDur, 10);
       if (mins < PAYMENT_LINK_DURATION_MIN || mins > PAYMENT_LINK_DURATION_MAX) {
-        const msg = `משך השיעור חייב להיות בין ${PAYMENT_LINK_DURATION_MIN} ל-${PAYMENT_LINK_DURATION_MAX} דקות`;
+        const msg = `משך האירוע חייב להיות בין ${PAYMENT_LINK_DURATION_MIN} ל-${PAYMENT_LINK_DURATION_MAX} דקות`;
         setProductSubTab("details");
         setDurationLinksError(msg);
         queueMicrotask(() => document.getElementById(`${row.id}-dur`)?.focus());
@@ -796,7 +796,7 @@ export function SettingsView({
     },
     {
       id: "products",
-      label: "מופעים ושיעורים",
+      label: "שירותים ומוצרים",
       icon: "music",
       badge: loadingSettings ? undefined : String(products.length),
       dirty: isProductDirty,
@@ -821,7 +821,7 @@ export function SettingsView({
             <span>הגדרות מערכת</span>
           </h2>
           <p className="settings-page-subtitle">
-            פרטי עסק, תבניות הודעות, אוטומציית מייל, התראות לנייד, מופעים ושיעורים, וסטטוסים.
+            פרטי עסק, תבניות הודעות, אוטומציית מייל, התראות לנייד, שירותים ומוצרים, וסטטוסים.
           </p>
         </div>
 

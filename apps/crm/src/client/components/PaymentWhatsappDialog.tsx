@@ -382,7 +382,7 @@ export function PaymentWhatsappDialog({
                     </button>
                   </div>
 
-                  <div className="balance-wa-events" role="group" aria-label="בחירת שיעורים והופעות">
+                  <div className="balance-wa-events" role="group" aria-label="בחירת אירועים">
                     {target.balance.events.map((ev) => {
                       const p = ev.performance;
                       const checked = selectedEventIds.has(p.id);
@@ -429,7 +429,7 @@ export function PaymentWhatsappDialog({
                 <div className="payment-wa-alert payment-wa-alert-error" role="alert">
                   <Icon name="alert-triangle" size={16} />
                   <span>
-                    אין מספר טלפון תקין בכרטיס התלמיד/ה. עדכני את מספר הטלפון בכרטיס כדי לפתוח בוואטסאפ.
+                    אין מספר טלפון תקין בכרטיס הלקוח. עדכני את מספר הטלפון בכרטיס כדי לפתוח בוואטסאפ.
                   </span>
                 </div>
               )}

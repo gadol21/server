@@ -249,7 +249,7 @@ export function CustomerCombobox({
         </label>
       ) : (
         <label htmlFor={inputId} className="visually-hidden">
-          חיפוש ובחירת לקוח או תלמיד
+          חיפוש ובחירת לקוח
         </label>
       )}
 
@@ -386,7 +386,6 @@ export function CustomerCombobox({
 
                     const c = opt.customer!;
                     const isArchived = c.status === "irrelevant";
-                    const student = products ? isVocalStudent(c, products) : false;
                     const meta = [
                       c.payer_name ? `משלם: ${c.payer_name}` : "",
                       c.organization,
@@ -415,7 +414,6 @@ export function CustomerCombobox({
                       >
                         <span className="combobox-opt-head">
                           <strong>{c.full_name}</strong>
-                          {student && <span className="combobox-student-tag">תלמיד/ה</span>}
                         </span>
                         {meta && <span className="muted">{meta}</span>}
                       </button>

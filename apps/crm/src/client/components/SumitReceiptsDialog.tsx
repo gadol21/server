@@ -4,6 +4,7 @@ import {
   formatReceiptNumberLabel,
   formatReceiptPaymentMethodLabel,
   isManualReceipt,
+  isPaymentRequestDoc,
   sliceReceiptEventsForDisplay,
   sortEventsForReceiptMatching,
 } from "../../shared/pendingReceipts.js";
@@ -73,8 +74,12 @@ function fallbackSheetTitle(receipt: SumitReceiptRecord): string {
 
 function defaultDraft(receipt: SumitReceiptRecord): ReceiptDraft {
   const ai = receipt.ai_suggestion;
-  const initialAction: SumitAiAction =
-    ai?.action && ai.action !== "ignore" ? ai.action : "match_events";
+  const paymentRequest = isPaymentRequestDoc(receipt);
+  const initialAction: SumitAiAction = paymentRequest
+    ? "match_events"
+    : ai?.action && ai.action !== "ignore"
+      ? ai.action
+      : "match_events";
   return {
     action: initialAction,
     customerId: ai?.customer_id ?? receipt.matched_customer_id ?? null,
@@ -88,8 +93,10 @@ function defaultReassignDraft(
   receipt: SumitReceiptRecord,
   performances: readonly Performance[],
 ): ReceiptDraft {
-  const inferredAction: SumitAiAction =
-    receipt.resolution_action && receipt.resolution_action !== "ignore"
+  const paymentRequest = isPaymentRequestDoc(receipt);
+  const inferredAction: SumitAiAction = paymentRequest
+    ? "match_events"
+    : receipt.resolution_action && receipt.resolution_action !== "ignore"
       ? receipt.resolution_action
       : receipt.status === "appended_to_sheet"
         ? "append_sheet"
@@ -98,7 +105,11 @@ function defaultReassignDraft(
           : "match_events";
 
   const linkedPerfs = performances.filter(
-    (p) => p.status !== "canceled" && p.sumit_doc_id === receipt.doc_id,
+    (p) =>
+      p.status !== "canceled" &&
+      (paymentRequest
+        ? p.payment_request_doc_id === receipt.doc_id
+        : p.sumit_doc_id === receipt.doc_id),
   );
   const perfIds =
     linkedPerfs.length > 0
@@ -108,11 +119,13 @@ function defaultReassignDraft(
             (p) =>
               p.id === id &&
               p.status !== "canceled" &&
-              ((p.payment_status ?? "unpaid") === "unpaid" || p.sumit_doc_id === receipt.doc_id),
+              (paymentRequest
+                ? !p.payment_request_doc_id || p.payment_request_doc_id === receipt.doc_id
+                : (p.payment_status ?? "unpaid") === "unpaid" || p.sumit_doc_id === receipt.doc_id),
           ),
         );
 
-  const noteBundleMatch = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*שיעורים\)/);
+  const noteBundleMatch = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*(?:שיעורים|מפגשים|אירועים)\)/);
   const parsedBundleCount =
     receipt.bundle_lesson_count ??
     (noteBundleMatch?.[1] ? Number.parseInt(noteBundleMatch[1], 10) : null) ??
@@ -193,6 +206,7 @@ function ReceiptAssignmentForm({
 }: ReceiptAssignmentFormProps) {
   const fieldPrefix = useId();
   const [showAllEvents, setShowAllEvents] = useState(false);
+  const paymentRequest = isPaymentRequestDoc(receipt);
   const receiptAmountIls = Math.abs(receipt.total_agorot) / 100;
 
   const priorityCustomerIds = useMemo(
@@ -256,38 +270,42 @@ function ReceiptAssignmentForm({
         <div className="sumit-reassign-hint">
           <Icon name="info" size={14} />
           <span>
-            שמירת שיוך חדש תבטל את השיוך הקודם ותעדכן את השיעורים וגיליון ההכנסות בהתאם.
+            {paymentRequest
+              ? "שמירת שיוך חדש תנקה את הסימון הקודם ותעדכן 'כן' בעמודת 'הנפקתי דרישת תשלום?' באקסל."
+              : "שמירת שיוך חדש תבטל את השיוך הקודם ותעדכן את האירועים וגיליון ההכנסות בהתאם."}
           </span>
         </div>
       )}
 
-      <div className="sumit-action-radios" role="radiogroup" aria-label="פעולה לקבלה">
-        {(
-          [
-            ["match_events", "התאם לאירוע/שיעורים"],
-            ["prepaid_bundle", "כרטיסייה (מראש)"],
-            ["append_sheet", "שורה חדשה באקסל"],
-          ] as const
-        ).map(([val, label]) => (
-          <label key={val} className="radio-pill">
-            <input
-              type="radio"
-              name={`action-${mode}-${receipt.doc_id}`}
-              checked={draft.action === val}
-              disabled={isBusy}
-              onChange={() => onUpdateDraft({ action: val })}
-            />
-            <span>{label}</span>
-          </label>
-        ))}
-      </div>
+      {!paymentRequest && (
+        <div className="sumit-action-radios" role="radiogroup" aria-label="פעולה לקבלה">
+          {(
+            [
+              ["match_events", "התאם לאירועים"],
+              ["prepaid_bundle", "כרטיסייה (מראש)"],
+              ["append_sheet", "שורה חדשה באקסל"],
+            ] as const
+          ).map(([val, label]) => (
+            <label key={val} className="radio-pill">
+              <input
+                type="radio"
+                name={`action-${mode}-${receipt.doc_id}`}
+                checked={draft.action === val}
+                disabled={isBusy}
+                onChange={() => onUpdateDraft({ action: val })}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      )}
 
-      {(draft.action === "match_events" || draft.action === "prepaid_bundle") && (
+      {(paymentRequest || draft.action === "match_events" || draft.action === "prepaid_bundle") && (
         <div className="sumit-resolve-fields">
           <CustomerCombobox
             customers={customers}
             value={draft.customerId}
-            label="לקוח / תלמיד"
+            label="לקוח"
             allOptionLabel="כל הלקוחות עם אירועים פתוחים"
             priorityCustomerIds={priorityCustomerIds}
             disabled={isBusy}
@@ -299,9 +317,9 @@ function ReceiptAssignmentForm({
             }
           />
 
-          {draft.action === "prepaid_bundle" && (
+          {!paymentRequest && draft.action === "prepaid_bundle" && (
             <div className="sumit-field-stack">
-              <label htmlFor={bundleInputId}>מספר שיעורים בכרטיסייה</label>
+              <label htmlFor={bundleInputId}>מספר אירועים בכרטיסייה</label>
               <input
                 id={bundleInputId}
                 type="number"
@@ -319,11 +337,13 @@ function ReceiptAssignmentForm({
             <div className="sumit-event-checklist">
               <div className="sumit-checklist-header">
                 <span className="field-hint">
-                  {draft.action === "prepaid_bundle"
-                    ? "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
-                    : "בחר אירוע או שיעורים להתאמה (בחירה של יותר מ-1 תסגור את כולם ותאחד לשורה אחת באקסל):"}
+                  {paymentRequest
+                    ? "בחר אירוע או מספר אירועים להתאמה — באישור יסומן 'כן' בעמודת 'הנפקתי דרישת תשלום?' באקסל (התשלום יישאר 'טרם' עד קבלת הקבלה):"
+                    : draft.action === "prepaid_bundle"
+                      ? "אירועים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
+                      : "בחר אירוע או מספר אירועים להתאמה (בחירה של יותר מ-1 תסגור את כולם ותאחד לשורה אחת באקסל):"}
                 </span>
-                {draft.action === "match_events" && draft.performanceIds.length > 0 && (
+                {(paymentRequest || draft.action === "match_events") && draft.performanceIds.length > 0 && (
                   <div className="sumit-checklist-quick-actions">
                     <button
                       type="button"
@@ -337,19 +357,21 @@ function ReceiptAssignmentForm({
                 )}
               </div>
 
-              {draft.action === "match_events" && selectedEvents.length > 0 && (
+              {(paymentRequest || draft.action === "match_events") && selectedEvents.length > 0 && (
                 <div
                   className={`sumit-selected-summary tabular-nums${selectedMatchesReceipt ? " is-exact" : ""}`}
                   role="status"
                 >
                   <span>
                     {selectedEvents.length === 1
-                      ? "נבחר מפגש 1"
-                      : `נבחרו ${selectedEvents.length} מפגשים`}
+                      ? "נבחר אירוע 1"
+                      : `נבחרו ${selectedEvents.length} אירועים`}
                     {selectedHasPrices ? ` · סה״כ ${fmtCurrencyIls(selectedTotalIls)}` : ""}
                   </span>
                   {selectedMatchesReceipt && (
-                    <span className="sumit-match-ok">תואם לסכום הקבלה ✓</span>
+                    <span className="sumit-match-ok">
+                      {paymentRequest ? "תואם לסכום דרישת התשלום ✓" : "תואם לסכום הקבלה ✓"}
+                    </span>
                   )}
                 </div>
               )}
@@ -359,7 +381,7 @@ function ReceiptAssignmentForm({
                   <Icon name="search" size={13} />
                   <input
                     type="search"
-                    placeholder="סנן שיעורים לפי שם, תאריך או סכום…"
+                    placeholder="סנן אירועים לפי שם, תאריך או סכום…"
                     aria-label="סינון רשימת אירועים פתוחים"
                     value={eventSearch}
                     onChange={(e) => onEventSearchChange(e.target.value)}
@@ -414,30 +436,33 @@ function ReceiptAssignmentForm({
             </div>
           ) : (
             <p className="field-hint">
-              {draft.action === "prepaid_bundle"
-                ? `אין שיעורים פתוחים כרגע — כל ${Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)} השיעורים יישמרו כיתרת כרטיסייה לשיעורים הבאים.`
-                : "אין אירועים או שיעורים פתוחים שטרם שולמו עבור הבחירה הנוכחית. בחרי לקוח אחר או 'שורה חדשה באקסל'."}
+              {paymentRequest
+                ? "אין אירועים פתוחים ללא דרישת תשלום עבור הבחירה הנוכחית. בחר לקוח אחר או התעלם מדרישת התשלום."
+                : draft.action === "prepaid_bundle"
+                  ? `אין אירועים פתוחים כרגע — כל ${Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)} הזיכויים יישמרו כיתרת כרטיסייה לאירועים הבאים.`
+                  : "אין אירועים פתוחים שטרם שולמו עבור הבחירה הנוכחית. בחרי לקוח אחר או 'שורה חדשה באקסל'."}
             </p>
           )}
         </div>
       )}
 
-      {(draft.action === "append_sheet" ||
-        draft.action === "prepaid_bundle" ||
-        (draft.action === "match_events" && draft.performanceIds.length > 1)) && (
-        <div className="sumit-title-field sumit-field-stack">
-          <label htmlFor={titleInputId}>תיאור השורה באקסל (עמודת שם המופע)</label>
-          <input
-            id={titleInputId}
-            type="text"
-            disabled={isBusy}
-            value={draft.sheetTitle}
-            onChange={(e) => onUpdateDraft({ sheetTitle: e.target.value })}
-          />
-        </div>
-      )}
+      {!paymentRequest &&
+        (draft.action === "append_sheet" ||
+          draft.action === "prepaid_bundle" ||
+          (draft.action === "match_events" && draft.performanceIds.length > 1)) && (
+          <div className="sumit-title-field sumit-field-stack">
+            <label htmlFor={titleInputId}>תיאור השורה באקסל (עמודת שם המופע)</label>
+            <input
+              id={titleInputId}
+              type="text"
+              disabled={isBusy}
+              value={draft.sheetTitle}
+              onChange={(e) => onUpdateDraft({ sheetTitle: e.target.value })}
+            />
+          </div>
+        )}
 
-      {draft.action === "match_events" &&
+      {(paymentRequest || draft.action === "match_events") &&
         (() => {
           const selectedSet = new Set(draft.performanceIds);
           const selected = selectableEvents.filter((ev) => selectedSet.has(ev.id));
@@ -451,10 +476,11 @@ function ReceiptAssignmentForm({
               <div className="perf-pending-receipt-warn-row">
                 <Icon name="alert-triangle" size={14} />
                 <span>
-                  שים לב: סכום הקבלה ({fmtCurrencyIls(mismatch.receiptAmountIls)}) שונה{" "}
+                  שים לב: {paymentRequest ? "סכום דרישת התשלום" : "סכום הקבלה"} (
+                  {fmtCurrencyIls(mismatch.receiptAmountIls)}) שונה{" "}
                   {mismatch.selectedCount === 1
                     ? `ממחיר האירוע שנבחר (${fmtCurrencyIls(mismatch.selectedSumIls)})`
-                    : `מסכום ${mismatch.selectedCount} השיעורים/אירועים שנבחרו (${fmtCurrencyIls(mismatch.selectedSumIls)})`}
+                    : `מסכום ${mismatch.selectedCount} האירועים שנבחרו (${fmtCurrencyIls(mismatch.selectedSumIls)})`}
                   . עדיין ניתן לשמור.
                 </span>
               </div>
@@ -482,7 +508,7 @@ function ReceiptAssignmentForm({
                 disabled={isBusy}
                 onClick={() => onSubmit("ignore")}
               >
-                התעלם מקבלה
+                {paymentRequest ? "התעלם מדרישת תשלום" : "התעלם מקבלה"}
               </button>
             )}
             <div className="spacer" />
@@ -492,7 +518,7 @@ function ReceiptAssignmentForm({
               disabled={isBusy}
               onClick={() => onSubmit()}
             >
-              {isBusy ? "מבצע…" : "אשר ובצע"}
+              {isBusy ? "מבצע…" : paymentRequest ? "קשר וסמן 'כן' באקסל" : "אשר ובצע"}
             </button>
           </>
         ) : (
@@ -515,7 +541,7 @@ function ReceiptAssignmentForm({
                 disabled={isBusy}
                 onClick={() => onSubmit("ignore")}
               >
-                התעלם מקבלה
+                {paymentRequest ? "התעלם מדרישת תשלום" : "התעלם מקבלה"}
               </button>
             )}
             <div className="spacer" />
@@ -655,10 +681,16 @@ export function SumitReceiptsDialog({
   const linkedPerformancesByDocId = useMemo(() => {
     const map = new Map<number, Performance[]>();
     for (const p of performances) {
-      if (p.sumit_doc_id && p.status !== "canceled") {
+      if (p.status === "canceled") continue;
+      if (p.sumit_doc_id) {
         const list = map.get(p.sumit_doc_id) ?? [];
         list.push(p);
         map.set(p.sumit_doc_id, list);
+      }
+      if (p.payment_request_doc_id) {
+        const list = map.get(p.payment_request_doc_id) ?? [];
+        list.push(p);
+        map.set(p.payment_request_doc_id, list);
       }
     }
     return map;
@@ -690,6 +722,7 @@ export function SumitReceiptsDialog({
       const hay = [
         formatReceiptNumberLabel(r),
         isManualReceipt(r) ? `ידנית ${formatReceiptPaymentMethodLabel(r.payment_method)}` : "sumit",
+        isPaymentRequestDoc(r) ? "דרישת תשלום" : "קבלה",
         r.customer_name,
         r.description,
         r.resolution_note,
@@ -716,6 +749,11 @@ export function SumitReceiptsDialog({
         (p) => p.status !== "canceled" && (p.payment_status ?? "unpaid") === "unpaid",
       ),
     [performances],
+  );
+
+  const openPaymentRequestEvents = useMemo(
+    () => openUnpaidEvents.filter((p) => !p.payment_request_doc_id),
+    [openUnpaidEvents],
   );
 
   const handleSync = async (poll: boolean) => {
@@ -802,32 +840,39 @@ export function SumitReceiptsDialog({
     mode: "resolve" | "reassign",
     overrideAction?: SumitAiAction,
   ) => {
+    const paymentRequest = isPaymentRequestDoc(receipt);
     const draft =
       drafts[receipt.doc_id] ??
       (mode === "reassign" ? defaultReassignDraft(receipt, performances) : defaultDraft(receipt));
-    const action = overrideAction ?? draft.action;
+    const action = overrideAction ?? (paymentRequest ? "match_events" : draft.action);
     if (action === "match_events" && draft.performanceIds.length === 0) {
-      toast("יש לבחור לפחות אירוע או שיעור אחד להתאמה", "error");
+      toast("יש לבחור לפחות אירוע אחד להתאמה", "error");
       return;
     }
     if (action === "prepaid_bundle" && !draft.customerId) {
-      toast("יש לבחור תלמיד/ה עבור כרטיסייה", "error");
+      toast("יש לבחור לקוח עבור כרטיסייה", "error");
       return;
     }
     if (action === "ignore" && receipt.status !== "refund_notice") {
       const amountIls = Math.abs(receipt.total_agorot) / 100;
       const docLabel = formatReceiptNumberLabel(receipt);
       const ok = await confirm({
-        title: "להתעלם מהקבלה?",
-        message:
-          mode === "reassign"
+        title: paymentRequest ? "להתעלם מדרישת התשלום?" : "להתעלם מהקבלה?",
+        message: paymentRequest
+          ? mode === "reassign"
+            ? `לבטל את השיוך של דרישת תשלום ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולסמן אותה כהתעלמות?`
+            : `להעביר את דרישת תשלום ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) להיסטוריה ללא שיוך?`
+          : mode === "reassign"
             ? `לבטל את השיוך של קבלה ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולסמן אותה כהתעלמות?`
             : `להעביר את קבלה ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) להיסטוריה ללא שיוך?`,
-        details:
-          mode === "reassign"
-            ? "השיעורים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם."
-            : "הקבלה לא תסמן אף שיעור כשולם ולא תתווסף לאקסל ההכנסות.",
-        confirmLabel: "כן, התעלם מקבלה",
+        details: paymentRequest
+          ? mode === "reassign"
+            ? "הסימון 'כן' בעמודת 'הנפקתי דרישת תשלום?' באקסל ינוקה עבור האירועים המשויכים."
+            : "דרישת התשלום לא תסמן אף שורה באקסל ההכנסות."
+          : mode === "reassign"
+            ? "האירועים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם."
+            : "הקבלה לא תסמן אף אירוע כשולם ולא תתווסף לאקסל ההכנסות.",
+        confirmLabel: paymentRequest ? "כן, התעלם מדרישת תשלום" : "כן, התעלם מקבלה",
         cancelLabel: "חזור",
         tone: "danger",
       });
@@ -868,11 +913,34 @@ export function SumitReceiptsDialog({
         credit_warning: creditWarning,
       });
       if (warningText) {
-        toast(`הקבלה עודכנה ב-CRM, אך ${warningText}`, "error");
+        toast(
+          paymentRequest
+            ? `דרישת התשלום עודכנה ב-CRM, אך ${warningText}`
+            : `הקבלה עודכנה ב-CRM, אך ${warningText}`,
+          "error",
+        );
       } else if (mode === "reassign") {
-        toast(action === "ignore" ? "הקבלה סומנה כהתעלמות" : "שיוך הקבלה עודכן בהצלחה", "success");
+        toast(
+          paymentRequest
+            ? action === "ignore"
+              ? "דרישת התשלום סומנה כהתעלמות"
+              : "שיוך דרישת התשלום עודכן בהצלחה"
+            : action === "ignore"
+              ? "הקבלה סומנה כהתעלמות"
+              : "שיוך הקבלה עודכן בהצלחה",
+          "success",
+        );
       } else {
-        toast(action === "ignore" ? "הקבלה סומנה כהתעלמות" : "הקבלה טופלה בהצלחה", "success");
+        toast(
+          paymentRequest
+            ? action === "ignore"
+              ? "דרישת התשלום סומנה כהתעלמות"
+              : "דרישת התשלום קושרה וסומנה 'כן' באקסל"
+            : action === "ignore"
+              ? "הקבלה סומנה כהתעלמות"
+              : "הקבלה טופלה בהצלחה",
+          "success",
+        );
       }
       await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
     } catch (err) {
@@ -888,13 +956,20 @@ export function SumitReceiptsDialog({
   };
 
   const handleUnassign = async (receipt: SumitReceiptRecord) => {
+    const paymentRequest = isPaymentRequestDoc(receipt);
     const amountIls = Math.abs(receipt.total_agorot) / 100;
     const docLabel = formatReceiptNumberLabel(receipt);
     const isBundle =
-      receipt.resolution_action === "prepaid_bundle" || /כרטיסייה/.test(receipt.resolution_note);
+      !paymentRequest &&
+      (receipt.resolution_action === "prepaid_bundle" || /כרטיסייה/.test(receipt.resolution_note));
 
     let details: string;
-    if (receipt.status === "ignored") {
+    if (paymentRequest) {
+      details =
+        receipt.status === "ignored"
+          ? "דרישת התשלום תחזור ללשונית 'ממתינות לאישור' כדי שתוכל לשייך אותה מחדש."
+          : "הקישור יוסר והסימון 'כן' בעמודת 'הנפקתי דרישת תשלום?' באקסל ינוקה.";
+    } else if (receipt.status === "ignored") {
       details = receipt.is_credit
         ? "הזיכוי יחזור ללשונית 'ממתינות לאישור' לטיפול ידני."
         : "הקבלה תחזור ללשונית 'ממתינות לאישור' כדי שתוכל/י לשייך אותה מחדש.";
@@ -903,15 +978,15 @@ export function SumitReceiptsDialog({
         "השורה שנוספה לאקסל ההכנסות תוסר אוטומטית (במידה ונמצאה), והקבלה תחזור לממתינות לאישור.";
     } else if (isBundle) {
       details =
-        "השיעורים שסומנו כשולמו דרך כרטיסייה זו יוחזרו לסטטוס 'לא שולם', יתרת הכרטיסייה תעודכן בהתאם וגיליון ההכנסות יעודכן.";
+        "האירועים שסומנו כשולמו דרך כרטיסייה זו יוחזרו לסטטוס 'לא שולם', יתרת הכרטיסייה תעודכן בהתאם וגיליון ההכנסות יעודכן.";
     } else {
       details =
-        "השיעורים או האירועים המשויכים יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם.";
+        "האירועים המשויכים יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם.";
     }
 
     const ok = await confirm({
-      title: "להחזיר קבלה ללא שיוך?",
-      message: `להסיר את השיוך של ${receipt.is_credit ? "זיכוי" : "קבלה"} ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולהחזיר ללשונית 'ממתינות לאישור'?`,
+      title: paymentRequest ? "להחזיר דרישת תשלום ללא שיוך?" : "להחזיר קבלה ללא שיוך?",
+      message: `להסיר את השיוך של ${paymentRequest ? "דרישת תשלום" : receipt.is_credit ? "זיכוי" : "קבלה"} ${docLabel} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)}) ולהחזיר ללשונית 'ממתינות לאישור'?`,
       details,
       confirmLabel: "כן, החזר להמתנה",
       cancelLabel: "ביטול",
@@ -948,9 +1023,17 @@ export function SumitReceiptsDialog({
         credit_warning: creditWarning,
       });
       if (warningText) {
-        toast(`הקבלה הוחזרה לממתינות ב-CRM, אך ${warningText}`, "error");
+        toast(
+          paymentRequest
+            ? `דרישת התשלום הוחזרה לממתינות ב-CRM, אך ${warningText}`
+            : `הקבלה הוחזרה לממתינות ב-CRM, אך ${warningText}`,
+          "error",
+        );
       } else {
-        toast("הקבלה הוחזרה לממתינות לאישור", "success");
+        toast(
+          paymentRequest ? "דרישת התשלום הוחזרה לממתינות לאישור" : "הקבלה הוחזרה לממתינות לאישור",
+          "success",
+        );
       }
       await Promise.all([loadReceipts({ showLoading: false }), onChanged()]);
     } catch (err) {
@@ -1013,7 +1096,7 @@ export function SumitReceiptsDialog({
       title: "למחוק את הקבלה הידנית?",
       message: `למחוק לצמיתות את הקבלה הידנית ${label} (${receipt.customer_name || "ללא שם"}, ${fmtCurrencyIls(amountIls)})?`,
       details: isResolved
-        ? "השיעורים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם', יתרת כרטיסייה (אם קיימת) תעודכן והשורה באקסל ההכנסות תעודכן בהתאם."
+        ? "האירועים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם', יתרת כרטיסייה (אם קיימת) תעודכן והשורה באקסל ההכנסות תעודכן בהתאם."
         : "הקבלה תוסר מרשימת הקבלות. פעולה זו אינה הפיכה.",
       confirmLabel: "כן, מחק קבלה",
       cancelLabel: "ביטול",
@@ -1066,7 +1149,7 @@ export function SumitReceiptsDialog({
               <span>קבלות והתאמה לאקסל הכנסות</span>
             </h2>
             <p className="modal-sub">
-              ניהול קבלות מ-Sumit ותיעוד קבלות ידניות/פיזיות (מזומן), כולל התאמה לשיעורים,
+              ניהול קבלות מ-Sumit ותיעוד קבלות ידניות/פיזיות (מזומן), כולל התאמה לאירועים,
               כרטיסיות ואקסל הכנסות.
               {!incomeSheetConfigured && " (גיליון ההכנסות טרם חובר)"}
             </p>
@@ -1197,6 +1280,7 @@ export function SumitReceiptsDialog({
                   const amountIls = Math.abs(r.total_agorot) / 100;
                   const isBusy = resolvingDocId === r.doc_id;
                   const manual = isManualReceipt(r);
+                  const paymentRequest = isPaymentRequestDoc(r);
                   const methodLabel = formatReceiptPaymentMethodLabel(r.payment_method);
                   const docLabel = formatReceiptNumberLabel(r);
 
@@ -1206,9 +1290,14 @@ export function SumitReceiptsDialog({
                         <div>
                           <div className="sumit-receipt-title-row">
                             <strong>
-                              {r.is_credit ? "זיכוי" : "קבלה"} {docLabel} ·{" "}
-                              {r.customer_name || "ללא שם לקוח"}
+                              {paymentRequest ? "דרישת תשלום" : r.is_credit ? "זיכוי" : "קבלה"}{" "}
+                              {docLabel} · {r.customer_name || "ללא שם לקוח"}
                             </strong>
+                            {paymentRequest && (
+                              <span className="receipt-source-badge is-payment-request">
+                                דרישת תשלום
+                              </span>
+                            )}
                             {manual && (
                               <span className="receipt-source-badge is-manual">
                                 ידנית{methodLabel ? ` · ${methodLabel}` : ""}
@@ -1244,7 +1333,7 @@ export function SumitReceiptsDialog({
 
                       {r.status === "refund_notice" ? (
                         <div className="sumit-refund-actions">
-                          <p className="muted-note">זיכוי דורש טיפול ידני באקסל ובתלמיד.</p>
+                          <p className="muted-note">זיכוי דורש טיפול ידני באקסל ובלקוח.</p>
                           <button
                             type="button"
                             className="ghost btn-sm"
@@ -1260,7 +1349,9 @@ export function SumitReceiptsDialog({
                           mode="resolve"
                           draft={draft}
                           customers={customers}
-                          selectableEvents={openUnpaidEvents}
+                          selectableEvents={
+                            paymentRequest ? openPaymentRequestEvents : openUnpaidEvents
+                          }
                           eventSearch={eventSearchByDoc[r.doc_id] ?? ""}
                           onEventSearchChange={(val) =>
                             setEventSearchByDoc((prev) => ({ ...prev, [r.doc_id]: val }))
@@ -1344,6 +1435,7 @@ export function SumitReceiptsDialog({
                     {filteredHistoryReceipts.slice(0, historyVisibleLimit).map((r) => {
                       const docLabel = formatReceiptNumberLabel(r);
                       const manual = isManualReceipt(r);
+                      const paymentRequest = isPaymentRequestDoc(r);
                       const methodLabel = formatReceiptPaymentMethodLabel(r.payment_method);
                       const isBusy = resolvingDocId === r.doc_id;
                       const isEditing = editingHistoryDocId === r.doc_id;
@@ -1358,12 +1450,15 @@ export function SumitReceiptsDialog({
                               .filter((p): p is Performance => Boolean(p));
 
                       const currentlyAssignedIds = new Set(linkedPerfs.map((p) => p.id));
+                      const basePool = paymentRequest
+                        ? openPaymentRequestEvents
+                        : openUnpaidEvents;
                       const selectableEventsForReassign = isEditing
                         ? [
                             ...linkedPerfs,
-                            ...openUnpaidEvents.filter((e) => !currentlyAssignedIds.has(e.id)),
+                            ...basePool.filter((e) => !currentlyAssignedIds.has(e.id)),
                           ]
-                        : openUnpaidEvents;
+                        : basePool;
                       const draft = drafts[r.doc_id] ?? defaultReassignDraft(r, performances);
 
                       return (
@@ -1377,9 +1472,18 @@ export function SumitReceiptsDialog({
                             <div className="sumit-history-row-info">
                               <div className="sumit-receipt-title-row">
                                 <strong>
-                                  {r.is_credit ? "זיכוי " : ""}
+                                  {paymentRequest
+                                    ? "דרישת תשלום "
+                                    : r.is_credit
+                                      ? "זיכוי "
+                                      : ""}
                                   {docLabel} · {r.customer_name || "ללא שם"}
                                 </strong>
+                                {paymentRequest && (
+                                  <span className="receipt-source-badge is-payment-request">
+                                    דרישת תשלום
+                                  </span>
+                                )}
                                 {manual && (
                                   <span className="receipt-source-badge is-manual">
                                     ידנית{methodLabel ? ` · ${methodLabel}` : ""}
@@ -1397,7 +1501,7 @@ export function SumitReceiptsDialog({
                                   <span>
                                     {displayPerfs.length === 1
                                       ? `משויך ל: ${displayPerfs[0]!.customer_name} · ${fmtDateFull(displayPerfs[0]!.event_date)}${displayPerfs[0]!.event_time ? ` ${displayPerfs[0]!.event_time}` : ""}`
-                                      : `משויך ל-${displayPerfs.length} שיעורים: ${displayPerfs
+                                      : `משויך ל-${displayPerfs.length} אירועים: ${displayPerfs
                                           .slice(0, 3)
                                           .map(
                                             (p) =>

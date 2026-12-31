@@ -892,7 +892,7 @@ function CrmWorkspace() {
         toast(res.warning, "error");
       } else {
         const parts: string[] = [];
-        if ((res.pulled_created ?? 0) > 0) parts.push(`נוצרו ${res.pulled_created} שיעורים מהיומן`);
+        if ((res.pulled_created ?? 0) > 0) parts.push(`נוצרו ${res.pulled_created} אירועים מהיומן`);
         if ((res.pulled_pending_review ?? 0) > 0) {
           parts.push(`${res.pulled_pending_review} אירועים ממתינים להשלמה`);
         }
@@ -1373,7 +1373,7 @@ function CrmWorkspace() {
         {section === "settings" ? (
           <SettingsView
             activeSection={settingsTab}
-            returnLabel={returnSection === "performances" ? "חזרה להופעות ושיעורים" : "חזרה ללקוחות"}
+            returnLabel={returnSection === "performances" ? "חזרה לאירועים" : "חזרה ללקוחות"}
             statusUsageCounts={statusUsageCounts}
             productUsageCounts={productUsageCounts}
             runningFollowups={runningFollowups}
@@ -1392,6 +1392,7 @@ function CrmWorkspace() {
               <main id="tableWrap">
                 <PerformancesView
                   performances={performances}
+                  recurringSeries={recurringSeries}
                   products={config.products}
                   todayIso={todayIso}
                   nowDate={nowDate}
@@ -1669,6 +1670,7 @@ function CrmWorkspace() {
         initialEventKind={performanceDialog.initialEventKind}
         customers={customers}
         products={config.products}
+        recurringSeries={recurringSeries}
         pendingSumitReceipts={pendingSumitReceipts}
         incomeSheetConfigured={Boolean(config.income_sheet_configured)}
         onClose={() => setPerformanceDialog({ open: false, performance: null })}

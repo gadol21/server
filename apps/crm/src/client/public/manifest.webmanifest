@@ -43,7 +43,7 @@
   ],
   "shortcuts": [
     {
-      "name": "לקוח / תלמיד חדש",
+      "name": "לקוח חדש",
       "short_name": "לקוח חדש",
       "url": "/?action=new-customer",
       "icons": [
@@ -55,8 +55,8 @@
       ]
     },
     {
-      "name": "הופעות ושיעורים",
-      "short_name": "לוח הופעות",
+      "name": "לוח אירועים",
+      "short_name": "אירועים",
       "url": "/?section=performances",
       "icons": [
         {

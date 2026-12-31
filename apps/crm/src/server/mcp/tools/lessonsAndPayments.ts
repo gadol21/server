@@ -22,6 +22,7 @@ const updateSeriesFromDateInputSchema = z.object({
   target_date: updateRecurringSeriesFromDateSchema.shape.target_date,
   product_key: updateRecurringSeriesFromDateSchema.shape.product_key,
   weekday: updateRecurringSeriesFromDateSchema.shape.weekday,
+  interval_weeks: updateRecurringSeriesFromDateSchema.shape.interval_weeks,
   event_time: updateRecurringSeriesFromDateSchema.shape.event_time,
   duration_minutes: updateRecurringSeriesFromDateSchema.shape.duration_minutes,
   location: updateRecurringSeriesFromDateSchema.shape.location,
@@ -71,7 +72,7 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
     {
       title: "List Recurring Lesson Series",
       description:
-        "List weekly repeating vocal lesson series (optionally filtered by student customer_id).",
+        "List repeating recurring event/lesson series (weekly or biweekly, optionally filtered by customer_id).",
       inputSchema: listRecurringSeriesInputSchema,
       annotations: {
         readOnlyHint: true,
@@ -90,9 +91,9 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
   server.registerTool(
     "create_recurring_lesson_series",
     {
-      title: "Create Recurring Vocal Lesson Series",
+      title: "Create Recurring Event / Lesson Series",
       description:
-        "Create a weekly repeating vocal lesson series for a student (rolling ~3 months materialized in calendar, 7-day rolling window synced to Income Google Sheet).",
+        "Create a repeating recurring series (interval_weeks: 1 = weekly, 2 = biweekly / every two weeks; rolling ~3 months materialized in calendar, 7-day rolling window synced to Income Google Sheet).",
       inputSchema: createRecurringSeriesSchema,
       annotations: {
         readOnlyHint: false,
@@ -110,9 +111,9 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
   server.registerTool(
     "update_recurring_lesson_series_from_date",
     {
-      title: "Update Recurring Lesson Series (This Occurrence Onwards)",
+      title: "Update Recurring Series (This Occurrence Onwards)",
       description:
-        "Update a weekly vocal lesson series from a specific date onward (updates unmodified future unpaid lessons while preserving past, paid, and individually edited lessons).",
+        "Update a weekly or biweekly recurring series from a specific date onward (updates unmodified future unpaid occurrences — including switching interval_weeks between 1 and 2 — while preserving past, paid, and individually edited occurrences).",
       inputSchema: updateSeriesFromDateInputSchema,
       annotations: {
         readOnlyHint: false,
@@ -130,9 +131,9 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
   server.registerTool(
     "cancel_recurring_lesson_series_from_date",
     {
-      title: "Delete Recurring Lesson Series (This Occurrence Onwards)",
+      title: "Delete Recurring Series (This Occurrence Onwards)",
       description:
-        "End a weekly vocal lesson series before from_date, permanently delete all future unpaid or bundle-paid occurrences from from_date onward (refunding bundle credits and preserving paid/completed history), and remove them from the Income Google Sheet and Google Calendar.",
+        "End a weekly or biweekly recurring series before from_date, permanently delete all future unpaid or bundle-paid occurrences from from_date onward (refunding bundle credits and preserving paid/completed history), and remove them from the Income Google Sheet and Google Calendar.",
       inputSchema: cancelSeriesFromDateInputSchema,
       annotations: {
         readOnlyHint: false,

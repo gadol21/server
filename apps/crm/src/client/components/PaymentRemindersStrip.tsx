@@ -85,7 +85,7 @@ export function PaymentRemindersStrip({
       return;
     }
     if (!item.whatsapp_url) {
-      toast("לתלמיד/ה אין מספר טלפון תקין לוואטסאפ", "error");
+      toast("ללקוח אין מספר טלפון תקין לוואטסאפ", "error");
       return;
     }
     window.open(item.whatsapp_url, "_blank", "noopener,noreferrer");
@@ -235,8 +235,8 @@ export function PaymentRemindersStrip({
             {!isCollapsed && (
               <span className="payment-reminders-sub">
                 {reminders.every((r) => r.phase === "before")
-                  ? "שיעורים למחר שטרם שולמו — תצוגה מקדימה לפני שליחה בוואטסאפ"
-                  : "לפני או אחרי שיעור שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ"}
+                  ? "אירועים למחר שטרם שולמו — תצוגה מקדימה לפני שליחה בוואטסאפ"
+                  : "לפני או אחרי אירוע שטרם שולם — תצוגה מקדימה לפני שליחה בוואטסאפ"}
               </span>
             )}
           </div>

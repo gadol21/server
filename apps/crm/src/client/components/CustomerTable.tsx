@@ -19,7 +19,6 @@ import {
   getEventUnpaidAmountIls,
   getInstallmentSummary,
   isDeferredPaymentTerms,
-  isVocalStudent,
   PAYMENT_TERMS_LABELS,
 } from "../performanceLabels.js";
 import { statusToneClass } from "../statusTone.js";
@@ -69,9 +68,14 @@ export interface CustomerTableProps {
   onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
 }
 
-function formatCompactContext(c: Customer, isStudent: boolean): string {
+function formatCompactContext(
+  c: Customer,
+  products: Record<string, AppConfigProductSummary>,
+): string {
   const parts: string[] = [];
-  const primary = c.organization.trim() || c.role.trim() || (isStudent ? "תלמיד/ת פיתוח קול" : "");
+  const firstProductKey = c.products.find((k) => k !== "general" && Boolean(products[k]?.title));
+  const firstProductTitle = firstProductKey ? products[firstProductKey]!.title.trim() : "";
+  const primary = c.organization.trim() || c.role.trim() || firstProductTitle;
   if (primary) parts.push(primary);
   if (c.city.trim() && c.city.trim() !== primary) parts.push(c.city.trim());
   if (c.payer_name?.trim()) parts.push(`משלם: ${c.payer_name.trim()}`);
@@ -145,14 +149,14 @@ export function CustomerTable({
         <div className="empty-icon">
           <Icon name="user-plus" size={28} />
         </div>
-        <div className="empty-title">עדיין אין לקוחות או תלמידים במערכת</div>
+        <div className="empty-title">עדיין אין לקוחות במערכת</div>
         <p className="empty-sub">
-          הוסיפי לקוח או תלמיד ראשון בלחיצה, או ייבאי רשימה קיימת מאקסל, קובץ CSV או Google Sheets.
+          הוסיפי לקוח ראשון בלחיצה, או ייבאי רשימה קיימת מאקסל, קובץ CSV או Google Sheets.
         </p>
         <div className="empty-actions">
           <button type="button" className="primary" onClick={onCreateCustomer}>
             <Icon name="plus" size={16} />
-            <span>לקוח / תלמיד חדש</span>
+            <span>לקוח חדש</span>
           </button>
           <button type="button" className="ghost" onClick={onOpenImport}>
             <Icon name="file-up" size={16} />
@@ -172,7 +176,7 @@ export function CustomerTable({
           </div>
           <div className="empty-title">היום טופל במלואו!</div>
           <p className="empty-sub">
-            אין כרגע שיחות באיחור, תזכורות פתוחות או שיעורים והופעות שמועד תשלומם חלף. אפשר לעבור לכל הלקוחות או להוסיף פנייה חדשה.
+            אין כרגע שיחות באיחור, תזכורות פתוחות או אירועים שמועד תשלומם חלף. אפשר לעבור לכל הלקוחות או להוסיף פנייה חדשה.
           </p>
           <div className="empty-actions">
             <button
@@ -184,7 +188,7 @@ export function CustomerTable({
             </button>
             <button type="button" className="primary" onClick={onCreateCustomer}>
               <Icon name="plus" size={16} />
-              <span>לקוח / תלמיד חדש</span>
+              <span>לקוח חדש</span>
             </button>
           </div>
         </div>
@@ -196,7 +200,7 @@ export function CustomerTable({
         <div className="empty-title">
           {workspaceTab === "archive"
             ? "הארכיון ריק"
-            : "לא נמצאו לקוחות או תלמידים התואמים לסינון"}
+            : "לא נמצאו לקוחות התואמים לסינון"}
         </div>
         <p className="empty-sub">
           {workspaceTab === "archive"
@@ -223,8 +227,7 @@ export function CustomerTable({
           {customers.map((c) => {
             const statusLabel = statusMap.get(c.status) ?? c.status;
             const toneCls = statusToneClass(c.status, statusLabel);
-            const studentFlag = isVocalStudent(c, products);
-            const context = formatCompactContext(c, studentFlag);
+            const context = formatCompactContext(c, products);
             const urgency = nextContactUrgency(c.next_contact_date, todayIso);
             const unpaidList =
               workspaceTab !== "archive" ? (unpaidLessonsByCustomerId?.get(c.id) ?? []) : [];
@@ -309,9 +312,8 @@ export function CustomerTable({
         const isMarkingPaid = singleUnpaid !== null && markingPaidId === singleUnpaid.id;
         const isSnoozing = snoozingId === c.id;
         const isSnoozingUnpaid = snoozingUnpaidCustomerId === c.id;
-        const studentFlag = isVocalStudent(c, products);
         const pendingReceipts = pendingReceiptsByCustomerId?.get(c.id) ?? [];
-        const context = formatCompactContext(c, studentFlag);
+        const context = formatCompactContext(c, products);
         const phoneHref = contact.phone ? `tel:${contact.phone.replace(/[^\d+]/g, "")}` : undefined;
 
         const unpaidTotalIls = unpaidLessons.reduce(

@@ -479,7 +479,7 @@ export function ManualReceiptForm({
     }
     return customerId !== null
       ? null
-      : "יש לבחור לקוח/תלמיד מהרשימה (או ללחוץ על 'לקוח חיצוני' להזנת שם חופשי)";
+      : "יש לבחור לקוח מהרשימה (או ללחוץ על 'לקוח חיצוני' להזנת שם חופשי)";
   };
 
   const handleSuggest = async () => {
@@ -501,7 +501,7 @@ export function ManualReceiptForm({
       return;
     }
     if (!customerId && !resolvedCustomerName && !description.trim()) {
-      setCustomerError("יש לבחור לקוח/תלמיד או להזין שם/תיאור לפני חיפוש התאמה עם AI");
+      setCustomerError("יש לבחור לקוח או להזין שם/תיאור לפני חיפוש התאמה עם AI");
       if (isExternalCustomer) {
         externalNameRef.current?.focus();
       } else {
@@ -579,9 +579,9 @@ export function ManualReceiptForm({
     const cErr = validateCustomer();
     let assignErr: string | null = null;
     if (action === "match_events" && performanceIds.length === 0) {
-      assignErr = "יש לבחור לפחות אירוע או שיעור אחד להתאמה (או לבחור פעולה אחרת)";
+      assignErr = "יש לבחור לפחות אירוע אחד להתאמה (או לבחור פעולה אחרת)";
     } else if (action === "prepaid_bundle" && !customerId) {
-      assignErr = "יש לבחור תלמיד/ה מהמערכת עבור כרטיסייה";
+      assignErr = "יש לבחור לקוח מהמערכת עבור כרטיסייה";
     }
 
     setDateError(dErr);
@@ -831,8 +831,8 @@ export function ManualReceiptForm({
               inputRef={customerComboboxRef}
               customers={customers}
               value={customerId}
-              label="לקוח / תלמיד *"
-              placeholder="חיפוש ובחירת תלמיד או לקוח (מסנן את השיעורים למטה)…"
+              label="לקוח *"
+              placeholder="חיפוש ובחירת לקוח (מסנן את האירועים למטה)…"
               priorityCustomerIds={priorityCustomerIds}
               disabled={controlsDisabled}
               onChange={handleCustomerChange}
@@ -863,7 +863,7 @@ export function ManualReceiptForm({
             name="description"
             type="text"
             enterKeyHint="done"
-            placeholder="למשל: שיעור פיתוח קול במזומן · פנקס קבלות"
+            placeholder="למשל: תשלום במזומן עבור אירוע · פנקס קבלות"
             disabled={controlsDisabled}
             value={description}
             onChange={(e) => {
@@ -881,7 +881,7 @@ export function ManualReceiptForm({
           <div className="sumit-action-radios" role="radiogroup" aria-label="שיוך הקבלה הידנית">
             {(
               [
-                ["match_events", "התאם לאירוע/שיעורים"],
+                ["match_events", "התאם לאירועים"],
                 ["prepaid_bundle", "כרטיסייה (מראש)"],
                 ["append_sheet", "שורה חדשה באקסל"],
                 ["pending", "שמור בממתינות"],
@@ -944,8 +944,8 @@ export function ManualReceiptForm({
                 <span className="sumit-ai-badge">ללא התאמה אוטומטית</span>
                 <span>
                   {suggestionResult.warning
-                    ? `לא ניתן להשלים הצעת AI (${suggestionResult.warning}) — ניתן לבחור שיעורים ידנית למטה.`
-                    : "לא נמצאה התאמה אוטומטית חד-משמעית — ניתן לבחור שיעורים ידנית למטה."}
+                    ? `לא ניתן להשלים הצעת AI (${suggestionResult.warning}) — ניתן לבחור אירועים ידנית למטה.`
+                    : "לא נמצאה התאמה אוטומטית חד-משמעית — ניתן לבחור אירועים ידנית למטה."}
                 </span>
               </>
             )}
@@ -955,7 +955,7 @@ export function ManualReceiptForm({
         {action === "prepaid_bundle" && (
           <div className="manual-receipt-bundle-row">
             <div className="sumit-field-stack">
-              <label htmlFor={bundleInputId}>מספר שיעורים בכרטיסייה</label>
+              <label htmlFor={bundleInputId}>מספר אירועים בכרטיסייה</label>
               <input
                 id={bundleInputId}
                 name="bundle_lesson_count"
@@ -977,11 +977,11 @@ export function ManualReceiptForm({
                 <span className="field-hint">
                   {action === "prepaid_bundle"
                     ? selectedCustomer
-                      ? `שיעורים פתוחים של ${selectedCustomer.full_name} שיסומנו כשולמו (היתרה תישמר כקרדיט):`
-                      : "שיעורים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
+                      ? `אירועים פתוחים של ${selectedCustomer.full_name} שיסומנו כשולמו (היתרה תישמר כקרדיט):`
+                      : "אירועים שכבר נקבעו ויסומנו כשולמו (היתרה תישמר כקרדיט):"
                     : selectedCustomer
-                      ? `שיעורים / אירועים פתוחים של ${selectedCustomer.full_name} לפי תאריך (אירועים שחלפו קודם):`
-                      : "בחר/י לקוח למעלה לסינון לפי תלמיד, או סמני שיעור/אירוע פתוח מהרשימה:"}
+                      ? `אירועים פתוחים של ${selectedCustomer.full_name} לפי תאריך (אירועים שחלפו קודם):`
+                      : "בחר/י לקוח למעלה לסינון לפי לקוח, או סמני אירוע פתוח מהרשימה:"}
                 </span>
                 {action === "match_events" && performanceIds.length > 0 && (
                   <div className="sumit-checklist-quick-actions">
@@ -1008,8 +1008,8 @@ export function ManualReceiptForm({
                 >
                   <span>
                     {selectedEvents.length === 1
-                      ? "נבחר מפגש 1"
-                      : `נבחרו ${selectedEvents.length} מפגשים`}
+                      ? "נבחר אירוע 1"
+                      : `נבחרו ${selectedEvents.length} אירועים`}
                     {selectedHasPrices ? ` · סה״כ ${fmtCurrencyIls(selectedTotalIls)}` : ""}
                   </span>
                   {selectedMatchesReceipt && (
@@ -1023,7 +1023,7 @@ export function ManualReceiptForm({
                   <Icon name="search" size={13} />
                   <input
                     type="search"
-                    placeholder="סנן שיעורים לפי שם, תאריך או סכום…"
+                    placeholder="סנן אירועים לפי שם, תאריך או סכום…"
                     aria-label="סינון רשימת אירועים פתוחים"
                     value={eventSearch}
                     onChange={(e) => setEventSearch(e.target.value)}
@@ -1075,17 +1075,17 @@ export function ManualReceiptForm({
           ) : (
             <p className="field-hint">
               {action === "prepaid_bundle"
-                ? `אין שיעורים פתוחים כרגע${selectedCustomer ? ` עבור ${selectedCustomer.full_name}` : ""} — כל ${Math.max(1, Number.parseInt(bundleCount, 10) || 1)} השיעורים יישמרו כיתרת כרטיסייה לשיעורים הבאים.`
+                ? `אין אירועים פתוחים כרגע${selectedCustomer ? ` עבור ${selectedCustomer.full_name}` : ""} — כל ${Math.max(1, Number.parseInt(bundleCount, 10) || 1)} הזיכויים יישמרו כיתרת כרטיסייה לאירועים הבאים.`
                 : selectedCustomer
-                  ? `אין שיעורים או אירועים פתוחים שטרם שולמו עבור ${selectedCustomer.full_name}. ניתן לבחור 'שורה חדשה באקסל' או 'שמור בממתינות'.`
-                  : "אין אירועים או שיעורים פתוחים שטרם שולמו. ניתן לבחור 'שורה חדשה באקסל' או 'שמור בממתינות'."}
+                  ? `אין אירועים פתוחים שטרם שולמו עבור ${selectedCustomer.full_name}. ניתן לבחור 'שורה חדשה באקסל' או 'שמור בממתינות'.`
+                  : "אין אירועים פתוחים שטרם שולמו. ניתן לבחור 'שורה חדשה באקסל' או 'שמור בממתינות'."}
             </p>
           ))}
 
         {action === "pending" && (
           <p className="field-hint">
             הקבלה תישמר תחת &quot;ממתינות לאישור&quot; עם הצעת התאמה אוטומטית (במידה וקיימת) ותוצע
-            לשיוך גם בעת קביעת השיעור הבא של התלמיד/ה.
+            לשיוך גם בעת קביעת האירוע הבא של הלקוח.
           </p>
         )}
 
@@ -1112,7 +1112,7 @@ export function ManualReceiptForm({
                 שים לב: סכום הקבלה ({fmtCurrencyIls(amountMismatch.receiptAmountIls)}) שונה{" "}
                 {amountMismatch.selectedCount === 1
                   ? `ממחיר האירוע שנבחר (${fmtCurrencyIls(amountMismatch.selectedSumIls)})`
-                  : `מסכום ${amountMismatch.selectedCount} השיעורים/אירועים שנבחרו (${fmtCurrencyIls(amountMismatch.selectedSumIls)})`}
+                  : `מסכום ${amountMismatch.selectedCount} האירועים שנבחרו (${fmtCurrencyIls(amountMismatch.selectedSumIls)})`}
                 . עדיין ניתן לשמור.
               </span>
             </div>

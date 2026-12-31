@@ -182,6 +182,9 @@ export interface Performance {
   paid_at?: string | null;
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
+  payment_request_doc_id?: number | null;
+  payment_request_doc_number?: number | null;
+  payment_request_issued_at?: string | null;
   payment_link_sent_at?: string | null;
   payment_reminder_before_sent_at?: string | null;
   payment_reminder_after_sent_at?: string | null;
@@ -200,12 +203,21 @@ export interface Performance {
   updated_at: string | null;
 }
 
+export const RECURRENCE_INTERVAL_WEEKS = [1, 2] as const;
+export type RecurrenceIntervalWeeks = (typeof RECURRENCE_INTERVAL_WEEKS)[number];
+
+export function normalizeRecurrenceIntervalWeeks(value: unknown): RecurrenceIntervalWeeks {
+  return value === 2 || value === "2" ? 2 : 1;
+}
+
 export interface RecurringLessonSeries {
   id: number;
   customer_id: number;
   customer_name: string;
   product_key: string | null;
   weekday: number; // 0 = Sunday .. 6 = Saturday
+  interval_weeks?: RecurrenceIntervalWeeks; // 1 = weekly (default), 2 = every two weeks
+  anchor_date?: string | null;
   event_time: string | null;
   duration_minutes: number;
   location: string;
@@ -307,6 +319,9 @@ export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
  */
 export const MANUAL_RECEIPT_DOC_ID_BASE = 900_000_000_000_000;
 
+/** Sumit DocumentType enum value for דרישת תשלום (PaymentRequest). */
+export const SUMIT_DOC_TYPE_PAYMENT_REQUEST = 13 as const;
+
 export interface SumitReceiptRecord {
   doc_id: number;
   doc_number: number | null;
@@ -399,6 +414,7 @@ export interface CalendarLessonExtraction {
   notes: string;
   reason: string;
   is_recurring_weekly?: boolean;
+  recurrence_interval_weeks?: RecurrenceIntervalWeeks;
   series_end_date?: string | null;
 }
 

@@ -1154,6 +1154,105 @@ describe("React CRM client", () => {
         };
         return jsonResponse({ ok: true });
       }
+      if (method === "POST" && url === "/api/recurring-series") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          customer_id: number;
+          product_key?: string | null;
+          start_date: string;
+          end_date?: string | null;
+          interval_weeks?: 1 | 2;
+          event_time?: string | null;
+          duration_minutes?: number;
+          location?: string;
+          price_ils?: number | null;
+          notes?: string;
+        };
+        const cust = state.customers.find((c) => c.id === body.customer_id);
+        const seriesId = 900 + (state.recurring_series?.length ?? 0) + 1;
+        const intervalWeeks: 1 | 2 = body.interval_weeks === 2 ? 2 : 1;
+        const [y, m, d] = body.start_date.split("-").map(Number);
+        const weekday = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+        const series = {
+          id: seriesId,
+          customer_id: body.customer_id,
+          customer_name: cust?.full_name ?? "",
+          product_key: body.product_key ?? "vocal_lesson",
+          weekday,
+          interval_weeks: intervalWeeks,
+          event_time: body.event_time ?? null,
+          duration_minutes: body.duration_minutes ?? 45,
+          location: body.location ?? "",
+          price_ils: body.price_ils ?? null,
+          start_date: body.start_date,
+          end_date: body.end_date ?? null,
+          notes: body.notes ?? "",
+          payment_reminders_enabled: true,
+          active: true,
+          created_at: "2026-12-15T12:00:00",
+          updated_at: null,
+        };
+        const perf: Performance = {
+          id: 9000 + seriesId,
+          customer_id: body.customer_id,
+          customer_name: cust?.full_name ?? "",
+          customer_organization: cust?.organization ?? "",
+          customer_phone: cust?.phone ?? "",
+          product_key: series.product_key,
+          event_kind: "lesson",
+          event_date: body.start_date,
+          event_time: series.event_time,
+          duration_minutes: series.duration_minutes,
+          location: series.location,
+          price_ils: series.price_ils,
+          status: "scheduled",
+          notes: series.notes,
+          google_event_id: null,
+          google_synced_at: null,
+          reminder_sent_at: null,
+          thank_you_sent_at: null,
+          skip_automations: false,
+          series_id: seriesId,
+          series_original_date: body.start_date,
+          series_exception: false,
+          payment_status: "unpaid",
+          payment_source: "none",
+          created_at: "2026-12-15T12:00:00",
+          updated_at: null,
+        };
+        state = {
+          ...state,
+          recurring_series: [...(state.recurring_series ?? []), series],
+          performances: [...(state.performances ?? []), perf],
+        };
+        return jsonResponse({ series, performances: [perf], customer: cust ?? state.customers[0] }, 201);
+      }
+      if (method === "PUT" && /^\/api\/recurring-series\/\d+\/from-date$/.test(url)) {
+        const seriesId = Number(url.split("/")[3]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          interval_weeks?: 1 | 2;
+          event_time?: string | null;
+          price_ils?: number | null;
+        };
+        let updatedSeries = (state.recurring_series ?? []).find((s) => s.id === seriesId);
+        if (updatedSeries) {
+          updatedSeries = {
+            ...updatedSeries,
+            ...(body.interval_weeks !== undefined ? { interval_weeks: body.interval_weeks } : {}),
+            ...(body.event_time !== undefined ? { event_time: body.event_time } : {}),
+            ...(body.price_ils !== undefined ? { price_ils: body.price_ils } : {}),
+          };
+          state = {
+            ...state,
+            recurring_series: (state.recurring_series ?? []).map((s) =>
+              s.id === seriesId ? updatedSeries! : s,
+            ),
+          };
+        }
+        return jsonResponse({
+          series: updatedSeries ?? { id: seriesId, interval_weeks: body.interval_weeks ?? 1 },
+          updatedCount: 1,
+        });
+      }
       if (method === "POST" && /^\/api\/recurring-series\/\d+\/cancel-from-date$/.test(url)) {
         const parts = url.split("/");
         const seriesId = Number(parts[3]);
@@ -2040,8 +2139,8 @@ describe("React CRM client", () => {
     expect(screen.queryByLabelText("הופעות קרובות ב-14 הימים הקרובים")).toBeNull();
     expect(screen.queryByText(/הופעות( ושיעורים)? קרובות|הופעות ושיעורים קרובים/)).toBeNull();
 
-    // Switch top-level navigation to Performances ("הופעות ושיעורים") — nav badge still counts upcoming events
-    const navButtons = screen.getAllByRole("button", { name: /הופעות/ });
+    // Switch top-level navigation to Events ("אירועים") — nav badge still counts upcoming events
+    const navButtons = screen.getAllByRole("button", { name: /אירועים/ });
     expect(navButtons[0]!.textContent).toContain("1");
     await user.click(navButtons[0]!);
     expect(await screen.findByRole("heading", { name: "לוח אירועים" })).toBeTruthy();
@@ -2087,8 +2186,8 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Switch to Performances and click "+ אירוע חדש"
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    // Switch to Events and click "+ אירוע חדש"
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
 
     await user.click(document.getElementById("newPerformanceBtn")!);
@@ -2158,7 +2257,7 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
     await user.click(document.getElementById("newPerformanceBtn")!);
 
@@ -2211,7 +2310,7 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
 
     const mobileCal = document.querySelector(".perf-calendar-mobile") as HTMLElement;
@@ -2240,8 +2339,8 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // 1. Navigate to Performances section and click the business name to return home
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    // 1. Navigate to Events section and click the business name to return home
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
 
     await user.click(document.getElementById("bizName")!);
@@ -2344,11 +2443,11 @@ describe("React CRM client", () => {
     const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
     expect(within(agenda).getByRole("button", { name: "נועה שיר" })).toBeTruthy();
     expect(within(agenda).queryByRole("button", { name: "דנה כהן" })).toBeNull();
-    // Open drawer to verify prepaid lesson credits
+    // Open drawer to verify prepaid credits
     await user.click(within(agenda).getByRole("button", { name: "נועה שיר" }));
     const drawer = document.getElementById("customerDrawer")!;
     expect(within(drawer).getByText(/יתרת כרטיסייה/)).toBeTruthy();
-    expect(within(drawer).getByText(/2 שיעורים/)).toBeTruthy();
+    expect(within(drawer).getByText(/2 זיכויים/)).toBeTruthy();
   });
 
   it("searches across all active customers from Today tab (Option A), surfaces archive hits, clears with X, and toggles More Filters popover", async () => {
@@ -2751,13 +2850,103 @@ describe("React CRM client", () => {
     expect(dlg.textContent).not.toContain("(medium)");
 
     // Searchable CustomerCombobox is rendered inside the Sumit card
-    expect(within(dlg).getByRole("combobox", { name: "לקוח / תלמיד" })).toBeTruthy();
+    expect(within(dlg).getByRole("combobox", { name: "לקוח" })).toBeTruthy();
 
     // Clicking "התעלם מקבלה" prompts confirmation dialog instead of silently ignoring
     await user.click(within(dlg).getByRole("button", { name: "התעלם מקבלה" }));
     const confirmDlg = screen.getByRole("dialog", { name: /להתעלם מהקבלה/ });
     expect(confirmDlg).toBeTruthy();
     await user.click(within(confirmDlg).getByRole("button", { name: "כן, התעלם מקבלה" }));
+    await waitFor(() => {
+      expect(within(dlg).getByText("אין קבלות שממתינות לאישור כרגע.")).toBeTruthy();
+    });
+  });
+
+  it("renders Sumit payment requests (doc_type 13) with dedicated badge, match-only controls, and approves linking", async () => {
+    const user = userEvent.setup();
+    state.config.sumit_sync_configured = true;
+    state.performances = [
+      {
+        id: 88,
+        customer_id: 1,
+        customer_name: "דנה לוי",
+        customer_organization: "גן שמש",
+        customer_phone: "050-1112222",
+        product_key: "live_show",
+        event_kind: "performance",
+        event_date: "2027-01-15",
+        event_time: "18:00",
+        duration_minutes: 60,
+        location: "תל אביב",
+        price_ils: 1500,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        payment_terms: "same_day",
+        paid_at: null,
+        sumit_doc_id: null,
+        sumit_doc_number: null,
+        payment_request_doc_id: null,
+        payment_request_doc_number: null,
+        payment_request_issued_at: null,
+        created_at: "2026-12-20T10:00:00",
+        updated_at: null,
+      },
+    ];
+    state.pending_sumit_receipts = [
+      {
+        doc_id: 7050,
+        doc_number: 505,
+        doc_date: "2026-12-25",
+        customer_name: "עמותת גן שמש",
+        customer_phone: null,
+        customer_email: null,
+        description: "",
+        total_agorot: 150000,
+        doc_type: 13,
+        is_credit: false,
+        items: [],
+        status: "pending_review",
+        matched_customer_id: 1,
+        matched_performance_ids: [88],
+        ai_suggestion: {
+          action: "match_events",
+          customer_id: 1,
+          performance_ids: [88],
+          bundle_lesson_count: null,
+          confidence: "medium",
+          reason: "התאמה אפשרית לפי שם ארגון וסכום",
+        },
+        resolution_note: "",
+        sheet_synced_at: null,
+        created_at: "2026-12-25T10:00:00",
+        resolved_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("headerInboxBtn")!);
+    const inboxDlg = document.getElementById("inboxSheetDialog")!;
+    expect(within(inboxDlg).getByText("דרישת תשלום אחת ממתינה לאישור")).toBeTruthy();
+
+    await user.click(within(inboxDlg).getByRole("button", { name: "בדוק קבלות" }));
+    const dlg = document.getElementById("sumitReceiptsDlg")!;
+    expect(dlg.hasAttribute("open")).toBe(true);
+
+    expect(within(dlg).getByText("דרישת תשלום")).toBeTruthy();
+    expect(within(dlg).queryByText("כרטיסייה (מראש)")).toBeNull();
+    expect(within(dlg).queryByText("שורה חדשה באקסל")).toBeNull();
+    expect(within(dlg).getByText("תואם לסכום דרישת התשלום ✓")).toBeTruthy();
+
+    await user.click(within(dlg).getByRole("button", { name: "קשר וסמן 'כן' באקסל" }));
     await waitFor(() => {
       expect(within(dlg).getByText("אין קבלות שממתינות לאישור כרגע.")).toBeTruthy();
     });
@@ -3936,28 +4125,28 @@ describe("React CRM client", () => {
     expect(inboxBtn.textContent).toContain("1");
     await user.click(inboxBtn);
     const inboxDlg = document.getElementById("inboxSheetDialog")!;
-    await user.click(within(inboxDlg).getByRole("button", { name: "תקן וצור שיעור" }));
+    await user.click(within(inboxDlg).getByRole("button", { name: "תקן וצור אירוע" }));
 
     const dlg = document.getElementById("calendarLessonImportsDlg") as HTMLElement;
     expect(dlg).toBeTruthy();
     await within(dlg).findByText("שיעור פיתוח קול שירה");
-    expect(within(dlg).getByText("לא זוהה תלמיד/ה")).toBeTruthy();
+    expect(within(dlg).getByText("לא זוהה לקוח")).toBeTruthy();
     expect(within(dlg).getByText("חסרה שעה")).toBeTruthy();
 
     // Quick-create the new customer inline (prefilled from Gemini extraction)
     await user.click(within(dlg).getByRole("button", { name: /\+ לקוח חדש/ }));
     const quickNameInput = within(dlg).getByDisplayValue("שירה דוד") as HTMLInputElement;
     expect(quickNameInput).toBeTruthy();
-    await user.click(within(dlg).getByRole("button", { name: "שמור תלמיד ובחר" }));
+    await user.click(within(dlg).getByRole("button", { name: "שמור לקוח ובחר" }));
 
     await waitFor(() => {
       expect(state.customers.some((c) => c.full_name === "שירה דוד")).toBe(true);
     });
 
-    // Fill the missing lesson start time and submit
+    // Fill the missing event start time and submit
     const timeInput = within(dlg).getByLabelText(/שעה/) as HTMLInputElement;
     await user.type(timeInput, "17:30");
-    await user.click(within(dlg).getByRole("button", { name: "צור שיעור" }));
+    await user.click(within(dlg).getByRole("button", { name: "צור אירוע" }));
 
     await waitFor(() => {
       expect(state.performances).toHaveLength(1);
@@ -4033,7 +4222,7 @@ describe("React CRM client", () => {
     await user.click(document.getElementById("headerInboxBtn")!);
     await user.click(
       within(document.getElementById("inboxSheetDialog")!).getByRole("button", {
-        name: "השלם וצור שיעור",
+        name: "השלם וצור אירוע",
       }),
     );
     const dlg = document.getElementById("calendarLessonImportsDlg") as HTMLElement;
@@ -4041,7 +4230,7 @@ describe("React CRM client", () => {
 
     // Weekly recurring checkbox is pre-checked and end date is prefilled from UNTIL
     const recCheck = within(dlg).getByRole("checkbox", {
-      name: "קבע כסדרת שיעורים שבועית קבועה",
+      name: "קבע כסדרת אירועים קבועה",
     }) as HTMLInputElement;
     expect(recCheck.checked).toBe(true);
     const endDateInput = within(dlg).getByLabelText("עד תאריך (אופציונלי)") as HTMLInputElement;
@@ -4064,6 +4253,7 @@ describe("React CRM client", () => {
     expect(approveCall).toBeTruthy();
     const sentPayload = JSON.parse(String(approveCall![1]?.body ?? "{}")) as Record<string, unknown>;
     expect(sentPayload.create_recurring_weekly).toBe(true);
+    expect(sentPayload.recurrence_interval_weeks).toBe(1);
     expect(sentPayload.series_end_date).toBe("2027-03-31");
     expect(sentPayload.price_ils).toBe(200);
   });
@@ -4337,18 +4527,21 @@ describe("React CRM client", () => {
       within(perfDlg).getByRole("button", { name: "קבע אירוע (ניצול כרטיסייה)" }),
     ).toBeTruthy();
 
-    // Toggling weekly recurring updates the bundle consumption message & submit button
-    const recurringCheck = within(perfDlg).getByRole("checkbox", {
-      name: /מפגש קבוע כל שבוע/,
+    // Selecting weekly recurring updates the bundle consumption message & submit button
+    const weeklyRadio = within(perfDlg).getByRole("radio", {
+      name: "כל שבוע",
     }) as HTMLInputElement;
-    await user.click(recurringCheck);
+    const oneTimeRadio = within(perfDlg).getByRole("radio", {
+      name: "חד-פעמי",
+    }) as HTMLInputElement;
+    await user.click(weeklyRadio);
     expect(
       within(perfDlg).getByText(/3 המפגשים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה/),
     ).toBeTruthy();
     expect(
       within(perfDlg).getByRole("button", { name: "קבע סדרה (ניצול כרטיסייה)" }),
     ).toBeTruthy();
-    await user.click(recurringCheck);
+    await user.click(oneTimeRadio);
 
     // Explicitly selecting the pending receipt switches credit hint to inactive ("לא תנוצל")
     const settleCheck = within(perfDlg).getByRole("checkbox", {
@@ -4458,12 +4651,12 @@ describe("React CRM client", () => {
 
     // Only a single customer combobox (no duplicate customer name text field)
     expect(within(dlg).queryByLabelText(/שם הלקוח בקבלה/)).toBeNull();
-    const customerInput = within(dlg).getByRole("combobox", { name: /לקוח \/ תלמיד/ });
+    const customerInput = within(dlg).getByRole("combobox", { name: /לקוח/ });
     await user.click(customerInput);
     await user.click(within(dlg).getByRole("option", { name: /מאיה מזומן/ }));
 
-    // Selecting מאיה מזומן filters lessons strictly to her lessons (hides תלמיד אחר) and auto-fills default price
-    expect(within(dlg).getByText(/שיעורים \/ אירועים פתוחים של מאיה מזומן/)).toBeTruthy();
+    // Selecting מאיה מזומן filters events strictly to her events (hides תלמיד אחר) and auto-fills default price
+    expect(within(dlg).getByText(/אירועים פתוחים של מאיה מזומן/)).toBeTruthy();
     expect(within(dlg).queryByRole("checkbox", { name: /תלמיד אחר/ })).toBeNull();
 
     const docNumberInput = within(dlg).getByLabelText(/מספר קבלה/);
@@ -4572,11 +4765,11 @@ describe("React CRM client", () => {
     expect(beforeCheck.disabled).toBe(true);
     expect(beforeCheck.checked).toBe(false);
 
-    // Toggle weekly recurring and submit -> sends payment_terms: "end_of_month" to /api/recurring-series
-    const recurringCheck = within(perfDlg).getByRole("checkbox", {
-      name: /מפגש קבוע כל שבוע/,
+    // Select weekly recurring and submit -> sends payment_terms: "end_of_month" and interval_weeks: 1 to /api/recurring-series
+    const weeklyRadio = within(perfDlg).getByRole("radio", {
+      name: "כל שבוע",
     }) as HTMLInputElement;
-    await user.click(recurringCheck);
+    await user.click(weeklyRadio);
     await user.click(within(perfDlg).getByRole("button", { name: "קבע סדרה שבועית" }));
 
     await waitFor(() => {
@@ -4591,6 +4784,7 @@ describe("React CRM client", () => {
       >;
       expect(payload.payment_terms).toBe("end_of_month");
       expect(payload.payment_reminder_before_enabled).toBe(false);
+      expect(payload.interval_weeks).toBe(1);
     });
   });
 
@@ -4676,14 +4870,14 @@ describe("React CRM client", () => {
     // Past-only quick-select button should not be shown
     expect(within(sumitDlg).queryByRole("button", { name: /מפגשים עד תאריך הקבלה/ })).toBeNull();
 
-    // Select all 4 April lessons directly from the chronological checklist
+    // Select all 4 April events directly from the chronological checklist
     const checkboxes = within(sumitDlg).getAllByRole("checkbox");
     expect(checkboxes.length).toBeGreaterThanOrEqual(4);
     for (let i = 0; i < 4; i += 1) {
       await user.click(checkboxes[i]!);
     }
 
-    expect(within(sumitDlg).getByText(/נבחרו 4 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
+    expect(within(sumitDlg).getByText(/נבחרו 4 אירועים · סה״כ ₪1,000/)).toBeTruthy();
     expect(within(sumitDlg).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
 
     await user.click(within(sumitDlg).getByRole("button", { name: "אשר ובצע" }));
@@ -5349,7 +5543,7 @@ describe("React CRM client", () => {
     await user.type(amountInput, "1000");
 
     // Select customer אילן בלום
-    const customerInput = within(form).getByRole("combobox", { name: /לקוח \/ תלמיד/ });
+    const customerInput = within(form).getByRole("combobox", { name: /לקוח/ });
     await user.click(customerInput);
     await user.click(within(form).getByRole("option", { name: /אילן בלום/ }));
 
@@ -5375,7 +5569,7 @@ describe("React CRM client", () => {
     // Deterministic code match runs automatically when customer + amount (₪1,000 = 5 × ₪200) are filled:
     // all 5 past lessons are already checked, exact-sum badge is visible, and the AI button stays hidden (0 server suggest calls).
     expect(within(form).getByText(/נמצאו 5 מפגשים פתוחים עד תאריך הקבלה/)).toBeTruthy();
-    expect(within(form).getByText(/נבחרו 5 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
+    expect(within(form).getByText(/נבחרו 5 אירועים · סה״כ ₪1,000/)).toBeTruthy();
     expect(within(form).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
     expect(document.getElementById("suggestManualReceiptBtn")).toBeNull();
     const checkedAfterAuto = Array.from(
@@ -5665,6 +5859,105 @@ describe("React CRM client", () => {
       expect(instPayCall).toBeTruthy();
       expect(within(perfDlg).getByText(/שולם חלקית \(1\/2/)).toBeTruthy();
       expect(within(perfDlg).getByText("חלקי 1/2")).toBeTruthy();
+    });
+  });
+
+  it("supports creating, displaying, and editing biweekly recurring events (פעם בשבועיים)", async () => {
+    const user = userEvent.setup();
+    state.config = {
+      ...state.config,
+      products: {
+        ...state.config.products,
+        vocal_lesson: {
+          title: "שיעור פיתוח קול",
+          kind: "lesson",
+          default_duration_minutes: 45,
+          default_price_ils: 220,
+          supports_recurrence: true,
+        },
+      },
+    };
+    state.customers = [
+      makeCustomer({
+        id: 81,
+        full_name: "אורי שחר",
+        phone: "054-7778899",
+        status: "active",
+        products: ["vocal_lesson"],
+        next_contact_date: null,
+        lesson_default_duration: 45,
+        lesson_default_price_ils: 220,
+      }),
+    ];
+    state.performances = [];
+    state.recurring_series = [];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. Open customer drawer and schedule a new biweekly recurring event
+    await user.click(document.getElementById("tab-all")!);
+    await user.click(screen.getByRole("button", { name: "אורי שחר" }));
+    const drawer = document.getElementById("customerDrawer") as HTMLElement;
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
+
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    const biweeklyRadio = within(perfDlg).getByRole("radio", {
+      name: "פעם בשבועיים",
+    }) as HTMLInputElement;
+    await user.click(biweeklyRadio);
+    expect(biweeklyRadio.checked).toBe(true);
+    expect(within(perfDlg).getByText(/מפגש קבוע פעם בשבועיים/)).toBeTruthy();
+
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע סדרה דו-שבועית" }));
+
+    await waitFor(() => {
+      const seriesCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "/api/recurring-series" && (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(seriesCall).toBeTruthy();
+      const payload = JSON.parse(String((seriesCall![1] as RequestInit).body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      expect(payload.interval_weeks).toBe(2);
+    });
+
+    // 2. CustomerDrawer displays the biweekly recurring series summary
+    await waitFor(() => {
+      expect(within(drawer).getByText(/פעם בשבועיים · יום/)).toBeTruthy();
+    });
+    await user.click(within(drawer).getByRole("button", { name: "סגור כרטיס לקוח" }));
+
+    // 3. PerformancesView list displays the "פעם בשבועיים" pill
+    await user.click(document.getElementById("navPerformancesBtn")!);
+    await user.click(document.getElementById("perfViewListBtn")!);
+    expect(await screen.findByText("פעם בשבועיים")).toBeTruthy();
+
+    // 4. Editing the biweekly occurrence shows the biweekly legend and allows switching to weekly from this occurrence onwards
+    const card = document.querySelector(".perf-list-card") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: /פרטים ועריכה|ערוך/ }));
+    const editDlg = document.getElementById("performanceDlg") as HTMLElement;
+    expect(within(editDlg).getByText(/מפגש קבוע \(פעם בשבועיים\)/)).toBeTruthy();
+
+    await user.click(within(editDlg).getByRole("radio", { name: /מפגש זה ואילך/ }));
+    const editWeeklyRadio = within(editDlg).getByRole("radio", { name: "כל שבוע" });
+    await user.click(editWeeklyRadio);
+    await user.click(within(editDlg).getByRole("button", { name: "שמור שינויים" }));
+
+    await waitFor(() => {
+      const updateCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          /^\/api\/recurring-series\/\d+\/from-date$/.test(String(url)) &&
+          (init as RequestInit | undefined)?.method === "PUT",
+      );
+      expect(updateCall).toBeTruthy();
+      const payload = JSON.parse(String((updateCall![1] as RequestInit).body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      expect(payload.interval_weeks).toBe(1);
     });
   });
 });

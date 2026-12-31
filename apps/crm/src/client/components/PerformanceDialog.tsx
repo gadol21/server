@@ -44,6 +44,7 @@ import {
   type PaymentTerms,
   type Performance,
   type PerformanceStatus,
+  type RecurrenceIntervalWeeks,
   type RecurringLessonSeries,
   type SumitReceiptRecord,
 } from "../../shared/types.js";
@@ -85,6 +86,7 @@ export interface PerformanceDialogProps {
   initialEventKind?: EventKind | null;
   customers: readonly Customer[];
   products: Record<string, AppConfigProductSummary>;
+  recurringSeries?: readonly RecurringLessonSeries[];
   pendingSumitReceipts?: readonly SumitReceiptRecord[];
   incomeSheetConfigured?: boolean;
   onClose: () => void;
@@ -157,6 +159,8 @@ function draftsFromInstallments(
   }));
 }
 
+type RecurrenceMode = "none" | "weekly" | "biweekly";
+
 interface PerformanceFormState {
   customerId: number | null;
   eventKind: EventKind;
@@ -168,7 +172,7 @@ interface PerformanceFormState {
   priceIls: string;
   notes: string;
   activateCustomer: boolean;
-  isRecurringWeekly: boolean;
+  recurrenceMode: RecurrenceMode;
   seriesEndDate: string;
   seriesEditScope: "single" | "onwards";
   paymentTerms: PaymentTerms;
@@ -261,9 +265,13 @@ function buildInitialState(
   initialEventKind: EventKind | null | undefined,
   customers: readonly Customer[],
   products: Record<string, AppConfigProductSummary>,
+  recurringSeries: readonly RecurringLessonSeries[] = [],
 ): PerformanceFormState {
   if (performance) {
     const prod = performance.product_key ? products[performance.product_key] : undefined;
+    const parentSeries = performance.series_id
+      ? recurringSeries.find((s) => s.id === performance.series_id)
+      : undefined;
     const kind: EventKind =
       prod?.kind ??
       performance.event_kind ??
@@ -295,7 +303,11 @@ function buildInitialState(
       priceIls: performance.price_ils !== null ? String(performance.price_ils) : "",
       notes: performance.notes,
       activateCustomer: false,
-      isRecurringWeekly: false,
+      recurrenceMode: performance.series_id
+        ? parentSeries?.interval_weeks === 2
+          ? "biweekly"
+          : "weekly"
+        : "none",
       seriesEndDate: "",
       seriesEditScope: "single",
       paymentTerms: normalizedTerms,
@@ -330,7 +342,7 @@ function buildInitialState(
     priceIls: inferDefaultPrice(cust, productKey, products),
     notes: "",
     activateCustomer: true,
-    isRecurringWeekly: false,
+    recurrenceMode: "none",
     seriesEndDate: "",
     seriesEditScope: "single",
     paymentTerms: defaultTerms,
@@ -372,7 +384,7 @@ function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean
     a.location === b.location &&
     a.priceIls === b.priceIls &&
     a.notes === b.notes &&
-    a.isRecurringWeekly === b.isRecurringWeekly &&
+    a.recurrenceMode === b.recurrenceMode &&
     a.seriesEndDate === b.seriesEndDate &&
     a.paymentTerms === b.paymentTerms &&
     a.paymentDueDate === b.paymentDueDate &&
@@ -436,6 +448,7 @@ export function PerformanceDialog({
   initialEventKind = null,
   customers,
   products,
+  recurringSeries = [],
   pendingSumitReceipts = [],
   incomeSheetConfigured = false,
   onClose,
@@ -461,6 +474,7 @@ export function PerformanceDialog({
   const durationId = useId();
   const quickNameId = useId();
   const quickPhoneId = useId();
+  const recurrenceLabelId = useId();
   const seriesEndDateId = useId();
   const paymentTermsId = useId();
   const paymentTermsHintId = useId();
@@ -487,6 +501,7 @@ export function PerformanceDialog({
       initialEventKind,
       customers,
       products,
+      recurringSeries,
     ),
   );
   const [baseline, setBaseline] = useState<PerformanceFormState>(() =>
@@ -498,6 +513,7 @@ export function PerformanceDialog({
       initialEventKind,
       customers,
       products,
+      recurringSeries,
     ),
   );
 
@@ -543,6 +559,7 @@ export function PerformanceDialog({
   }, [sumitDocId, sumitDocNumber]);
   const [selectedReceiptDocId, setSelectedReceiptDocId] = useState<number | null>(null);
   const [receiptChoiceTouched, setReceiptChoiceTouched] = useState(false);
+  const [seriesIntervalTouched, setSeriesIntervalTouched] = useState(false);
   const productManuallyChosenRef = useRef(false);
 
   const isEditing = performance !== null;
@@ -560,6 +577,16 @@ export function PerformanceDialog({
     ? productDefaultReminderBefore(selectedProduct, form.productKey)
     : false;
   const isSeriesOccurrence = Boolean(performance?.series_id);
+  const parentSeries = useMemo(
+    () =>
+      performance?.series_id
+        ? recurringSeries.find((s) => s.id === performance.series_id)
+        : undefined,
+    [performance?.series_id, recurringSeries],
+  );
+  const isRecurringSelected = form.recurrenceMode !== "none";
+  const recurrenceIntervalWeeks: RecurrenceIntervalWeeks =
+    form.recurrenceMode === "biweekly" ? 2 : 1;
   const isEditingSeriesOnwards =
     isEditing && isSeriesOccurrence && form.seriesEditScope === "onwards";
   const isDirty = useMemo(() => !isStateEqual(form, baseline), [form, baseline]);
@@ -575,6 +602,7 @@ export function PerformanceDialog({
       initialEventKind,
       customers,
       products,
+      recurringSeries,
     );
     setForm(init);
     setBaseline(init);
@@ -599,6 +627,7 @@ export function PerformanceDialog({
     setSumitDocNumber(performance?.sumit_doc_number ?? null);
     setSnoozedUntil(performance?.payment_reminder_snoozed_until ?? null);
     setReceiptChoiceTouched(false);
+    setSeriesIntervalTouched(false);
     setSelectedReceiptDocId(null);
 
     queueMicrotask(() => {
@@ -805,7 +834,7 @@ export function PerformanceDialog({
         paymentTerms: nextPaymentTerms,
         paymentReminderBefore: nextReminders.before,
         paymentReminderAfter: nextReminders.after,
-        isRecurringWeekly: nextSupportsRecurrence ? prev.isRecurringWeekly : false,
+        recurrenceMode: nextSupportsRecurrence ? prev.recurrenceMode : "none",
       };
     });
     setQuickCreateOpen(false);
@@ -946,7 +975,7 @@ export function PerformanceDialog({
             ? "סומן כשולם (עודכן גם באקסל הכנסות)"
             : "סומן כשולם"
           : updated.refunded_credit
-            ? "סומן כטרם שולם והוחזר שיעור 1 ליתרת הכרטיסייה"
+            ? "סומן כטרם שולם והוחזר זיכוי 1 ליתרת הכרטיסייה"
             : "סומן כטרם שולם";
       const syncWarning = [updated.sheet_warning, updated.calendar_warning]
         .filter(Boolean)
@@ -1257,7 +1286,7 @@ export function PerformanceDialog({
     if (
       !isEditing &&
       supportsRecurrence &&
-      form.isRecurringWeekly &&
+      isRecurringSelected &&
       form.seriesEndDate.trim() &&
       form.seriesEndDate.trim() < form.eventDate.trim()
     ) {
@@ -1276,7 +1305,7 @@ export function PerformanceDialog({
 
     const isSingleEventSubmission =
       !(isEditing && performance && performance.series_id && form.seriesEditScope === "onwards") &&
-      !(!isEditing && supportsRecurrence && form.isRecurringWeekly);
+      !(!isEditing && supportsRecurrence && isRecurringSelected);
 
     let validatedPaymentDueDate: string | null = null;
     let validatedInstallments: PaymentInstallmentInput[] | undefined;
@@ -1385,6 +1414,9 @@ export function PerformanceDialog({
             target_date: form.eventDate.trim(),
             product_key: form.productKey || null,
             weekday,
+            ...(parentSeries || seriesIntervalTouched
+              ? { interval_weeks: recurrenceIntervalWeeks }
+              : {}),
             event_time: eventTimeValue,
             duration_minutes: durationMinutes,
             location: form.location.trim(),
@@ -1434,7 +1466,7 @@ export function PerformanceDialog({
             toast(`${baseSaved}${creditNote}`, "success");
           }
         }
-      } else if (supportsRecurrence && form.isRecurringWeekly) {
+      } else if (supportsRecurrence && isRecurringSelected) {
         const res = await api<{
           series: RecurringLessonSeries;
           performances: Performance[];
@@ -1447,6 +1479,7 @@ export function PerformanceDialog({
           product_key: form.productKey || null,
           start_date: form.eventDate.trim(),
           end_date: form.seriesEndDate.trim() || null,
+          interval_weeks: recurrenceIntervalWeeks,
           event_time: eventTimeValue,
           duration_minutes: durationMinutes,
           location: form.location.trim(),
@@ -1472,9 +1505,10 @@ export function PerformanceDialog({
           res.performances[0]?.payment_source === "bundle";
         sheetWarning = [res.sheet_warning, res.calendar_warning].filter(Boolean).join(" | ") || undefined;
         const receiptNum = settled ? settled.doc_number ?? settled.doc_id : null;
+        const cadenceWord = recurrenceIntervalWeeks === 2 ? "דו-שבועית" : "שבועית";
         const msg = settled
-          ? `נקבעה סדרה שבועית (${res.performances.length} מפגשים) והמפגש הראשון שולם מקבלה #${receiptNum}`
-          : `נקבעה סדרה שבועית (${res.performances.length} מפגשים קרובים)`;
+          ? `נקבעה סדרה ${cadenceWord} (${res.performances.length} מפגשים) והמפגש הראשון שולם מקבלה #${receiptNum}`
+          : `נקבעה סדרה ${cadenceWord} (${res.performances.length} מפגשים קרובים)`;
         if (sheetWarning) {
           toast(`${msg}, אך ${sheetWarning}`, "error");
         } else {
@@ -1613,7 +1647,7 @@ export function PerformanceDialog({
   const showPaymentTab = isEditing && activeTab === "payment";
   const reminderSubjectLabel = "האירוע";
   const isDeferredTerms = isDeferredPaymentTerms(form.paymentTerms);
-  const allowCustomDateTerms = !form.isRecurringWeekly && !isEditingSeriesOnwards;
+  const allowCustomDateTerms = !isRecurringSelected && !isEditingSeriesOnwards;
   const availablePaymentTerms = allowCustomDateTerms ? PAYMENT_TERMS : RELATIVE_PAYMENT_TERMS;
   const draftInstallmentsForPreview = useMemo(
     () =>
@@ -1703,14 +1737,14 @@ export function PerformanceDialog({
       )}
       {selectedPendingReceipt && !isEditing && (
         <span className="field-hint tabular-nums">
-          {form.isRecurringWeekly
+          {isRecurringSelected
             ? `המפגש הראשון בסדרה ישולם אוטומטית מקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} — תזכורות תשלום יחולו רק על המפגשים הבאים.`
             : `האירוע ישולם אוטומטית מקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} — לא יישלחו תזכורות תשלום עבורו.`}
         </span>
       )}
       {willConsumePrepaidCredit && (
         <span className="field-hint tabular-nums">
-          {form.isRecurringWeekly
+          {isRecurringSelected
             ? `${prepaidCredits === 1 ? "המפגש הראשון" : `${prepaidCredits} המפגשים הראשונים`} בסדרה ישולמו אוטומטית מהכרטיסייה — תזכורות תשלום יחולו רק על המפגשים הבאים.`
             : "האירוע ישולם אוטומטית מיתרת הכרטיסייה — לא יישלחו תזכורות תשלום עבורו."}
         </span>
@@ -1789,10 +1823,14 @@ export function PerformanceDialog({
           <div className="form-sections">
             {showDetailsTab && (
               <>
-                {/* Series edit scope banner when editing a weekly repeating event */}
+                {/* Series edit scope banner when editing a repeating event */}
                 {isEditing && isSeriesOccurrence && (
                   <fieldset className="form-section series-scope-box">
-                    <legend>מפגש קבוע שבועי – היקף העריכה והמחיקה</legend>
+                    <legend>
+                      {parentSeries?.interval_weeks === 2
+                        ? "מפגש קבוע (פעם בשבועיים) – היקף העריכה והמחיקה"
+                        : "מפגש קבוע שבועי – היקף העריכה והמחיקה"}
+                    </legend>
                     <div
                       className="series-scope-radios"
                       role="radiogroup"
@@ -1821,6 +1859,43 @@ export function PerformanceDialog({
                         <span>מפגש זה ואילך (כל המפגשים העתידיים בסדרה)</span>
                       </label>
                     </div>
+                    {form.seriesEditScope === "onwards" && (
+                      <div className="series-frequency-row">
+                        <span className="series-frequency-label">תדירות ממפגש זה ואילך:</span>
+                        <div
+                          className="series-scope-radios"
+                          role="radiogroup"
+                          aria-label="תדירות הסדרה ממפגש זה ואילך"
+                        >
+                          <label className="radio-pill">
+                            <input
+                              type="radio"
+                              name="series_edit_interval"
+                              value="weekly"
+                              checked={form.recurrenceMode === "weekly"}
+                              onChange={() => {
+                                setSeriesIntervalTouched(true);
+                                setForm((prev) => ({ ...prev, recurrenceMode: "weekly" }));
+                              }}
+                            />
+                            <span>כל שבוע</span>
+                          </label>
+                          <label className="radio-pill">
+                            <input
+                              type="radio"
+                              name="series_edit_interval"
+                              value="biweekly"
+                              checked={form.recurrenceMode === "biweekly"}
+                              onChange={() => {
+                                setSeriesIntervalTouched(true);
+                                setForm((prev) => ({ ...prev, recurrenceMode: "biweekly" }));
+                              }}
+                            />
+                            <span>פעם בשבועיים</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
                   </fieldset>
                 )}
 
@@ -1887,7 +1962,7 @@ export function PerformanceDialog({
                           </span>
                         </div>
                         <span className="perf-credits-hint-body">
-                          {form.isRecurringWeekly
+                          {isRecurringSelected
                             ? prepaidCredits === 1
                               ? "המפגש הראשון בסדרה ינוצל אוטומטית מהכרטיסייה ויסומן כשולם (תזכורות תשלום יחולו רק מהמפגש הבא)."
                               : `${prepaidCredits} המפגשים הראשונים בסדרה ינוצלו אוטומטית מהכרטיסייה ויסומנו כשולמו (תזכורות תשלום יחולו רק על המפגשים שאחריהם).`
@@ -1972,7 +2047,7 @@ export function PerformanceDialog({
                                   <span className="perf-pending-receipt-main tabular-nums">
                                     סגור ושייך קבלה {receiptLabel} ({fmtCurrencyIls(assessment.amountIls)} ·{" "}
                                     {fmtDateFull(r.doc_date)}){" "}
-                                    {form.isRecurringWeekly ? "לשיעור הראשון בסדרה" : "לשיעור זה"}
+                                    {isRecurringSelected ? "לאירוע הראשון בסדרה" : "לאירוע זה"}
                                   </span>
                                   {metaParts.length > 0 && (
                                     <span className="perf-pending-receipt-meta">
@@ -1986,8 +2061,8 @@ export function PerformanceDialog({
                                   <div className="perf-pending-receipt-warn-row">
                                     <Icon name="alert-triangle" size={14} />
                                     <span>
-                                      ייתכן שזו כרטיסייה או תשלום למספר שיעורים — לא סומנה אוטומטית כדי לא
-                                      לנצל אותה לשיעור אחד בלבד.
+                                      ייתכן שזו כרטיסייה או תשלום למספר אירועים — לא סומנה אוטומטית כדי לא
+                                      לנצל אותה לאירוע אחד בלבד.
                                     </span>
                                   </div>
                                   {onOpenSumitReceipts && (
@@ -2009,7 +2084,7 @@ export function PerformanceDialog({
                                       <Icon name="alert-triangle" size={14} />
                                       <span>
                                         שים לב: סכום הקבלה ({fmtCurrencyIls(assessment.amountIls)}) שונה
-                                        ממחיר השיעור המוזן ({fmtCurrencyIls(parsedLessonPrice)}).
+                                        ממחיר האירוע המוזן ({fmtCurrencyIls(parsedLessonPrice)}).
                                       </span>
                                     </div>
                                   </div>
@@ -2098,7 +2173,7 @@ export function PerformanceDialog({
                               <div className="perf-pending-receipt-warn">
                                 <div className="perf-pending-receipt-warn-row">
                                   <Icon name="alert-triangle" size={14} />
-                                  <span>לאישור כרטיסייה או התאמה למספר שיעורים ניתן לפתוח את מסך הקבלות.</span>
+                                  <span>לאישור כרטיסייה או התאמה למספר אירועים ניתן לפתוח את מסך הקבלות.</span>
                                 </div>
                                 <button
                                   type="button"
@@ -2117,9 +2192,9 @@ export function PerformanceDialog({
                           <>
                             <Icon name="check-circle" size={14} />
                             <span className="tabular-nums">
-                              {form.isRecurringWeekly
-                                ? `השיעור הראשון יסומן כשולם (Sumit) וקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר.`
-                                : `השיעור יסומן כשולם (Sumit), קבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר ולא יישלחו תזכורות תשלום.`}
+                              {isRecurringSelected
+                                ? `האירוע הראשון יסומן כשולם (Sumit) וקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר.`
+                                : `האירוע יסומן כשולם (Sumit), קבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר ולא יישלחו תזכורות תשלום.`}
                               {(selectedCustomer.prepaid_lesson_credits ?? 0) > 0
                                 ? " יתרת הכרטיסייה לא תנוצל."
                                 : ""}
@@ -2128,8 +2203,8 @@ export function PerformanceDialog({
                         ) : (
                           <span>
                             {matchingPendingReceipts.length === 1
-                              ? "הקבלה תישאר ממתינה לאישור — השיעור ייקבע ללא שיוך קבלה."
-                              : "הקבלות יישארו ממתינות לאישור — השיעור ייקבע ללא שיוך קבלה."}
+                              ? "הקבלה תישאר ממתינה לאישור — האירוע ייקבע ללא שיוך קבלה."
+                              : "הקבלות יישארו ממתינות לאישור — האירוע ייקבע ללא שיוך קבלה."}
                           </span>
                         )}
                       </div>
@@ -2747,9 +2822,9 @@ export function PerformanceDialog({
                               paymentTerms: nextPaymentTerms,
                               paymentReminderBefore: nextReminders.before,
                               paymentReminderAfter: nextReminders.after,
-                              isRecurringWeekly: nextSupportsRecurrence
-                                ? prev.isRecurringWeekly
-                                : false,
+                              recurrenceMode: nextSupportsRecurrence
+                                ? prev.recurrenceMode
+                                : "none",
                             };
                           });
                         }}
@@ -2798,7 +2873,7 @@ export function PerformanceDialog({
                         </div>
                         <span className="field-hint">
                           {isEditingSeriesOnwards
-                            ? "לביטול מופע בודד עברי ל״שיעור זה בלבד״. למחיקת המשך הסדרה השתמשי בכפתור ״מחק שיעור זה ואילך״."
+                            ? "לביטול אירוע בודד עברי ל״מפגש זה בלבד״. למחיקת המשך הסדרה השתמשי בכפתור ״מחק מפגש זה ואילך״."
                             : performance.status === "canceled"
                               ? "האירוע מסומן כמבוטל — ניתן לשחזר או למחוק אותו לצמיתות."
                               : previewStatus === "completed"
@@ -2808,42 +2883,95 @@ export function PerformanceDialog({
                       </div>
                     )}
 
-                    {/* Weekly repeating option when product supports recurrence */}
+                    {/* Recurring cadence option when product supports recurrence */}
                     {!isEditing && supportsRecurrence && (
                       <div className="wide recurring-toggle-box">
-                        <label className="perf-optin-check">
-                          <input
-                            type="checkbox"
-                            checked={form.isRecurringWeekly}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setForm((prev) => ({
-                                ...prev,
-                                isRecurringWeekly: checked,
-                                paymentTerms:
-                                  checked &&
-                                  (prev.paymentTerms === "specific_date" ||
-                                    prev.paymentTerms === "installments")
-                                    ? "same_day"
-                                    : prev.paymentTerms,
-                              }));
-                            }}
-                          />
-                          <span>מפגש קבוע כל שבוע באותו יום ושעה (מוצג 3 חודשים קדימה)</span>
-                        </label>
-                        {form.isRecurringWeekly && (
-                          <label htmlFor={seriesEndDateId} className="recurring-end-field">
-                            <span>תאריך סיום (אופציונלי — השאירי ריק להמשך ללא הגבלה)</span>
-                            <input
-                              id={seriesEndDateId}
-                              type="date"
-                              dir="ltr"
-                              value={form.seriesEndDate}
-                              onChange={(e) =>
-                                setForm((prev) => ({ ...prev, seriesEndDate: e.target.value }))
-                              }
-                            />
-                          </label>
+                        <div className="recurring-mode-header">
+                          <span className="recurring-mode-label" id={recurrenceLabelId}>
+                            תדירות מפגש
+                          </span>
+                          <div
+                            className="series-scope-radios"
+                            role="radiogroup"
+                            aria-labelledby={recurrenceLabelId}
+                          >
+                            <label className="radio-pill">
+                              <input
+                                type="radio"
+                                name="recurrence_mode"
+                                value="none"
+                                checked={form.recurrenceMode === "none"}
+                                onChange={() =>
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    recurrenceMode: "none",
+                                  }))
+                                }
+                              />
+                              <span>חד-פעמי</span>
+                            </label>
+                            <label className="radio-pill">
+                              <input
+                                type="radio"
+                                name="recurrence_mode"
+                                value="weekly"
+                                checked={form.recurrenceMode === "weekly"}
+                                onChange={() =>
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    recurrenceMode: "weekly",
+                                    paymentTerms:
+                                      prev.paymentTerms === "specific_date" ||
+                                      prev.paymentTerms === "installments"
+                                        ? "same_day"
+                                        : prev.paymentTerms,
+                                  }))
+                                }
+                              />
+                              <span>כל שבוע</span>
+                            </label>
+                            <label className="radio-pill">
+                              <input
+                                type="radio"
+                                name="recurrence_mode"
+                                value="biweekly"
+                                checked={form.recurrenceMode === "biweekly"}
+                                onChange={() =>
+                                  setForm((prev) => ({
+                                    ...prev,
+                                    recurrenceMode: "biweekly",
+                                    paymentTerms:
+                                      prev.paymentTerms === "specific_date" ||
+                                      prev.paymentTerms === "installments"
+                                        ? "same_day"
+                                        : prev.paymentTerms,
+                                  }))
+                                }
+                              />
+                              <span>פעם בשבועיים</span>
+                            </label>
+                          </div>
+                        </div>
+                        {isRecurringSelected && (
+                          <>
+                            <span className="field-hint">
+                              {form.recurrenceMode === "biweekly"
+                                ? "מפגש קבוע פעם בשבועיים באותו יום ושעה (מוצג 3 חודשים קדימה)"
+                                : "מפגש קבוע כל שבוע באותו יום ושעה (מוצג 3 חודשים קדימה)"}
+                            </span>
+                            <label htmlFor={seriesEndDateId} className="recurring-end-field">
+                              <span>תאריך סיום (אופציונלי — השאירי ריק להמשך ללא הגבלה)</span>
+                              <input
+                                id={seriesEndDateId}
+                                type="date"
+                                dir="ltr"
+                                value={form.seriesEndDate}
+                                onChange={(e) =>
+                                  setForm((prev) => ({ ...prev, seriesEndDate: e.target.value }))
+                                }
+                              />
+                            </label>
+                          </>
                         )}
                       </div>
                     )}
@@ -3157,12 +3285,14 @@ export function PerformanceDialog({
               ? "שומר…"
               : isEditing
                 ? "שמור שינויים"
-                : supportsRecurrence && form.isRecurringWeekly
+                : supportsRecurrence && isRecurringSelected
                   ? selectedPendingReceipt
                     ? "קבע סדרה ושייך קבלה"
                     : willConsumePrepaidCredit
                       ? "קבע סדרה (ניצול כרטיסייה)"
-                      : "קבע סדרה שבועית"
+                      : form.recurrenceMode === "biweekly"
+                        ? "קבע סדרה דו-שבועית"
+                        : "קבע סדרה שבועית"
                   : selectedPendingReceipt
                     ? "קבע אירוע ושייך קבלה"
                     : willConsumePrepaidCredit

@@ -5202,6 +5202,23 @@ dialog.drawer-dialog::backdrop {
   gap: 4px;
   max-width: 240px;
 }
+.recurring-mode-header,
+.series-frequency-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.series-frequency-row {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line-soft));
+}
+.recurring-mode-label,
+.series-frequency-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
 .series-scope-box {
   background: color-mix(in srgb, var(--accent-soft) 50%, var(--card));
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line-soft));
@@ -5665,6 +5682,11 @@ dialog.drawer-dialog::backdrop {
   background: var(--ok-bg, var(--ok-soft, #dcfce7));
   color: var(--ok-ink, var(--ok, #166534));
   border: 1px solid var(--ok-border, #bbf7d0);
+}
+.receipt-source-badge.is-payment-request {
+  background: var(--warn-bg, var(--warn-soft, #fef3c7));
+  color: var(--warn-ink, var(--warn, #92400e));
+  border: 1px solid var(--warn-border, #fde68a);
 }
 .danger-text-btn {
   color: var(--err-ink, var(--danger, #b91c1c));

@@ -711,12 +711,14 @@ class InMemoryCrmStore implements CrmStorePort {
     const afterEnabled =
       data.payment_reminder_after_enabled ??
       (data.payment_reminders_enabled !== undefined ? data.payment_reminders_enabled : true);
+    const intervalWeeks = data.interval_weeks === 2 ? 2 : 1;
     const series: RecurringLessonSeries = {
       id: this.nextSeriesId++,
       customer_id: customer.id,
       customer_name: customer.full_name,
       product_key: data.product_key ?? null,
       weekday,
+      interval_weeks: intervalWeeks,
       event_time: data.event_time ?? null,
       duration_minutes: data.duration_minutes ?? 45,
       location: data.location ?? "",
@@ -735,7 +737,7 @@ class InMemoryCrmStore implements CrmStorePort {
     const created: Performance[] = [];
     let settledReceipt: SumitReceiptRecord | null = null;
     for (let i = 0; i < 4; i++) {
-      const eventDate = shiftIsoDate(data.start_date, i * 7);
+      const eventDate = shiftIsoDate(data.start_date, i * 7 * intervalWeeks);
       if (data.end_date && eventDate > data.end_date) break;
       const res = await this.createPerformance(
         {
@@ -788,6 +790,7 @@ class InMemoryCrmStore implements CrmStorePort {
   }> {
     const found = this.series.find((s) => s.id === seriesId);
     if (!found) throw new ApiError("הסדרה לא נמצאה", 404);
+    if (data.interval_weeks !== undefined) found.interval_weeks = data.interval_weeks;
     if (data.event_time !== undefined) found.event_time = data.event_time;
     if (data.duration_minutes !== undefined) found.duration_minutes = data.duration_minutes;
     if (data.location !== undefined) found.location = data.location;
@@ -948,6 +951,21 @@ class InMemoryCrmStore implements CrmStorePort {
     return { clearedCount, performance: this.withCustomerInfo(p) };
   }
 
+  async markPerformancePaymentRequest(
+    performanceId: number,
+    data: {
+      payment_request_doc_id: number | null;
+      payment_request_doc_number: number | null;
+      payment_request_issued_at: string | null;
+    },
+  ): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    p.payment_request_doc_id = data.payment_request_doc_id;
+    p.payment_request_doc_number = data.payment_request_doc_number;
+    p.payment_request_issued_at = data.payment_request_issued_at;
+    return this.withCustomerInfo(p);
+  }
   async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
     const p = this.performances.find((x) => x.id === performanceId);
     if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
@@ -1244,6 +1262,12 @@ class InMemoryCrmStore implements CrmStorePort {
   async listPerformancesBySumitDocId(docId: number): Promise<Performance[]> {
     return this.performances
       .filter((p) => p.sumit_doc_id === docId)
+      .map((p) => this.withCustomerInfo(p));
+  }
+
+  async listPerformancesByPaymentRequestDocId(docId: number): Promise<Performance[]> {
+    return this.performances
+      .filter((p) => p.payment_request_doc_id === docId)
       .map((p) => this.withCustomerInfo(p));
   }
 
@@ -2075,17 +2099,46 @@ describe("CRM MCP server", () => {
       expect(paid.performance.payment_status).toBe("paid");
       expect(paid.performance.payment_source).toBe("manual_cash");
 
-      const updatedSeries = parseToolJson<{ series: { event_time: string | null } }>(
+      const updatedSeries = parseToolJson<{
+        series: { event_time: string | null; interval_weeks?: number };
+      }>(
         await client.callTool({
           name: "update_recurring_lesson_series_from_date",
           arguments: {
             series_id: createdSeries.series.id,
             from_date: "2027-04-12",
             event_time: "18:30",
+            interval_weeks: 2,
           },
         }),
       );
       expect(updatedSeries.series.event_time).toBe("18:30");
+      expect(updatedSeries.series.interval_weeks).toBe(2);
+
+      const biweeklySeries = parseToolJson<{
+        series: { id: number; interval_weeks?: number };
+        performances: Performance[];
+      }>(
+        await client.callTool({
+          name: "create_recurring_lesson_series",
+          arguments: {
+            customer_id: student.id,
+            product_key: "vocal_lesson",
+            start_date: "2027-05-03",
+            interval_weeks: 2,
+            event_time: "19:00",
+            duration_minutes: 45,
+            price_ils: 200,
+          },
+        }),
+      );
+      expect(biweeklySeries.series.interval_weeks).toBe(2);
+      expect(biweeklySeries.performances.map((p) => p.event_date)).toEqual([
+        "2027-05-03",
+        "2027-05-17",
+        "2027-05-31",
+        "2027-06-14",
+      ]);
 
       const canceled = parseToolJson<{ canceledCount: number }>(
         await client.callTool({

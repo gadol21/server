@@ -505,7 +505,7 @@ export function SettingsProductsSection({
                             }))
                           }
                         />
-                        <span>אפשר חזרה שבועית (סדרה קבועה)</span>
+                        <span>אפשר מפגשים חוזרים (כל שבוע / פעם בשבועיים)</span>
                       </label>
 
                       <label className="perf-optin-check">

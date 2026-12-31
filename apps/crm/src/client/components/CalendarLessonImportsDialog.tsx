@@ -7,6 +7,7 @@ import type {
   Customer,
   GoogleCalendarSyncResult,
   Performance,
+  RecurrenceIntervalWeeks,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
 import { fmtDateFull, formatDurationHebrew } from "../dateUtils.js";
@@ -37,6 +38,7 @@ interface ImportFormDraft {
   location: string;
   notes: string;
   isRecurringWeekly: boolean;
+  recurrenceIntervalWeeks: RecurrenceIntervalWeeks;
   seriesEndDate: string;
 }
 
@@ -64,7 +66,7 @@ const MISSING_LABELS: Record<CalendarLessonMissingField, string> = {
   product_key: "חסר סוג שיעור",
   price_ils: "חסר מחיר",
   ambiguous_event: "נדרש אישור שהאירוע הוא שיעור",
-  recurring_event: "תבנית חזרה לא שבועית מהיומן",
+  recurring_event: "תבנית חזרה לא נתמכת מהיומן",
   duplicate_lesson: "כבר קיים שיעור או סדרה במועד זה",
   ai_error: "חילוץ AI נכשל",
   create_failed: "יצירת השיעור נכשלה",
@@ -123,6 +125,7 @@ function buildDraft(
     location: item.event_location || ex?.location || cust?.lesson_default_location || "",
     notes: ex?.notes ?? item.event_description ?? "",
     isRecurringWeekly: Boolean(ex?.is_recurring_weekly),
+    recurrenceIntervalWeeks: ex?.recurrence_interval_weeks === 2 ? 2 : 1,
     seriesEndDate: ex?.series_end_date ?? "",
   };
 }
@@ -466,6 +469,9 @@ export function CalendarLessonImportsDialog({
         notes: draft.notes.trim(),
         activate_customer: true,
         create_recurring_weekly: draft.isRecurringWeekly,
+        ...(draft.isRecurringWeekly
+          ? { recurrence_interval_weeks: draft.recurrenceIntervalWeeks }
+          : {}),
         series_end_date: draft.isRecurringWeekly ? (seriesEndTrim || null) : null,
       });
       setItems((prev) => prev.map((it) => (it.id === res.import_record.id ? res.import_record : it)));
@@ -474,8 +480,9 @@ export function CalendarLessonImportsDialog({
         if (warnings) {
           toast(`נוצרה סדרת שיעורים (${res.performances_created} שיעורים), אך ${warnings}`, "error");
         } else {
+          const cadenceWord = draft.recurrenceIntervalWeeks === 2 ? "דו-שבועית" : "שבועית";
           toast(
-            `נוצרה סדרת שיעורים שבועית עבור ${res.performance.customer_name} (${res.performances_created} שיעורים נקבעו והאירוע המקורי הוחלף) ✓`,
+            `נוצרה סדרת שיעורים ${cadenceWord} עבור ${res.performance.customer_name} (${res.performances_created} שיעורים נקבעו והאירוע המקורי הוחלף) ✓`,
             "success",
           );
         }
@@ -630,8 +637,10 @@ export function CalendarLessonImportsDialog({
                         {item.is_recurring && (
                           <p className="cal-import-hint">
                             {draft.isRecurringWeekly
-                              ? "אישור כאן ייצור סדרה שבועית קבועה ב-CRM (ל-3 חודשים קדימה), יוסיף שיעורים נפרדים ליומן Google וימחק את האירוע החוזר המקורי."
-                              : 'אירוע זה סומן כחוזר ביומן Google. ניתן לסמן למטה "קבע כסדרת שיעורים שבועית קבועה" כדי להמיר אותו לסדרה ב-CRM, או לאשר כאן כשיעור בודד.'}
+                              ? draft.recurrenceIntervalWeeks === 2
+                                ? "אישור כאן ייצור סדרה קבועה פעם בשבועיים ב-CRM (ל-3 חודשים קדימה), יוסיף שיעורים נפרדים ליומן Google וימחק את האירוע החוזר המקורי."
+                                : "אישור כאן ייצור סדרה שבועית קבועה ב-CRM (ל-3 חודשים קדימה), יוסיף שיעורים נפרדים ליומן Google וימחק את האירוע החוזר המקורי."
+                              : 'אירוע זה סומן כחוזר ביומן Google. ניתן לסמן למטה "קבע כסדרת שיעורים קבועה" כדי להמיר אותו לסדרה ב-CRM, או לאשר כאן כשיעור בודד.'}
                           </p>
                         )}
                       </div>
@@ -936,12 +945,49 @@ export function CalendarLessonImportsDialog({
                                 updateDraft(item, { isRecurringWeekly: e.target.checked });
                               }}
                             />
-                            <span>קבע כסדרת שיעורים שבועית קבועה</span>
+                            <span>קבע כסדרת שיעורים קבועה</span>
                           </label>
                           {draft.isRecurringWeekly && (
                             <div className="cal-import-recurring-details">
+                              <div className="recurring-mode-header">
+                                <span className="recurring-mode-label">תדירות:</span>
+                                <div
+                                  className="series-scope-radios"
+                                  role="radiogroup"
+                                  aria-label="תדירות הסדרה"
+                                >
+                                  <label className="radio-pill">
+                                    <input
+                                      type="radio"
+                                      name={`cal-import-interval-${item.id}`}
+                                      value="1"
+                                      disabled={isBusy}
+                                      checked={draft.recurrenceIntervalWeeks === 1}
+                                      onChange={() =>
+                                        updateDraft(item, { recurrenceIntervalWeeks: 1 })
+                                      }
+                                    />
+                                    <span>כל שבוע</span>
+                                  </label>
+                                  <label className="radio-pill">
+                                    <input
+                                      type="radio"
+                                      name={`cal-import-interval-${item.id}`}
+                                      value="2"
+                                      disabled={isBusy}
+                                      checked={draft.recurrenceIntervalWeeks === 2}
+                                      onChange={() =>
+                                        updateDraft(item, { recurrenceIntervalWeeks: 2 })
+                                      }
+                                    />
+                                    <span>פעם בשבועיים</span>
+                                  </label>
+                                </div>
+                              </div>
                               <p className="cal-import-recurring-note">
-                                ה-CRM ייצור שיעורים שבועיים נפרדים (ל-3 חודשים קדימה) וימחק את האירוע המקורי מיומן Google כדי למנוע כפילות.
+                                {draft.recurrenceIntervalWeeks === 2
+                                  ? "ה-CRM ייצור שיעורים נפרדים פעם בשבועיים (ל-3 חודשים קדימה) וימחק את האירוע המקורי מיומן Google כדי למנוע כפילות."
+                                  : "ה-CRM ייצור שיעורים שבועיים נפרדים (ל-3 חודשים קדימה) וימחק את האירוע המקורי מיומן Google כדי למנוע כפילות."}
                               </p>
                               <div className="cal-import-field cal-import-end-date-field">
                                 <label htmlFor={`${baseId}-end-${item.id}`}>
@@ -1003,7 +1049,9 @@ export function CalendarLessonImportsDialog({
                                 ? "יוצר סדרה…"
                                 : "יוצר שיעור…"
                               : draft.isRecurringWeekly
-                                ? "צור סדרה שבועית"
+                                ? draft.recurrenceIntervalWeeks === 2
+                                  ? "צור סדרה דו-שבועית"
+                                  : "צור סדרה שבועית"
                                 : "צור שיעור"}
                           </button>
                         </div>

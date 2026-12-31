@@ -1392,6 +1392,7 @@ function CrmWorkspace() {
               <main id="tableWrap">
                 <PerformancesView
                   performances={performances}
+                  recurringSeries={recurringSeries}
                   products={config.products}
                   todayIso={todayIso}
                   nowDate={nowDate}
@@ -1669,6 +1670,7 @@ function CrmWorkspace() {
         initialEventKind={performanceDialog.initialEventKind}
         customers={customers}
         products={config.products}
+        recurringSeries={recurringSeries}
         pendingSumitReceipts={pendingSumitReceipts}
         incomeSheetConfigured={Boolean(config.income_sheet_configured)}
         onClose={() => setPerformanceDialog({ open: false, performance: null })}

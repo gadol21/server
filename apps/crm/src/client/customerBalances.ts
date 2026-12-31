@@ -387,15 +387,9 @@ export function buildBalanceRequestMessage(options: {
   const greetingName = firstName(recipientName);
   const occurred = selectedEvents.filter((e) => e.bucket === "occurred");
   const expected = selectedEvents.filter((e) => e.bucket === "expected");
-  const allLessons =
-    selectedEvents.length > 0 &&
-    selectedEvents.every((e) => isVocalLessonEvent(e.performance, products));
-  const allPerformances =
-    selectedEvents.length > 0 &&
-    selectedEvents.every((e) => !isVocalLessonEvent(e.performance, products));
 
-  const itemNounPlural = allLessons ? "השיעורים" : allPerformances ? "ההופעות" : "האירועים";
-  const itemNounSingular = allLessons ? "השיעור" : allPerformances ? "ההופעה" : "האירוע";
+  const itemNounPlural = "האירועים";
+  const itemNounSingular = "האירוע";
 
   const hasPriorMonths = selectedEvents.some((e) => e.isPriorMonth);
   let intro: string;

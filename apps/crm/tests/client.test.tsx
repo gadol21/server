@@ -2101,8 +2101,8 @@ describe("React CRM client", () => {
     expect(screen.queryByLabelText("הופעות קרובות ב-14 הימים הקרובים")).toBeNull();
     expect(screen.queryByText(/הופעות( ושיעורים)? קרובות|הופעות ושיעורים קרובים/)).toBeNull();
 
-    // Switch top-level navigation to Performances ("הופעות ושיעורים") — nav badge still counts upcoming events
-    const navButtons = screen.getAllByRole("button", { name: /הופעות/ });
+    // Switch top-level navigation to Events ("אירועים") — nav badge still counts upcoming events
+    const navButtons = screen.getAllByRole("button", { name: /אירועים/ });
     expect(navButtons[0]!.textContent).toContain("1");
     await user.click(navButtons[0]!);
     expect(await screen.findByRole("heading", { name: "לוח אירועים" })).toBeTruthy();
@@ -2148,8 +2148,8 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Switch to Performances and click "+ אירוע חדש"
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    // Switch to Events and click "+ אירוע חדש"
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
 
     await user.click(document.getElementById("newPerformanceBtn")!);
@@ -2219,7 +2219,7 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
     await user.click(document.getElementById("newPerformanceBtn")!);
 
@@ -2272,7 +2272,7 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
 
     const mobileCal = document.querySelector(".perf-calendar-mobile") as HTMLElement;
@@ -2301,8 +2301,8 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // 1. Navigate to Performances section and click the business name to return home
-    await user.click(screen.getAllByRole("button", { name: /הופעות/ })[0]!);
+    // 1. Navigate to Events section and click the business name to return home
+    await user.click(screen.getAllByRole("button", { name: /אירועים/ })[0]!);
     await screen.findByRole("heading", { name: "לוח אירועים" });
 
     await user.click(document.getElementById("bizName")!);
@@ -2405,11 +2405,11 @@ describe("React CRM client", () => {
     const agenda = screen.getByRole("region", { name: "רשימת לקוחות" });
     expect(within(agenda).getByRole("button", { name: "נועה שיר" })).toBeTruthy();
     expect(within(agenda).queryByRole("button", { name: "דנה כהן" })).toBeNull();
-    // Open drawer to verify prepaid lesson credits
+    // Open drawer to verify prepaid credits
     await user.click(within(agenda).getByRole("button", { name: "נועה שיר" }));
     const drawer = document.getElementById("customerDrawer")!;
     expect(within(drawer).getByText(/יתרת כרטיסייה/)).toBeTruthy();
-    expect(within(drawer).getByText(/2 שיעורים/)).toBeTruthy();
+    expect(within(drawer).getByText(/2 זיכויים/)).toBeTruthy();
   });
 
   it("searches across all active customers from Today tab (Option A), surfaces archive hits, clears with X, and toggles More Filters popover", async () => {
@@ -2812,7 +2812,7 @@ describe("React CRM client", () => {
     expect(dlg.textContent).not.toContain("(medium)");
 
     // Searchable CustomerCombobox is rendered inside the Sumit card
-    expect(within(dlg).getByRole("combobox", { name: "לקוח / תלמיד" })).toBeTruthy();
+    expect(within(dlg).getByRole("combobox", { name: "לקוח" })).toBeTruthy();
 
     // Clicking "התעלם מקבלה" prompts confirmation dialog instead of silently ignoring
     await user.click(within(dlg).getByRole("button", { name: "התעלם מקבלה" }));
@@ -3997,28 +3997,28 @@ describe("React CRM client", () => {
     expect(inboxBtn.textContent).toContain("1");
     await user.click(inboxBtn);
     const inboxDlg = document.getElementById("inboxSheetDialog")!;
-    await user.click(within(inboxDlg).getByRole("button", { name: "תקן וצור שיעור" }));
+    await user.click(within(inboxDlg).getByRole("button", { name: "תקן וצור אירוע" }));
 
     const dlg = document.getElementById("calendarLessonImportsDlg") as HTMLElement;
     expect(dlg).toBeTruthy();
     await within(dlg).findByText("שיעור פיתוח קול שירה");
-    expect(within(dlg).getByText("לא זוהה תלמיד/ה")).toBeTruthy();
+    expect(within(dlg).getByText("לא זוהה לקוח")).toBeTruthy();
     expect(within(dlg).getByText("חסרה שעה")).toBeTruthy();
 
     // Quick-create the new customer inline (prefilled from Gemini extraction)
     await user.click(within(dlg).getByRole("button", { name: /\+ לקוח חדש/ }));
     const quickNameInput = within(dlg).getByDisplayValue("שירה דוד") as HTMLInputElement;
     expect(quickNameInput).toBeTruthy();
-    await user.click(within(dlg).getByRole("button", { name: "שמור תלמיד ובחר" }));
+    await user.click(within(dlg).getByRole("button", { name: "שמור לקוח ובחר" }));
 
     await waitFor(() => {
       expect(state.customers.some((c) => c.full_name === "שירה דוד")).toBe(true);
     });
 
-    // Fill the missing lesson start time and submit
+    // Fill the missing event start time and submit
     const timeInput = within(dlg).getByLabelText(/שעה/) as HTMLInputElement;
     await user.type(timeInput, "17:30");
-    await user.click(within(dlg).getByRole("button", { name: "צור שיעור" }));
+    await user.click(within(dlg).getByRole("button", { name: "צור אירוע" }));
 
     await waitFor(() => {
       expect(state.performances).toHaveLength(1);
@@ -4094,7 +4094,7 @@ describe("React CRM client", () => {
     await user.click(document.getElementById("headerInboxBtn")!);
     await user.click(
       within(document.getElementById("inboxSheetDialog")!).getByRole("button", {
-        name: "השלם וצור שיעור",
+        name: "השלם וצור אירוע",
       }),
     );
     const dlg = document.getElementById("calendarLessonImportsDlg") as HTMLElement;
@@ -4102,7 +4102,7 @@ describe("React CRM client", () => {
 
     // Weekly recurring checkbox is pre-checked and end date is prefilled from UNTIL
     const recCheck = within(dlg).getByRole("checkbox", {
-      name: "קבע כסדרת שיעורים קבועה",
+      name: "קבע כסדרת אירועים קבועה",
     }) as HTMLInputElement;
     expect(recCheck.checked).toBe(true);
     const endDateInput = within(dlg).getByLabelText("עד תאריך (אופציונלי)") as HTMLInputElement;
@@ -4523,12 +4523,12 @@ describe("React CRM client", () => {
 
     // Only a single customer combobox (no duplicate customer name text field)
     expect(within(dlg).queryByLabelText(/שם הלקוח בקבלה/)).toBeNull();
-    const customerInput = within(dlg).getByRole("combobox", { name: /לקוח \/ תלמיד/ });
+    const customerInput = within(dlg).getByRole("combobox", { name: /לקוח/ });
     await user.click(customerInput);
     await user.click(within(dlg).getByRole("option", { name: /מאיה מזומן/ }));
 
-    // Selecting מאיה מזומן filters lessons strictly to her lessons (hides תלמיד אחר) and auto-fills default price
-    expect(within(dlg).getByText(/שיעורים \/ אירועים פתוחים של מאיה מזומן/)).toBeTruthy();
+    // Selecting מאיה מזומן filters events strictly to her events (hides תלמיד אחר) and auto-fills default price
+    expect(within(dlg).getByText(/אירועים פתוחים של מאיה מזומן/)).toBeTruthy();
     expect(within(dlg).queryByRole("checkbox", { name: /תלמיד אחר/ })).toBeNull();
 
     const docNumberInput = within(dlg).getByLabelText(/מספר קבלה/);
@@ -4742,14 +4742,14 @@ describe("React CRM client", () => {
     // Past-only quick-select button should not be shown
     expect(within(sumitDlg).queryByRole("button", { name: /מפגשים עד תאריך הקבלה/ })).toBeNull();
 
-    // Select all 4 April lessons directly from the chronological checklist
+    // Select all 4 April events directly from the chronological checklist
     const checkboxes = within(sumitDlg).getAllByRole("checkbox");
     expect(checkboxes.length).toBeGreaterThanOrEqual(4);
     for (let i = 0; i < 4; i += 1) {
       await user.click(checkboxes[i]!);
     }
 
-    expect(within(sumitDlg).getByText(/נבחרו 4 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
+    expect(within(sumitDlg).getByText(/נבחרו 4 אירועים · סה״כ ₪1,000/)).toBeTruthy();
     expect(within(sumitDlg).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
 
     await user.click(within(sumitDlg).getByRole("button", { name: "אשר ובצע" }));
@@ -5415,7 +5415,7 @@ describe("React CRM client", () => {
     await user.type(amountInput, "1000");
 
     // Select customer אילן בלום
-    const customerInput = within(form).getByRole("combobox", { name: /לקוח \/ תלמיד/ });
+    const customerInput = within(form).getByRole("combobox", { name: /לקוח/ });
     await user.click(customerInput);
     await user.click(within(form).getByRole("option", { name: /אילן בלום/ }));
 
@@ -5441,7 +5441,7 @@ describe("React CRM client", () => {
     // Deterministic code match runs automatically when customer + amount (₪1,000 = 5 × ₪200) are filled:
     // all 5 past lessons are already checked, exact-sum badge is visible, and the AI button stays hidden (0 server suggest calls).
     expect(within(form).getByText(/נמצאו 5 מפגשים פתוחים עד תאריך הקבלה/)).toBeTruthy();
-    expect(within(form).getByText(/נבחרו 5 מפגשים · סה״כ ₪1,000/)).toBeTruthy();
+    expect(within(form).getByText(/נבחרו 5 אירועים · סה״כ ₪1,000/)).toBeTruthy();
     expect(within(form).getByText("תואם לסכום הקבלה ✓")).toBeTruthy();
     expect(document.getElementById("suggestManualReceiptBtn")).toBeNull();
     const checkedAfterAuto = Array.from(

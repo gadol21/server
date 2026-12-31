@@ -954,7 +954,9 @@ export function CustomerDrawer({
                           <div className="read-row-val">
                             <span className="read-label">יתרת כרטיסייה</span>
                             <span className="read-value tabular-nums">
-                              {customer.prepaid_lesson_credits} שיעורים
+                              {customer.prepaid_lesson_credits === 1
+                                ? "זיכוי 1"
+                                : `${customer.prepaid_lesson_credits} זיכויים`}
                             </span>
                           </div>
                         )}
@@ -1070,7 +1072,7 @@ export function CustomerDrawer({
                   {/* Active recurring series for this customer */}
                   {recurringSeries.filter((s) => s.active).length > 0 && (
                     <div className="read-block">
-                      <span className="read-block-title">מערכת מפגשים קבועה</span>
+                      <span className="read-block-title">מערכת אירועים קבועה</span>
                       <div className="read-tags">
                         {recurringSeries
                           .filter((s) => s.active)
@@ -1089,7 +1091,7 @@ export function CustomerDrawer({
 
                   {/* Shows / Services */}
                   <div className="read-block">
-                    <span className="read-block-title">מופעים, סדנאות ושיעורים</span>
+                    <span className="read-block-title">שירותים ומוצרים</span>
                     <div className="read-tags">
                       {hasOnlyGeneral ? (
                         <span className="show-pill show-pill-warn">דרוש סיווג מופע</span>
@@ -1100,7 +1102,7 @@ export function CustomerDrawer({
                           </span>
                         ))
                       ) : (
-                        <span className="muted-inline">טרם נבחרו מופעים או שיעורים</span>
+                        <span className="muted-inline">טרם נבחרו שירותים</span>
                       )}
                     </div>
                   </div>
@@ -1129,7 +1131,7 @@ export function CustomerDrawer({
                     </div>
                     {performances.length === 0 ? (
                       <div className="read-card read-note-box">
-                        <p className="muted-inline">אין עדיין הופעות או שיעורים משויכים.</p>
+                        <p className="muted-inline">אין עדיין אירועים משויכים.</p>
                       </div>
                     ) : (
                       <div className="drawer-perf-list">
@@ -1208,7 +1210,7 @@ export function CustomerDrawer({
                           >
                             {showAllPerformances
                               ? "הצג פחות"
-                              : `הצג את כל ${sortedPerformances.length} השיעורים וההופעות`}
+                              : `הצג את כל ${sortedPerformances.length} האירועים`}
                           </button>
                         )}
                       </div>

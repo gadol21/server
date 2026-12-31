@@ -568,8 +568,8 @@ export function CustomerFormFields({
               <summary>
                 <span>
                   {quickCapture
-                    ? "פרטים נוספים (מייל, יישוב, משלם, שיעורי פיתוח קול…)"
-                    : "פרטים נוספים (שיעורי פיתוח קול, כתובת, תגיות)"}
+                    ? "פרטים נוספים (מייל, יישוב, משלם, ברירות מחדל לאירוע…)"
+                    : "פרטים נוספים (ברירות מחדל לאירוע, כתובת, תגיות)"}
                 </span>
                 {filledExtraCount > 0 && (
                   <span className="extra-count-pill tabular-nums">{filledExtraCount} מלאים</span>

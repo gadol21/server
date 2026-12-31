@@ -862,7 +862,7 @@ export function PerformanceDialog({
           : nextStatus === "waived"
             ? "סומן כפטור מתשלום"
             : updated.refunded_credit
-              ? "סומן כטרם שולם והוחזר שיעור 1 ליתרת הכרטיסייה"
+              ? "סומן כטרם שולם והוחזר זיכוי 1 ליתרת הכרטיסייה"
               : "סומן כטרם שולם";
       const syncWarning = [updated.sheet_warning, updated.calendar_warning]
         .filter(Boolean)
@@ -1693,7 +1693,7 @@ export function PerformanceDialog({
                                   <span className="perf-pending-receipt-main tabular-nums">
                                     סגור ושייך קבלה {receiptLabel} ({fmtCurrencyIls(assessment.amountIls)} ·{" "}
                                     {fmtDateFull(r.doc_date)}){" "}
-                                    {isRecurringSelected ? "לשיעור הראשון בסדרה" : "לשיעור זה"}
+                                    {isRecurringSelected ? "לאירוע הראשון בסדרה" : "לאירוע זה"}
                                   </span>
                                   {metaParts.length > 0 && (
                                     <span className="perf-pending-receipt-meta">
@@ -1707,8 +1707,8 @@ export function PerformanceDialog({
                                   <div className="perf-pending-receipt-warn-row">
                                     <Icon name="alert-triangle" size={14} />
                                     <span>
-                                      ייתכן שזו כרטיסייה או תשלום למספר שיעורים — לא סומנה אוטומטית כדי לא
-                                      לנצל אותה לשיעור אחד בלבד.
+                                      ייתכן שזו כרטיסייה או תשלום למספר אירועים — לא סומנה אוטומטית כדי לא
+                                      לנצל אותה לאירוע אחד בלבד.
                                     </span>
                                   </div>
                                   {onOpenSumitReceipts && (
@@ -1730,7 +1730,7 @@ export function PerformanceDialog({
                                       <Icon name="alert-triangle" size={14} />
                                       <span>
                                         שים לב: סכום הקבלה ({fmtCurrencyIls(assessment.amountIls)}) שונה
-                                        ממחיר השיעור המוזן ({fmtCurrencyIls(parsedLessonPrice)}).
+                                        ממחיר האירוע המוזן ({fmtCurrencyIls(parsedLessonPrice)}).
                                       </span>
                                     </div>
                                   </div>
@@ -1819,7 +1819,7 @@ export function PerformanceDialog({
                               <div className="perf-pending-receipt-warn">
                                 <div className="perf-pending-receipt-warn-row">
                                   <Icon name="alert-triangle" size={14} />
-                                  <span>לאישור כרטיסייה או התאמה למספר שיעורים ניתן לפתוח את מסך הקבלות.</span>
+                                  <span>לאישור כרטיסייה או התאמה למספר אירועים ניתן לפתוח את מסך הקבלות.</span>
                                 </div>
                                 <button
                                   type="button"
@@ -1839,8 +1839,8 @@ export function PerformanceDialog({
                             <Icon name="check-circle" size={14} />
                             <span className="tabular-nums">
                               {isRecurringSelected
-                                ? `השיעור הראשון יסומן כשולם (Sumit) וקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר.`
-                                : `השיעור יסומן כשולם (Sumit), קבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר ולא יישלחו תזכורות תשלום.`}
+                                ? `האירוע הראשון יסומן כשולם (Sumit) וקבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר.`
+                                : `האירוע יסומן כשולם (Sumit), קבלה #${selectedPendingReceipt.doc_number ?? selectedPendingReceipt.doc_id} תיסגר ולא יישלחו תזכורות תשלום.`}
                               {(selectedCustomer.prepaid_lesson_credits ?? 0) > 0
                                 ? " יתרת הכרטיסייה לא תנוצל."
                                 : ""}
@@ -1849,8 +1849,8 @@ export function PerformanceDialog({
                         ) : (
                           <span>
                             {matchingPendingReceipts.length === 1
-                              ? "הקבלה תישאר ממתינה לאישור — השיעור ייקבע ללא שיוך קבלה."
-                              : "הקבלות יישארו ממתינות לאישור — השיעור ייקבע ללא שיוך קבלה."}
+                              ? "הקבלה תישאר ממתינה לאישור — האירוע ייקבע ללא שיוך קבלה."
+                              : "הקבלות יישארו ממתינות לאישור — האירוע ייקבע ללא שיוך קבלה."}
                           </span>
                         )}
                       </div>
@@ -2203,7 +2203,7 @@ export function PerformanceDialog({
                         </div>
                         <span className="field-hint">
                           {isEditingSeriesOnwards
-                            ? "לביטול מופע בודד עברי ל״שיעור זה בלבד״. למחיקת המשך הסדרה השתמשי בכפתור ״מחק שיעור זה ואילך״."
+                            ? "לביטול אירוע בודד עברי ל״מפגש זה בלבד״. למחיקת המשך הסדרה השתמשי בכפתור ״מחק מפגש זה ואילך״."
                             : performance.status === "canceled"
                               ? "האירוע מסומן כמבוטל — ניתן לשחזר או למחוק אותו לצמיתות."
                               : previewStatus === "completed"

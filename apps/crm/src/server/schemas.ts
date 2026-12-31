@@ -285,7 +285,7 @@ export const productSchema = z.object({
         if (!/^\d+$/.test(key)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            message: `משך השיעור לקישור תשלום חייב להיות מספר דקות תקין (${PAYMENT_LINK_DURATION_MIN}–${PAYMENT_LINK_DURATION_MAX})`,
+            message: `משך האירוע לקישור תשלום חייב להיות מספר דקות תקין (${PAYMENT_LINK_DURATION_MIN}–${PAYMENT_LINK_DURATION_MAX})`,
             path: [rawKey],
           });
           continue;
@@ -294,7 +294,7 @@ export const productSchema = z.object({
         if (mins < PAYMENT_LINK_DURATION_MIN || mins > PAYMENT_LINK_DURATION_MAX) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            message: `משך השיעור לקישור תשלום חייב להיות בין ${PAYMENT_LINK_DURATION_MIN} ל-${PAYMENT_LINK_DURATION_MAX} דקות`,
+            message: `משך האירוע לקישור תשלום חייב להיות בין ${PAYMENT_LINK_DURATION_MIN} ל-${PAYMENT_LINK_DURATION_MAX} דקות`,
             path: [rawKey],
           });
           continue;
@@ -401,10 +401,10 @@ export const performanceStatusSchema = z.enum(PERFORMANCE_STATUSES);
 
 export const createPerformanceSchema = z.object({
   customer_id: z.coerce
-    .number({ message: "יש לבחור לקוח או תלמיד" })
+    .number({ message: "יש לבחור לקוח" })
     .int()
-    .positive("יש לבחור לקוח או תלמיד")
-    .describe("Numeric customer/student ID linked to this performance or lesson."),
+    .positive("יש לבחור לקוח")
+    .describe("Numeric customer ID linked to this event."),
   event_date: requiredIsoDateSchema.describe("Event date in YYYY-MM-DD format (required)."),
   event_time: nullableEventTimeSchema
     .optional()
@@ -476,9 +476,9 @@ export const updatePerformanceSchema = z
     customer_id: z.coerce
       .number({ message: "מזהה לקוח לא תקין" })
       .int()
-      .positive("יש לבחור לקוח או תלמיד")
+      .positive("יש לבחור לקוח")
       .optional()
-      .describe("Updated customer/student ID."),
+      .describe("Updated customer ID."),
     event_date: requiredIsoDateSchema
       .optional()
       .describe("Updated event date (YYYY-MM-DD)."),
@@ -573,14 +573,14 @@ export const recurrenceIntervalWeeksSchema = z.coerce
 
 export const createRecurringSeriesSchema = z.object({
   customer_id: z.coerce
-    .number({ message: "יש לבחור תלמיד" })
+    .number({ message: "יש לבחור לקוח" })
     .int()
-    .positive("יש לבחור תלמיד")
-    .describe("Student customer ID."),
+    .positive("יש לבחור לקוח")
+    .describe("Customer ID."),
   product_key: nullableProductKeySchema
     .optional()
-    .describe("Vocal lesson product key (defaults to vocal_lesson if present)."),
-  start_date: requiredIsoDateSchema.describe("First lesson date (YYYY-MM-DD)."),
+    .describe("Service product key (defaults to first lesson product if present)."),
+  start_date: requiredIsoDateSchema.describe("First event date (YYYY-MM-DD)."),
   end_date: nullableIsoDateSchema.optional().describe("Optional last date (YYYY-MM-DD), or null for ongoing."),
   weekday: z.coerce
     .number({ message: "יום בשבוע לא תקין (0-6)" })
@@ -592,16 +592,16 @@ export const createRecurringSeriesSchema = z.object({
   interval_weeks: recurrenceIntervalWeeksSchema
     .default(1)
     .describe("Recurrence interval in weeks: 1 = weekly (default), 2 = every two weeks (biweekly)."),
-  event_time: nullableEventTimeSchema.optional().describe("Recurring lesson time (HH:MM)."),
+  event_time: nullableEventTimeSchema.optional().describe("Recurring event time (HH:MM)."),
   duration_minutes: z.coerce
-    .number({ message: "משך שיעור לא תקין" })
+    .number({ message: "משך אירוע לא תקין" })
     .int()
     .min(15, "משך מינימלי 15 דקות")
     .max(720, "משך מקסימלי 12 שעות")
     .default(45)
-    .describe("Lesson duration in minutes (default 45)."),
-  location: trimmedString.max(255, "המיקום ארוך מדי").default("").describe("Lesson location or Zoom link."),
-  price_ils: nullableAmountSchema.optional().describe("Price per lesson in ILS."),
+    .describe("Event duration in minutes (default 45)."),
+  location: trimmedString.max(255, "המיקום ארוך מדי").default("").describe("Event location or Zoom link."),
+  price_ils: nullableAmountSchema.optional().describe("Price per event in ILS."),
   notes: trimmedString.max(5000, "ההערה ארוכה מדי").default("").describe("Series notes."),
   payment_reminders_enabled: z
     .boolean()
@@ -610,19 +610,19 @@ export const createRecurringSeriesSchema = z.object({
   payment_reminder_before_enabled: z
     .boolean()
     .optional()
-    .describe("Enable day-before unpaid payment reminder (defaults to false for trusted students, true otherwise)."),
+    .describe("Enable day-before unpaid payment reminder (defaults to false for trusted customers, true otherwise)."),
   payment_reminder_after_enabled: z
     .boolean()
     .optional()
     .describe("Enable day-after unpaid payment reminder (defaults to true)."),
   payment_terms: paymentTermsSchema
     .optional()
-    .describe("Payment terms applied to each lesson in the series ('same_day', 'end_of_month', 'net_30', 'net_45', 'net_60')."),
-  activate_customer: z.boolean().default(true).describe("Mark student as active."),
+    .describe("Payment terms applied to each event in the series ('same_day', 'end_of_month', 'net_30', 'net_45', 'net_60')."),
+  activate_customer: z.boolean().default(true).describe("Mark customer as active."),
   settle_sumit_doc_id: nullableSumitDocIdSchema
     .optional()
     .describe(
-      "Optional pending Sumit receipt doc_id to settle and correlate with the first scheduled lesson in this recurring series. Pass null to skip settling any pending receipt.",
+      "Optional pending Sumit receipt doc_id to settle and correlate with the first scheduled event in this recurring series. Pass null to skip settling any pending receipt.",
     ),
 });
 
@@ -643,7 +643,7 @@ export const updateRecurringSeriesFromDateSchema = z.object({
     .describe("Optional new recurrence interval in weeks from this date onward (1 = weekly, 2 = biweekly)."),
   event_time: nullableEventTimeSchema.optional(),
   duration_minutes: z.coerce
-    .number({ message: "משך שיעור לא תקין" })
+    .number({ message: "משך אירוע לא תקין" })
     .int()
     .min(15, "משך מינימלי 15 דקות")
     .max(720, "משך מקסימלי 12 שעות")
@@ -719,19 +719,19 @@ export const resolveSumitReceiptSchema = z.object({
     message: "פעולה לא תקינה לטיפול בקבלה",
   }),
   customer_id: z.coerce
-    .number({ message: "מזהה לקוח/תלמיד לא תקין" })
+    .number({ message: "מזהה לקוח לא תקין" })
     .int()
-    .positive("מזהה לקוח/תלמיד לא תקין")
+    .positive("מזהה לקוח לא תקין")
     .nullable()
     .optional(),
   performance_ids: z
     .array(z.coerce.number({ message: "מזהה אירוע לא תקין" }).int().positive("מזהה אירוע לא תקין"))
     .default([]),
   bundle_lesson_count: z.coerce
-    .number({ message: "מספר שיעורים בכרטיסייה חייב להיות בין 1 ל-100" })
-    .int("מספר שיעורים בכרטיסייה חייב להיות מספר שלם")
-    .min(1, "מספר שיעורים בכרטיסייה חייב להיות לפחות 1")
-    .max(100, "מספר שיעורים בכרטיסייה לא יכול לעלות על 100")
+    .number({ message: "מספר אירועים בכרטיסייה חייב להיות בין 1 ל-100" })
+    .int("מספר אירועים בכרטיסייה חייב להיות מספר שלם")
+    .min(1, "מספר אירועים בכרטיסייה חייב להיות לפחות 1")
+    .max(100, "מספר אירועים בכרטיסייה לא יכול לעלות על 100")
     .nullable()
     .optional(),
   sheet_title: trimmedString.max(255, "תיאור השורה ארוך מדי (עד 255 תווים)").optional(),
@@ -756,13 +756,13 @@ export const createManualReceiptSchema = z.object({
     .preprocess(
       (val) => (val === "" || val === null || val === undefined ? null : val),
       z.coerce
-        .number({ message: "מזהה לקוח/תלמיד לא תקין" })
+        .number({ message: "מזהה לקוח לא תקין" })
         .int()
-        .positive("מזהה לקוח/תלמיד לא תקין")
+        .positive("מזהה לקוח לא תקין")
         .nullable(),
     )
     .optional()
-    .describe("Optional CRM customer/student ID."),
+    .describe("Optional CRM customer ID."),
   customer_name: trimmedString
     .max(255, "שם הלקוח ארוך מדי")
     .default("")
@@ -797,19 +797,19 @@ export const createManualReceiptSchema = z.object({
   performance_ids: z
     .array(z.coerce.number({ message: "מזהה אירוע לא תקין" }).int().positive("מזהה אירוע לא תקין"))
     .default([])
-    .describe("Event/lesson IDs to mark paid when action is 'match_events' or 'prepaid_bundle'."),
+    .describe("Event IDs to mark paid when action is 'match_events' or 'prepaid_bundle'."),
   bundle_lesson_count: z
     .preprocess(
       (val) => (val === "" || val === null || val === undefined ? null : val),
       z.coerce
-        .number({ message: "מספר שיעורים בכרטיסייה חייב להיות בין 1 ל-100" })
-        .int("מספר שיעורים בכרטיסייה חייב להיות מספר שלם")
-        .min(1, "מספר שיעורים בכרטיסייה חייב להיות לפחות 1")
-        .max(100, "מספר שיעורים בכרטיסייה לא יכול לעלות על 100")
+        .number({ message: "מספר אירועים בכרטיסייה חייב להיות בין 1 ל-100" })
+        .int("מספר אירועים בכרטיסייה חייב להיות מספר שלם")
+        .min(1, "מספר אירועים בכרטיסייה חייב להיות לפחות 1")
+        .max(100, "מספר אירועים בכרטיסייה לא יכול לעלות על 100")
         .nullable(),
     )
     .optional()
-    .describe("Total lesson count in the prepaid bundle when action is 'prepaid_bundle'."),
+    .describe("Total event count in the prepaid bundle when action is 'prepaid_bundle'."),
   sheet_title: trimmedString
     .max(255, "תיאור השורה ארוך מדי (עד 255 תווים)")
     .optional()
@@ -830,13 +830,13 @@ export const suggestManualReceiptSchema = z.object({
     .preprocess(
       (val) => (val === "" || val === null || val === undefined ? null : val),
       z.coerce
-        .number({ message: "מזהה לקוח/תלמיד לא תקין" })
+        .number({ message: "מזהה לקוח לא תקין" })
         .int()
-        .positive("מזהה לקוח/תלמיד לא תקין")
+        .positive("מזהה לקוח לא תקין")
         .nullable(),
     )
     .optional()
-    .describe("Optional CRM customer/student ID."),
+    .describe("Optional CRM customer ID."),
   customer_name: trimmedString
     .max(255, "שם הלקוח ארוך מדי")
     .default("")
@@ -852,9 +852,9 @@ export const suggestManualReceiptSchema = z.object({
 
 export const approveCalendarLessonImportSchema = z.object({
   customer_id: z.coerce
-    .number({ message: "יש לבחור תלמיד/ה" })
+    .number({ message: "יש לבחור לקוח" })
     .int()
-    .positive("יש לבחור תלמיד/ה"),
+    .positive("יש לבחור לקוח"),
   product_key: nullableProductKeySchema.optional(),
   event_date: requiredIsoDateSchema,
   event_time: z.preprocess(

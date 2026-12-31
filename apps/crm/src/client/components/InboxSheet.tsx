@@ -195,7 +195,7 @@ export function InboxSheet({
                     ? "קבלה אחת ממתינה לאישור"
                     : `${pendingSumitReceipts.length} קבלות ממתינות לאישור`}
                 </strong>
-                <span>התאמה ושיוך לשיעורים והופעות</span>
+                <span>התאמה ושיוך לאירועים</span>
               </div>
               <button
                 type="button"
@@ -218,8 +218,8 @@ export function InboxSheet({
               <div className="inbox-action-main">
                 <strong>
                   {pendingCalendarLessons.length === 1
-                    ? "שיעור אחד מיומן Google להשלמה"
-                    : `${pendingCalendarLessons.length} שיעורים מיומן Google להשלמה`}
+                    ? "אירוע אחד מיומן Google להשלמה"
+                    : `${pendingCalendarLessons.length} אירועים מיומן Google להשלמה`}
                 </strong>
                 <span>{pendingCalendarLessons[0]?.event_summary}</span>
               </div>
@@ -231,7 +231,7 @@ export function InboxSheet({
                   onOpenCalendarLessons();
                 }}
               >
-                השלם וצור שיעור
+                השלם וצור אירוע
               </button>
             </div>
           )}
@@ -275,7 +275,7 @@ export function InboxSheet({
                               onOpenCalendarLessons();
                             }}
                           >
-                            תקן וצור שיעור
+                            תקן וצור אירוע
                           </button>
                         )}
                         {(n.kind === "sumit_review" || n.kind === "sumit_refund") && (
@@ -311,7 +311,7 @@ export function InboxSheet({
                 <Icon name="check-circle" size={24} />
               </span>
               <strong>הכל מטופל</strong>
-              <span>אין כרגע קבלות ממתינות, שיעורים להשלמה או התראות פתוחות.</span>
+              <span>אין כרגע קבלות ממתינות, אירועים להשלמה או התראות פתוחות.</span>
             </div>
           )}
 
@@ -339,7 +339,7 @@ export function InboxSheet({
                 }}
               >
                 <Icon name="calendar" size={16} />
-                <span>שיעורים מיומן Google</span>
+                <span>אירועים מיומן Google</span>
                 <Icon name="chevron-left" size={15} />
               </button>
             )}

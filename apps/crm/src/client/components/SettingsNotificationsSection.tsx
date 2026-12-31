@@ -425,7 +425,7 @@ export function SettingsNotificationsSection({
         <div>
           <h2 id={`${baseId}-heading`}>התראות לנייד ולמחשב</h2>
           <p className="settings-section-sub">
-            קבלי התראות ממוקדות בזמן אמת ולפני הופעות ושיעורים — עם הגדרות נפרדות לכל מכשיר.
+            קבלי התראות ממוקדות בזמן אמת ולפני אירועים — עם הגדרות נפרדות לכל מכשיר.
           </p>
         </div>
       </div>
@@ -438,7 +438,7 @@ export function SettingsNotificationsSection({
             <p className="settings-card-desc">
               {isDeviceSubscribed
                 ? "מכשיר זה מקבל התראות מהמערכת לפי ההעדפות שהוגדרו עבורו למטה."
-                : "הפעילי התראות במכשיר זה כדי לא לפספס שיחות מעקב, הופעות, שיעורים וקבלות."}
+                : "הפעילי התראות במכשיר זה כדי לא לפספס שיחות מעקב, אירועים וקבלות."}
             </p>
           </div>
           <span
@@ -647,7 +647,7 @@ export function SettingsNotificationsSection({
                     תדריך בוקר יומי
                   </label>
                   <p className="push-rule-desc">
-                    סיכום אחד בבוקר של הופעות ושיעורים להיום, שיחות מעקב להיום ובאיחור ופריטים
+                    סיכום אחד בבוקר של אירועים להיום, שיחות מעקב להיום ובאיחור ופריטים
                     שממתינים לאישור (נשלח רק כשיש משימות).
                   </p>
                   {prefs.morning_digest_enabled && (
@@ -687,14 +687,14 @@ export function SettingsNotificationsSection({
                 />
               </div>
 
-              {/* 2. Upcoming Performance / Lesson Reminder */}
+              {/* 2. Upcoming Event Reminder */}
               <div className="push-rule-row">
                 <div className="push-rule-main">
                   <label htmlFor={`${baseId}-upcoming`} className="push-rule-label">
-                    תזכורת לפני הופעה או שיעור
+                    תזכורת לפני אירוע
                   </label>
                   <p className="push-rule-desc">
-                    התראה לפני תחילת הופעה או שיעור מתוכנן — כולל שעה, שם לקוח, מיקום והאם כבר
+                    התראה לפני תחילת אירוע מתוכנן — כולל שעה, שם לקוח, מיקום והאם כבר
                     שולם.
                   </p>
                   {prefs.upcoming_event_enabled && (
@@ -723,7 +723,7 @@ export function SettingsNotificationsSection({
                 <SwitchInput
                   id={`${baseId}-upcoming`}
                   checked={prefs.upcoming_event_enabled}
-                  ariaLabel="תזכורת לפני הופעה או שיעור"
+                  ariaLabel="תזכורת לפני אירוע"
                   onChange={(checked) =>
                     setPrefs((prev) => ({ ...prev, upcoming_event_enabled: checked }))
                   }
@@ -805,7 +805,7 @@ export function SettingsNotificationsSection({
                     יומן Google, מעקבים ידניים ושגיאות
                   </label>
                   <p className="push-rule-desc">
-                    התראה מיידית כששיעור חדש מיומן Google דורש השלמה, כששינוי לאירוע מוגן נחסם,
+                    התראה מיידית כשאירוע חדש מיומן Google דורש השלמה, כששינוי לאירוע מוגן נחסם,
                     כשמגיע זמן מעקב ידני (ללקוח ללא מייל) או במקרה של שגיאת מייל/סנכרון.
                   </p>
                 </div>
@@ -865,7 +865,7 @@ export function SettingsNotificationsSection({
             <Icon name="bell" size={16} />
             <span>
               הפעילי התראות במכשיר זה כדי לבחור אילו סוגי התראות (תדריך בוקר, תזכורות לפני
-              הופעות ושיעורים, תזכורות תשלום, קבלות Sumit ויומן) יישלחו אליו.
+              אירועים, תזכורות תשלום, קבלות Sumit ויומן) יישלחו אליו.
             </span>
           </div>
         </div>

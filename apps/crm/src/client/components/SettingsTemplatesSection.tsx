@@ -49,16 +49,16 @@ const TEMPLATE_ITEMS: ReadonlyArray<TemplateDescriptor> = [
     id: "payment_link",
     shortLabel: "קישור תשלום",
     title: "תבנית וואטסאפ לשליחת קישור תשלום",
-    description: "נפתחת בעת שליחת קישור תשלום Sumit לאחר קביעת שיעור או הופעה.",
+    description: "נפתחת בעת שליחת קישור תשלום Sumit לאחר קביעת אירוע.",
     channel: "whatsapp",
-    sampleContext: "דנה כהן · שיעור פיתוח קול",
+    sampleContext: "דנה כהן · קישור תשלום",
     variables: PAYMENT_TEMPLATE_VARIABLES,
   },
   {
     id: "payment_before",
     shortLabel: "תזכורת יום לפני",
     title: "תבנית תזכורת תשלום – יום לפני",
-    description: "הודעת תזכורת ידידותית יום לפני שיעור או הופעה שטרם שולמו.",
+    description: "הודעת תזכורת ידידותית יום לפני אירוע שטרם שולם.",
     channel: "whatsapp",
     sampleContext: "דנה כהן · מחר ב-17:00",
     variables: PAYMENT_TEMPLATE_VARIABLES,
@@ -67,7 +67,7 @@ const TEMPLATE_ITEMS: ReadonlyArray<TemplateDescriptor> = [
     id: "payment_after",
     shortLabel: "תזכורת יום אחרי",
     title: "תבנית תזכורת תשלום – יום אחרי",
-    description: "תזכורת עדינה להסדרת תשלום יום אחרי שיעור או הופעה.",
+    description: "תזכורת עדינה להסדרת תשלום יום אחרי אירוע.",
     channel: "whatsapp",
     sampleContext: "דנה כהן · יום אחרי",
     variables: PAYMENT_TEMPLATE_VARIABLES,
@@ -162,7 +162,6 @@ export function SettingsTemplatesSection({
   };
 
   const sampleProduct = products.find((p) => p.key !== "general") ?? products[0] ?? null;
-  const sampleLesson = products.find((p) => p.kind === "lesson") ?? sampleProduct;
 
   const sampleLinksList = (sampleProduct?.videos ?? [])
     .filter(Boolean)
@@ -184,12 +183,12 @@ export function SettingsTemplatesSection({
     sender_name: general.sender_name.trim() || "שם השולח",
   };
 
-  const samplePrice = sampleLesson?.default_price_ils ?? 180;
+  const samplePrice = sampleProduct?.default_price_ils ?? 180;
   const samplePaymentUrl =
-    sampleLesson?.payment_link?.trim() || "https://app.sumit.co.il/pay/example";
+    sampleProduct?.payment_link?.trim() || "https://app.sumit.co.il/pay/example";
   const paymentSampleVars: Record<string, string> = {
     first_name: "דנה",
-    event_title: sampleLesson?.title || "שיעור פיתוח קול",
+    event_title: sampleProduct?.title || "שם האירוע",
     event_date: "12/05/2026",
     event_time_part: " בשעה 17:00",
     price_part: `סכום לתשלום: ₪${samplePrice}\n`,

@@ -74,7 +74,7 @@ export interface PushStorePort {
     from?: string;
     to?: string;
     status?: "scheduled" | "completed" | "canceled";
-    paymentStatus?: "unpaid" | "paid" | "waived";
+    paymentStatus?: "unpaid" | "paid";
   }): Promise<Performance[]>;
   listSumitReceipts(status?: SumitReceiptRecord["status"]): Promise<SumitReceiptRecord[]>;
   listCalendarLessonImports(

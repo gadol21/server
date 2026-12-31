@@ -155,11 +155,9 @@ export interface InstallmentSummary {
   hasInstallments: boolean;
   totalCount: number;
   paidCount: number;
-  waivedCount: number;
   unpaidCount: number;
   totalAmountIls: number;
   paidAmountIls: number;
-  waivedAmountIls: number;
   unpaidAmountIls: number;
   overdueAmountIls: number;
   overdueCount: number;
@@ -183,11 +181,9 @@ export function getInstallmentSummary(
       hasInstallments: false,
       totalCount: 0,
       paidCount: 0,
-      waivedCount: 0,
       unpaidCount: 0,
       totalAmountIls: 0,
       paidAmountIls: 0,
-      waivedAmountIls: 0,
       unpaidAmountIls: 0,
       overdueAmountIls: 0,
       overdueCount: 0,
@@ -198,11 +194,9 @@ export function getInstallmentSummary(
   }
 
   let paidCount = 0;
-  let waivedCount = 0;
   let unpaidCount = 0;
   let totalAgorot = 0;
   let paidAgorot = 0;
-  let waivedAgorot = 0;
   let unpaidAgorot = 0;
   let overdueAgorot = 0;
   let nextUnpaidInstallment: PaymentInstallment | null = null;
@@ -214,9 +208,6 @@ export function getInstallmentSummary(
     if (inst.payment_status === "paid") {
       paidCount += 1;
       paidAgorot += ag;
-    } else if (inst.payment_status === "waived") {
-      waivedCount += 1;
-      waivedAgorot += ag;
     } else {
       unpaidCount += 1;
       unpaidAgorot += ag;
@@ -238,15 +229,13 @@ export function getInstallmentSummary(
     hasInstallments: true,
     totalCount: raw.length,
     paidCount,
-    waivedCount,
     unpaidCount,
     totalAmountIls: fromAgorot(totalAgorot),
     paidAmountIls: fromAgorot(paidAgorot),
-    waivedAmountIls: fromAgorot(waivedAgorot),
     unpaidAmountIls: fromAgorot(unpaidAgorot),
     overdueAmountIls: fromAgorot(overdueAgorot),
     overdueCount: overdueInstallments.length,
-    isPartiallyPaid: unpaidCount > 0 && (paidCount > 0 || waivedCount > 0),
+    isPartiallyPaid: unpaidCount > 0 && paidCount > 0,
     nextUnpaidInstallment,
     overdueInstallments,
   };
@@ -273,7 +262,7 @@ export function deriveAggregatePaymentFromInstallments(
       sumit_doc_number: null,
     };
   }
-  const hasUnpaid = installments.some((i) => i.payment_status === "unpaid");
+  const hasUnpaid = installments.some((i) => i.payment_status !== "paid");
   if (hasUnpaid) {
     return {
       payment_status: "unpaid",
@@ -284,15 +273,6 @@ export function deriveAggregatePaymentFromInstallments(
     };
   }
   const paidItems = installments.filter((i) => i.payment_status === "paid");
-  if (paidItems.length === 0) {
-    return {
-      payment_status: "waived",
-      payment_source: "none",
-      paid_at: null,
-      sumit_doc_id: null,
-      sumit_doc_number: null,
-    };
-  }
   const paidDates = paidItems
     .map((i) => i.paid_at)
     .filter((d): d is string => Boolean(d))

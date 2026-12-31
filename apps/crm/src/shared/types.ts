@@ -94,7 +94,7 @@ export type EventKind = (typeof EVENT_KINDS)[number];
 export const PERFORMANCE_STATUSES = ["scheduled", "completed", "canceled"] as const;
 export type PerformanceStatus = (typeof PERFORMANCE_STATUSES)[number];
 
-export const PAYMENT_STATUSES = ["unpaid", "paid", "waived"] as const;
+export const PAYMENT_STATUSES = ["unpaid", "paid"] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const PAYMENT_SOURCES = ["none", "sumit", "manual", "manual_cash", "bundle"] as const;
@@ -134,6 +134,11 @@ export interface PaymentInstallment {
   reminder_after_sent_at: string | null;
   reminder_dismissed_at: string | null;
   reminder_snoozed_until: string | null;
+  sheet_synced_at?: string | null;
+  sheet_row_tab?: string | null;
+  sheet_row_customer?: string | null;
+  sheet_row_date?: string | null;
+  sheet_row_title?: string | null;
 }
 
 export interface PaymentInstallmentInput {

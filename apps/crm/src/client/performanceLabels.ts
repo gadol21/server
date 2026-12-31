@@ -86,7 +86,6 @@ export const PAYMENT_STATUS_META: Record<
 > = {
   unpaid: { label: "טרם שולם", toneClass: "pay-tone-unpaid" },
   paid: { label: "שולם", toneClass: "pay-tone-paid" },
-  waived: { label: "פטור", toneClass: "pay-tone-waived" },
 };
 
 export const PAYMENT_SOURCE_LABELS: Record<PaymentSource, string> = {

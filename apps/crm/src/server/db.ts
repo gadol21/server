@@ -292,6 +292,11 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     reminder_after_sent_at VARCHAR(32) NULL,
     reminder_dismissed_at VARCHAR(32) NULL,
     reminder_snoozed_until VARCHAR(20) NULL,
+    sheet_synced_at VARCHAR(32) NULL,
+    sheet_row_tab VARCHAR(32) NULL,
+    sheet_row_customer VARCHAR(255) NULL,
+    sheet_row_date VARCHAR(32) NULL,
+    sheet_row_title VARCHAR(255) NULL,
     created_at VARCHAR(32) NOT NULL,
     updated_at VARCHAR(32) NULL,
     INDEX idx_perf_installments_perf (performance_id, due_date, id),
@@ -678,6 +683,11 @@ interface PerformanceInstallmentRow extends RowDataPacket {
   reminder_after_sent_at: string | null;
   reminder_dismissed_at: string | null;
   reminder_snoozed_until: string | null;
+  sheet_synced_at: string | null;
+  sheet_row_tab: string | null;
+  sheet_row_customer: string | null;
+  sheet_row_date: string | null;
+  sheet_row_title: string | null;
   created_at: string;
   updated_at: string | null;
 }
@@ -956,8 +966,7 @@ function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
 }
 
 function rowToInstallment(row: PerformanceInstallmentRow): PaymentInstallment {
-  const paymentStatus: PaymentStatus =
-    row.payment_status === "paid" || row.payment_status === "waived" ? row.payment_status : "unpaid";
+  const paymentStatus: PaymentStatus = row.payment_status === "paid" ? "paid" : "unpaid";
   const paymentSource: PaymentSource =
     row.payment_source === "sumit" ||
     row.payment_source === "manual" ||
@@ -983,13 +992,17 @@ function rowToInstallment(row: PerformanceInstallmentRow): PaymentInstallment {
     reminder_after_sent_at: row.reminder_after_sent_at ?? null,
     reminder_dismissed_at: row.reminder_dismissed_at ?? null,
     reminder_snoozed_until: row.reminder_snoozed_until ?? null,
+    sheet_synced_at: row.sheet_synced_at ?? null,
+    sheet_row_tab: row.sheet_row_tab ?? null,
+    sheet_row_customer: row.sheet_row_customer ?? null,
+    sheet_row_date: row.sheet_row_date ?? null,
+    sheet_row_title: row.sheet_row_title ?? null,
   };
 }
 
 function rowToPerformance(row: PerformanceRow): Performance {
   const eventKind: EventKind = row.event_kind === "lesson" ? "lesson" : "performance";
-  const paymentStatus: PaymentStatus =
-    row.payment_status === "paid" || row.payment_status === "waived" ? row.payment_status : "unpaid";
+  const paymentStatus: PaymentStatus = row.payment_status === "paid" ? "paid" : "unpaid";
   const paymentSource: PaymentSource =
     row.payment_source === "sumit" ||
     row.payment_source === "manual" ||
@@ -1677,6 +1690,16 @@ export class CrmStore {
     }
   }
 
+  private async ensurePerformanceInstallmentColumns(): Promise<void> {
+    await this.ensureColumns("performance_payment_installments", [
+      ["sheet_synced_at", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_synced_at VARCHAR(32) NULL"],
+      ["sheet_row_tab", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_tab VARCHAR(32) NULL"],
+      ["sheet_row_customer", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_customer VARCHAR(255) NULL"],
+      ["sheet_row_date", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_date VARCHAR(32) NULL"],
+      ["sheet_row_title", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
+    ]);
+  }
+
   private async ensureRecurringSeriesColumns(): Promise<void> {
     const existing = await this.ensureColumns("recurring_lesson_series", [
       ["payment_terms", "ALTER TABLE recurring_lesson_series ADD COLUMN payment_terms VARCHAR(32) NOT NULL DEFAULT 'same_day'"],
@@ -1883,6 +1906,7 @@ export class CrmStore {
     await this.ensureProductColumns();
     await this.ensureSettingsColumns();
     await this.ensurePerformanceColumns();
+    await this.ensurePerformanceInstallmentColumns();
     await this.ensureRecurringSeriesColumns();
     await this.ensureGoogleCalendarSyncStateColumns();
     await this.ensureSumitReceiptColumns();
@@ -2889,7 +2913,7 @@ export class CrmStore {
           throw new ApiError("לא ניתן לשייך קבלה לאירוע מבוטל", 400);
         }
         if (paymentStatus !== "unpaid") {
-          throw new ApiError("האירוע כבר מסומן כשולם או פטור – לא ניתן לשייך קבלה", 409);
+          throw new ApiError("האירוע כבר מסומן כשולם – לא ניתן לשייך קבלה", 409);
         }
         lockedReceipt = await this.lockPendingReceiptForLessonSettlement(
           data.settle_sumit_doc_id,
@@ -3154,6 +3178,36 @@ export class CrmStore {
             throw new ApiError("סכום התשלומים המפוצלים חייב להיות שווה בדיוק למחיר האירוע", 400);
           }
         }
+        if (shouldSyncInstallments && existing.payment_terms === "installments") {
+          const existingPaid = (existing.payment_installments ?? []).filter(
+            (i) => i.payment_status === "paid",
+          );
+          for (const paidInst of existingPaid) {
+            const kept = installmentsToSync.find((item) => item.id === paidInst.id);
+            if (!kept) {
+              throw new ApiError(
+                "לא ניתן למחוק תשלום שכבר סומן כשולם — יש להחזיר אותו תחילה לטרם שולם",
+                409,
+              );
+            }
+            if (Math.abs(kept.amount_ils - paidInst.amount_ils) > 0.005) {
+              throw new ApiError(
+                "לא ניתן לשנות סכום של תשלום שכבר סומן כשולם — יש להחזיר אותו תחילה לטרם שולם",
+                409,
+              );
+            }
+          }
+        }
+      } else if (existing.payment_terms === "installments") {
+        const hasPaidInstallment = (existing.payment_installments ?? []).some(
+          (i) => i.payment_status === "paid",
+        );
+        if (hasPaidInstallment) {
+          throw new ApiError(
+            "לא ניתן לבטל פיצול תשלומים לאחר שחלק מהתשלומים כבר סומנו כשולמו — יש להחזיר אותם תחילה לטרם שולם",
+            409,
+          );
+        }
       }
 
       if (data.payment_terms !== undefined) {
@@ -3222,7 +3276,7 @@ export class CrmStore {
         if (data.payment_reminder_snoozed_until !== undefined) {
           updates.push("payment_reminder_snoozed_until = ?");
           values.push(data.payment_reminder_snoozed_until);
-        } else if (data.payment_status === "paid" || data.payment_status === "waived") {
+        } else if (data.payment_status === "paid") {
           updates.push("payment_reminder_snoozed_until = ?");
           values.push(null);
         }
@@ -3282,15 +3336,7 @@ export class CrmStore {
                   sumit_doc_id: existing.sumit_doc_id ?? null,
                   sumit_doc_number: existing.sumit_doc_number ?? null,
                 }
-              : existing.payment_terms !== "installments" && existing.payment_status === "waived"
-                ? {
-                    payment_status: "waived",
-                    payment_source: "none",
-                    paid_at: null,
-                    sumit_doc_id: null,
-                    sumit_doc_number: null,
-                  }
-                : undefined,
+              : undefined,
           );
           const agg = deriveAggregatePaymentFromInstallments(synced);
           await conn.execute(
@@ -3965,7 +4011,6 @@ export class CrmStore {
     const q = conn ?? this.pool;
     const updatedAt = nowIso(this.tz);
     if (data.clear_payment_links || data.payment_status !== "paid") {
-      const clearSnooze = data.payment_status === "waived";
       await q.execute(
         `UPDATE performances
          SET payment_status = ?,
@@ -3974,7 +4019,6 @@ export class CrmStore {
              sumit_doc_id = NULL,
              sumit_doc_number = NULL,
              sheet_consolidated_by_doc_id = NULL,
-             ${clearSnooze ? "payment_reminder_snoozed_until = NULL," : ""}
              updated_at = ?
          WHERE id = ?`,
         [data.payment_status, data.payment_source, data.paid_at, updatedAt, performanceId],
@@ -3989,19 +4033,6 @@ export class CrmStore {
                sumit_doc_number = NULL,
                updated_at = ?
            WHERE performance_id = ?`,
-          [updatedAt, performanceId],
-        );
-      } else if (data.payment_status === "waived") {
-        await q.execute(
-          `UPDATE performance_payment_installments
-           SET payment_status = 'waived',
-               payment_source = 'none',
-               paid_at = NULL,
-               sumit_doc_id = NULL,
-               sumit_doc_number = NULL,
-               reminder_snoozed_until = NULL,
-               updated_at = ?
-           WHERE performance_id = ? AND payment_status = 'unpaid'`,
           [updatedAt, performanceId],
         );
       } else if (data.payment_status === "paid") {
@@ -4088,7 +4119,6 @@ export class CrmStore {
     }
 
     if (data.clear_payment_links || data.payment_status !== "paid") {
-      const clearSnooze = data.payment_status === "waived";
       await q.execute(
         `UPDATE performance_payment_installments
          SET payment_status = ?,
@@ -4096,7 +4126,6 @@ export class CrmStore {
              paid_at = ?,
              sumit_doc_id = NULL,
              sumit_doc_number = NULL,
-             ${clearSnooze ? "reminder_snoozed_until = NULL," : ""}
              updated_at = ?
          WHERE id = ? AND performance_id = ?`,
         [data.payment_status, data.payment_source, data.paid_at, updatedAt, installmentId, performanceId],
@@ -4320,8 +4349,39 @@ export class CrmStore {
     );
   }
 
+  async updateInstallmentSheetSync(
+    installmentId: number,
+    sync: {
+      sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
+      sheet_row_customer: string | null;
+      sheet_row_date: string | null;
+      sheet_row_title: string | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute(
+      `UPDATE performance_payment_installments
+       SET sheet_synced_at = ?,
+           sheet_row_tab = ?,
+           sheet_row_customer = ?,
+           sheet_row_date = ?,
+           sheet_row_title = ?
+       WHERE id = ?`,
+      [
+        sync.sheet_synced_at,
+        sync.sheet_row_tab ?? null,
+        sync.sheet_row_customer,
+        sync.sheet_row_date,
+        sync.sheet_row_title,
+        installmentId,
+      ],
+    );
+  }
+
   /**
-   * Lists non-canceled events eligible to have their initial "טרם" row added to the Income Sheet:
+   * Lists non-canceled events eligible to have their initial "טרם" row(s) added to the Income Sheet:
    * performances & ad-hoc lessons immediately, and repeating series lessons within the rolling window (7 days).
    */
   async listEventsDueForSheetSync(rollingWindowEndIso: string): Promise<Performance[]> {
@@ -4337,13 +4397,24 @@ export class CrmStore {
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.status != 'canceled'
          AND p.payment_status = 'unpaid'
-         AND p.sheet_synced_at IS NULL
          AND p.sheet_consolidated_by_doc_id IS NULL
          AND (p.series_id IS NULL OR p.event_date <= ?)
+         AND (
+           p.sheet_synced_at IS NULL
+           OR (
+             p.payment_terms = 'installments'
+             AND EXISTS (
+               SELECT 1 FROM performance_payment_installments pi
+               WHERE pi.performance_id = p.id
+                 AND pi.payment_status = 'unpaid'
+                 AND pi.sheet_synced_at IS NULL
+             )
+           )
+         )
        ORDER BY p.event_date ASC, p.id ASC`,
       [rollingWindowEndIso],
     );
-    return rows.map(rowToPerformance);
+    return this.attachInstallmentsToPerformances(rows.map(rowToPerformance));
   }
 
   async updatePerformanceGoogleSync(

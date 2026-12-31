@@ -31,6 +31,7 @@ import type {
   MessageLogEntry,
   NotificationItem,
   NotificationKind,
+  PaymentInstallment,
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
   PaymentSource,
@@ -80,6 +81,7 @@ import {
   type GoogleCalendarRemoteEvent,
 } from "./googleCalendar.js";
 import {
+  buildInstallmentSheetTitle,
   buildSheetRowDescriptor,
   NoopIncomeSheetClient,
   type IncomeSheetClient,
@@ -160,6 +162,7 @@ export type CrmStorePort = Pick<
   | "dismissPerformanceReminder"
   | "snoozePerformanceReminder"
   | "updatePerformanceSheetSync"
+  | "updateInstallmentSheetSync"
   | "listEventsDueForSheetSync"
   | "updatePerformanceGoogleSync"
   | "markCustomerPerformancesCalendarStale"
@@ -651,10 +654,7 @@ export class CrmService {
         this.store.listPerformances({ customerId: id }),
       ]);
       if (this.incomeSheet.enabled) {
-        unpaidLocators = perfs
-          .filter((p) => (p.payment_status ?? "unpaid") === "unpaid")
-          .map((p) => this.locatorOf(p, cfg))
-          .filter((l): l is SheetRowLocator => l !== null);
+        unpaidLocators = perfs.flatMap((p) => this.unpaidLocatorsOf(p, cfg));
       }
       if (this.googleCalendar.enabled) {
         calendarEventIds = perfs
@@ -801,6 +801,59 @@ export class CrmService {
     return warning;
   }
 
+  private isInstallmentEvent(p: Performance): boolean {
+    return p.payment_terms === "installments" && (p.payment_installments?.length ?? 0) > 0;
+  }
+
+  private installmentUnpaidTab(p: Performance, inst: PaymentInstallment): string {
+    return (
+      extractSheetYear(inst.due_date) ||
+      extractSheetYear(p.event_date) ||
+      todayIso(this.store.tz).slice(0, 4)
+    );
+  }
+
+  private installmentLocatorOf(
+    p: Performance,
+    inst: PaymentInstallment,
+    index: number,
+    total: number,
+    cfg: RuntimeConfig,
+  ): SheetRowLocator | null {
+    if (!inst.sheet_synced_at) return null;
+    const desc = buildSheetRowDescriptor(p, cfg);
+    const tab =
+      inst.sheet_row_tab ||
+      extractSheetYear(inst.paid_at) ||
+      extractSheetYear(inst.due_date) ||
+      desc.year ||
+      todayIso(this.store.tz).slice(0, 4);
+    return {
+      tab,
+      customer: inst.sheet_row_customer || desc.customer,
+      date: inst.sheet_row_date || desc.date,
+      title: inst.sheet_row_title || buildInstallmentSheetTitle(desc.title, inst, index, total),
+      strictTitle: true,
+    };
+  }
+
+  private unpaidLocatorsOf(p: Performance, cfg: RuntimeConfig): SheetRowLocator[] {
+    if (this.isInstallmentEvent(p)) {
+      const insts = p.payment_installments ?? [];
+      const out: SheetRowLocator[] = [];
+      for (let i = 0; i < insts.length; i += 1) {
+        const inst = insts[i]!;
+        if (inst.payment_status !== "unpaid") continue;
+        const loc = this.installmentLocatorOf(p, inst, i, insts.length, cfg);
+        if (loc) out.push(loc);
+      }
+      return out;
+    }
+    if ((p.payment_status ?? "unpaid") !== "unpaid") return [];
+    const loc = this.locatorOf(p, cfg);
+    return loc ? [loc] : [];
+  }
+
   private isEventEligibleForRollingSheetSync(p: Performance): boolean {
     if (p.status === "canceled" || (p.payment_status ?? "unpaid") !== "unpaid") return false;
     if (p.sheet_consolidated_by_doc_id) return false;
@@ -811,6 +864,7 @@ export class CrmService {
 
   private locatorOf(p: Performance, cfg: RuntimeConfig): SheetRowLocator | null {
     if (!p.sheet_synced_at) return null;
+    if (this.isInstallmentEvent(p) && !p.sheet_row_title && !p.sheet_row_tab) return null;
     const desc = buildSheetRowDescriptor(p, cfg);
     const tab =
       p.sheet_row_tab ||
@@ -829,16 +883,63 @@ export class CrmService {
   private async syncNewUnpaidEventToSheet(p: Performance, cfg: RuntimeConfig): Promise<string | undefined> {
     if (!this.incomeSheet.enabled) return undefined;
     if (!this.isEventEligibleForRollingSheetSync(p)) return undefined;
-    if (p.sheet_synced_at || p.sheet_consolidated_by_doc_id) return undefined;
+    const hasUnsyncedInstallments =
+      this.isInstallmentEvent(p) &&
+      (p.payment_installments ?? []).some(
+        (inst) => inst.payment_status === "unpaid" && !inst.sheet_synced_at,
+      );
+    if ((p.sheet_synced_at && !hasUnsyncedInstallments) || p.sheet_consolidated_by_doc_id) {
+      return undefined;
+    }
     if (this.sheetSyncInFlight.has(p.id)) return undefined;
 
     this.sheetSyncInFlight.add(p.id);
     try {
       // Re-check fresh DB state in case another concurrent path already synced/canceled/paid this event.
       const fresh = await this.store.getPerformance(p.id);
-      if (fresh.sheet_synced_at || !this.isEventEligibleForRollingSheetSync(fresh)) return undefined;
+      if (!this.isEventEligibleForRollingSheetSync(fresh)) return undefined;
 
       const desc = buildSheetRowDescriptor(fresh, cfg);
+      if (this.isInstallmentEvent(fresh)) {
+        const insts = fresh.payment_installments ?? [];
+        const unsynced = insts.some(
+          (inst) => inst.payment_status === "unpaid" && !inst.sheet_synced_at,
+        );
+        if (!unsynced && fresh.sheet_synced_at) return undefined;
+
+        for (let i = 0; i < insts.length; i += 1) {
+          const inst = insts[i]!;
+          if (inst.payment_status !== "unpaid" || inst.sheet_synced_at) continue;
+          const tab = this.installmentUnpaidTab(fresh, inst);
+          const title = buildInstallmentSheetTitle(desc.title, inst, i, insts.length);
+          await this.incomeSheet.appendUnpaidRow({
+            tab,
+            customer: desc.customer,
+            grossAmount: inst.amount_ils,
+            netAmount: inst.amount_ils,
+            title,
+            eventDate: desc.date,
+          });
+          await this.store.updateInstallmentSheetSync(inst.id, {
+            sheet_synced_at: nowIso(this.store.tz),
+            sheet_row_tab: tab,
+            sheet_row_customer: desc.customer,
+            sheet_row_date: desc.date,
+            sheet_row_title: title,
+          });
+        }
+        await this.store.updatePerformanceSheetSync(fresh.id, {
+          sheet_synced_at: nowIso(this.store.tz),
+          sheet_row_tab: null,
+          sheet_row_customer: null,
+          sheet_row_date: null,
+          sheet_row_title: null,
+        });
+        this.sheetSweepBackoffUntilMs = 0;
+        return undefined;
+      }
+
+      if (fresh.sheet_synced_at) return undefined;
       const tab = desc.year || this.resolveYearTab(fresh.event_date);
       await this.incomeSheet.appendUnpaidRow({
         tab,
@@ -948,10 +1049,46 @@ export class CrmService {
     cfg: RuntimeConfig,
   ): Promise<string | undefined> {
     if (!this.incomeSheet.enabled) return undefined;
+    const prevIsInstallments = this.isInstallmentEvent(prev);
+    const nextIsInstallments = this.isInstallmentEvent(next);
     const locator = this.locatorOf(prev, cfg);
 
-    // If an unpaid synced event was canceled, delete its "טרם" row from the Sheet.
+    // If an event was canceled, delete its unpaid "טרם" row(s) from the Sheet (never delete paid rows).
     if (next.status === "canceled") {
+      if (prevIsInstallments) {
+        const unpaidLocators = this.unpaidLocatorsOf(prev, cfg);
+        try {
+          if (unpaidLocators.length > 0) {
+            await this.incomeSheet.deleteMatchingRows(unpaidLocators);
+          }
+          for (const inst of next.payment_installments ?? []) {
+            if (inst.payment_status === "unpaid" && inst.sheet_synced_at) {
+              await this.store.updateInstallmentSheetSync(inst.id, {
+                sheet_synced_at: null,
+                sheet_row_tab: null,
+                sheet_row_customer: null,
+                sheet_row_date: null,
+                sheet_row_title: null,
+              });
+            }
+          }
+          const hasAnyPaid = (next.payment_installments ?? []).some(
+            (i) => i.payment_status === "paid",
+          );
+          if (!hasAnyPaid) {
+            await this.store.updatePerformanceSheetSync(next.id, {
+              sheet_synced_at: null,
+              sheet_row_tab: null,
+              sheet_row_customer: null,
+              sheet_row_date: null,
+              sheet_row_title: null,
+            });
+          }
+        } catch (err) {
+          return this.recordSheetWarning(next.customer_id, `הסרת אירוע מבוטל של ${next.customer_name}`, err);
+        }
+        return undefined;
+      }
       if (locator && (prev.payment_status ?? "unpaid") === "unpaid") {
         try {
           await this.incomeSheet.deleteMatchingRows([locator]);
@@ -971,6 +1108,328 @@ export class CrmService {
 
     const prevPaymentStatus = prev.payment_status ?? "unpaid";
     const nextPaymentStatus = next.payment_status ?? "unpaid";
+
+    // SPLIT: single unpaid event -> multiple installments (1 row -> N rows).
+    if (!prevIsInstallments && nextIsInstallments) {
+      if (prevPaymentStatus === "unpaid" && !next.sheet_consolidated_by_doc_id) {
+        const prevDesc = buildSheetRowDescriptor(prev, cfg);
+        const desc = buildSheetRowDescriptor(next, cfg);
+        const nextInsts = next.payment_installments ?? [];
+        try {
+          for (let i = 0; i < nextInsts.length; i += 1) {
+            const inst = nextInsts[i]!;
+            if (inst.payment_status !== "unpaid") continue;
+            const targetTab = this.installmentUnpaidTab(next, inst);
+            const title = buildInstallmentSheetTitle(desc.title, inst, i, nextInsts.length);
+            const rowInput = {
+              tab: targetTab,
+              customer: desc.customer,
+              grossAmount: inst.amount_ils,
+              netAmount: inst.amount_ils,
+              title,
+              eventDate: desc.date,
+            };
+            let reusedExisting = false;
+            if (i === 0 && locator) {
+              reusedExisting = await this.incomeSheet.updateUnpaidRow(locator, rowInput);
+              if (!reusedExisting) {
+                for (const alt of this.buildFallbackSheetLocators(prev, prevDesc, locator, true)) {
+                  reusedExisting = await this.incomeSheet.updateUnpaidRow(alt, rowInput);
+                  if (reusedExisting) break;
+                }
+              }
+            }
+            if (!reusedExisting) {
+              await this.incomeSheet.appendUnpaidRow(rowInput);
+            }
+            await this.store.updateInstallmentSheetSync(inst.id, {
+              sheet_synced_at: nowIso(this.store.tz),
+              sheet_row_tab: targetTab,
+              sheet_row_customer: desc.customer,
+              sheet_row_date: desc.date,
+              sheet_row_title: title,
+            });
+          }
+          await this.store.updatePerformanceSheetSync(next.id, {
+            sheet_synced_at: nowIso(this.store.tz),
+            sheet_row_tab: null,
+            sheet_row_customer: null,
+            sheet_row_date: null,
+            sheet_row_title: null,
+          });
+        } catch (err) {
+          return this.recordSheetWarning(next.customer_id, `פיצול שורות תשלום של ${next.customer_name}`, err);
+        }
+      }
+      return undefined;
+    }
+
+    // MERGE: split unpaid installments -> single payment term (N rows -> 1 row).
+    if (prevIsInstallments && !nextIsInstallments) {
+      if (nextPaymentStatus === "unpaid" && !next.sheet_consolidated_by_doc_id) {
+        const prevUnpaidLocators = this.unpaidLocatorsOf(prev, cfg);
+        const desc = buildSheetRowDescriptor(next, cfg);
+        const targetTab = desc.year || this.resolveYearTab(next.event_date);
+        const mergedRowInput = {
+          tab: targetTab,
+          customer: desc.customer,
+          grossAmount: desc.amount,
+          netAmount: desc.amount,
+          title: desc.title,
+          eventDate: desc.date,
+        };
+        try {
+          let mergedIntoFirst = false;
+          if (prevUnpaidLocators.length > 0) {
+            mergedIntoFirst = await this.incomeSheet.updateUnpaidRow(
+              prevUnpaidLocators[0]!,
+              mergedRowInput,
+            );
+          }
+          if (!mergedIntoFirst) {
+            await this.incomeSheet.appendUnpaidRow(mergedRowInput);
+          }
+          const extraLocators = mergedIntoFirst
+            ? prevUnpaidLocators.slice(1)
+            : prevUnpaidLocators;
+          if (extraLocators.length > 0) {
+            await this.incomeSheet.deleteMatchingRows(extraLocators);
+          }
+          await this.store.updatePerformanceSheetSync(next.id, {
+            sheet_synced_at: nowIso(this.store.tz),
+            sheet_row_tab: targetTab,
+            sheet_row_customer: desc.customer,
+            sheet_row_date: desc.date,
+            sheet_row_title: desc.title,
+          });
+        } catch (err) {
+          return this.recordSheetWarning(next.customer_id, `איחוד שורות תשלום של ${next.customer_name}`, err);
+        }
+      }
+      return undefined;
+    }
+
+    // EDIT STAYING INSTALLMENTS: diff by installment id (delete removed, update kept, append added).
+    if (prevIsInstallments && nextIsInstallments) {
+      const prevInsts = prev.payment_installments ?? [];
+      const nextInsts = next.payment_installments ?? [];
+      const prevById = new Map<number, { inst: PaymentInstallment; index: number }>();
+      prevInsts.forEach((inst, index) => prevById.set(inst.id, { inst, index }));
+      const nextIds = new Set(nextInsts.map((i) => i.id));
+      const desc = buildSheetRowDescriptor(next, cfg);
+
+      try {
+        // 1. Delete rows for removed unpaid installments.
+        const removedLocators: SheetRowLocator[] = [];
+        for (let i = 0; i < prevInsts.length; i += 1) {
+          const prevInst = prevInsts[i]!;
+          if (!nextIds.has(prevInst.id) && prevInst.payment_status === "unpaid") {
+            const loc = this.installmentLocatorOf(prev, prevInst, i, prevInsts.length, cfg);
+            if (loc) removedLocators.push(loc);
+          }
+        }
+        if (removedLocators.length > 0) {
+          await this.incomeSheet.deleteMatchingRows(removedLocators);
+        }
+
+        // 2. Plan updates for kept installments, avoiding title collisions if order swapped.
+        interface KeptPlan {
+          prevInst: PaymentInstallment;
+          prevLocator: SheetRowLocator | null;
+          nextInst: PaymentInstallment;
+          targetTab: string;
+          nextTitle: string;
+          changed: boolean;
+        }
+        const keptPlans: KeptPlan[] = [];
+        for (let i = 0; i < nextInsts.length; i += 1) {
+          const nextInst = nextInsts[i]!;
+          const prevEntry = prevById.get(nextInst.id);
+          if (!prevEntry) continue;
+          const prevInst = prevEntry.inst;
+          const prevLocator = this.installmentLocatorOf(
+            prev,
+            prevInst,
+            prevEntry.index,
+            prevInsts.length,
+            cfg,
+          );
+          const nextTitle = buildInstallmentSheetTitle(desc.title, nextInst, i, nextInsts.length);
+          if (nextInst.payment_status === "unpaid") {
+            const targetTab = this.installmentUnpaidTab(next, nextInst);
+            const changed =
+              !prevLocator ||
+              targetTab !== prevLocator.tab ||
+              desc.customer !== prevLocator.customer ||
+              desc.date !== prevLocator.date ||
+              nextTitle !== prevLocator.title ||
+              nextInst.amount_ils !== prevInst.amount_ils;
+            keptPlans.push({
+              prevInst,
+              prevLocator,
+              nextInst,
+              targetTab,
+              nextTitle,
+              changed,
+            });
+          } else if (nextInst.payment_status === "paid" && prevLocator) {
+            const dateChanged = desc.date !== prevLocator.date;
+            const titleChanged = nextTitle !== prevLocator.title;
+            const customerChanged =
+              next.customer_id !== prev.customer_id && desc.customer !== prevLocator.customer;
+            keptPlans.push({
+              prevInst,
+              prevLocator,
+              nextInst,
+              targetTab: prevLocator.tab,
+              nextTitle,
+              changed: dateChanged || titleChanged || customerChanged,
+            });
+          }
+        }
+
+        // Detect title collisions between kept unpaid installments (e.g., two due dates swapped order).
+        const pendingPrevTitles = new Set(
+          keptPlans
+            .filter((p) => p.nextInst.payment_status === "unpaid" && p.prevLocator?.title)
+            .map((p) => `${p.prevLocator!.tab}\0${p.prevLocator!.title!.toLowerCase()}`),
+        );
+        const hasUnpaidTitleCollision = keptPlans.some(
+          (p) =>
+            p.changed &&
+            p.nextInst.payment_status === "unpaid" &&
+            p.prevLocator &&
+            p.nextTitle.toLowerCase() !== (p.prevLocator.title ?? "").toLowerCase() &&
+            pendingPrevTitles.has(`${p.targetTab}\0${p.nextTitle.toLowerCase()}`),
+        );
+
+        const activeLocators = new Map<number, SheetRowLocator | null>();
+        for (const p of keptPlans) {
+          activeLocators.set(p.nextInst.id, p.prevLocator);
+        }
+
+        if (hasUnpaidTitleCollision) {
+          // Pass 1: give colliding unpaid rows temporary unique titles so pass 2 never collides.
+          for (const plan of keptPlans) {
+            if (!plan.changed || plan.nextInst.payment_status !== "unpaid" || !plan.prevLocator) {
+              continue;
+            }
+            const tempTitle = `${plan.nextTitle} [tmp:${plan.nextInst.id}]`;
+            const moved = await this.incomeSheet.updateUnpaidRow(plan.prevLocator, {
+              tab: plan.prevLocator.tab,
+              customer: plan.prevLocator.customer,
+              grossAmount: plan.prevInst.amount_ils,
+              netAmount: plan.prevInst.amount_ils,
+              title: tempTitle,
+              eventDate: plan.prevLocator.date,
+            });
+            if (moved) {
+              activeLocators.set(plan.nextInst.id, {
+                ...plan.prevLocator,
+                title: tempTitle,
+                strictTitle: true,
+              });
+            }
+          }
+        }
+
+        // Pass 2: apply final updates for kept installments.
+        for (const plan of keptPlans) {
+          if (!plan.changed) continue;
+          const loc = activeLocators.get(plan.nextInst.id) ?? null;
+          if (plan.nextInst.payment_status === "unpaid") {
+            const rowInput = {
+              tab: plan.targetTab,
+              customer: desc.customer,
+              grossAmount: plan.nextInst.amount_ils,
+              netAmount: plan.nextInst.amount_ils,
+              title: plan.nextTitle,
+              eventDate: desc.date,
+            };
+            let updated = false;
+            if (loc) {
+              updated = await this.incomeSheet.updateUnpaidRow(loc, rowInput);
+            }
+            if (!updated) {
+              await this.incomeSheet.appendUnpaidRow(rowInput);
+            }
+            await this.store.updateInstallmentSheetSync(plan.nextInst.id, {
+              sheet_synced_at: nowIso(this.store.tz),
+              sheet_row_tab: plan.targetTab,
+              sheet_row_customer: desc.customer,
+              sheet_row_date: desc.date,
+              sheet_row_title: plan.nextTitle,
+            });
+          } else if (plan.nextInst.payment_status === "paid" && loc) {
+            const paidUpdate: SheetPaidRowUpdateInput = {
+              eventDate: desc.date,
+              title: plan.nextTitle,
+              ...(next.customer_id !== prev.customer_id && desc.customer !== loc.customer
+                ? { customer: desc.customer }
+                : {}),
+            };
+            const updated = await this.incomeSheet.updatePaidRow(loc, paidUpdate);
+            if (updated) {
+              const nextCustomer = paidUpdate.customer ?? loc.customer;
+              await this.store.updateInstallmentSheetSync(plan.nextInst.id, {
+                sheet_synced_at: nowIso(this.store.tz),
+                sheet_row_tab: loc.tab,
+                sheet_row_customer: nextCustomer,
+                sheet_row_date: desc.date,
+                sheet_row_title: plan.nextTitle,
+              });
+              if (plan.nextInst.sumit_doc_id) {
+                await this.syncLinkedSingleReceiptSheetLocator(
+                  plan.nextInst.sumit_doc_id,
+                  next.id,
+                  {
+                    sheet_row_tab: loc.tab,
+                    sheet_row_customer: nextCustomer,
+                    sheet_row_date: desc.date,
+                    sheet_row_title: plan.nextTitle,
+                  },
+                );
+              }
+            }
+          }
+        }
+
+        // 3. Append rows for newly added installments.
+        for (let i = 0; i < nextInsts.length; i += 1) {
+          const nextInst = nextInsts[i]!;
+          if (prevById.has(nextInst.id)) continue;
+          if (nextInst.payment_status !== "unpaid") continue;
+          const targetTab = this.installmentUnpaidTab(next, nextInst);
+          const title = buildInstallmentSheetTitle(desc.title, nextInst, i, nextInsts.length);
+          await this.incomeSheet.appendUnpaidRow({
+            tab: targetTab,
+            customer: desc.customer,
+            grossAmount: nextInst.amount_ils,
+            netAmount: nextInst.amount_ils,
+            title,
+            eventDate: desc.date,
+          });
+          await this.store.updateInstallmentSheetSync(nextInst.id, {
+            sheet_synced_at: nowIso(this.store.tz),
+            sheet_row_tab: targetTab,
+            sheet_row_customer: desc.customer,
+            sheet_row_date: desc.date,
+            sheet_row_title: title,
+          });
+        }
+
+        await this.store.updatePerformanceSheetSync(next.id, {
+          sheet_synced_at: nowIso(this.store.tz),
+          sheet_row_tab: null,
+          sheet_row_customer: null,
+          sheet_row_date: null,
+          sheet_row_title: null,
+        });
+      } catch (err) {
+        return this.recordSheetWarning(next.customer_id, `עדכון שורות תשלום של ${next.customer_name}`, err);
+      }
+      return undefined;
+    }
 
     // Unpaid event not yet synced to Sheet (e.g., uncanceled, or recurring lesson moved into the
     // 7-day rolling window in-app or via Google Calendar): sync immediately as "טרם" if eligible.
@@ -1100,6 +1559,131 @@ export class CrmService {
     return undefined;
   }
 
+  private async syncPaidInstallmentToSheet(
+    p: Performance,
+    inst: PaymentInstallment,
+    prevInst: PaymentInstallment | null,
+    index: number,
+    total: number,
+    cfg: RuntimeConfig,
+    opts: {
+      paidDateIso: string;
+      source: PaymentSource;
+      hasReceipt?: boolean;
+      grossAmount?: number | null;
+      customerOverride?: string;
+    },
+  ): Promise<{ ok: boolean; warning?: string }> {
+    if (!this.incomeSheet.enabled) return { ok: false };
+    const desc = buildSheetRowDescriptor(p, cfg);
+    const targetTab = this.resolveYearTab(opts.paidDateIso);
+    const formattedPaidDate = formatSheetDate(opts.paidDateIso);
+    const receivedText =
+      opts.source === "sumit"
+        ? formattedPaidDate
+        : opts.source === "manual_cash"
+          ? `שולם במזומן ${formattedPaidDate}`
+          : opts.hasReceipt
+            ? formattedPaidDate
+            : `שולם ${formattedPaidDate}`;
+    const receiptIssued = opts.hasReceipt || opts.source === "sumit" ? "כן" : "להנפיק קבלה";
+    const amount = opts.grossAmount ?? inst.amount_ils;
+    const customer = opts.customerOverride?.trim() || desc.customer;
+    const title = buildInstallmentSheetTitle(desc.title, inst, index, total);
+    const locator = this.installmentLocatorOf(p, prevInst ?? inst, index, total, cfg);
+
+    try {
+      let updated = false;
+      if (locator) {
+        updated = await this.incomeSheet.markRowPaid(locator, {
+          targetTab,
+          receivedText,
+          receiptIssued,
+          grossAmount: amount,
+          netAmount: amount,
+          customer,
+          title,
+          eventDate: desc.date,
+        });
+      }
+      if (!updated) {
+        await this.incomeSheet.appendPaidRow({
+          tab: targetTab,
+          receivedText,
+          customer,
+          grossAmount: amount,
+          netAmount: amount,
+          receiptIssued,
+          title,
+          eventDate: desc.date,
+        });
+      }
+      await this.store.updateInstallmentSheetSync(inst.id, {
+        sheet_synced_at: nowIso(this.store.tz),
+        sheet_row_tab: targetTab,
+        sheet_row_customer: customer,
+        sheet_row_date: desc.date,
+        sheet_row_title: title,
+      });
+      this.sheetSweepBackoffUntilMs = 0;
+      return { ok: true };
+    } catch (err) {
+      const warning = await this.recordSheetWarning(
+        p.customer_id,
+        `סימון תשלום מפוצל עבור ${p.customer_name}`,
+        err,
+      );
+      return { ok: false, warning };
+    }
+  }
+
+  private async revertInstallmentToUnpaidOnSheet(
+    p: Performance,
+    nextInst: PaymentInstallment,
+    prevInst: PaymentInstallment,
+    index: number,
+    total: number,
+    cfg: RuntimeConfig,
+  ): Promise<string | undefined> {
+    if (!this.incomeSheet.enabled) return undefined;
+    const desc = buildSheetRowDescriptor(p, cfg);
+    const unpaidTab = this.installmentUnpaidTab(p, nextInst);
+    const title = buildInstallmentSheetTitle(desc.title, nextInst, index, total);
+    const locator = this.installmentLocatorOf(p, prevInst, index, total, cfg);
+    const unpaidInput = {
+      tab: unpaidTab,
+      customer: desc.customer,
+      grossAmount: nextInst.amount_ils,
+      netAmount: nextInst.amount_ils,
+      title,
+      eventDate: desc.date,
+    };
+
+    try {
+      let reverted = false;
+      if (locator) {
+        reverted = await this.incomeSheet.revertRowToUnpaid(locator, unpaidInput);
+      }
+      if (!reverted) {
+        await this.incomeSheet.appendUnpaidRow(unpaidInput);
+      }
+      await this.store.updateInstallmentSheetSync(nextInst.id, {
+        sheet_synced_at: nowIso(this.store.tz),
+        sheet_row_tab: unpaidTab,
+        sheet_row_customer: desc.customer,
+        sheet_row_date: desc.date,
+        sheet_row_title: title,
+      });
+      return undefined;
+    } catch (err) {
+      return this.recordSheetWarning(
+        p.customer_id,
+        `החזרה ל'טרם' לתשלום מפוצל עבור ${p.customer_name}`,
+        err,
+      );
+    }
+  }
+
   private async syncPaidEventToSheet(
     p: Performance,
     cfg: RuntimeConfig,
@@ -1181,6 +1765,50 @@ export class CrmService {
   ): Promise<string | undefined> {
     if (!this.incomeSheet.enabled) return undefined;
     if (next.status === "canceled") return undefined;
+
+    if (this.isInstallmentEvent(next)) {
+      const prevInsts = prev.payment_installments ?? [];
+      const nextInsts = next.payment_installments ?? [];
+      const prevById = new Map(prevInsts.map((inst) => [inst.id, inst]));
+      const warnings: string[] = [];
+      for (let i = 0; i < nextInsts.length; i += 1) {
+        const nextInst = nextInsts[i]!;
+        const prevInst = prevById.get(nextInst.id) ?? null;
+        const prevInstStatus = prevInst?.payment_status ?? "unpaid";
+        if (nextInst.payment_status === prevInstStatus) continue;
+        if (nextInst.payment_status === "paid" && nextInst.payment_source !== "bundle") {
+          const source: PaymentSource =
+            nextInst.payment_source && nextInst.payment_source !== "none"
+              ? nextInst.payment_source
+              : "manual";
+          const res = await this.syncPaidInstallmentToSheet(
+            next,
+            nextInst,
+            prevInst,
+            i,
+            nextInsts.length,
+            cfg,
+            {
+              paidDateIso: nextInst.paid_at || todayIso(this.store.tz),
+              source,
+            },
+          );
+          if (res.warning) warnings.push(res.warning);
+        } else if (nextInst.payment_status === "unpaid" && prevInst?.payment_status === "paid") {
+          const w = await this.revertInstallmentToUnpaidOnSheet(
+            next,
+            nextInst,
+            prevInst,
+            i,
+            nextInsts.length,
+            cfg,
+          );
+          if (w) warnings.push(w);
+        }
+      }
+      return warnings.length > 0 ? warnings.join(" | ") : undefined;
+    }
+
     const prevStatus = prev.payment_status ?? "unpaid";
     const nextStatus = next.payment_status ?? "unpaid";
     if (prevStatus === nextStatus) return undefined;
@@ -1196,27 +1824,8 @@ export class CrmService {
       return res.warning;
     }
 
-    if (nextStatus === "waived") {
-      const locator = this.locatorOf(prev, cfg);
-      if (locator && prevStatus === "unpaid") {
-        try {
-          await this.incomeSheet.deleteMatchingRows([locator]);
-          await this.store.updatePerformanceSheetSync(next.id, {
-            sheet_synced_at: null,
-            sheet_row_tab: null,
-            sheet_row_customer: null,
-            sheet_row_date: null,
-            sheet_row_title: null,
-          });
-        } catch (err) {
-          return this.recordSheetWarning(next.customer_id, `הסרת שורה פטורה של ${next.customer_name}`, err);
-        }
-      }
-      return undefined;
-    }
-
     if (nextStatus === "unpaid") {
-      // Reverting from paid/waived back to unpaid.
+      // Reverting from paid back to unpaid.
       if (prevStatus === "paid" && prev.payment_source !== "bundle") {
         const locator = this.locatorOf(prev, cfg);
         const desc = buildSheetRowDescriptor(next, cfg);
@@ -1246,7 +1855,7 @@ export class CrmService {
           }
         }
       }
-      // If previously waived or bundle-paid (or row not found), re-sync as unpaid if eligible.
+      // If previously bundle-paid (or row not found), re-sync as unpaid if eligible.
       return this.syncNewUnpaidEventToSheet(next, cfg);
     }
 
@@ -3037,11 +3646,40 @@ export class CrmService {
             created.performance.payment_source && created.performance.payment_source !== "none"
               ? created.performance.payment_source
               : "manual";
-          const res = await this.syncPaidEventToSheet(created.performance, cfg, {
-            paidDateIso: created.performance.paid_at || todayIso(this.store.tz),
-            source,
-          });
-          warning = res.warning;
+          if (this.isInstallmentEvent(created.performance)) {
+            const insts = created.performance.payment_installments ?? [];
+            const warnings: string[] = [];
+            for (let i = 0; i < insts.length; i += 1) {
+              const inst = insts[i]!;
+              const res = await this.syncPaidInstallmentToSheet(
+                created.performance,
+                inst,
+                null,
+                i,
+                insts.length,
+                cfg,
+                {
+                  paidDateIso: inst.paid_at || created.performance.paid_at || todayIso(this.store.tz),
+                  source,
+                },
+              );
+              if (res.warning) warnings.push(res.warning);
+            }
+            await this.store.updatePerformanceSheetSync(created.performance.id, {
+              sheet_synced_at: nowIso(this.store.tz),
+              sheet_row_tab: null,
+              sheet_row_customer: null,
+              sheet_row_date: null,
+              sheet_row_title: null,
+            });
+            warning = warnings.length > 0 ? warnings.join(" | ") : undefined;
+          } else {
+            const res = await this.syncPaidEventToSheet(created.performance, cfg, {
+              paidDateIso: created.performance.paid_at || todayIso(this.store.tz),
+              source,
+            });
+            warning = res.warning;
+          }
         }
         return { result: created, settledReceipt: finalReceipt, sheetWarning: warning };
       },
@@ -3102,11 +3740,11 @@ export class CrmService {
       deleted.status !== "canceled" &&
       (deleted.payment_status ?? "unpaid") === "paid" &&
       deleted.payment_source === "bundle";
-    const locator = this.locatorOf(deleted, cfg);
+    const unpaidLocators = this.unpaidLocatorsOf(deleted, cfg);
     let sheetWarning: string | undefined;
-    if (this.incomeSheet.enabled && locator && (deleted.payment_status ?? "unpaid") === "unpaid") {
+    if (this.incomeSheet.enabled && unpaidLocators.length > 0) {
       try {
-        await this.incomeSheet.deleteMatchingRows([locator]);
+        await this.incomeSheet.deleteMatchingRows(unpaidLocators);
       } catch (err) {
         sheetWarning = await this.recordSheetWarning(
           deleted.customer_id,
@@ -3501,7 +4139,11 @@ export class CrmService {
     });
 
     let sheetWarning: string | undefined;
-    if (input.payment_status === "paid" && source !== "bundle" && next.status !== "canceled") {
+    if (this.isInstallmentEvent(next)) {
+      if (next.status !== "canceled") {
+        sheetWarning = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
+      }
+    } else if (input.payment_status === "paid" && source !== "bundle" && next.status !== "canceled") {
       const res = await this.syncPaidEventToSheet(prev, cfg, {
         paidDateIso: paidAt!,
         source,
@@ -3560,7 +4202,7 @@ export class CrmService {
     });
 
     let sheetWarning: string | undefined;
-    if ((next.payment_status ?? "unpaid") !== (prev.payment_status ?? "unpaid")) {
+    if (next.status !== "canceled") {
       sheetWarning = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
     }
 
@@ -4178,37 +4820,38 @@ export class CrmService {
 
       if (events.length === 1) {
         const single = events[0]!;
-        const unpaidInstallments =
-          single.payment_terms === "installments"
-            ? (single.payment_installments ?? []).filter((i) => i.payment_status === "unpaid")
-            : [];
-        const matchedInstallment =
-          unpaidInstallments.length > 1
-            ? unpaidInstallments.find((i) => Math.abs(i.amount_ils - amountShekels) <= 0.5) ?? null
-            : null;
-        const isPartialInstallmentSettlement = Boolean(matchedInstallment);
+        const isInstallments = this.isInstallmentEvent(single);
+        const allInstallments = isInstallments ? (single.payment_installments ?? []) : [];
+        const unpaidInstallments = allInstallments.filter((i) => i.payment_status === "unpaid");
+        const matchedInstallment = isInstallments
+          ? unpaidInstallments.find((i) => Math.abs(i.amount_ils - amountShekels) <= 0.5) ??
+            (unpaidInstallments.length === 1 ? unpaidInstallments[0]! : null)
+          : null;
+        const matchedInstallmentIdx = matchedInstallment
+          ? allInstallments.findIndex((i) => i.id === matchedInstallment.id)
+          : -1;
+        const isMultiInstallmentConsolidation =
+          isInstallments && !matchedInstallment && unpaidInstallments.length > 1;
 
         const desc = buildSheetRowDescriptor(single, cfg);
         const customer =
           receipt.customer_name || single.customer_payer_name || single.customer_name;
+        const sheetRowTitle =
+          matchedInstallment && matchedInstallmentIdx >= 0
+            ? buildInstallmentSheetTitle(
+                desc.title,
+                matchedInstallment,
+                matchedInstallmentIdx,
+                allInstallments.length,
+              )
+            : desc.title;
+
         let sheetSyncedAt: string | null = null;
-        if (this.incomeSheet.enabled && !isPartialInstallmentSettlement) {
-          try {
-            const locator = this.locatorOf(single, cfg);
-            let updated = false;
-            if (locator) {
-              updated = await this.incomeSheet.markRowPaid(locator, {
-                targetTab: receiptTab,
-                receivedText: sheetReceivedText,
-                receiptIssued: "כן",
-                grossAmount: amountShekels,
-                netAmount: amountShekels,
-                customer,
-                title: desc.title,
-                eventDate: desc.date,
-              });
-            }
-            if (!updated) {
+        if (this.incomeSheet.enabled) {
+          if (isMultiInstallmentConsolidation) {
+            // One receipt pays multiple remaining installments at once: write 1 paid row, delete N unpaid "טרם" rows.
+            const unpaidLocators = this.unpaidLocatorsOf(single, cfg);
+            try {
               await this.incomeSheet.appendPaidRow({
                 tab: receiptTab,
                 receivedText: sheetReceivedText,
@@ -4216,18 +4859,75 @@ export class CrmService {
                 grossAmount: amountShekels,
                 netAmount: amountShekels,
                 receiptIssued: "כן",
-                title: desc.title,
+                title: sheetRowTitle,
                 eventDate: desc.date,
               });
+              sheetSyncedAt = nowIso(this.store.tz);
+            } catch (err) {
+              throw new ApiError(
+                `עדכון אקסל ההכנסות נכשל (הקבלה והאירוע לא שונו – ניתן לנסות שוב): ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+                502,
+              );
             }
-            sheetSyncedAt = nowIso(this.store.tz);
-          } catch (err) {
-            throw new ApiError(
-              `עדכון אקסל ההכנסות נכשל (הקבלה והשיעור לא שונו – ניתן לנסות שוב): ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-              502,
-            );
+            if (unpaidLocators.length > 0) {
+              try {
+                await this.incomeSheet.deleteMatchingRows(unpaidLocators);
+              } catch (err) {
+                await this.recordSheetWarning(
+                  single.customer_id,
+                  "הסרת שורות 'טרם' הישנות לאחר איחוד תשלומים מפוצלים (השורה המשולמת נוספה בהצלחה)",
+                  err,
+                );
+              }
+            }
+          } else {
+            try {
+              const locator =
+                matchedInstallment && matchedInstallmentIdx >= 0
+                  ? this.installmentLocatorOf(
+                      single,
+                      matchedInstallment,
+                      matchedInstallmentIdx,
+                      allInstallments.length,
+                      cfg,
+                    )
+                  : this.locatorOf(single, cfg);
+              let updated = false;
+              if (locator) {
+                updated = await this.incomeSheet.markRowPaid(locator, {
+                  targetTab: receiptTab,
+                  receivedText: sheetReceivedText,
+                  receiptIssued: "כן",
+                  grossAmount: amountShekels,
+                  netAmount: amountShekels,
+                  customer,
+                  title: sheetRowTitle,
+                  eventDate: desc.date,
+                });
+              }
+              if (!updated) {
+                await this.incomeSheet.appendPaidRow({
+                  tab: receiptTab,
+                  receivedText: sheetReceivedText,
+                  customer,
+                  grossAmount: amountShekels,
+                  netAmount: amountShekels,
+                  receiptIssued: "כן",
+                  title: sheetRowTitle,
+                  eventDate: desc.date,
+                });
+              }
+              sheetSyncedAt = nowIso(this.store.tz);
+            } catch (err) {
+              throw new ApiError(
+                `עדכון אקסל ההכנסות נכשל (הקבלה והשיעור לא שונו – ניתן לנסות שוב): ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+                502,
+              );
+            }
           }
         }
 
@@ -4250,6 +4950,19 @@ export class CrmService {
               },
               conn,
             );
+            if (sheetSyncedAt) {
+              await this.store.updateInstallmentSheetSync(
+                matchedInstallment.id,
+                {
+                  sheet_synced_at: sheetSyncedAt,
+                  sheet_row_tab: receiptTab,
+                  sheet_row_customer: customer,
+                  sheet_row_date: desc.date,
+                  sheet_row_title: sheetRowTitle,
+                },
+                conn,
+              );
+            }
           } else {
             await this.store.markPerformancePayment(
               single.id,
@@ -4259,22 +4972,40 @@ export class CrmService {
                 paid_at: receipt.doc_date,
                 sumit_doc_id: receipt.doc_id,
                 sumit_doc_number: receipt.doc_number,
+                ...(isMultiInstallmentConsolidation
+                  ? { sheet_consolidated_by_doc_id: receipt.doc_id }
+                  : {}),
               },
               conn,
             );
-          }
-          if (sheetSyncedAt) {
-            await this.store.updatePerformanceSheetSync(
-              single.id,
-              {
-                sheet_synced_at: sheetSyncedAt,
-                sheet_row_tab: receiptTab,
-                sheet_row_customer: customer,
-                sheet_row_date: desc.date,
-                sheet_row_title: desc.title,
-              },
-              conn,
-            );
+            if (isMultiInstallmentConsolidation) {
+              for (const inst of unpaidInstallments) {
+                await this.store.updateInstallmentSheetSync(
+                  inst.id,
+                  {
+                    sheet_synced_at: null,
+                    sheet_row_tab: null,
+                    sheet_row_customer: null,
+                    sheet_row_date: null,
+                    sheet_row_title: null,
+                  },
+                  conn,
+                );
+              }
+            }
+            if (sheetSyncedAt && !isInstallments) {
+              await this.store.updatePerformanceSheetSync(
+                single.id,
+                {
+                  sheet_synced_at: sheetSyncedAt,
+                  sheet_row_tab: receiptTab,
+                  sheet_row_customer: customer,
+                  sheet_row_date: desc.date,
+                  sheet_row_title: sheetRowTitle,
+                },
+                conn,
+              );
+            }
           }
           return this.store.updateSumitReceiptResolution(
             docId,
@@ -4289,7 +5020,7 @@ export class CrmService {
               sheet_row_tab: sheetSyncedAt ? receiptTab : null,
               sheet_row_customer: sheetSyncedAt ? customer : null,
               sheet_row_date: sheetSyncedAt ? desc.date : null,
-              sheet_row_title: sheetSyncedAt ? desc.title : null,
+              sheet_row_title: sheetSyncedAt ? sheetRowTitle : null,
             },
             conn,
           );
@@ -4298,9 +5029,7 @@ export class CrmService {
 
       // Multi-lesson payment: write consolidated paid row FIRST (zero data loss if Sheets fails),
       // then delete the N unpaid "טרם" rows (across year tabs if needed).
-      const locators = events
-        .map((e) => this.locatorOf(e, cfg))
-        .filter((l): l is SheetRowLocator => l !== null);
+      const locators = events.flatMap((e) => this.unpaidLocatorsOf(e, cfg));
       let sheetSyncedAt: string | null = null;
       let sheetWarning: string | undefined;
       const firstEvent = events[0]!;
@@ -4623,9 +5352,25 @@ export class CrmService {
               sheet_row_customer: null,
               sheet_row_date: null,
               sheet_row_title: null,
+              sheet_consolidated_by_doc_id: null,
             },
             conn,
           );
+          for (const inst of prevPerf.payment_installments ?? []) {
+            if (inst.sumit_doc_id === docId) {
+              await this.store.updateInstallmentSheetSync(
+                inst.id,
+                {
+                  sheet_synced_at: null,
+                  sheet_row_tab: null,
+                  sheet_row_customer: null,
+                  sheet_row_date: null,
+                  sheet_row_title: null,
+                },
+                conn,
+              );
+            }
+          }
         }
         const nextPerf = await this.store.getPerformance(prevPerf.id, conn);
         pairs.push({ prev: prevPerf, next: nextPerf });
@@ -4737,6 +5482,31 @@ export class CrmService {
           if (next.status !== "canceled") {
             const w = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
             if (w) sheetWarnings.push(w);
+          } else if (this.isInstallmentEvent(prev)) {
+            const prevInsts = prev.payment_installments ?? [];
+            for (let i = 0; i < prevInsts.length; i += 1) {
+              const prevInst = prevInsts[i]!;
+              if (prevInst.sumit_doc_id !== docId) continue;
+              const instLoc = this.installmentLocatorOf(prev, prevInst, i, prevInsts.length, cfg);
+              if (!instLoc) continue;
+              try {
+                await this.incomeSheet.deletePaidRow(instLoc, { receivedText: previousReceivedText });
+                await this.store.updateInstallmentSheetSync(prevInst.id, {
+                  sheet_synced_at: null,
+                  sheet_row_tab: null,
+                  sheet_row_customer: null,
+                  sheet_row_date: null,
+                  sheet_row_title: null,
+                });
+              } catch (err) {
+                const w = await this.recordSheetWarning(
+                  prev.customer_id,
+                  `הסרת שורת קבלה שבוטלה עבור ${prev.customer_name}`,
+                  err,
+                );
+                sheetWarnings.push(w);
+              }
+            }
           } else {
             const locator = this.locatorOf(prev, cfg);
             if (locator) {

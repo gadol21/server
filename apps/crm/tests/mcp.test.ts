@@ -1006,6 +1006,28 @@ class InMemoryCrmStore implements CrmStorePort {
     }
   }
 
+  async updateInstallmentSheetSync(
+    installmentId: number,
+    sync: {
+      sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
+      sheet_row_customer: string | null;
+      sheet_row_date: string | null;
+      sheet_row_title: string | null;
+    },
+  ): Promise<void> {
+    for (const p of this.performances) {
+      const inst = p.payment_installments?.find((i) => i.id === installmentId);
+      if (inst) {
+        inst.sheet_synced_at = sync.sheet_synced_at;
+        inst.sheet_row_tab = sync.sheet_row_tab ?? null;
+        inst.sheet_row_customer = sync.sheet_row_customer;
+        inst.sheet_row_date = sync.sheet_row_date;
+        inst.sheet_row_title = sync.sheet_row_title;
+      }
+    }
+  }
+
   async listEventsDueForSheetSync(rollingWindowEndIso: string): Promise<Performance[]> {
     return this.performances
       .filter(

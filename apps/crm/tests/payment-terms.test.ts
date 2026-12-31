@@ -181,7 +181,7 @@ describe("payment terms calculation & overdue alerting", () => {
       true,
     );
 
-    // Paid / waived / canceled never alert even past due date
+    // Paid / canceled never alert even past due date
     expect(
       isUnpaidOverdueEvent({ ...aprilLessonEom, payment_status: "paid" }, may01, "2026-05-01"),
     ).toBe(false);

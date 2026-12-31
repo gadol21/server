@@ -719,7 +719,7 @@ describe("React CRM client", () => {
       if (method === "PUT" && /^\/api\/performances\/\d+\/payment$/.test(url)) {
         const perfId = Number(url.split("/")[3]);
         const body = JSON.parse(String(init?.body ?? "{}")) as {
-          payment_status?: "unpaid" | "paid" | "waived";
+          payment_status?: "unpaid" | "paid";
           payment_source?: "none" | "sumit" | "manual" | "manual_cash" | "bundle";
         };
         const target = (state.performances ?? []).find((p) => p.id === perfId);
@@ -742,7 +742,7 @@ describe("React CRM client", () => {
         const perfId = Number(parts[3]);
         const instId = Number(parts[5]);
         const body = JSON.parse(String(init?.body ?? "{}")) as {
-          payment_status?: "unpaid" | "paid" | "waived";
+          payment_status?: "unpaid" | "paid";
           payment_source?: "none" | "sumit" | "manual" | "manual_cash" | "bundle";
         };
         const target = (state.performances ?? []).find((p) => p.id === perfId);
@@ -1994,7 +1994,7 @@ describe("React CRM client", () => {
         customer_phone: "052-7654321",
         customer_organization: "מתנ״ס גילה",
         event_date: upcomingIso,
-        event_time: "20:00",
+        event_time: upcomingIso === todayIso ? null : "20:00",
         duration_minutes: 90,
         product_key: "sing_along",
         location: "אולם גילה ירושלים",
@@ -5647,6 +5647,11 @@ describe("React CRM client", () => {
 
     expect(within(perfDlg).getByText(/תשלום 1\/2 · מקדמה/)).toBeTruthy();
     expect(within(perfDlg).getByText(/תשלום 2\/2 · יתרה/)).toBeTruthy();
+    // Cash, snooze, and waived buttons are removed from the dialog
+    expect(within(perfDlg).queryByRole("button", { name: /^מזומן$/ })).toBeNull();
+    expect(within(perfDlg).queryByRole("button", { name: /שולם במזומן/ })).toBeNull();
+    expect(within(perfDlg).queryByRole("button", { name: /דחה תזכורת/ })).toBeNull();
+    expect(within(perfDlg).queryByRole("button", { name: /^פטור$/ })).toBeNull();
 
     const markButtons = within(perfDlg).getAllByRole("button", { name: "סמן כשולם" });
     await user.click(markButtons[0]!);
@@ -5659,6 +5664,7 @@ describe("React CRM client", () => {
       );
       expect(instPayCall).toBeTruthy();
       expect(within(perfDlg).getByText(/שולם חלקית \(1\/2/)).toBeTruthy();
+      expect(within(perfDlg).getByText("חלקי 1/2")).toBeTruthy();
     });
   });
 });

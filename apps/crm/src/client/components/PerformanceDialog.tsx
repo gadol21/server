@@ -71,7 +71,6 @@ import {
   sortInstallmentsByDate,
 } from "../performanceLabels.js";
 import { useConfirm } from "./ConfirmDialog.js";
-import { SnoozeReminderMenu } from "./SnoozeReminderMenu.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
 import { ModalDialog } from "./ModalDialog.js";
@@ -946,11 +945,9 @@ export function PerformanceDialog({
           ? incomeSheetConfigured && !updated.sheet_warning
             ? "סומן כשולם (עודכן גם באקסל הכנסות)"
             : "סומן כשולם"
-          : nextStatus === "waived"
-            ? "סומן כפטור מתשלום"
-            : updated.refunded_credit
-              ? "סומן כטרם שולם והוחזר שיעור 1 ליתרת הכרטיסייה"
-              : "סומן כטרם שולם";
+          : updated.refunded_credit
+            ? "סומן כטרם שולם והוחזר שיעור 1 ליתרת הכרטיסייה"
+            : "סומן כטרם שולם";
       const syncWarning = [updated.sheet_warning, updated.calendar_warning]
         .filter(Boolean)
         .join(" | ");
@@ -1009,11 +1006,13 @@ export function PerformanceDialog({
       const baseMsg =
         nextStatus === "paid"
           ? updated.payment_status === "paid"
-            ? `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם — כל התשלומים הושלמו`
-            : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם`
-          : nextStatus === "waived"
-            ? `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כפטור`
-            : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) הוחזר לטרם שולם`;
+            ? incomeSheetConfigured && !updated.sheet_warning
+              ? `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם — כל התשלומים הושלמו (עודכן גם באקסל הכנסות)`
+              : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם — כל התשלומים הושלמו`
+            : incomeSheetConfigured && !updated.sheet_warning
+              ? `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם (עודכן גם באקסל הכנסות)`
+              : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם`
+          : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) הוחזר לטרם שולם`;
       const syncWarning = [updated.sheet_warning, updated.calendar_warning]
         .filter(Boolean)
         .join(" | ");
@@ -2446,8 +2445,7 @@ export function PerformanceDialog({
                           <legend>פיצול תשלומים לתאריכים</legend>
                           <div className="installments-editor-rows">
                             {form.paymentInstallments.map((row, idx) => {
-                              const isSettled =
-                                row.paymentStatus === "paid" || row.paymentStatus === "waived";
+                              const isSettled = row.paymentStatus === "paid";
                               const dateFieldId = `${paymentDueDateId}-inst-date-${idx}`;
                               const amtFieldId = `${paymentDueDateId}-inst-amt-${idx}`;
                               const labelFieldId = `${paymentDueDateId}-inst-lbl-${idx}`;
@@ -3013,52 +3011,17 @@ export function PerformanceDialog({
 
                             <div className="installment-payment-actions">
                               {inst.payment_status !== "paid" ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="ghost compact-btn"
-                                    disabled={isInstBusy}
-                                    onClick={() =>
-                                      void handleInstallmentPayment(inst, "paid", "manual")
-                                    }
-                                  >
-                                    <Icon name="check-circle" size={13} />
-                                    <span>סמן כשולם</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="ghost compact-btn"
-                                    disabled={isInstBusy}
-                                    onClick={() =>
-                                      void handleInstallmentPayment(inst, "paid", "manual_cash")
-                                    }
-                                  >
-                                    <span>מזומן</span>
-                                  </button>
-                                  {inst.payment_status === "unpaid" && (
-                                    <SnoozeReminderMenu
-                                      todayIso={todayStr}
-                                      disabled={isInstBusy}
-                                      variant="dialog"
-                                      menuLabel={`דחיית תזכורת לתשלום ${idx + 1}`}
-                                      onSelect={(preset, until) =>
-                                        handleInstallmentSnooze(inst, until, preset)
-                                      }
-                                    />
-                                  )}
-                                  {inst.payment_status === "unpaid" && (
-                                    <button
-                                      type="button"
-                                      className="ghost compact-btn"
-                                      disabled={isInstBusy}
-                                      onClick={() =>
-                                        void handleInstallmentPayment(inst, "waived", "none")
-                                      }
-                                    >
-                                      <span>פטור</span>
-                                    </button>
-                                  )}
-                                </>
+                                <button
+                                  type="button"
+                                  className="ghost compact-btn"
+                                  disabled={isInstBusy}
+                                  onClick={() =>
+                                    void handleInstallmentPayment(inst, "paid", "manual")
+                                  }
+                                >
+                                  <Icon name="check-circle" size={13} />
+                                  <span>סמן כשולם</span>
+                                </button>
                               ) : (
                                 <button
                                   type="button"
@@ -3107,18 +3070,6 @@ export function PerformanceDialog({
                               : "סמן כשולם"}
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          className="ghost compact-btn"
-                          disabled={paymentBusy}
-                          onClick={() => void handleQuickPayment("paid", "manual_cash")}
-                        >
-                          <span>
-                            {liveInstallmentsSummary.hasInstallments
-                              ? "הכל שולם במזומן"
-                              : "שולם במזומן"}
-                          </span>
-                        </button>
                         {onOpenManualReceipt && (
                           <button
                             type="button"
@@ -3129,15 +3080,6 @@ export function PerformanceDialog({
                             <Icon name="receipt" size={14} />
                             <span>תעד קבלה ידנית</span>
                           </button>
-                        )}
-                        {form.paymentStatus === "unpaid" && !liveInstallmentsSummary.hasInstallments && (
-                          <SnoozeReminderMenu
-                            todayIso={localTodayIso()}
-                            disabled={paymentBusy}
-                            variant="dialog"
-                            menuLabel={`דחיית תזכורת ל${performance.customer_name}`}
-                            onSelect={(preset, until) => handleSnoozeReminder(until, preset)}
-                          />
                         )}
                       </>
                     ) : (

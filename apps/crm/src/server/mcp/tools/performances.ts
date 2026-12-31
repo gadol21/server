@@ -41,7 +41,7 @@ export const registerPerformanceTools: McpRegistrar = (server, service) => {
     {
       title: "List Performances & Vocal Lessons",
       description:
-        "List scheduled, completed, or canceled performances and vocal lessons ordered chronologically, optionally filtered by date range (from/to YYYY-MM-DD), customer_id, status, event_kind ('performance' | 'lesson'), or payment_status ('unpaid' | 'paid' | 'waived').",
+        "List scheduled, completed, or canceled performances and vocal lessons ordered chronologically, optionally filtered by date range (from/to YYYY-MM-DD), customer_id, status, event_kind ('performance' | 'lesson'), or payment_status ('unpaid' | 'paid').",
       inputSchema: listPerformancesQuerySchema,
       annotations: {
         readOnlyHint: true,

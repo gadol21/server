@@ -458,13 +458,6 @@ describe("Unpaid ended vocal lessons detection", () => {
         payment_status: "paid",
         payment_source: "sumit",
       }),
-      // Waived vocal lesson -> excluded
-      makeLesson({
-        id: 13,
-        customer_id: 12,
-        event_date: "2026-12-20",
-        payment_status: "waived",
-      }),
       // Canceled vocal lesson -> excluded
       makeLesson({
         id: 14,
@@ -498,7 +491,7 @@ describe("Unpaid ended vocal lessons detection", () => {
       }),
     ];
 
-    expect(isUnpaidEndedVocalLesson(items[5]!, PRODUCTS, now)).toBe(false);
+    expect(isUnpaidEndedVocalLesson(items[4]!, PRODUCTS, now)).toBe(false);
     const grouped = groupUnpaidEndedVocalLessons(items, PRODUCTS, now);
     expect(Array.from(grouped.keys()).sort((a, b) => a - b)).toEqual([10, 15]);
     expect(grouped.get(10)?.map((p) => p.id)).toEqual([10, 11]);

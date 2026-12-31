@@ -485,7 +485,7 @@ export const createPerformanceSchema = z.object({
     .max(24, "ניתן להגדיר עד 24 תשלומים")
     .optional()
     .describe("Split payment schedule (at least 2 items summing to price_ils), required when payment_terms is 'installments'."),
-  payment_status: paymentStatusSchema.optional().describe("Optional initial payment status ('unpaid', 'paid', 'waived')."),
+  payment_status: paymentStatusSchema.optional().describe("Optional initial payment status ('unpaid' or 'paid')."),
   payment_source: paymentSourceSchema.optional().describe("Optional payment source ('none', 'sumit', 'manual', 'manual_cash', 'bundle')."),
   paid_at: nullableIsoDateSchema.optional().describe("Optional paid date (YYYY-MM-DD)."),
   settle_sumit_doc_id: nullableSumitDocIdSchema
@@ -603,7 +603,7 @@ export const updatePerformanceSchema = z
       .describe("Updated split payment installments (at least 2 items summing to price_ils)."),
     payment_status: paymentStatusSchema
       .optional()
-      .describe("Updated payment status ('unpaid', 'paid', 'waived')."),
+      .describe("Updated payment status ('unpaid' or 'paid')."),
     payment_source: paymentSourceSchema
       .optional()
       .describe("Updated payment source."),
@@ -671,7 +671,7 @@ export const reminderActionInstallmentSchema = z.object({
 });
 
 export const updatePaymentSchema = z.object({
-  payment_status: paymentStatusSchema.describe("New payment status: 'unpaid', 'paid', or 'waived'."),
+  payment_status: paymentStatusSchema.describe("New payment status: 'unpaid' or 'paid'."),
   payment_source: paymentSourceSchema
     .optional()
     .describe("Source of payment ('manual', 'manual_cash', 'sumit', 'bundle', 'none')."),

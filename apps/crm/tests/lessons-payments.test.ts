@@ -2570,19 +2570,13 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(sheet.rowsIn("2026")[0]?.dateA).toBe("טרם");
     expect(sheet.rowsIn("2026")[0]?.receiptG).toBe("");
 
-    // unpaid -> waived deletes "טרם" row; waived -> unpaid re-adds it
-    await app.request(`/api/performances/${p1.id}/payment`, {
+    // "waived" status is no longer supported and is rejected with 400 (leaving the "טרם" row untouched)
+    const waivedRes = await app.request(`/api/performances/${p1.id}/payment`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ payment_status: "waived" }),
     });
-    expect(sheet.rowsIn("2026")).toHaveLength(0);
-
-    await app.request(`/api/performances/${p1.id}/payment`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ payment_status: "unpaid" }),
-    });
+    expect(waivedRes.status).toBe(400);
     expect(sheet.rowsIn("2026")).toHaveLength(1);
 
     // Add a second PAID lesson for the same customer, then delete customer:
@@ -4175,6 +4169,225 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     const afterPay2 = (await pay2Res.json()) as Performance;
     expect(afterPay2.payment_status).toBe("paid");
     expect(afterPay2.paid_at).toBe("2026-08-26");
+
+    // Verify Income Sheet reflects 2 distinct paid rows (one per installment)
+    const showRows = sheet.rowsIn("2026").filter((r) => r.customerB === "אולם מופעים" && r.eventDateI === "20.8.26");
+    expect(showRows).toHaveLength(2);
+    expect(showRows.map((r) => r.grossD).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([1000, 2000]);
+    expect(showRows.every((r) => r.dateA !== "טרם")).toBe(true);
+  });
+
+  it("syncs one Income Sheet row per installment and splits/merges/updates rows across add, remove, reorder, payment, and receipt flows", async () => {
+    sheet.reset();
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "מרכז תרבות",
+        phone: "052-4445566",
+        products: ["sing_along"],
+      }),
+    });
+    expect(custRes.status).toBe(200);
+    const cust = (await custRes.json()) as { id: number };
+
+    // 1. Start with a regular single-payment event -> 1 "טרם" row for ₪3,000 in 2027
+    const createRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust.id,
+        product_key: "sing_along",
+        event_date: "2027-01-20",
+        price_ils: 3000,
+        payment_terms: "same_day",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const ev = ((await createRes.json()) as { performance: Performance }).performance;
+    expect(sheet.rows).toHaveLength(1);
+    expect(sheet.rowsIn("2027")[0]?.dateA).toBe("טרם");
+    expect(sheet.rowsIn("2027")[0]?.grossD).toBe(3000);
+
+    // 2. SPLIT 1 -> 3 installments (spanning Dec 2026 deposit + two Jan 2027 payments)
+    const splitRes = await app.request(`/api/performances/${ev.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_terms: "installments",
+        price_ils: 3000,
+        payment_installments: [
+          { due_date: "2026-12-15", amount_ils: 800, label: "מקדמה" },
+          { due_date: "2027-01-10", amount_ils: 1000, label: "ביניים" },
+          { due_date: "2027-01-25", amount_ils: 1200, label: "יתרה" },
+        ],
+      }),
+    });
+    expect(splitRes.status).toBe(200);
+    const afterSplit = (await splitRes.json()) as Performance;
+    expect(afterSplit.payment_installments).toHaveLength(3);
+    // Deposit due in 2026 -> 2026 tab; two 2027 installments -> 2027 tab; total 3 "טרם" rows!
+    expect(sheet.rows).toHaveLength(3);
+    expect(sheet.rowsIn("2026")).toHaveLength(1);
+    expect(sheet.rowsIn("2026")[0]?.dateA).toBe("טרם");
+    expect(sheet.rowsIn("2026")[0]?.grossD).toBe(800);
+    expect(sheet.rowsIn("2026")[0]?.titleH).toContain("תשלום 1/3 – מקדמה");
+    expect(sheet.rowsIn("2027")).toHaveLength(2);
+    expect(sheet.rowsIn("2027").map((r) => r.grossD)).toEqual([1000, 1200]);
+
+    const [i1, i2, i3] = afterSplit.payment_installments!;
+
+    // 3. ADD a 4th installment (3 -> 4 rows) and edit amounts
+    const addRes = await app.request(`/api/performances/${ev.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_terms: "installments",
+        price_ils: 3000,
+        payment_installments: [
+          { id: i1!.id, due_date: "2026-12-15", amount_ils: 800, label: "מקדמה" },
+          { id: i2!.id, due_date: "2027-01-10", amount_ils: 700, label: "ביניים א" },
+          { id: i3!.id, due_date: "2027-01-25", amount_ils: 900, label: "ביניים ב" },
+          { due_date: "2027-02-05", amount_ils: 600, label: "סיום" },
+        ],
+      }),
+    });
+    expect(addRes.status).toBe(200);
+    const afterAdd = (await addRes.json()) as Performance;
+    expect(sheet.rows).toHaveLength(4);
+    expect(sheet.rowsIn("2026")[0]?.titleH).toContain("תשלום 1/4 – מקדמה");
+    expect(sheet.rowsIn("2027").map((r) => r.grossD)).toEqual([700, 900, 600]);
+
+    // 4. REMOVE 2 installments (4 -> 2 rows) and swap dates to verify zero title collision
+    const keptA = afterAdd.payment_installments![1]!;
+    const keptB = afterAdd.payment_installments![2]!;
+    const removeRes = await app.request(`/api/performances/${ev.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_terms: "installments",
+        price_ils: 3000,
+        payment_installments: [
+          { id: keptA.id, due_date: "2027-01-28", amount_ils: 1800, label: "" },
+          { id: keptB.id, due_date: "2027-01-05", amount_ils: 1200, label: "" },
+        ],
+      }),
+    });
+    expect(removeRes.status).toBe(200);
+    const afterRemove = (await removeRes.json()) as Performance;
+    expect(sheet.rowsIn("2026")).toHaveLength(0);
+    expect(sheet.rowsIn("2027")).toHaveLength(2);
+    expect(sheet.rowsIn("2027").map((r) => r.grossD).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual([
+      1200, 1800,
+    ]);
+
+    // 5. MERGE back to a single payment term (2 -> 1 "טרם" row for ₪3,000)
+    const mergeRes = await app.request(`/api/performances/${ev.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_terms: "specific_date",
+        payment_due_date: "2027-01-30",
+        price_ils: 3000,
+      }),
+    });
+    expect(mergeRes.status).toBe(200);
+    expect(sheet.rows).toHaveLength(1);
+    expect(sheet.rowsIn("2027")[0]?.dateA).toBe("טרם");
+    expect(sheet.rowsIn("2027")[0]?.grossD).toBe(3000);
+    expect(sheet.rowsIn("2027")[0]?.titleH).not.toContain("תשלום 1/");
+
+    // 6. Split again into 2 parts, mark #1 paid via Sumit receipt, verify #1 is paid and #2 stays "טרם"
+    const resplitRes = await app.request(`/api/performances/${ev.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        payment_terms: "installments",
+        price_ils: 3000,
+        payment_installments: [
+          { due_date: "2027-01-05", amount_ils: 1000, label: "מקדמה" },
+          { due_date: "2027-01-25", amount_ils: 2000, label: "יתרה" },
+        ],
+      }),
+    });
+    expect(resplitRes.status).toBe(200);
+    const resplitEv = (await resplitRes.json()) as Performance;
+    expect(sheet.rowsIn("2027")).toHaveLength(2);
+
+    // Ingest a ₪1,000 Sumit receipt and match it to the split event -> marks ONLY installment #1 paid!
+    await app.request("/api/internal/sumit/receipts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
+      body: JSON.stringify({
+        receipts: [
+          {
+            doc_id: 9981,
+            number: 981,
+            date: "2027-01-06",
+            customer: "מרכז תרבות",
+            customer_phone: "052-4445566",
+            total_agorot: 100000,
+            doc_type: 2,
+            is_credit: false,
+            description: "מקדמה",
+            items: [{ name: "מקדמה", quantity: 1, total: 100000 }],
+          },
+        ],
+      }),
+    });
+    const matchRes = await app.request("/api/sumit/receipts/9981/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "match_events",
+        customer_id: cust.id,
+        performance_ids: [ev.id],
+      }),
+    });
+    expect(matchRes.status).toBe(200);
+    expect(sheet.rowsIn("2027")).toHaveLength(2);
+    const paidPart = sheet.rowsIn("2027").find((r) => r.grossD === 1000);
+    const unpaidPart = sheet.rowsIn("2027").find((r) => r.grossD === 2000);
+    expect(paidPart?.dateA).toBe("6.1.27");
+    expect(paidPart?.receiptG).toBe("כן");
+    expect(unpaidPart?.dateA).toBe("טרם");
+
+    // Guard: cannot merge away from installments while part #1 is paid
+    const blockedMerge = await app.request(`/api/performances/${ev.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ payment_terms: "same_day" }),
+    });
+    expect(blockedMerge.status).toBe(409);
+
+    // Revert the Sumit receipt -> installment #1 reverts back to "טרם" cleanly!
+    const revertRes = await app.request("/api/sumit/receipts/9981/unassign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: "בדיקה" }),
+    });
+    expect(revertRes.status).toBe(200);
+    expect(sheet.rowsIn("2027")).toHaveLength(2);
+    expect(sheet.rowsIn("2027").every((r) => r.dateA === "טרם")).toBe(true);
+
+    // 7. Mark installment #1 manually paid, then delete the event -> unpaid #2 is deleted, paid #1 is preserved!
+    const payPart1 = await app.request(
+      `/api/performances/${ev.id}/installments/${resplitEv.payment_installments![0]!.id}/payment`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payment_status: "paid", payment_source: "manual", paid_at: "2027-01-07" }),
+      },
+    );
+    expect(payPart1.status).toBe(200);
+    expect(sheet.rowsIn("2027").filter((r) => r.dateA === "טרם")).toHaveLength(1);
+    expect(sheet.rowsIn("2027").filter((r) => r.dateA !== "טרם")).toHaveLength(1);
+
+    const delEvRes = await app.request(`/api/performances/${ev.id}`, { method: "DELETE" });
+    expect(delEvRes.status).toBe(200);
+    expect(sheet.rowsIn("2027")).toHaveLength(1);
+    expect(sheet.rowsIn("2027")[0]?.grossD).toBe(1000);
+    expect(sheet.rowsIn("2027")[0]?.dateA).toBe("שולם 7.1.27");
   });
 
   it("auto-completes past lessons & performances, updates status on reschedule, and preserves canceled history on cancel/restore", async () => {

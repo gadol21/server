@@ -189,7 +189,7 @@ class InMemoryPushStore implements PushStorePort {
     from?: string;
     to?: string;
     status?: "scheduled" | "completed" | "canceled";
-    paymentStatus?: "unpaid" | "paid" | "waived";
+    paymentStatus?: "unpaid" | "paid";
   }): Promise<Performance[]> {
     return this.performances.filter((p) => {
       if (filters?.from && p.event_date < filters.from) return false;

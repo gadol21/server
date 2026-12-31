@@ -1935,13 +1935,13 @@ describe("React CRM client", () => {
     render(<App />);
     await screen.findByText("הפקות מוזיקה");
 
-    // Upcoming strip visible on Today view for upcoming performance within 14 days
-    const upcomingStrip = screen.getByLabelText("הופעות קרובות ב-14 הימים הקרובים");
-    expect(within(upcomingStrip).getByText("דנה כהן", { exact: false })).toBeTruthy();
-    expect(within(upcomingStrip).getByText("אולם גילה ירושלים")).toBeTruthy();
+    // Upcoming strip is intentionally omitted from Today view so follow-ups stay focused
+    expect(screen.queryByLabelText("הופעות קרובות ב-14 הימים הקרובים")).toBeNull();
+    expect(screen.queryByText(/הופעות( ושיעורים)? קרובות|הופעות ושיעורים קרובים/)).toBeNull();
 
-    // Switch top-level navigation to Performances ("הופעות ושיעורים")
+    // Switch top-level navigation to Performances ("הופעות ושיעורים") — nav badge still counts upcoming events
     const navButtons = screen.getAllByRole("button", { name: /הופעות/ });
+    expect(navButtons[0]!.textContent).toContain("1");
     await user.click(navButtons[0]!);
     expect(await screen.findByRole("heading", { name: "לוח הופעות ושיעורים" })).toBeTruthy();
 

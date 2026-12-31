@@ -20,7 +20,6 @@ import type {
   SumitReceiptRecord,
 } from "../shared/types.js";
 import { AuthRequiredError, api, getErrorMessage } from "./api.js";
-import { AlertsBar } from "./components/AlertsBar.js";
 import { CalendarLessonImportsDialog } from "./components/CalendarLessonImportsDialog.js";
 import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog.js";
 import { CustomerBalancesView } from "./components/CustomerBalancesView.js";
@@ -33,6 +32,7 @@ import { Header } from "./components/Header.js";
 import { HelpDialog } from "./components/HelpDialog.js";
 import { Icon } from "./components/Icon.js";
 import { ImportDialog } from "./components/ImportDialog.js";
+import { InboxSheet, countInboxItems } from "./components/InboxSheet.js";
 import { InstallPwaDialog } from "./components/InstallPwaDialog.js";
 import { PaymentRemindersStrip } from "./components/PaymentRemindersStrip.js";
 import {
@@ -236,6 +236,8 @@ function CrmWorkspace() {
     useState<PaymentWhatsappTarget | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsSection>(
     () => initialUrl.settingsTab ?? "general",
   );
@@ -452,6 +454,7 @@ function CrmWorkspace() {
     paymentWhatsappTarget !== null ||
     importOpen ||
     helpOpen ||
+    inboxOpen ||
     installDialogOpen ||
     section === "settings";
 
@@ -1237,6 +1240,15 @@ function CrmWorkspace() {
   );
 
   const isCalendarLikeView = perfView === "calendar" || perfView === "week";
+  const inboxCount = useMemo(
+    () =>
+      countInboxItems(
+        pendingSumitReceipts.length,
+        pendingCalendarLessons.length,
+        notifications,
+      ),
+    [pendingSumitReceipts.length, pendingCalendarLessons.length, notifications],
+  );
 
   return (
     <>
@@ -1245,6 +1257,7 @@ function CrmWorkspace() {
         emailMode={config.email_mode}
         section={section}
         upcomingPerformancesCount={upcomingPerformances.length}
+        inboxCount={inboxCount}
         pendingSumitCount={pendingSumitReceipts.length}
         pendingCalendarLessonsCount={pendingCalendarLessons.length}
         googleCalendarConfigured={Boolean(config.google_calendar_configured)}
@@ -1264,6 +1277,7 @@ function CrmWorkspace() {
                 : null) ?? todayIso,
           })
         }
+        onOpenInbox={() => setInboxOpen(true)}
         onOpenSumitReceipts={() => setSumitDialogOpen(true)}
         onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
         onOpenImport={() => setImportOpen(true)}
@@ -1374,28 +1388,6 @@ function CrmWorkspace() {
           />
         ) : (
           <>
-            <AlertsBar
-              notifications={notifications}
-              onDismiss={handleDismissNotification}
-              onDismissAll={handleDismissAllNotifications}
-              onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
-              onOpenSumitReceipts={() => setSumitDialogOpen(true)}
-            />
-
-            {beforePaymentReminders.length > 0 && (
-              <PaymentRemindersStrip
-                reminders={beforePaymentReminders}
-                todayIso={todayIso}
-                incomeSheetConfigured={Boolean(config.income_sheet_configured)}
-                compactDefault={section === "customers" && workspaceTab !== "today"}
-                onUpdated={load}
-                onOpenCustomer={(id) => setDrawerCustomerId(id)}
-                onOpenPaymentWhatsapp={(item) =>
-                  setPaymentWhatsappTarget({ mode: "payment_reminder", reminder: item })
-                }
-              />
-            )}
-
             {section === "performances" ? (
               <main id="tableWrap">
                 <PerformancesView
@@ -1461,6 +1453,26 @@ function CrmWorkspace() {
                   archivedCount={archivedCustomers.length}
                   missingNextLessonCount={missingNextLessonCount}
                   noProductsCount={noProductsCount}
+                  inboxCount={inboxCount}
+                  pendingSumitCount={pendingSumitReceipts.length}
+                  pendingCalendarLessonsCount={pendingCalendarLessons.length}
+                  beforePaymentRemindersCount={beforePaymentReminders.length}
+                  remindersOpen={remindersOpen}
+                  remindersPanel={
+                    beforePaymentReminders.length > 0 ? (
+                      <PaymentRemindersStrip
+                        embedded
+                        reminders={beforePaymentReminders}
+                        todayIso={todayIso}
+                        incomeSheetConfigured={Boolean(config.income_sheet_configured)}
+                        onUpdated={load}
+                        onOpenCustomer={(id) => setDrawerCustomerId(id)}
+                        onOpenPaymentWhatsapp={(item) =>
+                          setPaymentWhatsappTarget({ mode: "payment_reminder", reminder: item })
+                        }
+                      />
+                    ) : null
+                  }
                   audienceFilter={audienceFilter}
                   filters={filters}
                   statuses={config.statuses}
@@ -1497,6 +1509,9 @@ function CrmWorkspace() {
                       name: prev.name,
                     }));
                   }}
+                  onOpenInbox={() => setInboxOpen(true)}
+                  onToggleReminders={() => setRemindersOpen((v) => !v)}
+                  onOpenSumitReceipts={() => setSumitDialogOpen(true)}
                 />
 
                 <main id="tableWrap">
@@ -1543,6 +1558,7 @@ function CrmWorkspace() {
                       totalCount={customers.length}
                       activeCount={activeCustomers.length}
                       workspaceTab={workspaceTab}
+                      isGlobalSearchActive={isGlobalSearchActive}
                       hasFilters={Boolean(
                         filters.name.trim() ||
                           audienceFilter !== "all" ||
@@ -1771,6 +1787,19 @@ function CrmWorkspace() {
         canPromptInstall={pwa.canPromptInstall}
         onPromptInstall={() => void handleInstallPwa()}
         onClose={() => setInstallDialogOpen(false)}
+      />
+
+      <InboxSheet
+        open={inboxOpen}
+        notifications={notifications}
+        pendingSumitReceipts={pendingSumitReceipts}
+        pendingCalendarLessons={pendingCalendarLessons}
+        googleCalendarConfigured={Boolean(config.google_calendar_configured)}
+        onClose={() => setInboxOpen(false)}
+        onDismissNotification={handleDismissNotification}
+        onDismissAllNotifications={handleDismissAllNotifications}
+        onOpenSumitReceipts={() => setSumitDialogOpen(true)}
+        onOpenCalendarLessons={() => setCalendarLessonsDialogOpen(true)}
       />
     </>
   );

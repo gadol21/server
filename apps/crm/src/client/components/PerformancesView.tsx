@@ -553,26 +553,17 @@ export function PerformancesView({
                   {PAYMENT_TERMS_LABELS[p.payment_terms!]}
                 </span>
               )}
-              {googleCalendarConfigured && p.status !== "canceled" && (
-                <span
-                  className={
-                    isPerformanceCalendarSynced(p)
-                      ? "perf-gcal-pill is-synced"
-                      : "perf-gcal-pill is-pending"
-                  }
-                  title={
-                    isPerformanceCalendarSynced(p)
-                      ? "מסונכרן ליומן Google"
-                      : "ממתין לסנכרון ליומן Google"
-                  }
-                >
-                  <Icon
-                    name={isPerformanceCalendarSynced(p) ? "check-circle" : "clock"}
-                    size={12}
-                  />
-                  <span>{isPerformanceCalendarSynced(p) ? "ביומן Google" : "ממתין ליומן"}</span>
-                </span>
-              )}
+              {googleCalendarConfigured &&
+                p.status !== "canceled" &&
+                !isPerformanceCalendarSynced(p) && (
+                  <span
+                    className="perf-gcal-pill is-pending"
+                    title="ממתין לסנכרון ליומן Google"
+                  >
+                    <Icon name="clock" size={12} />
+                    <span>ממתין ליומן</span>
+                  </span>
+                )}
             </div>
           </div>
 

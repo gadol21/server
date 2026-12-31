@@ -51,16 +51,14 @@
 
 ## Layout & Interaction Architecture
 
-1. **Header (`Header.tsx`):** Clean single bar with business logo + full business name, clickable practice/demo-mode pill (opens plain-Hebrew guidance modal when in simulated mode), primary `+ לקוח חדש` button, and a single `"ניהול והגדרות"` dropdown/menu housing Import, Settings, and Quick Help (no `"בדוק מעקבים"` in the primary header). On mobile (`<= 840px`), only business name + labeled `"תפריט"` button remain in the header; primary `+ לקוח חדש` moves to the bottom thumb zone.
-2. **Action-First Workspace (`App.tsx`, `FilterToolbar.tsx`, `CustomerTable.tsx`):**
-   - Segmented workspace switcher with 3 views: **`להיום`** (overdue + due today, default when due > 0), **`כל הלקוחות`** (active pipeline excluding `irrelevant`), and **`ארכיון`** (`irrelevant` leads muted out of daily view).
-   - Scannable 2-line agenda/pipeline rows showing Name + Role/Org/City + Status Pill, **pinned last-note preview**, show tags + scheduled auto-email badge, due-date badge + **1-click quick snooze (`+3 ימים`, `+שבוע`) with Toast Undo (`בטל`)**, and aligned WhatsApp / Email / Open Card actions.
-3. **Read-First Customer 360° Drawer (`CustomerDrawer.tsx`):**
-   - Unified **`הצעד הבא`** ribbon displaying both manual call reminder (with quick snooze) and automated follow-up email schedule (with 1-click cancel/reschedule).
-   - Profile pane defaults to clean **Read-First** summary (unclipped phone & email with 1-click copy, show tags, pinned note, inline status selector) with an explicit **`ערוך פרטים`** mode for full editing (single clear Save/Cancel bar).
-   - Timeline pane with `sessionStorage` draft autosave, `Ctrl+Enter`, and Prev/Next (`1 / N`) list stepping.
-4. **Fear-Free Outreach (`WhatsappPreviewDialog.tsx`, `EmailPreviewDialog.tsx`):**
-   - Both WhatsApp and Email open a calm Preview & Personalize dialog before launching/sending. WhatsApp lets the user choose which show to pitch when multiple shows are attached and edit the Hebrew message cleanly in `dir="rtl"`.
-5. **Fast Capture & Full-Page Calm Settings (`CustomerEditDialog.tsx`, `SettingsView.tsx`):**
-   - New customer dialog prioritizes a 4-field Quick Capture (`שם מלא`, `טלפון`, `מופעים`, `הערה / תזכורת`) with optional expandable details (`פרטים נוספים`) and non-blocking duplicate phone/email detection.
-   - Settings opens as a dedicated full-page workspace (`?section=settings`) with a 5-section RTL sidebar (`כללי ותצוגה`, `תבניות הודעות`, `מייל ואוטומציה`, `מופעים ושיעורים`, `סטטוסים`), a single-template **Template Studio** with unified `+ הוסף שדה` insertion chips and side-by-side live WhatsApp/Email preview, a Master-Detail **מופעים ושיעורים** editor split into 3 clean sub-tabs (`פרטים ותשלום`, `מדיה ותקציר`, `מייל הצעה`), a 3-state theme preference (`מערכת` / `בהיר` / `כהה`), and guarded unsaved-changes navigation.
+1. **Slim Single-Row Header (`Header.tsx`, `InboxSheet.tsx`):** Single-line business logo + truncated business name on narrow mobile, desktop section nav (`לקוחות ותלמידים` | `הופעות ושיעורים`), one unified **Inbox bell (`#headerInboxBtn`)** opening `InboxSheet` (consolidating pending Sumit receipts, Google Calendar imports, system notifications, and always-accessible manual receipt shortcuts), primary `+ לקוח / תלמיד חדש` button, and the full `"ניהול והגדרות"` menu (preserving `קבלות והתאמות`, `שיעורים מיומן Google`, Import, Settings, Notifications, Install PWA, and Help).
+2. **Action-First Today Focus Queue & Quiet Directory (`App.tsx`, `FilterToolbar.tsx`, `CustomerTable.tsx`):**
+   - Segmented workspace switcher with 4 views: **`להיום`**, **`כל הלקוחות`**, **`יתרות`**, and **`ארכיון`**.
+   - On **`להיום`**: Quiet summary action chips (`לטיפול` → `InboxSheet`, `תזכורות למחר` → expandable embedded `PaymentRemindersStrip`) replace stacked banners. Each card states **one clear reason** (`תשלום פתוח`, `שיחה באיחור`, or `שיחה מתוכננת להיום`), shows the real pinned note (omitted when empty), and offers **2 tailored actions** (`סמן כשולם` + `תזכורת` + `⋯` for unpaid events; `וואטסאפ` + `דחה ▾` for calls).
+   - On **`כל הלקוחות` / `ארכיון`**: Quiet Directory layout with search + one consolidated **`סינון ומיון`** popover and clean tap-to-open rows (static status pills, no inline `<select>` clutter). On **`יתרות`**, a direct **`קבלות / קבלה ידנית`** button sits beside the month navigator.
+3. **Slim Read-First Customer 360° Drawer (`CustomerDrawer.tsx`, `CustomerActivityTimeline.tsx`):**
+   - Compact 1-row sticky header (`Name + Status + 1/N nav + Close`). Contact buttons (`התקשר`, `וואטסאפ`, `מייל`) and the 1-line **`הצעד הבא`** strip (with a single `דחה ▾` menu) scroll with content so mobile retains maximum reading height.
+   - Timeline filters are consolidated into 3 segmented options (`הכל`, `שיחות והערות`, `הודעות והופעות`).
+4. **Quiet-by-Exception Calendar (`PerformancesView.tsx`):** Synced Google Calendar events stay quiet; only pending-sync events display a `ממתין ליומן` indicator.
+5. **Fear-Free Outreach & Calm Settings (`WhatsappPreviewDialog.tsx`, `EmailPreviewDialog.tsx`, `CustomerEditDialog.tsx`, `SettingsView.tsx`):**
+   - WhatsApp and Email always preview before sending; Quick Capture and full-page Settings remain unchanged.

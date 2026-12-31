@@ -73,6 +73,7 @@ function makePerf(
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("Partial payment UI flows", () => {

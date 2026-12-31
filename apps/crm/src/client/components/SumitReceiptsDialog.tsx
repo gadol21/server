@@ -500,8 +500,14 @@ function ReceiptAssignmentForm({
                     const isCurrent = Boolean(currentlyAssignedIds?.has(ev.id));
                     const isFuture = ev.event_date > receipt.doc_date;
                     const isPartial = ev.payment_status === "partially_paid";
-                    const paid = getPaidAmountIls(ev);
-                    const remaining = getRemainingBalanceIls(ev);
+                    const remaining = effectiveRemainingForEvent(ev);
+                    const paid =
+                      mode === "reassign" &&
+                      currentlyAssignedIds?.has(ev.id) &&
+                      ev.price_ils !== null &&
+                      remaining !== null
+                        ? roundIls(Math.max(0, ev.price_ils - remaining))
+                        : getPaidAmountIls(ev);
                     return (
                       <label key={ev.id} className="check-row">
                         <input
@@ -715,7 +721,23 @@ function ReceiptAssignmentForm({
           const selected = selectableEvents.filter((ev) => selectedSet.has(ev.id));
           const mismatch = assessReceiptEventsAmountMismatch(
             Math.abs(receipt.total_agorot) / 100,
-            selected,
+            selected.map((ev) => {
+              if (
+                mode === "reassign" &&
+                currentlyAssignedIds?.has(ev.id) &&
+                ev.price_ils !== null &&
+                ev.payment_terms !== "installments"
+              ) {
+                const effRem = effectiveRemainingForEvent(ev) ?? ev.price_ils;
+                const effPaid = roundIls(Math.max(0, ev.price_ils - effRem));
+                return {
+                  ...ev,
+                  payment_status: effPaid > 0 ? ("partially_paid" as const) : ("unpaid" as const),
+                  paid_amount_ils: effPaid,
+                };
+              }
+              return ev;
+            }),
           );
           if (!mismatch) return null;
           return (
@@ -1104,7 +1126,7 @@ export function SumitReceiptsDialog({
         const matched = selectable.filter(
           (inst) => Math.abs(inst.amount_ils - receiptAmount) <= 0.5,
         );
-        if (matched.length === 1) {
+        if (matched.length >= 1) {
           inferredInstallmentId = matched[0]!.id;
         }
       }
@@ -1179,19 +1201,49 @@ export function SumitReceiptsDialog({
     const isSingleInstallments =
       singlePerf?.payment_terms === "installments" &&
       Boolean(singlePerf.payment_installments?.length);
+    const selectableInsts =
+      isSingleInstallments && singlePerf?.payment_installments
+        ? singlePerf.payment_installments.filter(
+            (inst) =>
+              inst.payment_status === "unpaid" ||
+              (mode === "reassign" && inst.sumit_doc_id === receipt.doc_id),
+          )
+        : [];
     const selectedInstallmentId =
       !paymentRequest &&
       action === "match_events" &&
-      isSingleInstallments &&
+      selectableInsts.length > 1 &&
       draft.installmentId !== null &&
-      singlePerf.payment_installments?.some((inst) => inst.id === draft.installmentId)
+      selectableInsts.some((inst) => inst.id === draft.installmentId)
         ? draft.installmentId
         : null;
+    const receiptAmountIls = Math.abs(receipt.total_agorot) / 100;
+    const effectiveSingleRemaining = (() => {
+      if (!singlePerf) return null;
+      if (
+        mode === "reassign" &&
+        singlePerf.price_ils !== null &&
+        singlePerf.payment_terms !== "installments"
+      ) {
+        const linked = (singlePerf.partial_payments ?? []).some(
+          (pp) => pp.doc_id === receipt.doc_id,
+        );
+        if (linked || singlePerf.sumit_doc_id === receipt.doc_id) {
+          const otherPaid = (singlePerf.partial_payments ?? [])
+            .filter((pp) => pp.doc_id !== receipt.doc_id)
+            .reduce((sum, pp) => sum + pp.amount_ils, 0);
+          return roundIls(Math.max(0, singlePerf.price_ils - otherPaid));
+        }
+      }
+      return getRemainingBalanceIls(singlePerf);
+    })();
     const isPartialPayment =
       !paymentRequest &&
       action === "match_events" &&
       draft.performanceIds.length === 1 &&
       !isSingleInstallments &&
+      receiptAmountIls > 0 &&
+      (effectiveSingleRemaining === null || receiptAmountIls < effectiveSingleRemaining - 0.5) &&
       Boolean(draft.partialPayment);
     setResolvingDocId(receipt.doc_id);
     try {
@@ -1255,7 +1307,7 @@ export function SumitReceiptsDialog({
               : "דרישת התשלום קושרה וסומנה 'כן' באקסל"
             : action === "ignore"
               ? "הקבלה סומנה כהתעלמות"
-              : isPartialPayment || selectedInstallmentId !== null
+              : updatedReceipt.resolution_action === "partial_payment"
                 ? "הקבלה שויכה כתשלום חלקי והיתרה עודכנה"
                 : "הקבלה טופלה בהצלחה",
           "success",

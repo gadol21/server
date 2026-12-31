@@ -4161,7 +4161,7 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(inst1.amount_ils).toBe(1000);
     expect(inst2.amount_ils).toBe(2000);
 
-    // 3. Mark installment #1 as paid -> parent remains unpaid until installment #2 is paid
+    // 3. Mark installment #1 as paid -> parent becomes partially_paid until installment #2 is paid
     const pay1Res = await app.request(
       `/api/performances/${splitPerf.id}/installments/${inst1.id}/payment`,
       {
@@ -4172,7 +4172,8 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     );
     expect(pay1Res.status).toBe(200);
     const afterPay1 = (await pay1Res.json()) as Performance;
-    expect(afterPay1.payment_status).toBe("unpaid");
+    expect(afterPay1.payment_status).toBe("partially_paid");
+    expect(afterPay1.paid_amount_ils).toBe(1000);
     expect(afterPay1.payment_installments?.find((i) => i.id === inst1.id)?.payment_status).toBe("paid");
     expect(afterPay1.payment_installments?.find((i) => i.id === inst2.id)?.payment_status).toBe("unpaid");
 
@@ -4350,8 +4351,8 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     const resplitEv = (await resplitRes.json()) as Performance;
     expect(sheet.rowsIn("2027")).toHaveLength(2);
 
-    // Ingest a ₪1,000 Sumit receipt and match it to the split event -> marks ONLY installment #1 paid!
-    await app.request("/api/internal/sumit/receipts", {
+    // Ingest a ₪1,000 Sumit receipt -> trivially auto-matches ONLY installment #1 (no manual approval needed)
+    const ingestRes = await app.request("/api/internal/sumit/receipts", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Internal-Secret": "test-secret-123" },
       body: JSON.stringify({
@@ -4371,16 +4372,13 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
         ],
       }),
     });
-    const matchRes = await app.request("/api/sumit/receipts/9981/resolve", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "match_events",
-        customer_id: cust.id,
-        performance_ids: [ev.id],
-      }),
-    });
-    expect(matchRes.status).toBe(200);
+    expect(ingestRes.status).toBe(200);
+    expect(((await ingestRes.json()) as { auto_matched: number }).auto_matched).toBe(1);
+    const listAfterAuto = (await (await app.request("/api/performances")).json()) as Performance[];
+    const afterAuto = listAfterAuto.find((p) => p.id === ev.id)!;
+    expect(afterAuto.payment_status).toBe("partially_paid");
+    expect(afterAuto.payment_installments?.[0]?.sumit_doc_id).toBe(9981);
+    expect(afterAuto.payment_installments?.[1]?.payment_status).toBe("unpaid");
     expect(sheet.rowsIn("2027")).toHaveLength(2);
     const paidPart = sheet.rowsIn("2027").find((r) => r.grossD === 1000);
     const unpaidPart = sheet.rowsIn("2027").find((r) => r.grossD === 2000);

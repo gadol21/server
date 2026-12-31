@@ -346,6 +346,7 @@ export function ManualReceiptForm({
       const matchedIds = deterministicMatch.performance_ids.filter((id) => validIds.has(id));
       setPerformanceIds(matchedIds);
       setInstallmentId(deterministicMatch.installment_id ?? null);
+      setPartialPayment(false);
       selectionAutoAppliedRef.current = true;
       setAssignmentError(null);
       setSuggestionError(null);
@@ -356,6 +357,7 @@ export function ManualReceiptForm({
     if (selectionAutoAppliedRef.current) {
       setPerformanceIds([]);
       setInstallmentId(null);
+      setPartialPayment(false);
       selectionAutoAppliedRef.current = false;
     }
     setSuggestionResult((prev) => (prev?.source === "deterministic" ? null : prev));
@@ -514,7 +516,7 @@ export function ManualReceiptForm({
       ) {
         const unpaid = onlyEv.payment_installments.filter((i) => i.payment_status === "unpaid");
         const matched = unpaid.filter((i) => Math.abs(i.amount_ils - parsedAmountIls) <= 0.5);
-        setInstallmentId(matched.length === 1 ? matched[0]!.id : null);
+        setInstallmentId(matched.length >= 1 ? matched[0]!.id : null);
         setPartialPayment(false);
       } else {
         setInstallmentId(null);
@@ -622,11 +624,13 @@ export function ManualReceiptForm({
         if (sug.action === "match_events" || sug.action === "prepaid_bundle") {
           setPerformanceIds(filteredPerfIds);
           setInstallmentId(sug.action === "match_events" ? sug.installment_id ?? null : null);
+          setPartialPayment(false);
           selectionAutoAppliedRef.current = true;
           userTouchedSelectionRef.current = false;
         } else {
           setPerformanceIds([]);
           setInstallmentId(null);
+          setPartialPayment(false);
           selectionAutoAppliedRef.current = false;
           userTouchedSelectionRef.current = false;
         }

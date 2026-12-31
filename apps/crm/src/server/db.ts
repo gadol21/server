@@ -2612,6 +2612,11 @@ export class CrmStore {
          WHERE performance_id IN (SELECT id FROM performances WHERE lead_id = ?)`,
         [customerId],
       );
+      await conn.execute(
+        `DELETE FROM performance_receipt_payments
+         WHERE performance_id IN (SELECT id FROM performances WHERE lead_id = ?)`,
+        [customerId],
+      );
       await conn.execute("DELETE FROM leads WHERE id = ?", [customerId]);
       await conn.execute("DELETE FROM message_log WHERE lead_id = ?", [customerId]);
       await conn.execute("DELETE FROM customer_activities WHERE lead_id = ?", [customerId]);
@@ -3283,6 +3288,12 @@ export class CrmStore {
           if (!doInstallmentsMatchPrice(nextPriceIls, installmentsToSync)) {
             throw new ApiError("סכום התשלומים המפוצלים חייב להיות שווה בדיוק למחיר האירוע", 400);
           }
+        }
+        if (existing.payment_terms !== "installments" && existing.payment_status === "partially_paid") {
+          throw new ApiError(
+            "לא ניתן לפצל אירוע שכבר שולם חלקית לתשלומים — יש להחזיר אותו תחילה לטרם שולם או להשלים את התשלום",
+            409,
+          );
         }
         if (shouldSyncInstallments && existing.payment_terms === "installments") {
           const existingPaid = (existing.payment_installments ?? []).filter(

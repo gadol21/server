@@ -4887,20 +4887,13 @@ export class CrmService {
           sheetWarning = sheetResult.warning;
         }
       } else if (this.isInstallmentEvent(target)) {
-        // Full remaining installment sum settled in a single receipt: consolidate unpaid installment rows.
+        // Full remaining installment sum settled in a single receipt: write consolidated paid row FIRST,
+        // then mutate DB and clean up unpaid "טרם" rows.
         const unpaidInsts = (target.payment_installments ?? []).filter(
           (i) => i.payment_status === "unpaid",
         );
         const unpaidLocators = this.unpaidLocatorsOf(target, cfg);
-        await this.store.markPerformancePayment(target.id, {
-          payment_status: "paid",
-          payment_source: "sumit",
-          paid_at: receipt.date,
-          paid_amount_ils: target.price_ils ?? amountShekels,
-          sumit_doc_id: receipt.doc_id,
-          sumit_doc_number: receipt.number ?? null,
-          ...(unpaidInsts.length > 1 ? { sheet_consolidated_by_doc_id: receipt.doc_id } : {}),
-        });
+        let consolidatedRowAppended = false;
         if (this.incomeSheet.enabled) {
           try {
             await this.incomeSheet.appendPaidRow({
@@ -4914,28 +4907,50 @@ export class CrmService {
               eventDate: desc.date,
               ...(target.payment_request_doc_id ? { preservedColF: "כן" } : {}),
             });
+            consolidatedRowAppended = true;
             sheetSyncedAt = nowIso(this.store.tz);
             sheetRowDate = desc.date;
             sheetRowTitle = desc.title;
             this.sheetSweepBackoffUntilMs = 0;
-            if (unpaidLocators.length > 0) {
-              await this.incomeSheet.deleteMatchingRows(unpaidLocators);
-            }
-            for (const inst of unpaidInsts) {
-              await this.store.updateInstallmentSheetSync(inst.id, {
-                sheet_synced_at: null,
-                sheet_row_tab: null,
-                sheet_row_customer: null,
-                sheet_row_date: null,
-                sheet_row_title: null,
-              });
-            }
           } catch (err) {
             sheetWarning = await this.recordSheetWarning(
               target.customer_id,
               "עדכון אקסל ההכנסות לאחר איחוד תשלומים מפוצלים",
               err,
             );
+          }
+        }
+        await this.store.markPerformancePayment(target.id, {
+          payment_status: "paid",
+          payment_source: "sumit",
+          paid_at: receipt.date,
+          paid_amount_ils: target.price_ils ?? amountShekels,
+          sumit_doc_id: receipt.doc_id,
+          sumit_doc_number: receipt.number ?? null,
+          ...(consolidatedRowAppended && unpaidInsts.length > 1
+            ? { sheet_consolidated_by_doc_id: receipt.doc_id }
+            : {}),
+        });
+        if (consolidatedRowAppended) {
+          if (unpaidLocators.length > 0) {
+            try {
+              await this.incomeSheet.deleteMatchingRows(unpaidLocators);
+            } catch (err) {
+              sheetWarning = await this.recordSheetWarning(
+                target.customer_id,
+                "הסרת שורות 'טרם' הישנות לאחר איחוד תשלומים מפוצלים (השורה המשולמת נוספה בהצלחה)",
+                err,
+              );
+            }
+          }
+          for (const inst of unpaidInsts) {
+            await this.store.updateInstallmentSheetSync(inst.id, {
+              sheet_synced_at: null,
+              sheet_row_tab: null,
+              sheet_row_customer: null,
+              sheet_row_date: null,
+              sheet_row_title: null,
+            });
           }
         }
       } else {

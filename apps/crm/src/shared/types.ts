@@ -100,14 +100,48 @@ export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export const PAYMENT_SOURCES = ["none", "sumit", "manual", "manual_cash", "bundle"] as const;
 export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 
-export const PAYMENT_TERMS = [
+export const RELATIVE_PAYMENT_TERMS = [
   "same_day",
   "end_of_month",
   "net_30",
   "net_45",
   "net_60",
 ] as const;
+export type RelativePaymentTerms = (typeof RELATIVE_PAYMENT_TERMS)[number];
+
+export const PAYMENT_TERMS = [
+  "same_day",
+  "end_of_month",
+  "net_30",
+  "net_45",
+  "net_60",
+  "specific_date",
+  "installments",
+] as const;
 export type PaymentTerms = (typeof PAYMENT_TERMS)[number];
+
+export interface PaymentInstallment {
+  id: number;
+  performance_id: number;
+  due_date: string;
+  amount_ils: number;
+  label: string;
+  payment_status: PaymentStatus;
+  payment_source: PaymentSource;
+  paid_at: string | null;
+  sumit_doc_id: number | null;
+  sumit_doc_number: number | null;
+  reminder_after_sent_at: string | null;
+  reminder_dismissed_at: string | null;
+  reminder_snoozed_until: string | null;
+}
+
+export interface PaymentInstallmentInput {
+  id?: number;
+  due_date: string;
+  amount_ils: number;
+  label?: string;
+}
 
 export interface Performance {
   id: number;
@@ -138,6 +172,8 @@ export interface Performance {
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
   payment_terms?: PaymentTerms;
+  payment_due_date?: string | null;
+  payment_installments?: PaymentInstallment[];
   paid_at?: string | null;
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
@@ -185,6 +221,10 @@ export type PaymentReminderPhase = "before" | "after";
 
 export interface PaymentReminderItem {
   performance_id: number;
+  installment_id?: number | null;
+  installment_index?: number | null;
+  installment_count?: number | null;
+  installment_label?: string;
   customer_id: number;
   customer_name: string;
   customer_phone: string;

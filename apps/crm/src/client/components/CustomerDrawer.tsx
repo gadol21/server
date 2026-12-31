@@ -31,12 +31,12 @@ import {
   nextContactUrgency,
 } from "../dateUtils.js";
 import {
-  computePaymentDueDate,
+  computePerformanceDueDate,
+  formatPaymentTermsBadge,
   getEffectivePerformanceStatus,
   isDeferredPaymentTerms,
   isUnpaidOverdueEvent,
   PAYMENT_STATUS_META,
-  PAYMENT_TERMS_LABELS,
   PERFORMANCE_STATUS_META,
   performanceTitle,
 } from "../performanceLabels.js";
@@ -176,9 +176,7 @@ export function CustomerDrawer({
 
     unpaidEnded.sort(
       (a, b) =>
-        computePaymentDueDate(a.event_date, a.payment_terms).localeCompare(
-          computePaymentDueDate(b.event_date, b.payment_terms),
-        ) ||
+        computePerformanceDueDate(a).localeCompare(computePerformanceDueDate(b)) ||
         a.event_date.localeCompare(b.event_date) ||
         (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99"),
     );
@@ -1178,9 +1176,9 @@ export function CustomerDrawer({
                                   {p.status !== "canceled" && isDeferredPaymentTerms(p.payment_terms) && (
                                     <span
                                       className="perf-terms-pill tabular-nums"
-                                      title={`מועד תשלום: ${fmtDateFull(computePaymentDueDate(p.event_date, p.payment_terms))}`}
+                                      title={`מועד תשלום: ${fmtDateFull(computePerformanceDueDate(p))}`}
                                     >
-                                      {PAYMENT_TERMS_LABELS[p.payment_terms!]}
+                                      {formatPaymentTermsBadge(p)}
                                     </span>
                                   )}
                                   {p.status !== "canceled" &&

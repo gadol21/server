@@ -5,7 +5,11 @@ import {
 } from "../src/client/performanceLabels.js";
 import {
   computePaymentDueDate,
+  computePerformanceDueDate,
   computeReminderSnoozeDate,
+  deriveAggregatePaymentFromInstallments,
+  doInstallmentsMatchPrice,
+  getInstallmentSummary,
   isDeferredPaymentTerms,
   normalizePaymentTerms,
   PAYMENT_REMINDER_SNOOZE_LABELS,
@@ -15,12 +19,13 @@ import {
   sliceReceiptEventsForDisplay,
   sortEventsForReceiptMatching,
 } from "../src/shared/pendingReceipts.js";
-import type { Customer, Performance, RuntimeConfig } from "../src/shared/types.js";
+import type { Customer, PaymentInstallment, Performance, RuntimeConfig } from "../src/shared/types.js";
 import { DEFAULT_PRODUCTS, DEFAULT_SETTINGS, DEFAULT_STATUSES } from "../src/server/defaults.js";
 import { computePendingPaymentReminders } from "../src/server/messaging.js";
 import {
   createPerformanceSchema,
   createRecurringSeriesSchema,
+  productSchema,
   snoozePaymentReminderSchema,
   suggestManualReceiptSchema,
   updatePerformanceSchema,
@@ -737,5 +742,253 @@ describe("payment terms calculation & overdue alerting", () => {
     expect(fallbackRes.source).toBe("deterministic");
     expect(fallbackRes.suggestion?.performance_ids).toEqual([700, 701]);
     expect(fallbackRes.warning).toBe("Gemini timeout");
+  });
+
+  it("supports specific_date payment terms for due dates, overdue gating, reminders, and Sumit matching", () => {
+    const cfg = buildRuntimeConfig();
+    expect(PAYMENT_TERMS_LABELS.specific_date).toBe("תשלום בתאריך");
+    expect(isDeferredPaymentTerms("specific_date")).toBe(true);
+    expect(computePaymentDueDate("2026-06-15", "specific_date", "2026-06-01")).toBe("2026-06-01");
+
+    const advanceEvent = makePerf({
+      id: 801,
+      customer_id: 1,
+      event_date: "2026-06-15",
+      price_ils: 1800,
+      payment_terms: "specific_date",
+      payment_due_date: "2026-06-01",
+      payment_reminder_before_enabled: true,
+      payment_reminder_after_enabled: true,
+    });
+
+    // On the due date itself (June 1): NOT overdue yet and NO reminder yet (strictly after due date)
+    expect(
+      isUnpaidOverdueEvent(advanceEvent, new Date(2026, 5, 1, 20, 0), "2026-06-01"),
+    ).toBe(false);
+    expect(computePendingPaymentReminders([advanceEvent], cfg, "2026-06-01")).toHaveLength(0);
+
+    // Next day (June 2): overdue and emits an "after" reminder even though event is June 15
+    expect(
+      isUnpaidOverdueEvent(advanceEvent, new Date(2026, 5, 2, 9, 0), "2026-06-02"),
+    ).toBe(true);
+    const reminders = computePendingPaymentReminders([advanceEvent], cfg, "2026-06-02");
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]?.phase).toBe("after");
+    expect(reminders[0]?.payment_due_date).toBe("2026-06-01");
+    expect(reminders[0]?.price_ils).toBe(1800);
+
+    // Deterministic Sumit match accepts receipt on the advance due date
+    const customer = makeCustomer({ id: 1, full_name: "גן שקד" });
+    const receipt: IncomingSumitReceipt = {
+      doc_id: 9001,
+      date: "2026-06-01",
+      customer: "גן שקד",
+      total_agorot: 180000,
+      doc_type: 2,
+      is_credit: false,
+      description: "מופע",
+      items: [],
+    };
+    const match = findDeterministicMatch(receipt, [customer], [advanceEvent]);
+    expect(match.matched).toBe(true);
+    expect(match.performance?.id).toBe(801);
+  });
+
+  it("supports split installments for due dates, partial payment aggregation, overdue detection, reminders, and Sumit deferral", () => {
+    const cfg = buildRuntimeConfig();
+    expect(PAYMENT_TERMS_LABELS.installments).toBe("תשלום בתאריכים (מפוצל)");
+    expect(isDeferredPaymentTerms("installments")).toBe(true);
+
+    const makeInst = (overrides: Partial<PaymentInstallment>): PaymentInstallment => ({
+      id: 1,
+      performance_id: 901,
+      due_date: "2026-05-01",
+      amount_ils: 500,
+      label: "",
+      payment_status: "unpaid",
+      payment_source: "none",
+      paid_at: null,
+      sumit_doc_id: null,
+      sumit_doc_number: null,
+      reminder_after_sent_at: null,
+      reminder_dismissed_at: null,
+      reminder_snoozed_until: null,
+      ...overrides,
+    });
+
+    const inst1 = makeInst({ id: 11, due_date: "2026-05-01", amount_ils: 500, label: "מקדמה" });
+    const inst2 = makeInst({ id: 12, due_date: "2026-05-25", amount_ils: 1500, label: "יתרה" });
+    const splitEvent = makePerf({
+      id: 901,
+      customer_id: 1,
+      event_date: "2026-05-20",
+      price_ils: 2000,
+      payment_terms: "installments",
+      payment_installments: [inst1, inst2],
+      payment_reminder_after_enabled: true,
+    });
+
+    expect(computePerformanceDueDate(splitEvent)).toBe("2026-05-01");
+    expect(doInstallmentsMatchPrice(2000, [inst1, inst2])).toBe(true);
+    expect(doInstallmentsMatchPrice(1999, [inst1, inst2])).toBe(false);
+
+    // On May 1: not overdue yet
+    expect(isUnpaidOverdueEvent(splitEvent, new Date(2026, 4, 1, 18, 0), "2026-05-01")).toBe(false);
+    expect(computePendingPaymentReminders([splitEvent], cfg, "2026-05-01")).toHaveLength(0);
+
+    // On May 2: only installment #1 (₪500) is overdue and emits a reminder with its own amount
+    expect(isUnpaidOverdueEvent(splitEvent, new Date(2026, 4, 2, 10, 0), "2026-05-02")).toBe(true);
+    const may2Reminders = computePendingPaymentReminders([splitEvent], cfg, "2026-05-02");
+    expect(may2Reminders).toHaveLength(1);
+    expect(may2Reminders[0]?.installment_id).toBe(11);
+    expect(may2Reminders[0]?.installment_index).toBe(1);
+    expect(may2Reminders[0]?.installment_count).toBe(2);
+    expect(may2Reminders[0]?.installment_label).toBe("מקדמה");
+    expect(may2Reminders[0]?.price_ils).toBe(500);
+    expect(may2Reminders[0]?.payment_due_date).toBe("2026-05-01");
+
+    // Once installment #1 is marked paid, event is partially paid (aggregate stays unpaid) and NOT overdue until May 26
+    const paidInst1 = makeInst({
+      ...inst1,
+      payment_status: "paid",
+      payment_source: "manual",
+      paid_at: "2026-05-02",
+    });
+    const partialAgg = deriveAggregatePaymentFromInstallments([paidInst1, inst2]);
+    expect(partialAgg.payment_status).toBe("unpaid");
+
+    const partialEvent: Performance = {
+      ...splitEvent,
+      payment_installments: [paidInst1, inst2],
+    };
+    const summaryMay10 = getInstallmentSummary(partialEvent, "2026-05-10");
+    expect(summaryMay10.isPartiallyPaid).toBe(true);
+    expect(summaryMay10.paidCount).toBe(1);
+    expect(summaryMay10.paidAmountIls).toBe(500);
+    expect(summaryMay10.unpaidAmountIls).toBe(1500);
+    expect(summaryMay10.overdueCount).toBe(0);
+    expect(computePerformanceDueDate(partialEvent)).toBe("2026-05-25");
+    expect(isUnpaidOverdueEvent(partialEvent, new Date(2026, 4, 25, 20, 0), "2026-05-25")).toBe(false);
+
+    // On May 26: installment #2 (₪1,500) becomes overdue and emits its own reminder
+    expect(isUnpaidOverdueEvent(partialEvent, new Date(2026, 4, 26, 9, 0), "2026-05-26")).toBe(true);
+    const may26Reminders = computePendingPaymentReminders([partialEvent], cfg, "2026-05-26");
+    expect(may26Reminders).toHaveLength(1);
+    expect(may26Reminders[0]?.installment_id).toBe(12);
+    expect(may26Reminders[0]?.installment_index).toBe(2);
+    expect(may26Reminders[0]?.price_ils).toBe(1500);
+
+    // Snoozing installment #2 hides its overdue status and reminder until the snooze date
+    const snoozedEvent: Performance = {
+      ...splitEvent,
+      payment_installments: [paidInst1, { ...inst2, reminder_snoozed_until: "2026-05-30" }],
+    };
+    expect(isUnpaidOverdueEvent(snoozedEvent, new Date(2026, 4, 26, 9, 0), "2026-05-26")).toBe(false);
+    expect(computePendingPaymentReminders([snoozedEvent], cfg, "2026-05-26")).toHaveLength(0);
+
+    // When both installments are paid, aggregate transitions to paid with latest paid_at
+    const paidInst2 = makeInst({
+      ...inst2,
+      payment_status: "paid",
+      payment_source: "manual_cash",
+      paid_at: "2026-05-27",
+    });
+    const settledAgg = deriveAggregatePaymentFromInstallments([paidInst1, paidInst2]);
+    expect(settledAgg.payment_status).toBe("paid");
+    expect(settledAgg.paid_at).toBe("2026-05-27");
+
+    // Deterministic Sumit matcher defers installments events so partial receipts go through review
+    const customer = makeCustomer({ id: 1, full_name: "גן שקד" });
+    const det = findDeterministicMatch(
+      {
+        doc_id: 9002,
+        date: "2026-05-01",
+        customer: "גן שקד",
+        total_agorot: 200000,
+        doc_type: 2,
+        is_credit: false,
+        description: "מופע",
+        items: [],
+      },
+      [customer],
+      [splitEvent],
+    );
+    expect(det.matched).toBe(false);
+  });
+
+  it("enforces strict Zod validation for specific_date, installments sum === price_ils, and relative-only product/series defaults", () => {
+    // specific_date requires payment_due_date
+    expect(
+      createPerformanceSchema.safeParse({
+        customer_id: 1,
+        event_date: "2026-06-15",
+        payment_terms: "specific_date",
+      }).success,
+    ).toBe(false);
+    expect(
+      createPerformanceSchema.parse({
+        customer_id: 1,
+        event_date: "2026-06-15",
+        payment_terms: "specific_date",
+        payment_due_date: "2026-06-20",
+      }).payment_due_date,
+    ).toBe("2026-06-20");
+
+    // installments requires >= 2 items summing strictly to price_ils
+    expect(
+      createPerformanceSchema.safeParse({
+        customer_id: 1,
+        event_date: "2026-06-15",
+        price_ils: 2000,
+        payment_terms: "installments",
+        payment_installments: [{ due_date: "2026-06-01", amount_ils: 2000 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      createPerformanceSchema.safeParse({
+        customer_id: 1,
+        event_date: "2026-06-15",
+        price_ils: 2000,
+        payment_terms: "installments",
+        payment_installments: [
+          { due_date: "2026-06-01", amount_ils: 500 },
+          { due_date: "2026-06-20", amount_ils: 1200 },
+        ],
+      }).success,
+    ).toBe(false);
+    const validSplit = createPerformanceSchema.parse({
+      customer_id: 1,
+      event_date: "2026-06-15",
+      price_ils: 2000,
+      payment_terms: "installments",
+      payment_installments: [
+        { due_date: "2026-06-01", amount_ils: 500, label: "מקדמה" },
+        { due_date: "2026-06-20", amount_ils: 1500, label: "יתרה" },
+      ],
+    });
+    expect(validSplit.payment_installments).toHaveLength(2);
+
+    // Recurring series and product defaults reject fixed-date terms
+    expect(
+      createRecurringSeriesSchema.safeParse({
+        customer_id: 1,
+        start_date: "2026-06-01",
+        payment_terms: "specific_date",
+      }).success,
+    ).toBe(false);
+    expect(
+      updateRecurringSeriesFromDateSchema.safeParse({
+        from_date: "2026-06-01",
+        payment_terms: "installments",
+      }).success,
+    ).toBe(false);
+    expect(
+      productSchema.safeParse({
+        title: "מופע",
+        email_subject: "הצעה",
+        email_body: "תוכן",
+        default_payment_terms: "installments",
+      }).success,
+    ).toBe(false);
   });
 });

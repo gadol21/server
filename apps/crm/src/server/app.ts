@@ -41,6 +41,7 @@ import {
   pushTestSchema,
   pushUnsubscribeSchema,
   quickProductSchema,
+  reminderActionInstallmentSchema,
   resolveSumitReceiptSchema,
   sendOfferEmailSchema,
   settingsSchema,
@@ -440,6 +441,16 @@ export function createApp({
     return c.json(await service.updateEventPayment(performanceId, data));
   });
 
+  app.put("/api/performances/:id/installments/:installmentId/payment", async (c) => {
+    const performanceId = parsePositiveId(c.req.param("id") ?? "");
+    const installmentId = parsePositiveId(c.req.param("installmentId") ?? "");
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const data = updatePaymentSchema.parse(body);
+    return c.json(await service.updateInstallmentPayment(performanceId, installmentId, data));
+  });
+
   app.get("/api/performances/:id/payment-link", async (c) => {
     const performanceId = parsePositiveId(c.req.param("id") ?? "");
     return c.json(await service.previewPaymentLink(performanceId));
@@ -539,15 +550,18 @@ export function createApp({
 
   app.post("/api/payment-reminders/:id/sent", async (c) => {
     const performanceId = parsePositiveId(c.req.param("id") ?? "");
-    const body = (await c.req.json().catch(() => ({}))) as { phase?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { phase?: unknown; installment_id?: unknown };
     const phase = body.phase === "before" || body.phase === "after" ? body.phase : null;
     if (!phase) throw new ApiError("יש לציין סוג תזכורת (before / after)", 400);
-    return c.json(await service.markPaymentReminderSent(performanceId, phase));
+    const { installment_id } = reminderActionInstallmentSchema.parse(body);
+    return c.json(await service.markPaymentReminderSent(performanceId, phase, installment_id));
   });
 
   app.post("/api/payment-reminders/:id/dismiss", async (c) => {
     const performanceId = parsePositiveId(c.req.param("id") ?? "");
-    return c.json(await service.dismissPaymentReminder(performanceId));
+    const body = await c.req.json().catch(() => ({}));
+    const { installment_id } = reminderActionInstallmentSchema.parse(body);
+    return c.json(await service.dismissPaymentReminder(performanceId, installment_id));
   });
 
   app.post("/api/payment-reminders/:id/snooze", async (c) => {
@@ -555,8 +569,8 @@ export function createApp({
     const body = await c.req.json().catch(() => {
       throw new ApiError("JSON לא תקין");
     });
-    const { until } = snoozePaymentReminderSchema.parse(body);
-    return c.json(await service.snoozePaymentReminder(performanceId, until));
+    const { until, installment_id } = snoozePaymentReminderSchema.parse(body);
+    return c.json(await service.snoozePaymentReminder(performanceId, until, installment_id));
   });
 
   // ---------------------------------------------------------- Sumit receipts

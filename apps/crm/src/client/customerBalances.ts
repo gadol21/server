@@ -3,7 +3,8 @@ import { resolveProductPaymentLink } from "../shared/paymentLinks.js";
 import type { AppConfigProductSummary, Customer, Performance } from "../shared/types.js";
 import { fmtCurrencyIls, fmtDayMonth, localTodayIso } from "./dateUtils.js";
 import {
-  computePaymentDueDate,
+  computePerformanceDueDate,
+  getInstallmentSummary,
   hasLessonEnded,
   isUnpaidOverdueEvent,
   isVocalLessonEvent,
@@ -20,6 +21,11 @@ export interface CustomerBalanceEvent {
   isOverdue: boolean;
   isPriorMonth: boolean;
   dueDate: string;
+  unpaidAmount: number;
+  overdueAmount: number;
+  paidAmount: number;
+  paidInstallmentsCount: number;
+  totalInstallmentsCount: number;
 }
 
 export interface CustomerMonthlyBalance {
@@ -165,15 +171,23 @@ export function computeMonthlyCustomerBalances(
     if (p.status === "canceled") continue;
     if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
 
-    // Include everything unpaid up through the end of `monthIso`; exclude later months.
+    const dueDate = computePerformanceDueDate(p);
     const eventMonth = p.event_date.slice(0, 7);
-    if (eventMonth > monthIso) continue;
+    const dueMonth = dueDate.slice(0, 7);
+    // Include everything unpaid up through the end of `monthIso` (including advance due dates in `monthIso`).
+    if (eventMonth > monthIso && dueMonth > monthIso) continue;
 
-    const isPriorMonth = p.event_date < monthStartIso;
+    const summary = getInstallmentSummary(p, todayIso);
+    const isPriorMonth = p.event_date < monthStartIso || dueDate < monthStartIso;
     const ended = hasLessonEnded(p, now, todayIso);
-    const bucket: BalanceEventBucket = ended ? "occurred" : "expected";
-    const isOverdue = ended && isUnpaidOverdueEvent(p, now, todayIso);
-    const dueDate = computePaymentDueDate(p.event_date, p.payment_terms);
+    const isOverdue = isUnpaidOverdueEvent(p, now, todayIso);
+    const bucket: BalanceEventBucket = ended || isOverdue ? "occurred" : "expected";
+    const unpaidAmount = summary.hasInstallments ? summary.unpaidAmountIls : (p.price_ils ?? 0);
+    const overdueAmount = summary.hasInstallments
+      ? summary.overdueAmountIls
+      : isOverdue
+        ? (p.price_ils ?? 0)
+        : 0;
 
     const entry: CustomerBalanceEvent = {
       performance: p,
@@ -181,6 +195,11 @@ export function computeMonthlyCustomerBalances(
       isOverdue,
       isPriorMonth,
       dueDate,
+      unpaidAmount,
+      overdueAmount,
+      paidAmount: summary.hasInstallments ? summary.paidAmountIls : 0,
+      paidInstallmentsCount: summary.paidCount,
+      totalInstallmentsCount: summary.totalCount,
     };
     const existing = grouped.get(p.customer_id);
     if (existing) {
@@ -214,10 +233,10 @@ export function computeMonthlyCustomerBalances(
     for (const item of events) {
       const p = item.performance;
       const price = p.price_ils;
-      if (price === null || price === undefined) {
+      if (item.totalInstallmentsCount === 0 && (price === null || price === undefined)) {
         missingPriceCount += 1;
       }
-      const numericPrice = price ?? 0;
+      const numericPrice = item.unpaidAmount;
 
       if (item.isPriorMonth) {
         priorMonthAmount += numericPrice;
@@ -235,7 +254,7 @@ export function computeMonthlyCustomerBalances(
         occurredCount += 1;
         occurredEvents.push(item);
         if (item.isOverdue) {
-          overdueAmount += numericPrice;
+          overdueAmount += item.overdueAmount;
           overdueCount += 1;
         }
       } else {
@@ -417,9 +436,14 @@ export function buildBalanceRequestMessage(options: {
 
   let totalAmount = 0;
   let hasMissingPrices = false;
-  const bulletLines = selectedEvents.map(({ performance }) => {
+  const bulletLines = selectedEvents.map(({ performance, unpaidAmount, paidAmount, totalInstallmentsCount }) => {
     const title = performanceTitle(performance, products);
     const dateStr = fmtDayMonth(performance.event_date);
+    if (totalInstallmentsCount > 0) {
+      totalAmount += unpaidAmount;
+      const suffix = paidAmount > 0 ? ` (יתרה לאחר תשלום ${fmtCurrencyIls(paidAmount)})` : "";
+      return `• ${title} (${dateStr}) — ${fmtCurrencyIls(unpaidAmount)}${suffix}`;
+    }
     if (performance.price_ils !== null && performance.price_ils !== undefined) {
       totalAmount += performance.price_ils;
       return `• ${title} (${dateStr}) — ${fmtCurrencyIls(performance.price_ils)}`;

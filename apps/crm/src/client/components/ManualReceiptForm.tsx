@@ -14,7 +14,7 @@ import {
   type Performance,
 } from "../../shared/types.js";
 import { fmtCurrencyIls, fmtDateFull, localTodayIso } from "../dateUtils.js";
-import { isDeferredPaymentTerms, PAYMENT_TERMS_LABELS } from "../performanceLabels.js";
+import { formatPaymentTermsBadge, isDeferredPaymentTerms } from "../performanceLabels.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
 
@@ -1051,7 +1051,7 @@ export function ManualReceiptForm({
                           {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
                           {isDeferredPaymentTerms(ev.payment_terms) && (
                             <span className="perf-terms-pill sumit-terms-tag">
-                              {PAYMENT_TERMS_LABELS[ev.payment_terms!]}
+                              {formatPaymentTermsBadge(ev)}
                             </span>
                           )}
                           {isFuture && <span className="sumit-future-tag">עתידי</span>}

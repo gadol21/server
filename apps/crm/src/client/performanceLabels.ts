@@ -5,9 +5,15 @@ import {
 } from "../shared/eventStatus.js";
 import {
   computePaymentDueDate,
+  computePerformanceDueDate,
+  doInstallmentsMatchPrice,
+  getInstallmentSummary,
   isDeferredPaymentTerms,
   normalizePaymentTerms,
+  normalizeRelativePaymentTerms,
   PAYMENT_TERMS_LABELS,
+  sortInstallmentsByDate,
+  sumInstallmentAmountsIls,
 } from "../shared/paymentTerms.js";
 import { productTracksMissingNextEvent } from "../shared/productCapabilities.js";
 import type {
@@ -19,14 +25,51 @@ import type {
   Performance,
   PerformanceStatus,
 } from "../shared/types.js";
-import { localTodayIso } from "./dateUtils.js";
+import { fmtDayMonth, localTodayIso } from "./dateUtils.js";
 
 export {
   computePaymentDueDate,
+  computePerformanceDueDate,
+  doInstallmentsMatchPrice,
+  getInstallmentSummary,
   isDeferredPaymentTerms,
   normalizePaymentTerms,
+  normalizeRelativePaymentTerms,
   PAYMENT_TERMS_LABELS,
+  sortInstallmentsByDate,
+  sumInstallmentAmountsIls,
 };
+
+export function formatPaymentTermsBadge(
+  p: Pick<Performance, "payment_terms" | "payment_due_date" | "payment_installments">,
+): string {
+  const terms = normalizePaymentTerms(p.payment_terms);
+  if (terms === "specific_date") {
+    return p.payment_due_date
+      ? `תשלום ב-${fmtDayMonth(p.payment_due_date)}`
+      : PAYMENT_TERMS_LABELS.specific_date;
+  }
+  if (terms === "installments") {
+    const summary = getInstallmentSummary(p);
+    if (summary.hasInstallments) {
+      if (summary.isPartiallyPaid) {
+        return `שולם ${summary.paidCount}/${summary.totalCount}`;
+      }
+      return `${summary.totalCount} תשלומים`;
+    }
+    return PAYMENT_TERMS_LABELS.installments;
+  }
+  return PAYMENT_TERMS_LABELS[terms];
+}
+
+export function getEventUnpaidAmountIls(
+  p: Pick<Performance, "payment_status" | "payment_terms" | "payment_installments" | "price_ils">,
+): number {
+  if ((p.payment_status ?? "unpaid") !== "unpaid") return 0;
+  const summary = getInstallmentSummary(p);
+  if (summary.hasInstallments) return summary.unpaidAmountIls;
+  return p.price_ils ?? 0;
+}
 
 export const PERFORMANCE_STATUS_META: Record<
   PerformanceStatus,
@@ -163,7 +206,8 @@ export function computeAutoPerformanceStatus(
  * Returns true for any non-canceled unpaid lesson or performance whose payment due date has passed
  * and whose payment reminder is not currently snoozed into the future:
  * - `same_day` (default): once the event has ended (`hasLessonEnded`)
- * - `end_of_month` / `net_30` / `net_45` / `net_60`: strictly after the calculated due date (`todayIso > dueDate`)
+ * - `end_of_month` / `net_30` / `net_45` / `net_60` / `specific_date`: strictly after the due date (`todayIso > dueDate`)
+ * - `installments`: when at least one unpaid, non-snoozed installment has `todayIso > due_date`
  */
 export function isUnpaidOverdueEvent(
   p: Pick<
@@ -175,6 +219,8 @@ export function isUnpaidOverdueEvent(
     | "status"
     | "payment_status"
     | "payment_terms"
+    | "payment_due_date"
+    | "payment_installments"
     | "payment_reminder_snoozed_until"
   >,
   now: Date = new Date(),
@@ -189,7 +235,10 @@ export function isUnpaidOverdueEvent(
   if (terms === "same_day") {
     return hasLessonEnded(p, now, todayIso);
   }
-  const dueDate = computePaymentDueDate(p.event_date, terms);
+  if (terms === "installments" && p.payment_installments && p.payment_installments.length > 0) {
+    return getInstallmentSummary(p, todayIso).overdueCount > 0;
+  }
+  const dueDate = computePerformanceDueDate(p);
   return todayIso > dueDate;
 }
 
@@ -213,8 +262,8 @@ export function groupUnpaidOverdueEvents(
   }
   for (const list of map.values()) {
     list.sort((a, b) => {
-      const aDue = computePaymentDueDate(a.event_date, a.payment_terms);
-      const bDue = computePaymentDueDate(b.event_date, b.payment_terms);
+      const aDue = computePerformanceDueDate(a);
+      const bDue = computePerformanceDueDate(b);
       return (
         aDue.localeCompare(bDue) ||
         a.event_date.localeCompare(b.event_date) ||
@@ -240,6 +289,8 @@ export function isUnpaidEndedVocalLesson(
     | "status"
     | "payment_status"
     | "payment_terms"
+    | "payment_due_date"
+    | "payment_installments"
     | "payment_reminder_snoozed_until"
   >,
   products: Record<string, AppConfigProductSummary>,

@@ -541,6 +541,19 @@ class MiniCalendarStore implements CrmStorePort {
     p.updated_at = nowIso(this.tz);
     return this.hydrate(p);
   }
+  async markInstallmentPayment(
+    performanceId: number,
+    _installmentId: number,
+    data: { payment_status: PaymentStatus; payment_source: PaymentSource; paid_at: string | null },
+  ): Promise<Performance> {
+    return this.markPerformancePayment(performanceId, data);
+  }
+  async clearInstallmentsForSumitDoc(
+    performanceId: number,
+    _docId: number,
+  ): Promise<{ clearedCount: number; performance: Performance }> {
+    return { clearedCount: 0, performance: await this.getPerformance(performanceId) };
+  }
   async markPerformancePaymentLinkSent(id: number): Promise<Performance> {
     return this.getPerformance(id);
   }

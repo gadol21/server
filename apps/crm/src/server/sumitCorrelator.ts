@@ -1,4 +1,4 @@
-import { computePaymentDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
+import { computePerformanceDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
 import {
   looksLikeBundleReceiptContent,
   suggestDeterministicManualReceiptMatch,
@@ -115,16 +115,19 @@ export function findDeterministicMatch(
   const exactCandidates = customerOpen
     .filter((p) => {
       if (p.price_ils === null) return false;
+      const terms = normalizePaymentTerms(p.payment_terms);
+      if (terms === "installments") return false;
       const priceDiff = Math.abs(p.price_ils - receiptShekels);
       if (priceDiff > 0.5) return false;
-      const terms = normalizePaymentTerms(p.payment_terms);
       if (terms === "same_day") {
         return Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 14;
       }
-      const dueDate = computePaymentDueDate(p.event_date, terms);
+      const dueDate = computePerformanceDueDate(p);
+      const earliestAnchor = dueDate < p.event_date ? dueDate : p.event_date;
+      const latestAnchor = dueDate > p.event_date ? dueDate : p.event_date;
       return (
-        daysBetweenIso(p.event_date, receipt.date) >= -14 &&
-        daysBetweenIso(dueDate, receipt.date) <= 14
+        daysBetweenIso(earliestAnchor, receipt.date) >= -14 &&
+        daysBetweenIso(latestAnchor, receipt.date) <= 14
       );
     })
     .sort((a, b) => {
@@ -140,8 +143,7 @@ export function findDeterministicMatch(
     // If the customer has any unpaid event whose payment due date passed > 14 days before the
     // receipt date, defer to approval so an older debt isn't accidentally skipped.
     const hasOverdueUnpaidEvent = customerOpen.some(
-      (p) =>
-        daysBetweenIso(computePaymentDueDate(p.event_date, p.payment_terms), receipt.date) > 14,
+      (p) => daysBetweenIso(computePerformanceDueDate(p), receipt.date) > 14,
     );
     if (hasOverdueUnpaidEvent) {
       return {
@@ -159,10 +161,12 @@ export function findDeterministicMatch(
       if (terms === "same_day") {
         return Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 31;
       }
-      const dueDate = computePaymentDueDate(p.event_date, terms);
+      const dueDate = computePerformanceDueDate(p);
+      const earliestAnchor = dueDate < p.event_date ? dueDate : p.event_date;
+      const latestAnchor = dueDate > p.event_date ? dueDate : p.event_date;
       return (
-        daysBetweenIso(p.event_date, receipt.date) >= -14 &&
-        daysBetweenIso(dueDate, receipt.date) <= 31
+        daysBetweenIso(earliestAnchor, receipt.date) >= -14 &&
+        daysBetweenIso(latestAnchor, receipt.date) <= 31
       );
     });
     if (others.length >= 2) {
@@ -455,6 +459,16 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
 
     const candidateEvents = eligibleEvents.slice(0, 120).map((e) => {
       const terms = normalizePaymentTerms(e.payment_terms);
+      const unpaidInstallments =
+        terms === "installments" && e.payment_installments
+          ? e.payment_installments
+              .filter((i) => i.payment_status === "unpaid")
+              .map((i) => ({
+                due_date: i.due_date,
+                amount_ils: i.amount_ils,
+                ...(i.label ? { label: i.label } : {}),
+              }))
+          : undefined;
       return {
         id: e.id,
         customer_id: e.customer_id,
@@ -465,7 +479,8 @@ export class GeminiReceiptAiCorrelator implements ReceiptAiCorrelator {
         date: e.event_date,
         price_ils: e.price_ils,
         payment_terms: terms,
-        payment_due_date: computePaymentDueDate(e.event_date, terms),
+        payment_due_date: computePerformanceDueDate(e),
+        ...(unpaidInstallments ? { unpaid_installments: unpaidInstallments } : {}),
         is_recurring: Boolean(e.series_id),
       };
     });

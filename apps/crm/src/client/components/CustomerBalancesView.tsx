@@ -6,8 +6,8 @@ import type {
 } from "../customerBalances.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, fmtMonthYearHebrew, shiftMonthIso } from "../dateUtils.js";
 import {
+  formatPaymentTermsBadge,
   isDeferredPaymentTerms,
-  PAYMENT_TERMS_LABELS,
   performanceTitle,
 } from "../performanceLabels.js";
 import { Icon } from "./Icon.js";
@@ -473,14 +473,20 @@ export function CustomerBalancesView({
                                     className="perf-terms-pill tabular-nums"
                                     title={`מועד תשלום: ${fmtDateFull(item.dueDate)}`}
                                   >
-                                    {PAYMENT_TERMS_LABELS[p.payment_terms]}
+                                    {formatPaymentTermsBadge(p)}
                                   </span>
                                 )}
                               </div>
 
                               <div className="balances-event-side">
                                 <span className="balances-event-price tabular-nums">
-                                  {p.price_ils !== null ? fmtCurrencyIls(p.price_ils) : "ללא מחיר"}
+                                  {item.totalInstallmentsCount > 0
+                                    ? item.paidAmount > 0
+                                      ? `${fmtCurrencyIls(item.unpaidAmount)} יתרה`
+                                      : fmtCurrencyIls(item.unpaidAmount)
+                                    : p.price_ils !== null
+                                      ? fmtCurrencyIls(p.price_ils)
+                                      : "ללא מחיר"}
                                 </span>
                                 {onMarkPaid && (
                                   <button

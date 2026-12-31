@@ -899,6 +899,55 @@ class InMemoryCrmStore implements CrmStorePort {
     return this.withCustomerInfo(p);
   }
 
+  async markInstallmentPayment(
+    performanceId: number,
+    installmentId: number,
+    data: {
+      payment_status: PaymentStatus;
+      payment_source: PaymentSource;
+      paid_at: string | null;
+      sumit_doc_id?: number | null;
+      sumit_doc_number?: number | null;
+      clear_payment_links?: boolean;
+    },
+  ): Promise<Performance> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    const inst = (p.payment_installments ?? []).find((i) => i.id === installmentId);
+    if (!inst) throw new ApiError("התשלום המפוצל לא נמצא", 404);
+    inst.payment_status = data.payment_status;
+    inst.payment_source = data.payment_source;
+    inst.paid_at = data.paid_at;
+    if (data.clear_payment_links || data.payment_status !== "paid") {
+      inst.sumit_doc_id = null;
+      inst.sumit_doc_number = null;
+    } else {
+      if (data.sumit_doc_id !== undefined) inst.sumit_doc_id = data.sumit_doc_id;
+      if (data.sumit_doc_number !== undefined) inst.sumit_doc_number = data.sumit_doc_number;
+    }
+    return this.withCustomerInfo(p);
+  }
+
+  async clearInstallmentsForSumitDoc(
+    performanceId: number,
+    docId: number,
+  ): Promise<{ clearedCount: number; performance: Performance }> {
+    const p = this.performances.find((x) => x.id === performanceId);
+    if (!p) throw new ApiError("ההופעה לא נמצאה", 404);
+    let clearedCount = 0;
+    for (const inst of p.payment_installments ?? []) {
+      if (inst.sumit_doc_id === docId) {
+        inst.payment_status = "unpaid";
+        inst.payment_source = "none";
+        inst.paid_at = null;
+        inst.sumit_doc_id = null;
+        inst.sumit_doc_number = null;
+        clearedCount += 1;
+      }
+    }
+    return { clearedCount, performance: this.withCustomerInfo(p) };
+  }
+
   async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
     const p = this.performances.find((x) => x.id === performanceId);
     if (!p) throw new ApiError("ההופעה לא נמצאה", 404);

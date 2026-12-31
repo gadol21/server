@@ -48,13 +48,16 @@ export function PaymentRemindersStrip({
   onOpenPaymentWhatsapp,
 }: PaymentRemindersStripProps) {
   const toast = useToast();
-  const [busyId, setBusyId] = useState<number | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [userCollapsePref, setUserCollapsePref] = useState<boolean | null>(() =>
     typeof window !== "undefined" ? readInitialCollapsePreference() : null,
   );
   const [showAllRows, setShowAllRows] = useState(false);
 
   if (reminders.length === 0) return null;
+
+  const itemKey = (item: PaymentReminderItem) =>
+    `${item.performance_id}-${item.installment_id ?? "all"}-${item.phase}`;
 
   const effectiveTodayIso = todayIso || localTodayIso();
   const isCollapsed = embedded
@@ -86,26 +89,32 @@ export function PaymentRemindersStrip({
       return;
     }
     window.open(item.whatsapp_url, "_blank", "noopener,noreferrer");
-    setBusyId(item.performance_id);
+    const key = itemKey(item);
+    setBusyKey(key);
     try {
       await api("POST", `/api/payment-reminders/${item.performance_id}/sent`, {
         phase: item.phase,
+        ...(item.installment_id ? { installment_id: item.installment_id } : {}),
       });
       toast(`תזכורת התשלום ל${item.customer_name} נפתחה בוואטסאפ`);
       await onUpdated();
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
   const handleMarkPaid = async (item: PaymentReminderItem) => {
-    setBusyId(item.performance_id);
+    const key = itemKey(item);
+    setBusyKey(key);
+    const endpoint = item.installment_id
+      ? `/api/performances/${item.performance_id}/installments/${item.installment_id}/payment`
+      : `/api/performances/${item.performance_id}/payment`;
     try {
       const updated = await api<{ sheet_warning?: string; calendar_warning?: string }>(
         "PUT",
-        `/api/performances/${item.performance_id}/payment`,
+        endpoint,
         {
           payment_status: "paid",
           payment_source: "manual",
@@ -114,19 +123,22 @@ export function PaymentRemindersStrip({
       const syncWarning = [updated.sheet_warning, updated.calendar_warning]
         .filter(Boolean)
         .join(" | ");
+      const instSuffix = item.installment_id
+        ? ` (תשלום ${item.installment_index}/${item.installment_count})`
+        : "";
       if (syncWarning) {
-        toast(`${item.customer_name} סומן/ה כשולם ב-CRM, אך ${syncWarning}`, "error");
+        toast(`${item.customer_name}${instSuffix} סומן/ה כשולם ב-CRM, אך ${syncWarning}`, "error");
       } else {
         toast(
-          incomeSheetConfigured
+          incomeSheetConfigured && !item.installment_id
             ? `${item.customer_name} סומן/ה כשולם (עודכן גם באקסל הכנסות)`
-            : `${item.customer_name} סומן/ה כשולם`,
+            : `${item.customer_name}${instSuffix} סומן/ה כשולם`,
           "success",
           {
             label: "בטל",
             onClick: async () => {
               try {
-                await api("PUT", `/api/performances/${item.performance_id}/payment`, {
+                await api("PUT", endpoint, {
                   payment_status: "unpaid",
                   payment_source: "none",
                 });
@@ -143,7 +155,7 @@ export function PaymentRemindersStrip({
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
@@ -152,10 +164,12 @@ export function PaymentRemindersStrip({
     preset: PaymentReminderSnoozePreset,
     untilIso: string,
   ) => {
-    setBusyId(item.performance_id);
+    const key = itemKey(item);
+    setBusyKey(key);
     try {
       await api("POST", `/api/payment-reminders/${item.performance_id}/snooze`, {
         until: untilIso,
+        ...(item.installment_id ? { installment_id: item.installment_id } : {}),
       });
       await onUpdated();
       toast(
@@ -167,6 +181,7 @@ export function PaymentRemindersStrip({
             try {
               await api("POST", `/api/payment-reminders/${item.performance_id}/snooze`, {
                 until: null,
+                ...(item.installment_id ? { installment_id: item.installment_id } : {}),
               });
               await onUpdated();
               toast(`דחיית התזכורת ל${item.customer_name} בוטלה`);
@@ -179,20 +194,23 @@ export function PaymentRemindersStrip({
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
   const handleDismiss = async (item: PaymentReminderItem) => {
-    setBusyId(item.performance_id);
+    const key = itemKey(item);
+    setBusyKey(key);
     try {
-      await api("POST", `/api/payment-reminders/${item.performance_id}/dismiss`);
+      await api("POST", `/api/payment-reminders/${item.performance_id}/dismiss`, {
+        ...(item.installment_id ? { installment_id: item.installment_id } : {}),
+      });
       toast("התזכורת נדחתה");
       await onUpdated();
     } catch (err) {
       toast(getErrorMessage(err), "error");
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
@@ -242,17 +260,24 @@ export function PaymentRemindersStrip({
         <>
           <div className="payment-reminders-list">
             {visibleReminders.map((item) => {
-              const isBusy = busyId === item.performance_id;
+              const key = itemKey(item);
+              const isBusy = busyKey === key;
               const hasDeferredDueDate =
-                Boolean(item.payment_due_date) && item.payment_due_date !== item.event_date;
+                Boolean(item.payment_due_date) &&
+                (item.payment_due_date !== item.event_date ||
+                  item.payment_terms === "specific_date" ||
+                  item.payment_terms === "installments");
               const phaseLabel =
                 item.phase === "before"
                   ? "מחר"
                   : hasDeferredDueDate
                     ? "חלף מועד תשלום"
                     : "לאחר האירוע";
+              const installmentMeta = item.installment_id
+                ? ` · תשלום ${item.installment_index}/${item.installment_count}${item.installment_label ? ` (${item.installment_label})` : ""}`
+                : "";
               return (
-                <div key={`${item.performance_id}-${item.phase}`} className="payment-reminder-row">
+                <div key={key} className="payment-reminder-row">
                   <div className="payment-reminder-info">
                     <span
                       className={
@@ -277,6 +302,7 @@ export function PaymentRemindersStrip({
                     <span className="reminder-meta tabular-nums">
                       {item.event_title} · {fmtDayMonth(item.event_date)}
                       {item.event_time ? ` ${item.event_time}` : ""}
+                      {installmentMeta}
                       {hasDeferredDueDate ? ` · מועד תשלום: ${fmtDayMonth(item.payment_due_date!)}` : ""}
                       {item.price_ils !== null ? ` · ${fmtCurrencyIls(item.price_ils)}` : ""}
                     </span>

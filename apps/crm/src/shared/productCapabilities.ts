@@ -1,4 +1,4 @@
-import { normalizePaymentTerms } from "./paymentTerms.js";
+import { normalizeRelativePaymentTerms } from "./paymentTerms.js";
 import type {
   AppConfigProductSummary,
   PaymentTerms,
@@ -68,7 +68,7 @@ export function productUsesPrepaidCredits(
 }
 
 export function productDefaultPaymentTerms(product: ProductLike): PaymentTerms {
-  return normalizePaymentTerms(product?.default_payment_terms);
+  return normalizeRelativePaymentTerms(product?.default_payment_terms);
 }
 
 export function productDefaultReminderBefore(

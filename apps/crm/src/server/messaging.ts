@@ -1,5 +1,9 @@
 import { resolveProductPaymentLink } from "../shared/paymentLinks.js";
-import { computePaymentDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
+import {
+  computePerformanceDueDate,
+  normalizePaymentTerms,
+  sortInstallmentsByDate,
+} from "../shared/paymentTerms.js";
 import type {
   PaymentLinkPreviewResponse,
   PaymentReminderItem,
@@ -188,7 +192,64 @@ export function computePendingPaymentReminders(
     if (!beforeEnabled && !afterEnabled) continue;
 
     const terms = normalizePaymentTerms(p.payment_terms);
-    const dueDate = computePaymentDueDate(p.event_date, terms);
+    if (terms === "installments" && p.payment_installments && p.payment_installments.length > 0) {
+      if (!afterEnabled) continue;
+      const sorted = sortInstallmentsByDate(p.payment_installments);
+      const totalCount = sorted.length;
+      const template =
+        cfg.settings.payment_reminder_after_template?.trim() ||
+        DEFAULT_PAYMENT_REMINDER_AFTER_TEMPLATE;
+      const recipientName = (p.customer_payer_name ?? "").trim() || p.customer_name;
+      const recipientPhone = (p.customer_payer_phone ?? "").trim() || p.customer_phone;
+
+      sorted.forEach((inst, idx) => {
+        if (inst.payment_status !== "unpaid") return;
+        if (inst.reminder_dismissed_at) return;
+        if (inst.reminder_after_sent_at) return;
+        if (inst.reminder_snoozed_until && todayIsoDate < inst.reminder_snoozed_until) {
+          return;
+        }
+        const dueDaysDiff = daysBetweenIso(todayIsoDate, inst.due_date);
+        const withinAfterWindow =
+          dueDaysDiff >= -60 ||
+          (Boolean(inst.reminder_snoozed_until) &&
+            daysBetweenIso(todayIsoDate, inst.reminder_snoozed_until!) >= -60);
+        if (dueDaysDiff > -1 || !withinAfterWindow) return;
+
+        const { text, paymentLink, eventTitle } = renderPaymentTemplate(
+          template,
+          { ...p, price_ils: inst.amount_ils },
+          cfg,
+        );
+        const prepared = sender.prepare(recipientPhone, text, paymentLink);
+
+        items.push({
+          performance_id: p.id,
+          installment_id: inst.id,
+          installment_index: idx + 1,
+          installment_count: totalCount,
+          installment_label: inst.label || undefined,
+          customer_id: p.customer_id,
+          customer_name: recipientName,
+          customer_phone: recipientPhone,
+          event_kind: p.event_kind ?? "performance",
+          event_title: eventTitle,
+          event_date: p.event_date,
+          event_time: p.event_time,
+          price_ils: inst.amount_ils,
+          payment_terms: terms,
+          payment_due_date: inst.due_date,
+          phase: "after",
+          payment_link: prepared.paymentLink,
+          message_text: prepared.text,
+          whatsapp_url: prepared.whatsappUrl,
+          delivery_mode: prepared.deliveryMode,
+        });
+      });
+      continue;
+    }
+
+    const dueDate = computePerformanceDueDate(p);
 
     // eventDaysDiff = event_date - today (+1 means tomorrow)
     // dueDaysDiff = dueDate - today (<= -1 means payment due date has passed)
@@ -258,7 +319,8 @@ export function computePendingPaymentReminders(
     const bDue = b.payment_due_date ?? b.event_date;
     if (aDue !== bDue) return aDue.localeCompare(bDue);
     if (a.event_date !== b.event_date) return a.event_date.localeCompare(b.event_date);
-    return a.performance_id - b.performance_id;
+    if (a.performance_id !== b.performance_id) return a.performance_id - b.performance_id;
+    return (a.installment_id ?? 0) - (b.installment_id ?? 0);
   });
 
   return items;

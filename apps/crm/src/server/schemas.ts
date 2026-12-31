@@ -5,6 +5,7 @@ import {
   PAYMENT_LINK_DURATION_MIN,
   PAYMENT_LINK_MAX_LENGTH,
 } from "../shared/paymentLinks.js";
+import { doInstallmentsMatchPrice } from "../shared/paymentTerms.js";
 import {
   EVENT_KINDS,
   MANUAL_ACTIVITY_KINDS,
@@ -14,6 +15,7 @@ import {
   PAYMENT_TERMS,
   PERFORMANCE_STATUSES,
   PRODUCT_KINDS,
+  RELATIVE_PAYMENT_TERMS,
 } from "../shared/types.js";
 import { ApiError } from "./db.js";
 
@@ -238,6 +240,7 @@ export const productKindSchema = z.enum(PRODUCT_KINDS);
 export const eventKindSchema = z.enum(EVENT_KINDS);
 export const paymentStatusSchema = z.enum(PAYMENT_STATUSES);
 export const paymentSourceSchema = z.enum(PAYMENT_SOURCES);
+export const relativePaymentTermsSchema = z.enum(RELATIVE_PAYMENT_TERMS);
 export const paymentTermsSchema = z.enum(PAYMENT_TERMS);
 
 export const quickProductSchema = z.object({
@@ -328,7 +331,7 @@ export const productSchema = z.object({
     .boolean()
     .optional()
     .describe("Whether events of this product consume prepaid lesson bundle credits."),
-  default_payment_terms: paymentTermsSchema
+  default_payment_terms: relativePaymentTermsSchema
     .optional()
     .describe("Default payment terms for new events of this product (e.g. 'same_day', 'end_of_month', 'net_30')."),
   default_reminder_before: z
@@ -459,7 +462,29 @@ export const createPerformanceSchema = z.object({
     .describe("Enable day-after unpaid payment reminder (defaults to true for lessons, false for performances)."),
   payment_terms: paymentTermsSchema
     .optional()
-    .describe("Payment terms: 'same_day' (default), 'end_of_month', 'net_30', 'net_45', or 'net_60'."),
+    .describe(
+      "Payment terms: 'same_day' (default), 'end_of_month', 'net_30', 'net_45', 'net_60', 'specific_date', or 'installments'.",
+    ),
+  payment_due_date: nullableIsoDateSchema
+    .optional()
+    .describe("Explicit due date (YYYY-MM-DD), required when payment_terms is 'specific_date'."),
+  payment_installments: z
+    .array(
+      z.object({
+        id: z.coerce.number().int().positive().optional(),
+        due_date: requiredIsoDateSchema.describe("Installment due date (YYYY-MM-DD)."),
+        amount_ils: z.coerce
+          .number({ message: "סכום תשלום לא תקין" })
+          .finite()
+          .positive("סכום כל תשלום חייב להיות גדול מ-0")
+          .max(10_000_000, "הסכום גבוה מדי")
+          .describe("Installment amount in ILS (must be > 0)."),
+        label: trimmedString.max(120, "תיאור התשלום ארוך מדי").default(""),
+      }),
+    )
+    .max(24, "ניתן להגדיר עד 24 תשלומים")
+    .optional()
+    .describe("Split payment schedule (at least 2 items summing to price_ils), required when payment_terms is 'installments'."),
   payment_status: paymentStatusSchema.optional().describe("Optional initial payment status ('unpaid', 'paid', 'waived')."),
   payment_source: paymentSourceSchema.optional().describe("Optional payment source ('none', 'sumit', 'manual', 'manual_cash', 'bundle')."),
   paid_at: nullableIsoDateSchema.optional().describe("Optional paid date (YYYY-MM-DD)."),
@@ -468,6 +493,42 @@ export const createPerformanceSchema = z.object({
     .describe(
       "Optional pending Sumit receipt doc_id to settle and correlate with this newly scheduled lesson. Pass null to explicitly skip settling any pending receipt; omit to auto-settle only when a single unambiguous pending receipt matches.",
     ),
+}).superRefine((data, ctx) => {
+  if (data.payment_terms === "specific_date" && !data.payment_due_date) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["payment_due_date"],
+      message: "יש לבחור תאריך לתשלום",
+    });
+  }
+  if (data.payment_terms === "installments") {
+    const items = data.payment_installments ?? [];
+    if (items.length < 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["payment_installments"],
+        message: "בתשלום מפוצל יש להגדיר לפחות 2 תשלומים",
+      });
+    } else if (!doInstallmentsMatchPrice(data.price_ils, items)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["payment_installments"],
+        message: "סכום התשלומים המפוצלים חייב להיות שווה בדיוק למחיר האירוע",
+      });
+    }
+  }
+});
+
+export const paymentInstallmentInputSchema = z.object({
+  id: z.coerce.number().int().positive().optional(),
+  due_date: requiredIsoDateSchema.describe("Installment due date (YYYY-MM-DD)."),
+  amount_ils: z.coerce
+    .number({ message: "סכום תשלום לא תקין" })
+    .finite()
+    .positive("סכום כל תשלום חייב להיות גדול מ-0")
+    .max(10_000_000, "הסכום גבוה מדי")
+    .describe("Installment amount in ILS (must be > 0)."),
+  label: trimmedString.max(120, "תיאור התשלום ארוך מדי").default(""),
 });
 
 export const updatePerformanceSchema = z
@@ -529,7 +590,17 @@ export const updatePerformanceSchema = z
       .describe("Enable/disable day-after unpaid payment reminder."),
     payment_terms: paymentTermsSchema
       .optional()
-      .describe("Updated payment terms ('same_day', 'end_of_month', 'net_30', 'net_45', or 'net_60')."),
+      .describe(
+        "Updated payment terms ('same_day', 'end_of_month', 'net_30', 'net_45', 'net_60', 'specific_date', or 'installments').",
+      ),
+    payment_due_date: nullableIsoDateSchema
+      .optional()
+      .describe("Explicit due date (YYYY-MM-DD) when payment_terms is 'specific_date', or null to clear."),
+    payment_installments: z
+      .array(paymentInstallmentInputSchema)
+      .max(24, "ניתן להגדיר עד 24 תשלומים")
+      .optional()
+      .describe("Updated split payment installments (at least 2 items summing to price_ils)."),
     payment_status: paymentStatusSchema
       .optional()
       .describe("Updated payment status ('unpaid', 'paid', 'waived')."),
@@ -547,11 +618,55 @@ export const updatePerformanceSchema = z
   })
   .refine((data) => Object.values(data).some((v) => v !== undefined), {
     message: "יש לספק לפחות שדה אחד לעדכון",
+  })
+  .superRefine((data, ctx) => {
+    if (data.payment_terms === "specific_date" && data.payment_due_date === null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["payment_due_date"],
+        message: "יש לבחור תאריך לתשלום",
+      });
+    }
+    if (data.payment_installments !== undefined) {
+      const effectiveIsInstallments =
+        data.payment_terms === undefined || data.payment_terms === "installments";
+      if (effectiveIsInstallments && data.payment_installments.length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["payment_installments"],
+          message: "בתשלום מפוצל יש להגדיר לפחות 2 תשלומים",
+        });
+      } else if (
+        effectiveIsInstallments &&
+        data.price_ils !== undefined &&
+        !doInstallmentsMatchPrice(data.price_ils, data.payment_installments)
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["payment_installments"],
+          message: "סכום התשלומים המפוצלים חייב להיות שווה בדיוק למחיר האירוע",
+        });
+      }
+    }
   });
+
+const optionalInstallmentIdSchema = z.preprocess(
+  (val) => (val === "" || val === null || val === undefined ? undefined : val),
+  z.coerce.number().int().positive("מזהה תשלום לא תקין").optional(),
+);
 
 export const snoozePaymentReminderSchema = z.object({
   until: nullableIsoDateSchema.describe(
     "ISO date (YYYY-MM-DD) until which the payment reminder is snoozed, or null to clear.",
+  ),
+  installment_id: optionalInstallmentIdSchema.describe(
+    "Optional installment ID when snoozing a single split-payment reminder.",
+  ),
+});
+
+export const reminderActionInstallmentSchema = z.object({
+  installment_id: optionalInstallmentIdSchema.describe(
+    "Optional installment ID when acting on a single split-payment reminder.",
   ),
 });
 
@@ -604,7 +719,7 @@ export const createRecurringSeriesSchema = z.object({
     .boolean()
     .optional()
     .describe("Enable day-after unpaid payment reminder (defaults to true)."),
-  payment_terms: paymentTermsSchema
+  payment_terms: relativePaymentTermsSchema
     .optional()
     .describe("Payment terms applied to each lesson in the series ('same_day', 'end_of_month', 'net_30', 'net_45', 'net_60')."),
   activate_customer: z.boolean().default(true).describe("Mark student as active."),
@@ -641,7 +756,7 @@ export const updateRecurringSeriesFromDateSchema = z.object({
   payment_reminders_enabled: z.boolean().optional(),
   payment_reminder_before_enabled: z.boolean().optional(),
   payment_reminder_after_enabled: z.boolean().optional(),
-  payment_terms: paymentTermsSchema.optional(),
+  payment_terms: relativePaymentTermsSchema.optional(),
 });
 
 export const cancelRecurringSeriesFromDateSchema = z.object({

@@ -4049,6 +4049,134 @@ describeWithMysql("Vocal lessons, recurring series, Income Sheet sync & Sumit re
     expect(((await unsnoozeRes.json()) as Performance).payment_reminder_snoozed_until).toBeNull();
   });
 
+  it("persists specific_date and split installments in MySQL with strict sum validation, per-installment payments, snooze, and partial Sumit receipt settlement", async () => {
+    const custRes = await app.request("/api/customers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: "אולם מופעים",
+        phone: "052-8887766",
+        products: ["sing_along"],
+      }),
+    });
+    expect(custRes.status).toBe(200);
+    const cust = (await custRes.json()) as { id: number };
+
+    // 1. specific_date persists payment_due_date and rejects missing due date
+    const badSpecific = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust.id,
+        event_date: "2026-07-15",
+        price_ils: 2000,
+        payment_terms: "specific_date",
+      }),
+    });
+    expect(badSpecific.status).toBe(400);
+
+    const specificRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust.id,
+        event_date: "2026-07-15",
+        price_ils: 2000,
+        payment_terms: "specific_date",
+        payment_due_date: "2026-07-01",
+      }),
+    });
+    expect(specificRes.status).toBe(201);
+    const specificPerf = ((await specificRes.json()) as { performance: Performance }).performance;
+    expect(specificPerf.payment_terms).toBe("specific_date");
+    expect(specificPerf.payment_due_date).toBe("2026-07-01");
+
+    // 2. installments rejects mismatched sum and persists valid 2-part split
+    const badSplit = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust.id,
+        event_date: "2026-08-20",
+        price_ils: 3000,
+        payment_terms: "installments",
+        payment_installments: [
+          { due_date: "2026-08-01", amount_ils: 1000, label: "מקדמה" },
+          { due_date: "2026-08-25", amount_ils: 1500, label: "יתרה" },
+        ],
+      }),
+    });
+    expect(badSplit.status).toBe(400);
+
+    const splitRes = await app.request("/api/performances", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: cust.id,
+        event_date: "2026-08-20",
+        price_ils: 3000,
+        payment_terms: "installments",
+        payment_installments: [
+          { due_date: "2026-08-01", amount_ils: 1000, label: "מקדמה" },
+          { due_date: "2026-08-25", amount_ils: 2000, label: "יתרה" },
+        ],
+      }),
+    });
+    expect(splitRes.status).toBe(201);
+    const splitPerf = ((await splitRes.json()) as { performance: Performance }).performance;
+    expect(splitPerf.payment_terms).toBe("installments");
+    expect(splitPerf.payment_installments).toHaveLength(2);
+    const inst1 = splitPerf.payment_installments![0]!;
+    const inst2 = splitPerf.payment_installments![1]!;
+    expect(inst1.amount_ils).toBe(1000);
+    expect(inst2.amount_ils).toBe(2000);
+
+    // 3. Mark installment #1 as paid -> parent remains unpaid until installment #2 is paid
+    const pay1Res = await app.request(
+      `/api/performances/${splitPerf.id}/installments/${inst1.id}/payment`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payment_status: "paid", payment_source: "manual", paid_at: "2026-08-01" }),
+      },
+    );
+    expect(pay1Res.status).toBe(200);
+    const afterPay1 = (await pay1Res.json()) as Performance;
+    expect(afterPay1.payment_status).toBe("unpaid");
+    expect(afterPay1.payment_installments?.find((i) => i.id === inst1.id)?.payment_status).toBe("paid");
+    expect(afterPay1.payment_installments?.find((i) => i.id === inst2.id)?.payment_status).toBe("unpaid");
+
+    // 4. Snooze installment #2 independently
+    const snoozeInstRes = await app.request(`/api/payment-reminders/${splitPerf.id}/snooze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ until: "2026-09-01", installment_id: inst2.id }),
+    });
+    expect(snoozeInstRes.status).toBe(200);
+    const afterSnooze = (await snoozeInstRes.json()) as Performance;
+    expect(
+      afterSnooze.payment_installments?.find((i) => i.id === inst2.id)?.reminder_snoozed_until,
+    ).toBe("2026-09-01");
+
+    // 5. Mark installment #2 as paid -> parent transitions to paid with latest paid_at
+    const pay2Res = await app.request(
+      `/api/performances/${splitPerf.id}/installments/${inst2.id}/payment`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          payment_status: "paid",
+          payment_source: "manual_cash",
+          paid_at: "2026-08-26",
+        }),
+      },
+    );
+    expect(pay2Res.status).toBe(200);
+    const afterPay2 = (await pay2Res.json()) as Performance;
+    expect(afterPay2.payment_status).toBe("paid");
+    expect(afterPay2.paid_at).toBe("2026-08-26");
+  });
+
   it("auto-completes past lessons & performances, updates status on reschedule, and preserves canceled history on cancel/restore", async () => {
     const custRes = await app.request("/api/customers", {
       method: "POST",

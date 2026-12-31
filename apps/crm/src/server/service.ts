@@ -153,6 +153,8 @@ export type CrmStorePort = Pick<
   | "updateRecurringSeriesFromDate"
   | "cancelRecurringSeriesFromDate"
   | "markPerformancePayment"
+  | "markInstallmentPayment"
+  | "clearInstallmentsForSumitDoc"
   | "markPerformancePaymentLinkSent"
   | "markPerformanceReminderSent"
   | "dismissPerformanceReminder"
@@ -3524,6 +3526,58 @@ export class CrmService {
     };
   }
 
+  async updateInstallmentPayment(
+    performanceId: number,
+    installmentId: number,
+    input: { payment_status: PaymentStatus; payment_source?: PaymentSource; paid_at?: string | null },
+  ): Promise<Performance & { sheet_warning?: string; calendar_warning?: string }> {
+    const cfg = await this.store.loadRuntimeConfig();
+    const paidAt =
+      input.payment_status === "paid"
+        ? input.paid_at || todayIso(this.store.tz)
+        : null;
+    const source: PaymentSource =
+      input.payment_status === "paid"
+        ? input.payment_source && input.payment_source !== "none"
+          ? input.payment_source
+          : "manual"
+        : "none";
+
+    const { prev, next } = await this.store.withTransaction(async (conn) => {
+      const lockedPrev = await this.store.getPerformanceForUpdate(performanceId, conn);
+      const updated = await this.store.markInstallmentPayment(
+        performanceId,
+        installmentId,
+        {
+          payment_status: input.payment_status,
+          payment_source: source,
+          paid_at: paidAt,
+          clear_payment_links: input.payment_status !== "paid",
+        },
+        conn,
+      );
+      return { prev: lockedPrev, next: updated };
+    });
+
+    let sheetWarning: string | undefined;
+    if ((next.payment_status ?? "unpaid") !== (prev.payment_status ?? "unpaid")) {
+      sheetWarning = await this.syncPaymentStatusTransitionToSheet(prev, next, cfg);
+    }
+
+    let calendarWarning: string | undefined;
+    if (this.googleCalendar.enabled && next.status !== "canceled" && next.google_event_id) {
+      const calRes = await this.syncPerformanceToGoogleCalendar(next, cfg);
+      calendarWarning = calRes.warning;
+    }
+
+    const fresh = await this.store.getPerformance(performanceId);
+    return {
+      ...fresh,
+      ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+      ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
+    };
+  }
+
   async previewPaymentLink(performanceId: number): Promise<PaymentLinkPreviewResponse> {
     const [cfg, performance] = await Promise.all([
       this.store.loadRuntimeConfig(),
@@ -3552,19 +3606,24 @@ export class CrmService {
   async markPaymentReminderSent(
     performanceId: number,
     phase: "before" | "after",
+    installmentId?: number | null,
   ): Promise<Performance> {
-    return this.store.markPerformanceReminderSent(performanceId, phase);
+    return this.store.markPerformanceReminderSent(performanceId, phase, installmentId);
   }
 
-  async dismissPaymentReminder(performanceId: number): Promise<Performance> {
-    return this.store.dismissPerformanceReminder(performanceId);
+  async dismissPaymentReminder(
+    performanceId: number,
+    installmentId?: number | null,
+  ): Promise<Performance> {
+    return this.store.dismissPerformanceReminder(performanceId, installmentId);
   }
 
   async snoozePaymentReminder(
     performanceId: number,
     untilIso: string | null,
+    installmentId?: number | null,
   ): Promise<Performance> {
-    return this.store.snoozePerformanceReminder(performanceId, untilIso);
+    return this.store.snoozePerformanceReminder(performanceId, untilIso, installmentId);
   }
 
   // ------------------------------------ Sumit receipt ingestion & correlation
@@ -4119,11 +4178,21 @@ export class CrmService {
 
       if (events.length === 1) {
         const single = events[0]!;
+        const unpaidInstallments =
+          single.payment_terms === "installments"
+            ? (single.payment_installments ?? []).filter((i) => i.payment_status === "unpaid")
+            : [];
+        const matchedInstallment =
+          unpaidInstallments.length > 1
+            ? unpaidInstallments.find((i) => Math.abs(i.amount_ils - amountShekels) <= 0.5) ?? null
+            : null;
+        const isPartialInstallmentSettlement = Boolean(matchedInstallment);
+
         const desc = buildSheetRowDescriptor(single, cfg);
         const customer =
           receipt.customer_name || single.customer_payer_name || single.customer_name;
         let sheetSyncedAt: string | null = null;
-        if (this.incomeSheet.enabled) {
+        if (this.incomeSheet.enabled && !isPartialInstallmentSettlement) {
           try {
             const locator = this.locatorOf(single, cfg);
             let updated = false;
@@ -4168,17 +4237,32 @@ export class CrmService {
           if (locked.status !== "pending_review") {
             throw new ApiError("הקבלה כבר טופלה בעבר – לא ניתן לבצע שוב כדי למנוע כפילות", 409);
           }
-          await this.store.markPerformancePayment(
-            single.id,
-            {
-              payment_status: "paid",
-              payment_source: resolvedPaymentSource,
-              paid_at: receipt.doc_date,
-              sumit_doc_id: receipt.doc_id,
-              sumit_doc_number: receipt.doc_number,
-            },
-            conn,
-          );
+          if (matchedInstallment) {
+            await this.store.markInstallmentPayment(
+              single.id,
+              matchedInstallment.id,
+              {
+                payment_status: "paid",
+                payment_source: resolvedPaymentSource,
+                paid_at: receipt.doc_date,
+                sumit_doc_id: receipt.doc_id,
+                sumit_doc_number: receipt.doc_number,
+              },
+              conn,
+            );
+          } else {
+            await this.store.markPerformancePayment(
+              single.id,
+              {
+                payment_status: "paid",
+                payment_source: resolvedPaymentSource,
+                paid_at: receipt.doc_date,
+                sumit_doc_id: receipt.doc_id,
+                sumit_doc_number: receipt.doc_number,
+              },
+              conn,
+            );
+          }
           if (sheetSyncedAt) {
             await this.store.updatePerformanceSheetSync(
               single.id,
@@ -4497,7 +4581,11 @@ export class CrmService {
       const linkedPerfs = await this.store.listPerformancesBySumitDocId(docId, conn, {
         forUpdate: true,
       });
-      const paidLinked = linkedPerfs.filter((p) => (p.payment_status ?? "unpaid") === "paid");
+      const paidLinked = linkedPerfs.filter(
+        (p) =>
+          (p.payment_status ?? "unpaid") === "paid" ||
+          Boolean(p.payment_installments?.some((i) => i.sumit_doc_id === docId)),
+      );
 
       const bundleCount = this.inferReceiptBundleLessonCount(locked, paidLinked);
       const isBundle = bundleCount !== null;
@@ -4508,16 +4596,23 @@ export class CrmService {
 
       const pairs: Array<{ prev: Performance; next: Performance }> = [];
       for (const prevPerf of paidLinked) {
-        await this.store.markPerformancePayment(
-          prevPerf.id,
-          {
-            payment_status: "unpaid",
-            payment_source: "none",
-            paid_at: null,
-            clear_payment_links: true,
-          },
-          conn,
-        );
+        const hasInstallments =
+          prevPerf.payment_terms === "installments" &&
+          Boolean(prevPerf.payment_installments?.some((i) => i.sumit_doc_id === docId));
+        if (hasInstallments) {
+          await this.store.clearInstallmentsForSumitDoc(prevPerf.id, docId, conn);
+        } else {
+          await this.store.markPerformancePayment(
+            prevPerf.id,
+            {
+              payment_status: "unpaid",
+              payment_source: "none",
+              paid_at: null,
+              clear_payment_links: true,
+            },
+            conn,
+          );
+        }
         if (prevPerf.sheet_consolidated_by_doc_id === docId || isConsolidated) {
           // Old individual "טרם" rows were deleted during consolidation; clear stale sync fields so they re-sync cleanly.
           await this.store.updatePerformanceSheetSync(

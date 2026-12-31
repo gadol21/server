@@ -737,6 +737,44 @@ describe("React CRM client", () => {
         };
         return jsonResponse(updated);
       }
+      if (method === "PUT" && /^\/api\/performances\/\d+\/installments\/\d+\/payment$/.test(url)) {
+        const parts = url.split("/");
+        const perfId = Number(parts[3]);
+        const instId = Number(parts[5]);
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          payment_status?: "unpaid" | "paid" | "waived";
+          payment_source?: "none" | "sumit" | "manual" | "manual_cash" | "bundle";
+        };
+        const target = (state.performances ?? []).find((p) => p.id === perfId);
+        if (!target) {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+        const nextInstallments = (target.payment_installments ?? []).map((inst) =>
+          inst.id === instId
+            ? {
+                ...inst,
+                payment_status: body.payment_status ?? inst.payment_status,
+                payment_source: body.payment_source ?? inst.payment_source,
+                paid_at: body.payment_status === "paid" ? "2026-06-02" : null,
+              }
+            : inst,
+        );
+        const allPaid =
+          nextInstallments.length > 0 &&
+          nextInstallments.every((i) => i.payment_status === "paid");
+        const updated: Performance = {
+          ...target,
+          payment_installments: nextInstallments,
+          payment_status: allPaid ? "paid" : "unpaid",
+          payment_source: allPaid ? body.payment_source ?? "manual" : "none",
+          paid_at: allPaid ? "2026-06-02" : null,
+        };
+        state = {
+          ...state,
+          performances: (state.performances ?? []).map((p) => (p.id === perfId ? updated : p)),
+        };
+        return jsonResponse(updated);
+      }
       if (method === "GET" && url === "/api/sumit/receipts") {
         return jsonResponse(state.pending_sumit_receipts ?? []);
       }
@@ -5437,6 +5475,190 @@ describe("React CRM client", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     await waitFor(() => {
       expect(document.activeElement).toBe(snoozeTrigger);
+    });
+  });
+
+  it("supports scheduling with specific_date and split installments (blocking mismatched sum until fixed) and per-installment payment tracking", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 71,
+        full_name: "מרכז תרבות דוגמה",
+        phone: "052-5551234",
+        status: "active",
+        products: ["sing_along"],
+        next_contact_date: null,
+      }),
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    // 1. Open drawer -> schedule new event with specific_date
+    await user.click(document.getElementById("tab-all")!);
+    await user.click(screen.getByRole("button", { name: "מרכז תרבות דוגמה" }));
+    const drawer = document.getElementById("customerDrawer") as HTMLElement;
+    await user.click(within(drawer).getByRole("button", { name: /קבע אירוע/ }));
+
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    const eventDateInput = perfDlg.querySelector('input[name="event_date"]') as HTMLInputElement;
+    await user.clear(eventDateInput);
+    await user.type(eventDateInput, "2026-06-20");
+
+    const priceInput = perfDlg.querySelector('input[name="price_ils"]') as HTMLInputElement;
+    await user.clear(priceInput);
+    await user.type(priceInput, "2000");
+
+    const termsSelect = within(perfDlg).getByLabelText("תנאי תשלום") as HTMLSelectElement;
+    await user.selectOptions(termsSelect, "specific_date");
+    const dueDateInput = perfDlg.querySelector('input[name="payment_due_date"]') as HTMLInputElement;
+    expect(dueDateInput).toBeTruthy();
+    await user.clear(dueDateInput);
+    await user.type(dueDateInput, "2026-06-10");
+    expect(within(perfDlg).getByText(/מועד תשלום: 10\/06\/2026/)).toBeTruthy();
+
+    // 2. Switch to split installments — pre-populates 2 rows summing to ₪2,000
+    await user.selectOptions(termsSelect, "installments");
+    const amt0 = perfDlg.querySelector('input[name="installment_amount_0"]') as HTMLInputElement;
+    const amt1 = perfDlg.querySelector('input[name="installment_amount_1"]') as HTMLInputElement;
+    expect(amt0.value).toBe("1000");
+    expect(amt1.value).toBe("1000");
+
+    // Change first amount to 500 without updating second -> sum 1,500 != 2,000 -> submit is blocked with alert
+    await user.clear(amt0);
+    await user.type(amt0, "500");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע אירוע" }));
+    expect(within(perfDlg).getByRole("alert").textContent).toContain("חייב להיות שווה בדיוק למחיר האירוע");
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/performances" && (init as RequestInit | undefined)?.method === "POST",
+      ),
+    ).toBe(false);
+
+    // Click quick-fix button to fill remaining ₪500 into installment #2 -> sum matches ₪2,000 -> submits cleanly
+    await user.click(within(perfDlg).getByRole("button", { name: /השלם יתרה/ }));
+    expect(amt1.value).toBe("1500");
+    await user.click(within(perfDlg).getByRole("button", { name: "קבע אירוע" }));
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "/api/performances" && (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(postCall).toBeTruthy();
+      const payload = JSON.parse(String((postCall![1] as RequestInit).body ?? "{}")) as Record<
+        string,
+        unknown
+      >;
+      expect(payload.payment_terms).toBe("installments");
+      expect(payload.price_ils).toBe(2000);
+      const insts = payload.payment_installments as Array<{ amount_ils: number }>;
+      expect(insts).toHaveLength(2);
+      expect(insts[0]?.amount_ils).toBe(500);
+      expect(insts[1]?.amount_ils).toBe(1500);
+    });
+  });
+
+  it("lets users mark individual split installments as paid in the PerformanceDialog Payment tab", async () => {
+    const user = userEvent.setup();
+    state.customers = [
+      makeCustomer({
+        id: 72,
+        full_name: "עיריית דוגמה",
+        phone: "052-5559999",
+        status: "active",
+        products: ["sing_along"],
+        next_contact_date: null,
+      }),
+    ];
+    state.performances = [
+      {
+        id: 720,
+        customer_id: 72,
+        customer_name: "עיריית דוגמה",
+        customer_organization: "עיריית דוגמה",
+        customer_phone: "052-5559999",
+        product_key: "sing_along",
+        event_kind: "performance",
+        event_date: "2026-06-20",
+        event_time: "19:00",
+        duration_minutes: 90,
+        location: "היכל התרבות",
+        price_ils: 2000,
+        status: "scheduled",
+        notes: "",
+        google_event_id: null,
+        google_synced_at: null,
+        reminder_sent_at: null,
+        thank_you_sent_at: null,
+        skip_automations: false,
+        payment_status: "unpaid",
+        payment_source: "none",
+        payment_terms: "installments",
+        payment_installments: [
+          {
+            id: 901,
+            performance_id: 720,
+            due_date: "2026-06-01",
+            amount_ils: 500,
+            label: "מקדמה",
+            payment_status: "unpaid",
+            payment_source: "none",
+            paid_at: null,
+            sumit_doc_id: null,
+            sumit_doc_number: null,
+            reminder_after_sent_at: null,
+            reminder_dismissed_at: null,
+            reminder_snoozed_until: null,
+          },
+          {
+            id: 902,
+            performance_id: 720,
+            due_date: "2026-06-25",
+            amount_ils: 1500,
+            label: "יתרה",
+            payment_status: "unpaid",
+            payment_source: "none",
+            paid_at: null,
+            sumit_doc_id: null,
+            sumit_doc_number: null,
+            reminder_after_sent_at: null,
+            reminder_dismissed_at: null,
+            reminder_snoozed_until: null,
+          },
+        ],
+        created_at: "2026-05-01T10:00:00",
+        updated_at: null,
+      },
+    ];
+
+    render(<App />);
+    await screen.findByText("הפקות מוזיקה");
+
+    await user.click(document.getElementById("tab-all")!);
+    await user.click(screen.getByRole("button", { name: "עיריית דוגמה" }));
+    const drawer = document.getElementById("customerDrawer") as HTMLElement;
+    expect(within(drawer).getByText("2 תשלומים")).toBeTruthy();
+
+    await user.click(within(drawer).getByText("2 תשלומים").closest("button")!);
+    const perfDlg = document.getElementById("performanceDlg") as HTMLElement;
+    await user.click(within(perfDlg).getByRole("tab", { name: /תשלום ותזכורות/ }));
+
+    expect(within(perfDlg).getByText(/תשלום 1\/2 · מקדמה/)).toBeTruthy();
+    expect(within(perfDlg).getByText(/תשלום 2\/2 · יתרה/)).toBeTruthy();
+
+    const markButtons = within(perfDlg).getAllByRole("button", { name: "סמן כשולם" });
+    await user.click(markButtons[0]!);
+
+    await waitFor(() => {
+      const instPayCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === "/api/performances/720/installments/901/payment" &&
+          (init as RequestInit | undefined)?.method === "PUT",
+      );
+      expect(instPayCall).toBeTruthy();
+      expect(within(perfDlg).getByText(/שולם חלקית \(1\/2/)).toBeTruthy();
     });
   });
 });

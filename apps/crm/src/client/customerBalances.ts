@@ -15,10 +15,14 @@ import {
   isVocalLessonEvent,
   isVocalStudent,
   performanceTitle,
+  sortInstallmentsByDate,
+  sumInstallmentAmountsIls,
 } from "./performanceLabels.js";
 
 export type BalanceEventBucket = "occurred" | "expected";
 export type BalancesAudienceFilter = "all" | "students" | "performances";
+export type BalancesDateMode = "due_date" | "event_date";
+export const DEFAULT_BALANCES_DATE_MODE: BalancesDateMode = "due_date";
 
 export interface CustomerBalanceEvent {
   performance: Performance;
@@ -79,6 +83,7 @@ export interface BalancesTotals {
 
 export interface MonthlyBalancesSummary {
   monthIso: string;
+  dateMode: BalancesDateMode;
   rows: CustomerMonthlyBalance[];
   totals: BalancesTotals;
 }
@@ -154,8 +159,12 @@ export function summarizeBalanceRows(rows: readonly CustomerMonthlyBalance[]): B
 
 /**
  * Computes per-customer unpaid balances through the end of a selected calendar month (`YYYY-MM`),
- * including any unpaid or partially paid events from previous months, split into `occurred` ("התקיים")
- * and `expected` ("צפוי"). For partially paid events, only the remaining balance is summed.
+ * split into `occurred` ("התקיים") and `expected` ("צפוי").
+ * - `due_date` (default): includes only open events (or split installments) whose payment due date
+ *   falls on or before the end of `monthIso`, so deferred terms (e.g. `net_15`, `net_30`) appear
+ *   in their payment month without mixing in next month's lessons.
+ * - `event_date`: includes open events whose event date (or advance due date) falls on or before
+ *   the end of `monthIso`.
  */
 export function computeMonthlyCustomerBalances(
   customers: readonly Customer[],
@@ -164,6 +173,7 @@ export function computeMonthlyCustomerBalances(
   monthIso: string,
   now: Date = new Date(),
   todayIso: string = localTodayIso(now),
+  dateMode: BalancesDateMode = DEFAULT_BALANCES_DATE_MODE,
 ): MonthlyBalancesSummary {
   const customerById = new Map<number, Customer>();
   for (const c of customers) {
@@ -176,32 +186,67 @@ export function computeMonthlyCustomerBalances(
   for (const p of performances) {
     if (!isOpenForPayment(p)) continue;
 
+    const summary = getInstallmentSummary(p, todayIso);
     const dueDate = computePerformanceDueDate(p);
     const eventMonth = p.event_date.slice(0, 7);
     const dueMonth = dueDate.slice(0, 7);
-    // Include everything open up through the end of `monthIso` (including advance due dates in `monthIso`).
-    if (eventMonth > monthIso && dueMonth > monthIso) continue;
 
-    const summary = getInstallmentSummary(p, todayIso);
-    const isPriorMonth = p.event_date < monthStartIso || dueDate < monthStartIso;
+    let effectiveDueDate = dueDate;
+    let unpaidAmount: number;
+    let overdueAmount: number;
+    let remainingAmount: number | null;
+    let isOverdue: boolean;
+
+    if (dateMode === "due_date") {
+      if (summary.hasInstallments && p.payment_installments) {
+        const unpaidDueInScope = sortInstallmentsByDate(p.payment_installments).filter(
+          (inst) => inst.payment_status !== "paid" && inst.due_date.slice(0, 7) <= monthIso,
+        );
+        if (unpaidDueInScope.length === 0) continue;
+        effectiveDueDate = unpaidDueInScope[0]!.due_date;
+        unpaidAmount = sumInstallmentAmountsIls(unpaidDueInScope);
+        remainingAmount = unpaidAmount;
+        const overdueInScope = unpaidDueInScope.filter((inst) => {
+          const snoozed =
+            Boolean(inst.reminder_snoozed_until) && todayIso < inst.reminder_snoozed_until!;
+          return !snoozed && todayIso > inst.due_date;
+        });
+        overdueAmount = sumInstallmentAmountsIls(overdueInScope);
+        isOverdue = overdueInScope.length > 0;
+      } else {
+        if (dueMonth > monthIso) continue;
+        isOverdue = isUnpaidOverdueEvent(p, now, todayIso);
+        remainingAmount = getRemainingBalanceIls(p);
+        unpaidAmount = remainingAmount ?? 0;
+        overdueAmount = isOverdue ? unpaidAmount : 0;
+      }
+    } else {
+      // Include everything open up through the end of `monthIso` (including advance due dates in `monthIso`).
+      if (eventMonth > monthIso && dueMonth > monthIso) continue;
+      isOverdue = isUnpaidOverdueEvent(p, now, todayIso);
+      remainingAmount = getRemainingBalanceIls(p);
+      unpaidAmount = remainingAmount ?? 0;
+      overdueAmount = summary.hasInstallments
+        ? summary.overdueAmountIls
+        : isOverdue
+          ? unpaidAmount
+          : 0;
+    }
+
+    const isPriorMonth =
+      dateMode === "due_date"
+        ? effectiveDueDate < monthStartIso
+        : p.event_date < monthStartIso || effectiveDueDate < monthStartIso;
     const ended = hasLessonEnded(p, now, todayIso);
-    const isOverdue = isUnpaidOverdueEvent(p, now, todayIso);
     const bucket: BalanceEventBucket = ended || isOverdue ? "occurred" : "expected";
     const paidAmount = getPaidAmountIls(p);
-    const remainingAmount = getRemainingBalanceIls(p);
-    const unpaidAmount = remainingAmount ?? 0;
-    const overdueAmount = summary.hasInstallments
-      ? summary.overdueAmountIls
-      : isOverdue
-        ? unpaidAmount
-        : 0;
 
     const entry: CustomerBalanceEvent = {
       performance: p,
       bucket,
       isOverdue,
       isPriorMonth,
-      dueDate,
+      dueDate: effectiveDueDate,
       unpaidAmount,
       overdueAmount,
       paidAmount,
@@ -323,6 +368,7 @@ export function computeMonthlyCustomerBalances(
 
   return {
     monthIso,
+    dateMode,
     rows,
     totals: summarizeBalanceRows(rows),
   };

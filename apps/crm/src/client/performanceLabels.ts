@@ -207,7 +207,7 @@ export function computeAutoPerformanceStatus(
  * Returns true for any non-canceled unpaid lesson or performance whose payment due date has passed
  * and whose payment reminder is not currently snoozed into the future:
  * - `same_day` (default): once the event has ended (`hasLessonEnded`)
- * - `end_of_month` / `net_30` / `net_45` / `net_60` / `specific_date`: strictly after the due date (`todayIso > dueDate`)
+ * - `end_of_month` / `net_15` / `net_30` / `net_45` / `net_60` / `specific_date`: strictly after the due date (`todayIso > dueDate`)
  * - `installments`: when at least one unpaid, non-snoozed installment has `todayIso > due_date`
  */
 export function isUnpaidOverdueEvent(

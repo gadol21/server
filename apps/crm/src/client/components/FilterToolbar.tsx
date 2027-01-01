@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { StatusConfig } from "../../shared/types.js";
+import { DEFAULT_BALANCES_DATE_MODE, type BalancesDateMode } from "../customerBalances.js";
 import { fmtMonthYearHebrew, shiftMonthIso } from "../dateUtils.js";
 import { NO_PRODUCT_FILTER, type SortDir, type SortKey, type TableFilters } from "../filters.js";
 import { DEFAULT_SORT_DIR, DEFAULT_SORT_KEY, type WorkspaceTab } from "../urlState.js";
@@ -14,6 +15,7 @@ export interface FilterToolbarProps {
   activeCount: number;
   balancesCount?: number;
   balancesMonth?: string;
+  balancesDateMode?: BalancesDateMode;
   currentMonth?: string;
   archivedCount: number;
   missingNextLessonCount?: number;
@@ -37,6 +39,7 @@ export interface FilterToolbarProps {
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSelectWorkspaceTab: (tab: WorkspaceTab) => void;
   onChangeBalancesMonth?: (monthIso: string) => void;
+  onChangeBalancesDateMode?: (mode: BalancesDateMode) => void;
   onChangeAudienceFilter?: (next: AudienceFilter) => void;
   onChangeFilters: (next: TableFilters) => void;
   onClearFilters: () => void;
@@ -66,6 +69,7 @@ export function FilterToolbar({
   activeCount,
   balancesCount = 0,
   balancesMonth = "",
+  balancesDateMode = DEFAULT_BALANCES_DATE_MODE,
   currentMonth = "",
   archivedCount,
   missingNextLessonCount = 0,
@@ -89,6 +93,7 @@ export function FilterToolbar({
   searchInputRef,
   onSelectWorkspaceTab,
   onChangeBalancesMonth,
+  onChangeBalancesDateMode,
   onChangeAudienceFilter,
   onChangeFilters,
   onClearFilters,
@@ -373,6 +378,31 @@ export function FilterToolbar({
                   החודש
                 </button>
               )}
+            </div>
+          )}
+
+          {isBalancesTab && onChangeBalancesDateMode && (
+            <div
+              className="audience-seg-group balances-date-mode-seg"
+              role="group"
+              aria-label="אופן חישוב יתרות"
+            >
+              <button
+                type="button"
+                className={balancesDateMode === "due_date" ? "filter-chip active" : "filter-chip"}
+                aria-pressed={balancesDateMode === "due_date"}
+                onClick={() => onChangeBalancesDateMode("due_date")}
+              >
+                לפי מועד תשלום
+              </button>
+              <button
+                type="button"
+                className={balancesDateMode === "event_date" ? "filter-chip active" : "filter-chip"}
+                aria-pressed={balancesDateMode === "event_date"}
+                onClick={() => onChangeBalancesDateMode("event_date")}
+              >
+                לפי תאריך אירוע
+              </button>
             </div>
           )}
 

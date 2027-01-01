@@ -842,6 +842,16 @@ export const resolveSumitReceiptSchema = z.object({
   performance_ids: z
     .array(z.coerce.number({ message: "מזהה אירוע לא תקין" }).int().positive("מזהה אירוע לא תקין"))
     .default([]),
+  partial_payment: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "When true with action='match_events' and a single event, records this receipt as a partial payment, marks the event 'partially_paid' (or 'paid' if remaining balance reaches 0), lowers the remaining balance, and splits the unpaid row in Google Sheets.",
+    ),
+  installment_id: optionalInstallmentIdSchema.describe(
+    "Optional specific unpaid installment ID to settle when action='match_events' targets a single pre-split installments event.",
+  ),
   bundle_lesson_count: z.coerce
     .number({ message: "מספר אירועים בכרטיסייה חייב להיות בין 1 ל-100" })
     .int("מספר אירועים בכרטיסייה חייב להיות מספר שלם")
@@ -913,6 +923,16 @@ export const createManualReceiptSchema = z.object({
     .array(z.coerce.number({ message: "מזהה אירוע לא תקין" }).int().positive("מזהה אירוע לא תקין"))
     .default([])
     .describe("Event IDs to mark paid when action is 'match_events' or 'prepaid_bundle'."),
+  partial_payment: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe(
+      "When true with action='match_events' and a single event, applies this receipt as a partial payment, lowers the open balance, and splits the unpaid row in Google Sheets.",
+    ),
+  installment_id: optionalInstallmentIdSchema.describe(
+    "Optional specific unpaid installment ID to settle when action='match_events' targets a single pre-split installments event.",
+  ),
   bundle_lesson_count: z
     .preprocess(
       (val) => (val === "" || val === null || val === undefined ? null : val),

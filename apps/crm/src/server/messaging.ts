@@ -1,3 +1,4 @@
+import { getRemainingBalanceIls, isOpenPaymentStatus } from "../shared/paymentBalance.js";
 import { resolveProductPaymentLink } from "../shared/paymentLinks.js";
 import {
   computePerformanceDueDate,
@@ -94,18 +95,37 @@ export function renderPaymentTemplate(
     | "event_time"
     | "price_ils"
   > &
-    Partial<Pick<Performance, "duration_minutes">>,
+    Partial<
+      Pick<
+        Performance,
+        "duration_minutes" | "payment_status" | "paid_amount_ils" | "payment_terms" | "payment_installments"
+      >
+    >,
   cfg: RuntimeConfig,
 ): { text: string; paymentLink: string; eventTitle: string } {
   const eventTitle = resolveEventTitle(performance, cfg);
   const paymentLink = resolvePaymentLink(performance, cfg);
   const formattedDate = formatHebrewDate(performance.event_date);
   const eventTimePart = performance.event_time ? ` בשעה ${performance.event_time}` : "";
+  const effectivePrice =
+    performance.payment_status === "partially_paid"
+      ? getRemainingBalanceIls({
+          payment_status: performance.payment_status,
+          price_ils: performance.price_ils,
+          paid_amount_ils: performance.paid_amount_ils,
+          payment_terms: performance.payment_terms,
+          payment_installments: performance.payment_installments,
+        })
+      : performance.price_ils;
   const priceValue =
-    performance.price_ils !== null && performance.price_ils !== undefined
-      ? `₪${Math.round(performance.price_ils * 100) / 100}`
+    effectivePrice !== null && effectivePrice !== undefined
+      ? `₪${Math.round(effectivePrice * 100) / 100}`
       : "";
-  const pricePart = priceValue ? `עלות: ${priceValue}\n` : "";
+  const pricePart = priceValue
+    ? performance.payment_status === "partially_paid"
+      ? `יתרה לתשלום: ${priceValue}\n`
+      : `עלות: ${priceValue}\n`
+    : "";
   const pricePartShort = priceValue ? ` (${priceValue})` : "";
   const paymentLinkPart = paymentLink ? `קישור לתשלום: ${paymentLink}\n` : "";
   const recipientName =
@@ -161,8 +181,9 @@ export function buildPaymentLinkPreview(
 }
 
 /**
- * Computes actionable day-before and day-after payment reminders for unpaid, non-canceled events.
- * Past non-canceled lessons qualify for day-after reminders even before manually clicked "התקיים".
+ * Computes actionable day-before and day-after payment reminders for unpaid or partially paid,
+ * non-canceled events. Past non-canceled lessons qualify for day-after reminders even before
+ * manually clicked "התקיים".
  */
 export function computePendingPaymentReminders(
   performances: readonly Performance[],
@@ -174,7 +195,7 @@ export function computePendingPaymentReminders(
 
   for (const p of performances) {
     if (p.status === "canceled") continue;
-    if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
+    if (!isOpenPaymentStatus(p.payment_status)) continue;
     if (p.skip_automations) continue;
     if (p.payment_reminder_dismissed_at) continue;
     if (p.payment_reminder_snoozed_until && todayIsoDate < p.payment_reminder_snoozed_until) {
@@ -218,7 +239,13 @@ export function computePendingPaymentReminders(
 
         const { text, paymentLink, eventTitle } = renderPaymentTemplate(
           template,
-          { ...p, price_ils: inst.amount_ils },
+          {
+            ...p,
+            price_ils: inst.amount_ils,
+            payment_status: "unpaid",
+            paid_amount_ils: 0,
+            payment_installments: undefined,
+          },
           cfg,
         );
         const prepared = sender.prepare(recipientPhone, text, paymentLink);
@@ -301,7 +328,7 @@ export function computePendingPaymentReminders(
       event_title: eventTitle,
       event_date: p.event_date,
       event_time: p.event_time,
-      price_ils: p.price_ils,
+      price_ils: getRemainingBalanceIls(p),
       payment_terms: terms,
       payment_due_date: dueDate,
       phase,

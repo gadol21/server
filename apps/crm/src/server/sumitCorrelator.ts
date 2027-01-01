@@ -1,4 +1,10 @@
-import { computePerformanceDueDate, normalizePaymentTerms } from "../shared/paymentTerms.js";
+import { getRemainingBalanceIls, isOpenPaymentStatus } from "../shared/paymentBalance.js";
+import {
+  computePerformanceDueDate,
+  getInstallmentSummary,
+  normalizePaymentTerms,
+  sortInstallmentsByDate,
+} from "../shared/paymentTerms.js";
 import {
   isPaymentRequestDoc,
   looksLikeBundleReceiptContent,
@@ -6,6 +12,7 @@ import {
 } from "../shared/pendingReceipts.js";
 import type {
   Customer,
+  PaymentInstallment,
   Performance,
   RuntimeConfig,
   SumitAiSuggestion,
@@ -35,6 +42,7 @@ export interface DeterministicMatchResult {
   matched: boolean;
   customer_id: number | null;
   performance: Performance | null;
+  installment_id?: number | null;
   reason: string;
 }
 
@@ -54,12 +62,18 @@ function nameTokens(s: string | null | undefined): string[] {
 
 /**
  * Finds a high-confidence 1:1 deterministic match between a Sumit receipt (or payment request) and
- * an open unpaid CRM event. For receipts, when a student has multiple unpaid lessons at the same
- * price within ±14 days (e.g. weekly recurring lessons), selects the chronologically earliest
- * unpaid lesson unless an older overdue unpaid event exists. For payment requests (doc_type 13),
- * only events without an existing `payment_request_doc_id` are eligible, the date window allows
- * requests issued up to 45 days before an event, and strictly 1 matching event is required for
- * deterministic auto-matching (multiple same-price events defer to AI / user choice).
+ * an open unpaid CRM event — OR, for receipts, a trivial single installment of a pre-split
+ * `installments` event.
+ *
+ * Rules:
+ * - Payment requests (doc_type 13): only events without an existing `payment_request_doc_id` are
+ *   eligible, the date window allows requests issued up to 45 days before an event, and strictly
+ *   1 matching event is required for deterministic auto-matching.
+ * - Receipts for non-pre-split events (`payment_terms !== "installments"`): only `unpaid` full-price
+ *   matches can auto-match. Ad-hoc partial payments always return `{ matched: false }` for manual approval.
+ * - Receipts for pre-split events (`payment_terms === "installments"`): an unpaid installment matching
+ *   the receipt amount within ±14 days of its `due_date` (or the full remaining unpaid installment sum)
+ *   auto-matches trivially when unambiguous across the customer's open events/debts.
  */
 export function findDeterministicMatch(
   receipt: IncomingSumitReceipt,
@@ -111,47 +125,126 @@ export function findDeterministicMatch(
   const customer = matchedCustomers[0]!;
   const receiptShekels = receipt.total_agorot / 100;
 
+  // Include all active open events for this customer so overdue-debt & ambiguity checks see them;
+  // regular events are only eligible for auto-matching when `payment_status === "unpaid"` (never
+  // ad-hoc partial payments), while pre-split `installments` events are eligible for receipts while
+  // `unpaid` or `partially_paid`. Payment requests skip events already linked to another request.
   const customerOpen = openUnpaidEvents.filter(
     (p) =>
       p.customer_id === customer.id &&
       p.status !== "canceled" &&
-      (p.payment_status ?? "unpaid") === "unpaid" &&
+      isOpenPaymentStatus(p.payment_status) &&
       (!paymentRequest || !p.payment_request_doc_id),
   );
 
-  const exactCandidates = customerOpen
-    .filter((p) => {
-      if (p.price_ils === null) return false;
-      const terms = normalizePaymentTerms(p.payment_terms);
-      if (terms === "installments") return false;
-      const priceDiff = Math.abs(p.price_ils - receiptShekels);
-      if (priceDiff > 0.5) return false;
-      if (paymentRequest) {
-        const diffFromEvent = daysBetweenIso(p.event_date, receipt.date);
-        if (terms === "same_day") {
-          return diffFromEvent >= -45 && diffFromEvent <= 30;
-        }
-        const dueDate = computePerformanceDueDate(p);
-        return diffFromEvent >= -45 && daysBetweenIso(dueDate, receipt.date) <= 14;
-      }
-      if (terms === "same_day") {
-        return Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 14;
-      }
-      const dueDate = computePerformanceDueDate(p);
-      const earliestAnchor = dueDate < p.event_date ? dueDate : p.event_date;
-      const latestAnchor = dueDate > p.event_date ? dueDate : p.event_date;
-      return (
-        daysBetweenIso(earliestAnchor, receipt.date) >= -14 &&
-        daysBetweenIso(latestAnchor, receipt.date) <= 14
+  interface ExactCandidate {
+    performance: Performance;
+    installment: PaymentInstallment | null;
+    sortDate: string;
+  }
+
+  const exactCandidates: ExactCandidate[] = [];
+  for (const p of customerOpen) {
+    const terms = normalizePaymentTerms(p.payment_terms);
+    if (terms === "installments" && p.payment_installments && p.payment_installments.length > 0) {
+      if (paymentRequest) continue;
+      const unpaidInsts = sortInstallmentsByDate(p.payment_installments).filter(
+        (i) => i.payment_status === "unpaid",
       );
-    })
-    .sort((a, b) => {
-      const dateCmp = a.event_date.localeCompare(b.event_date);
-      if (dateCmp !== 0) return dateCmp;
-      const timeCmp = (a.event_time ?? "99:99").localeCompare(b.event_time ?? "99:99");
-      if (timeCmp !== 0) return timeCmp;
-      return a.id - b.id;
-    });
+      if (unpaidInsts.length === 0) continue;
+
+      const matchingInsts = unpaidInsts.filter((inst) => {
+        if (Math.abs(inst.amount_ils - receiptShekels) > 0.5) return false;
+        if (Math.abs(daysBetweenIso(inst.due_date, receipt.date)) <= 14) return true;
+        if (unpaidInsts.length === 1) {
+          const earliest = inst.due_date < p.event_date ? inst.due_date : p.event_date;
+          const latest = inst.due_date > p.event_date ? inst.due_date : p.event_date;
+          return (
+            daysBetweenIso(earliest, receipt.date) >= -14 &&
+            daysBetweenIso(latest, receipt.date) <= 14
+          );
+        }
+        return false;
+      });
+      if (matchingInsts.length >= 1) {
+        const chosenInst = matchingInsts[0]!;
+        exactCandidates.push({
+          performance: p,
+          installment: chosenInst,
+          sortDate: chosenInst.due_date,
+        });
+        continue;
+      }
+
+      // Also allow trivial full-remaining-balance settlement of a pre-split event when all
+      // remaining unpaid installments sum to the receipt amount within the schedule window.
+      const summary = getInstallmentSummary(p);
+      if (
+        unpaidInsts.length >= 2 &&
+        Math.abs(summary.unpaidAmountIls - receiptShekels) <= 0.5
+      ) {
+        const firstDue = unpaidInsts[0]!.due_date;
+        const lastDue = unpaidInsts[unpaidInsts.length - 1]!.due_date;
+        const earliest = firstDue < p.event_date ? firstDue : p.event_date;
+        const latest = lastDue > p.event_date ? lastDue : p.event_date;
+        if (
+          daysBetweenIso(earliest, receipt.date) >= -14 &&
+          daysBetweenIso(latest, receipt.date) <= 14
+        ) {
+          exactCandidates.push({
+            performance: p,
+            installment: null,
+            sortDate: firstDue,
+          });
+        }
+      }
+      continue;
+    }
+
+    // Non-installment events: only untouched `unpaid` events at full price may auto-match.
+    if ((p.payment_status ?? "unpaid") !== "unpaid") continue;
+    if (p.price_ils === null) continue;
+    const priceDiff = Math.abs(p.price_ils - receiptShekels);
+    if (priceDiff > 0.5) continue;
+    if (paymentRequest) {
+      const diffFromEvent = daysBetweenIso(p.event_date, receipt.date);
+      const inReqWindow =
+        terms === "same_day"
+          ? diffFromEvent >= -45 && diffFromEvent <= 30
+          : diffFromEvent >= -45 && daysBetweenIso(computePerformanceDueDate(p), receipt.date) <= 14;
+      if (inReqWindow) {
+        exactCandidates.push({ performance: p, installment: null, sortDate: p.event_date });
+      }
+      continue;
+    }
+    if (terms === "same_day") {
+      if (Math.abs(daysBetweenIso(p.event_date, receipt.date)) <= 14) {
+        exactCandidates.push({ performance: p, installment: null, sortDate: p.event_date });
+      }
+      continue;
+    }
+    const dueDate = computePerformanceDueDate(p);
+    const earliestAnchor = dueDate < p.event_date ? dueDate : p.event_date;
+    const latestAnchor = dueDate > p.event_date ? dueDate : p.event_date;
+    if (
+      daysBetweenIso(earliestAnchor, receipt.date) >= -14 &&
+      daysBetweenIso(latestAnchor, receipt.date) <= 14
+    ) {
+      exactCandidates.push({ performance: p, installment: null, sortDate: p.event_date });
+    }
+  }
+
+  exactCandidates.sort((a, b) => {
+    const dateCmp = a.sortDate.localeCompare(b.sortDate);
+    if (dateCmp !== 0) return dateCmp;
+    const evDateCmp = a.performance.event_date.localeCompare(b.performance.event_date);
+    if (evDateCmp !== 0) return evDateCmp;
+    const timeCmp = (a.performance.event_time ?? "99:99").localeCompare(
+      b.performance.event_time ?? "99:99",
+    );
+    if (timeCmp !== 0) return timeCmp;
+    return a.performance.id - b.performance.id;
+  });
 
   if (paymentRequest && exactCandidates.length > 1) {
     return {
@@ -163,13 +256,38 @@ export function findDeterministicMatch(
   }
 
   if (exactCandidates.length >= 1) {
-    const candidate = exactCandidates[0]!;
+    const chosen = exactCandidates[0]!;
+    const candidate = chosen.performance;
+
+    // If an installment match competes with any other matching event/installment, require manual review.
+    const hasInstallmentCandidate = exactCandidates.some((c) => c.installment !== null);
+    if (hasInstallmentCandidate && exactCandidates.length > 1) {
+      return {
+        matched: false,
+        customer_id: customer.id,
+        performance: null,
+        reason: "multiple_matching_events",
+      };
+    }
+
     if (!paymentRequest) {
-      // If the customer has any unpaid event whose payment due date passed > 14 days before the
-      // receipt date, defer to approval so an older debt isn't accidentally skipped.
-      const hasOverdueUnpaidEvent = customerOpen.some(
-        (p) => daysBetweenIso(computePerformanceDueDate(p), receipt.date) > 14,
-      );
+      // If the customer has any unpaid event or OTHER unpaid installment whose due date passed > 14
+      // days before the receipt date, defer to approval so an older debt isn't accidentally skipped.
+      const hasOverdueUnpaidEvent = customerOpen.some((p) => {
+        if (
+          normalizePaymentTerms(p.payment_terms) === "installments" &&
+          p.payment_installments &&
+          p.payment_installments.length > 0
+        ) {
+          return p.payment_installments.some(
+            (i) =>
+              i.payment_status === "unpaid" &&
+              i.id !== chosen.installment?.id &&
+              daysBetweenIso(i.due_date, receipt.date) > 14,
+          );
+        }
+        return daysBetweenIso(computePerformanceDueDate(p), receipt.date) > 14;
+      });
       if (hasOverdueUnpaidEvent) {
         return {
           matched: false,
@@ -179,10 +297,12 @@ export function findDeterministicMatch(
         };
       }
     }
-    // Safety check: if the customer also has >= 2 other open unpaid events whose prices sum to
-    // the exact document amount (e.g. two 200 ILS events + one 400 ILS event), defer to AI approval.
+
+    // Safety check: if the customer also has >= 2 other open unpaid events whose remaining balances
+    // sum to the exact document amount (e.g. two 200 ILS events + one 400 ILS event), defer to AI approval.
     const others = customerOpen.filter((p) => {
-      if (p.id === candidate.id || p.price_ils === null || p.price_ils <= 0) return false;
+      const rem = getRemainingBalanceIls(p);
+      if (p.id === candidate.id || rem === null || rem <= 0) return false;
       const terms = normalizePaymentTerms(p.payment_terms);
       if (paymentRequest) {
         const diffFromEvent = daysBetweenIso(p.event_date, receipt.date);
@@ -201,7 +321,7 @@ export function findDeterministicMatch(
       );
     });
     if (others.length >= 2) {
-      const otherSum = others.reduce((acc, e) => acc + (e.price_ils ?? 0), 0);
+      const otherSum = others.reduce((acc, e) => acc + (getRemainingBalanceIls(e) ?? 0), 0);
       if (Math.abs(otherSum - receiptShekels) <= 0.5) {
         return {
           matched: false,
@@ -211,12 +331,17 @@ export function findDeterministicMatch(
         };
       }
     }
+
     return {
       matched: true,
       customer_id: customer.id,
       performance: candidate,
-      reason:
-        exactCandidates.length === 1 ? "exact_customer_amount_date" : "earliest_unpaid_lesson_in_window",
+      ...(chosen.installment ? { installment_id: chosen.installment.id } : {}),
+      reason: chosen.installment
+        ? "exact_customer_installment_amount_date"
+        : exactCandidates.length === 1
+          ? "exact_customer_amount_date"
+          : "earliest_unpaid_lesson_in_window",
     };
   }
 
@@ -251,6 +376,7 @@ export function findDeterministicMatch(
 export interface HighConfidenceAiAutoMatch {
   customer_id: number;
   performances: Performance[];
+  installment_id?: number | null;
 }
 
 /**
@@ -258,10 +384,14 @@ export interface HighConfidenceAiAutoMatch {
  * user approval:
  * - Positive, non-credit document
  * - `action === "match_events"` and `confidence === "high"`
- * - Non-empty `performance_ids`, all resolving to active unpaid events in `openUnpaidEvents`
+ * - Non-empty `performance_ids`, all resolving to active open events in `openUnpaidEvents`
  *   (and for payment requests, none already linked to another payment request)
  * - All selected events belong to a single customer (matching `suggestion.customer_id` if set)
- * - Every selected event has a positive `price_ils`, and their sum equals the document amount (±0.5 ILS)
+ * - Either:
+ *   (a) For receipts: single pre-split `installments` event where a single unpaid installment matches
+ *       the receipt amount (±0.5 ILS), OR
+ *   (b) Untouched `unpaid` events whose prices sum to the document amount (±0.5 ILS).
+ *   Ad-hoc partial payments on non-installment events NEVER auto-match.
  */
 export function selectHighConfidenceAiAutoMatch(
   receipt: IncomingSumitReceipt,
@@ -277,11 +407,10 @@ export function selectHighConfidenceAiAutoMatch(
 
   const openById = new Map<number, Performance>();
   for (const ev of openUnpaidEvents) {
-    if (
-      ev.status !== "canceled" &&
-      (ev.payment_status ?? "unpaid") === "unpaid" &&
-      (!paymentRequest || !ev.payment_request_doc_id)
-    ) {
+    if (ev.status === "canceled") continue;
+    if (paymentRequest && ev.payment_request_doc_id) continue;
+    const isInstallments = !paymentRequest && normalizePaymentTerms(ev.payment_terms) === "installments";
+    if (isInstallments ? isOpenPaymentStatus(ev.payment_status) : (ev.payment_status ?? "unpaid") === "unpaid") {
       openById.set(ev.id, ev);
     }
   }
@@ -304,7 +433,42 @@ export function selectHighConfidenceAiAutoMatch(
   }
 
   const receiptShekels = receipt.total_agorot / 100;
-  const selectedSum = selected.reduce((acc, ev) => acc + (ev.price_ils ?? 0), 0);
+
+  // Check single pre-split installments event matching a single unpaid installment
+  if (selected.length === 1) {
+    const single = selected[0]!;
+    if (
+      normalizePaymentTerms(single.payment_terms) === "installments" &&
+      single.payment_installments &&
+      single.payment_installments.length > 0
+    ) {
+      const unpaidInsts = sortInstallmentsByDate(single.payment_installments).filter(
+        (i) => i.payment_status === "unpaid",
+      );
+      const explicitInst =
+        suggestion.installment_id != null
+          ? unpaidInsts.find((i) => i.id === suggestion.installment_id) ?? null
+          : null;
+      const matchingInst =
+        explicitInst && Math.abs(explicitInst.amount_ils - receiptShekels) <= 0.5
+          ? explicitInst
+          : unpaidInsts.find((i) => Math.abs(i.amount_ils - receiptShekels) <= 0.5) ?? null;
+      if (matchingInst) {
+        return {
+          customer_id: customerId,
+          performances: selected,
+          installment_id: matchingInst.id,
+        };
+      }
+      const rem = getRemainingBalanceIls(single);
+      if (rem !== null && Math.abs(rem - receiptShekels) <= 0.5) {
+        return { customer_id: customerId, performances: selected };
+      }
+      return null;
+    }
+  }
+
+  const selectedSum = selected.reduce((acc, ev) => acc + (getRemainingBalanceIls(ev) ?? 0), 0);
   if (Math.abs(selectedSum - receiptShekels) > 0.5) return null;
 
   selected.sort((a, b) => {

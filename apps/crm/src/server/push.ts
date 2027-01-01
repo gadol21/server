@@ -793,7 +793,9 @@ export class PushManager {
         if (perf.location.trim()) {
           details.push(perf.location.trim());
         }
-        if ((perf.payment_status ?? "unpaid") === "unpaid" && (perf.price_ils ?? 0) > 0) {
+        if (perf.payment_status === "partially_paid") {
+          details.push("שולם חלקית");
+        } else if ((perf.payment_status ?? "unpaid") === "unpaid" && (perf.price_ils ?? 0) > 0) {
           details.push("טרם שולם");
         }
 

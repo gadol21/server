@@ -1,4 +1,9 @@
-import { computePaymentDueDate, normalizePaymentTerms } from "./paymentTerms.js";
+import { getRemainingBalanceIls, isOpenForPayment } from "./paymentBalance.js";
+import {
+  computePerformanceDueDate,
+  normalizePaymentTerms,
+  sortInstallmentsByDate,
+} from "./paymentTerms.js";
 import {
   MANUAL_RECEIPT_DOC_ID_BASE,
   SUMIT_DOC_TYPE_PAYMENT_REQUEST,
@@ -292,7 +297,9 @@ export interface ReceiptEventsAmountMismatch {
  */
 export function assessReceiptEventsAmountMismatch(
   receiptAmountIls: number | null | undefined,
-  selectedEvents: ReadonlyArray<Pick<Performance, "price_ils">>,
+  selectedEvents: ReadonlyArray<
+    Pick<Performance, "price_ils" | "payment_status" | "paid_amount_ils">
+  >,
 ): ReceiptEventsAmountMismatch | null {
   if (
     receiptAmountIls === null ||
@@ -305,10 +312,11 @@ export function assessReceiptEventsAmountMismatch(
   if (selectedEvents.length === 0) return null;
   let sum = 0;
   for (const ev of selectedEvents) {
-    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) {
+    const remaining = getRemainingBalanceIls(ev);
+    if (remaining === null || !Number.isFinite(remaining) || remaining <= 0) {
       return null;
     }
-    sum += ev.price_ils;
+    sum += remaining;
   }
   const diff = receiptAmountIls - sum;
   if (Math.abs(diff) <= 0.5) return null;
@@ -395,14 +403,17 @@ function daysBetweenIsoDates(fromIso: string, toIso: string): number {
   return Math.round((toMs - fromMs) / 86_400_000);
 }
 
-function sumPositiveEventPrices(events: readonly Pick<Performance, "price_ils">[]): number | null {
+function sumPositiveEventPrices(
+  events: readonly Pick<Performance, "price_ils" | "payment_status" | "paid_amount_ils">[],
+): number | null {
   if (events.length === 0) return null;
   let total = 0;
   for (const ev of events) {
-    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) {
+    const remaining = getRemainingBalanceIls(ev);
+    if (remaining === null || !Number.isFinite(remaining) || remaining <= 0) {
       return null;
     }
-    total += ev.price_ils;
+    total += remaining;
   }
   return total;
 }
@@ -499,59 +510,157 @@ export function suggestDeterministicManualReceiptMatch(
     sum !== null && Math.abs(sum - amountIls) <= 0.5;
 
   const customerAllOpen = sortEventsForReceiptMatching(
-    openUnpaidEvents.filter(
-      (e) =>
-        e.customer_id === targetCustomer.id &&
-        e.status !== "canceled" &&
-        (e.payment_status ?? "unpaid") === "unpaid",
-    ),
+    openUnpaidEvents.filter((e) => e.customer_id === targetCustomer.id && isOpenForPayment(e)),
   );
   if (customerAllOpen.length === 0) return null;
 
-  // 1. Exact 1:1 deterministic match within the event / payment-terms window
-  const exactCandidates = customerAllOpen.filter((p) => {
-    if (p.price_ils === null || Math.abs(p.price_ils - amountIls) > 0.5) return false;
+  // 1. Exact 1:1 deterministic match within the event / payment-terms / installment window
+  type ExactMatchCandidate = {
+    event: Performance;
+    installmentId: number | null;
+    installmentDueDate: string | null;
+    installmentLabel: string;
+    matchedAmountIls: number;
+  };
+  const exactCandidates: ExactMatchCandidate[] = [];
+  for (const p of customerAllOpen) {
     const terms = normalizePaymentTerms(p.payment_terms);
-    if (terms === "same_day") {
-      return Math.abs(daysBetweenIsoDates(p.event_date, docDate)) <= 14;
+    if (terms === "installments" && p.payment_installments && p.payment_installments.length > 0) {
+      const unpaidInsts = sortInstallmentsByDate(p.payment_installments).filter(
+        (i) => i.payment_status === "unpaid",
+      );
+      const matchingInst = unpaidInsts.find((inst) => {
+        if (Math.abs(inst.amount_ils - amountIls) > 0.5) return false;
+        if (Math.abs(daysBetweenIsoDates(inst.due_date, docDate)) <= 14) return true;
+        if (unpaidInsts.length === 1) {
+          const earliest = inst.due_date < p.event_date ? inst.due_date : p.event_date;
+          const latest = inst.due_date > p.event_date ? inst.due_date : p.event_date;
+          return (
+            daysBetweenIsoDates(earliest, docDate) >= -14 &&
+            daysBetweenIsoDates(latest, docDate) <= 14
+          );
+        }
+        return false;
+      });
+      if (matchingInst) {
+        exactCandidates.push({
+          event: p,
+          installmentId: matchingInst.id,
+          installmentDueDate: matchingInst.due_date,
+          installmentLabel: matchingInst.label,
+          matchedAmountIls: matchingInst.amount_ils,
+        });
+        continue;
+      }
+      const remaining = getRemainingBalanceIls(p);
+      if (remaining !== null && Math.abs(remaining - amountIls) <= 0.5 && unpaidInsts.length > 0) {
+        const firstDue = unpaidInsts[0]!.due_date;
+        const lastDue = unpaidInsts[unpaidInsts.length - 1]!.due_date;
+        const earliest = firstDue < p.event_date ? firstDue : p.event_date;
+        const latest = lastDue > p.event_date ? lastDue : p.event_date;
+        if (
+          daysBetweenIsoDates(earliest, docDate) >= -14 &&
+          daysBetweenIsoDates(latest, docDate) <= 14
+        ) {
+          exactCandidates.push({
+            event: p,
+            installmentId: null,
+            installmentDueDate: null,
+            installmentLabel: "",
+            matchedAmountIls: remaining,
+          });
+        }
+      }
+      continue;
     }
-    const dueDate = computePaymentDueDate(p.event_date, terms);
-    return (
-      daysBetweenIsoDates(p.event_date, docDate) >= -14 &&
-      daysBetweenIsoDates(dueDate, docDate) <= 14
-    );
-  });
 
-  if (exactCandidates.length >= 1) {
-    const candidate = exactCandidates[0]!;
-    const hasOverdueUnpaidEvent = customerAllOpen.some(
-      (p) =>
-        daysBetweenIsoDates(computePaymentDueDate(p.event_date, p.payment_terms), docDate) > 14,
-    );
+    const remaining = getRemainingBalanceIls(p);
+    if (remaining === null || Math.abs(remaining - amountIls) > 0.5) continue;
+    if (terms === "same_day") {
+      if (Math.abs(daysBetweenIsoDates(p.event_date, docDate)) <= 14) {
+        exactCandidates.push({
+          event: p,
+          installmentId: null,
+          installmentDueDate: null,
+          installmentLabel: "",
+          matchedAmountIls: remaining,
+        });
+      }
+      continue;
+    }
+    const dueDate = computePerformanceDueDate(p);
+    const earliestAnchor = dueDate < p.event_date ? dueDate : p.event_date;
+    const latestAnchor = dueDate > p.event_date ? dueDate : p.event_date;
+    if (
+      daysBetweenIsoDates(earliestAnchor, docDate) >= -14 &&
+      daysBetweenIsoDates(latestAnchor, docDate) <= 14
+    ) {
+      exactCandidates.push({
+        event: p,
+        installmentId: null,
+        installmentDueDate: null,
+        installmentLabel: "",
+        matchedAmountIls: remaining,
+      });
+    }
+  }
+
+  if (exactCandidates.length === 1) {
+    const chosen = exactCandidates[0]!;
+    const candidate = chosen.event;
+    const hasOverdueUnpaidEvent = customerAllOpen.some((p) => {
+      if (normalizePaymentTerms(p.payment_terms) === "installments" && p.payment_installments) {
+        return p.payment_installments.some(
+          (i) =>
+            i.payment_status === "unpaid" &&
+            i.id !== chosen.installmentId &&
+            daysBetweenIsoDates(i.due_date, docDate) > 14,
+        );
+      }
+      return (
+        p.id !== candidate.id &&
+        daysBetweenIsoDates(computePerformanceDueDate(p), docDate) > 14
+      );
+    });
     const otherRecent = customerAllOpen.filter((p) => {
-      if (p.id === candidate.id || p.price_ils === null || p.price_ils <= 0) return false;
+      const rem = getRemainingBalanceIls(p);
+      if (p.id === candidate.id || rem === null || rem <= 0) return false;
       const terms = normalizePaymentTerms(p.payment_terms);
       if (terms === "same_day") {
         return Math.abs(daysBetweenIsoDates(p.event_date, docDate)) <= 31;
       }
-      const dueDate = computePaymentDueDate(p.event_date, terms);
+      const dueDate = computePerformanceDueDate(p);
+      const earliestAnchor = dueDate < p.event_date ? dueDate : p.event_date;
+      const latestAnchor = dueDate > p.event_date ? dueDate : p.event_date;
       return (
-        daysBetweenIsoDates(p.event_date, docDate) >= -14 &&
-        daysBetweenIsoDates(dueDate, docDate) <= 31
+        daysBetweenIsoDates(earliestAnchor, docDate) >= -14 &&
+        daysBetweenIsoDates(latestAnchor, docDate) <= 31
       );
     });
     const otherMultiSumMatches =
       otherRecent.length >= 2 &&
-      Math.abs(otherRecent.reduce((acc, e) => acc + (e.price_ils ?? 0), 0) - amountIls) <= 0.5;
+      Math.abs(
+        otherRecent.reduce((acc, e) => acc + (getRemainingBalanceIls(e) ?? 0), 0) - amountIls,
+      ) <= 0.5;
 
     if (!hasOverdueUnpaidEvent && !otherMultiSumMatches) {
+      const instDetail = chosen.installmentLabel
+        ? ` (${chosen.installmentLabel})`
+        : chosen.installmentDueDate
+          ? ` (מועד ${chosen.installmentDueDate})`
+          : "";
       return {
         action: "match_events",
         customer_id: candidate.customer_id,
         performance_ids: [candidate.id],
+        ...(chosen.installmentId ? { installment_id: chosen.installmentId } : {}),
         bundle_lesson_count: null,
         confidence: "high",
-        reason: `התאמה מדויקת לאירוע מתאריך ${candidate.event_date} (${formatIlsSummary(candidate.price_ils ?? amountIls)})`,
+        reason: chosen.installmentId
+          ? `התאמה מדויקת לתשלום מפוצל${instDetail} של האירוע מתאריך ${candidate.event_date} (${formatIlsSummary(chosen.matchedAmountIls)})`
+          : candidate.payment_status === "partially_paid"
+            ? `התאמה מדויקת ליתרה הפתוחה של האירוע מתאריך ${candidate.event_date} (${formatIlsSummary(chosen.matchedAmountIls)})`
+            : `התאמה מדויקת לאירוע מתאריך ${candidate.event_date} (${formatIlsSummary(chosen.matchedAmountIls)})`,
       };
     }
   }
@@ -628,8 +737,9 @@ export function suggestDeterministicManualReceiptMatch(
   const fifoPrefix: Performance[] = [];
   let runningSum = 0;
   for (const ev of customerPastEvents) {
-    if (ev.price_ils === null || !Number.isFinite(ev.price_ils) || ev.price_ils <= 0) break;
-    runningSum += ev.price_ils;
+    const remaining = getRemainingBalanceIls(ev);
+    if (remaining === null || !Number.isFinite(remaining) || remaining <= 0) break;
+    runningSum += remaining;
     fifoPrefix.push(ev);
     if (Math.abs(runningSum - amountIls) <= 0.5) {
       return {

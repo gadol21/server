@@ -847,7 +847,7 @@ describe("payment terms calculation & overdue alerting", () => {
     expect(may2Reminders[0]?.price_ils).toBe(500);
     expect(may2Reminders[0]?.payment_due_date).toBe("2026-05-01");
 
-    // Once installment #1 is marked paid, event is partially paid (aggregate stays unpaid) and NOT overdue until May 26
+    // Once installment #1 is marked paid, event is partially_paid (paid_amount_ils=500) and NOT overdue until May 26
     const paidInst1 = makeInst({
       ...inst1,
       payment_status: "paid",
@@ -855,10 +855,13 @@ describe("payment terms calculation & overdue alerting", () => {
       paid_at: "2026-05-02",
     });
     const partialAgg = deriveAggregatePaymentFromInstallments([paidInst1, inst2]);
-    expect(partialAgg.payment_status).toBe("unpaid");
+    expect(partialAgg.payment_status).toBe("partially_paid");
+    expect(partialAgg.paid_amount_ils).toBe(500);
 
     const partialEvent: Performance = {
       ...splitEvent,
+      payment_status: "partially_paid",
+      paid_amount_ils: 500,
       payment_installments: [paidInst1, inst2],
     };
     const summaryMay10 = getInstallmentSummary(partialEvent, "2026-05-10");
@@ -881,6 +884,8 @@ describe("payment terms calculation & overdue alerting", () => {
     // Snoozing installment #2 hides its overdue status and reminder until the snooze date
     const snoozedEvent: Performance = {
       ...splitEvent,
+      payment_status: "partially_paid",
+      paid_amount_ils: 500,
       payment_installments: [paidInst1, { ...inst2, reminder_snoozed_until: "2026-05-30" }],
     };
     expect(isUnpaidOverdueEvent(snoozedEvent, new Date(2026, 4, 26, 9, 0), "2026-05-26")).toBe(false);
@@ -895,11 +900,31 @@ describe("payment terms calculation & overdue alerting", () => {
     });
     const settledAgg = deriveAggregatePaymentFromInstallments([paidInst1, paidInst2]);
     expect(settledAgg.payment_status).toBe("paid");
+    expect(settledAgg.paid_amount_ils).toBe(2000);
     expect(settledAgg.paid_at).toBe("2026-05-27");
 
-    // Deterministic Sumit matcher defers installments events so partial receipts go through review
+    // Deterministic Sumit matcher trivially auto-matches an unambiguous pre-split installment
     const customer = makeCustomer({ id: 1, full_name: "גן שקד" });
-    const det = findDeterministicMatch(
+    const detInst1 = findDeterministicMatch(
+      {
+        doc_id: 9001,
+        date: "2026-05-01",
+        customer: "גן שקד",
+        total_agorot: 50000,
+        doc_type: 2,
+        is_credit: false,
+        description: "מקדמה מופע",
+        items: [],
+      },
+      [customer],
+      [splitEvent],
+    );
+    expect(detInst1.matched).toBe(true);
+    expect(detInst1.performance?.id).toBe(splitEvent.id);
+    expect(detInst1.installment_id).toBe(11);
+
+    // Full-sum receipt covering all open installments auto-matches the entire event
+    const detFull = findDeterministicMatch(
       {
         doc_id: 9002,
         date: "2026-05-01",
@@ -913,7 +938,26 @@ describe("payment terms calculation & overdue alerting", () => {
       [customer],
       [splitEvent],
     );
-    expect(det.matched).toBe(false);
+    expect(detFull.matched).toBe(true);
+    expect(detFull.performance?.id).toBe(splitEvent.id);
+    expect(detFull.installment_id ?? null).toBeNull();
+
+    // Non-matching partial amount still defers to manual review
+    const detMismatch = findDeterministicMatch(
+      {
+        doc_id: 9003,
+        date: "2026-05-01",
+        customer: "גן שקד",
+        total_agorot: 75000,
+        doc_type: 2,
+        is_credit: false,
+        description: "תשלום חלקי לא תואם",
+        items: [],
+      },
+      [customer],
+      [splitEvent],
+    );
+    expect(detMismatch.matched).toBe(false);
   });
 
   it("enforces strict Zod validation for specific_date, installments sum === price_ils, and relative-only product/series defaults", () => {

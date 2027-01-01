@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveCustomerContact } from "../shared/contact.js";
+import { getRemainingBalanceIls } from "../shared/paymentBalance.js";
 import {
   PAYMENT_REMINDER_SNOOZE_LABELS,
   type PaymentReminderSnoozePreset,
@@ -1035,6 +1036,7 @@ function CrmWorkspace() {
       if (drawerCustomerId === lesson.customer_id) {
         setTimelineRefreshKey((k) => k + 1);
       }
+      const wasPartial = lesson.payment_status === "partially_paid";
       if (updated.sheet_warning) {
         toast(`${lesson.customer_name} סומן/ה כשולם ב-CRM, אך ${updated.sheet_warning}`, "error");
       } else {
@@ -1043,24 +1045,26 @@ function CrmWorkspace() {
             ? `${lesson.customer_name} סומן/ה כשולם (עודכן גם באקסל הכנסות)`
             : `${lesson.customer_name} סומן/ה כשולם`,
           "success",
-          {
-            label: "בטל",
-            onClick: async () => {
-              try {
-                await api("PUT", `/api/performances/${lesson.id}/payment`, {
-                  payment_status: "unpaid",
-                  payment_source: "none",
-                });
-                await load();
-                if (drawerCustomerId === lesson.customer_id) {
-                  setTimelineRefreshKey((k) => k + 1);
-                }
-                toast(`סימון התשלום של ${lesson.customer_name} בוטל`);
-              } catch (err) {
-                toast(getErrorMessage(err), "error");
-              }
-            },
-          },
+          wasPartial
+            ? undefined
+            : {
+                label: "בטל",
+                onClick: async () => {
+                  try {
+                    await api("PUT", `/api/performances/${lesson.id}/payment`, {
+                      payment_status: "unpaid",
+                      payment_source: "none",
+                    });
+                    await load();
+                    if (drawerCustomerId === lesson.customer_id) {
+                      setTimelineRefreshKey((k) => k + 1);
+                    }
+                    toast(`סימון התשלום של ${lesson.customer_name} בוטל`);
+                  } catch (err) {
+                    toast(getErrorMessage(err), "error");
+                  }
+                },
+              },
         );
       }
     } catch (err) {
@@ -1694,7 +1698,7 @@ function CrmWorkspace() {
             customerId: perf.customer_id,
             customerName: (perf.customer_payer_name || "").trim() || perf.customer_name,
             performanceIds: [perf.id],
-            amountIls: perf.price_ils,
+            amountIls: getRemainingBalanceIls(perf) ?? perf.price_ils,
             docDate: localTodayIso(),
             paymentMethod: "cash",
             action: "match_events",

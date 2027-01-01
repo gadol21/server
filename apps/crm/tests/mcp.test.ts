@@ -420,11 +420,15 @@ class InMemoryCrmStore implements CrmStorePort {
 
   private withCustomerInfo(p: Performance): Performance {
     const c = this.customers.get(p.customer_id);
+    const partialPayments = this.receiptPayments.get(p.id);
     return {
       ...p,
       customer_name: c?.full_name ?? p.customer_name,
       customer_phone: c?.phone ?? p.customer_phone,
       customer_organization: c?.organization ?? p.customer_organization,
+      ...(partialPayments && partialPayments.length > 0
+        ? { partial_payments: partialPayments.map((e) => ({ ...e })) }
+        : {}),
     };
   }
 
@@ -435,6 +439,14 @@ class InMemoryCrmStore implements CrmStorePort {
         if (filters?.to && p.event_date > filters.to) return false;
         if (filters?.customerId !== undefined && p.customer_id !== filters.customerId) return false;
         if (filters?.status && p.status !== filters.status) return false;
+        if (filters?.paymentStatus && (p.payment_status ?? "unpaid") !== filters.paymentStatus) return false;
+        if (
+          filters?.openForPayment &&
+          (p.payment_status ?? "unpaid") !== "unpaid" &&
+          p.payment_status !== "partially_paid"
+        ) {
+          return false;
+        }
         return true;
       })
       .sort(
@@ -871,12 +883,15 @@ class InMemoryCrmStore implements CrmStorePort {
     return { series: { ...found }, canceledPerformances, refundedCredits: 0 };
   }
 
+  receiptPayments: Map<number, import("../src/shared/types.js").PerformancePaymentEntry[]> = new Map();
+
   async markPerformancePayment(
     performanceId: number,
     data: {
       payment_status: PaymentStatus;
       payment_source: PaymentSource;
       paid_at: string | null;
+      paid_amount_ils?: number;
       sumit_doc_id?: number | null;
       sumit_doc_number?: number | null;
       sheet_consolidated_by_doc_id?: number | null;
@@ -888,7 +903,12 @@ class InMemoryCrmStore implements CrmStorePort {
     p.payment_status = data.payment_status;
     p.payment_source = data.payment_source;
     p.paid_at = data.paid_at;
-    if (data.clear_payment_links || data.payment_status !== "paid") {
+    if (data.paid_amount_ils !== undefined) {
+      p.paid_amount_ils = data.paid_amount_ils;
+    } else if (data.payment_status === "unpaid") {
+      p.paid_amount_ils = 0;
+    }
+    if (data.clear_payment_links || (data.payment_status !== "paid" && data.payment_status !== "partially_paid")) {
       p.sumit_doc_id = null;
       p.sumit_doc_number = null;
       p.sheet_consolidated_by_doc_id = null;
@@ -965,6 +985,46 @@ class InMemoryCrmStore implements CrmStorePort {
     p.payment_request_doc_number = data.payment_request_doc_number;
     p.payment_request_issued_at = data.payment_request_issued_at;
     return this.withCustomerInfo(p);
+  }
+
+  async recordPerformanceReceiptPayment(data: {
+    performance_id: number;
+    doc_id: number;
+    doc_number: number | null;
+    amount_ils: number;
+    paid_at: string | null;
+    payment_source: PaymentSource;
+  }): Promise<void> {
+    const list = this.receiptPayments.get(data.performance_id) ?? [];
+    const idx = list.findIndex((e) => e.doc_id === data.doc_id);
+    const entry = {
+      doc_id: data.doc_id,
+      doc_number: data.doc_number,
+      amount_ils: data.amount_ils,
+      paid_at: data.paid_at ?? "",
+      payment_source: data.payment_source,
+    };
+    if (idx >= 0) list[idx] = entry;
+    else list.push(entry);
+    this.receiptPayments.set(data.performance_id, list);
+  }
+
+  async deletePerformanceReceiptPayment(performanceId: number, docId: number): Promise<void> {
+    const list = this.receiptPayments.get(performanceId);
+    if (!list) return;
+    const next = list.filter((e) => e.doc_id !== docId);
+    if (next.length > 0) this.receiptPayments.set(performanceId, next);
+    else this.receiptPayments.delete(performanceId);
+  }
+
+  async deleteAllPerformanceReceiptPayments(performanceId: number): Promise<void> {
+    this.receiptPayments.delete(performanceId);
+  }
+
+  async listPerformanceReceiptPayments(
+    performanceId: number,
+  ): Promise<import("../src/shared/types.js").PerformancePaymentEntry[]> {
+    return (this.receiptPayments.get(performanceId) ?? []).map((e) => ({ ...e }));
   }
   async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
     const p = this.performances.find((x) => x.id === performanceId);
@@ -1261,7 +1321,11 @@ class InMemoryCrmStore implements CrmStorePort {
 
   async listPerformancesBySumitDocId(docId: number): Promise<Performance[]> {
     return this.performances
-      .filter((p) => p.sumit_doc_id === docId)
+      .filter(
+        (p) =>
+          p.sumit_doc_id === docId ||
+          Boolean(this.receiptPayments.get(p.id)?.some((e) => e.doc_id === docId)),
+      )
       .map((p) => this.withCustomerInfo(p));
   }
 

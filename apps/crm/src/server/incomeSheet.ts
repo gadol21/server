@@ -104,7 +104,10 @@ export interface IncomeSheetClient {
   markRowPaid(locator: SheetRowLocator, paid: SheetMarkPaidInput): Promise<boolean>;
   revertRowToUnpaid(locator: SheetRowLocator, next: SheetUnpaidRowInput): Promise<boolean>;
   deleteMatchingRows(locators: readonly SheetRowLocator[]): Promise<number>;
-  deletePaidRow(locator: SheetRowLocator, opts: { receivedText: string }): Promise<boolean>;
+  deletePaidRow(
+    locator: SheetRowLocator,
+    opts: { receivedText: string; grossAmount?: number | null },
+  ): Promise<boolean>;
 }
 
 export function buildSheetRowDescriptor(
@@ -209,6 +212,20 @@ export function isUnpaidStatusCell(v: unknown): boolean {
 }
 
 /**
+ * Parses a numeric/currency cell value from Google Sheets (e.g. `"₪400.00"`, `"1,250"`, `400`)
+ * into a finite number, or `null` if blank/unparseable.
+ */
+export function parseSheetNumberCell(v: unknown): number | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  const cleaned = String(v ?? "")
+    .replace(/[\u200e\u200f\ufeff\u202a-\u202e\u2066-\u2069₪$,\s]/g, "")
+    .trim();
+  if (!cleaned) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
  * Prevents accidental formula evaluation/injection when writing user-entered strings
  * with `valueInputOption=USER_ENTERED` (e.g. phone numbers or titles starting with `+`, `-`, `=`, `@`).
  */
@@ -244,39 +261,50 @@ export function findDynamicRowIndex(
   const targetTitle = locator.title ? normCell(locator.title) : "";
   const allowedPaidNorm = opts.allowPaidText ? normalizeSheetDateCell(opts.allowPaidText) : "";
 
+  const unpaidCandidates: number[] = [];
+  const fallbackPaidCandidates: number[] = [];
   const candidates: number[] = [];
   // Scan rows starting at index 1 (skip header row 0)
   for (let i = 1; i < rows.length; i += 1) {
     if (excludeIndices.has(i)) continue;
     const r = rows[i] ?? [];
-    if (opts.unpaidOnly) {
-      const colA = r[0];
-      const matchesUnpaid = isUnpaidStatusCell(colA);
-      const matchesAllowedPaid = Boolean(
-        allowedPaidNorm && normalizeSheetDateCell(colA) === allowedPaidNorm,
-      );
-      if (!matchesUnpaid && !matchesAllowedPaid) continue;
-    } else if (opts.paidOnly) {
-      if (isUnpaidStatusCell(r[0])) continue;
-    }
     const colCustomer = normCell(r[1]);
     const colDate = normalizeSheetDateCell(r[8]);
-    if (colCustomer === targetCustomer && colDate === targetDate) {
-      if (locator.strictTitle && targetTitle && normCell(r[7]) !== targetTitle) {
-        continue;
-      }
-      candidates.push(i);
+    if (colCustomer !== targetCustomer || colDate !== targetDate) continue;
+    if (locator.strictTitle && targetTitle && normCell(r[7]) !== targetTitle) {
+      continue;
     }
+
+    if (opts.unpaidOnly) {
+      const colA = r[0];
+      if (isUnpaidStatusCell(colA)) {
+        unpaidCandidates.push(i);
+      } else if (allowedPaidNorm && normalizeSheetDateCell(colA) === allowedPaidNorm) {
+        fallbackPaidCandidates.push(i);
+      }
+      continue;
+    }
+    if (opts.paidOnly && isUnpaidStatusCell(r[0])) continue;
+    candidates.push(i);
   }
-  if (candidates.length === 0) return -1;
-  if (candidates.length === 1 || !targetTitle) return candidates[candidates.length - 1]!;
+
+  // Always prefer true unpaid rows over allowPaidText matches so same-date partial payments
+  // never overwrite an earlier paid row instead of updating the remaining "טרם" row.
+  const pool = opts.unpaidOnly
+    ? unpaidCandidates.length > 0
+      ? unpaidCandidates
+      : fallbackPaidCandidates
+    : candidates;
+
+  if (pool.length === 0) return -1;
+  if (pool.length === 1 || !targetTitle) return pool[pool.length - 1]!;
 
   // Disambiguate when the same customer has multiple events on the same date.
-  const exactTitle = candidates.find((idx) => normCell(rows[idx]?.[7]) === targetTitle);
+  const exactTitle = pool.find((idx) => normCell(rows[idx]?.[7]) === targetTitle);
   if (exactTitle !== undefined) return exactTitle;
 
-  const unpaidCandidate = candidates.find((idx) => normCell(rows[idx]?.[0]) === "טרם");
-  return unpaidCandidate ?? candidates[candidates.length - 1]!;
+  const unpaidCandidate = pool.find((idx) => normCell(rows[idx]?.[0]) === "טרם");
+  return unpaidCandidate ?? pool[pool.length - 1]!;
 }
 
 function formatGoogleSheetsHttpError(status: number, body: string, serviceAccountEmail: string): string {
@@ -1270,12 +1298,22 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
 
   /**
    * Deletes a single previously settled paid row matching `(customer, eventDate, receivedText)` and
-   * optional exact `title`. Requires a non-empty `receivedText` match on Col A so unpaid `"טרם"`
-   * rows or unrelated dates are never deleted.
+   * optional exact `title` (plus optional `grossAmount` to disambiguate same-date partial payments).
+   * Requires a non-empty `receivedText` match on Col A so unpaid `"טרם"` rows or unrelated dates
+   * are never deleted.
    */
-  async deletePaidRow(locator: SheetRowLocator, opts: { receivedText: string }): Promise<boolean> {
+  async deletePaidRow(
+    locator: SheetRowLocator,
+    opts: { receivedText: string; grossAmount?: number | null },
+  ): Promise<boolean> {
     const targetReceived = normalizeSheetDateCell(opts.receivedText);
     if (!targetReceived || isUnpaidStatusCell(targetReceived)) return false;
+    const targetAmount =
+      opts.grossAmount !== undefined &&
+      opts.grossAmount !== null &&
+      Number.isFinite(opts.grossAmount)
+        ? opts.grossAmount
+        : null;
 
     return this.withWriteLock(async () => {
       const tabMeta = await this.getExistingSheetMeta(locator.tab);
@@ -1298,7 +1336,7 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
         }
       }
 
-      const candidates =
+      let candidates =
         exactTitleCandidates.length > 0
           ? exactTitleCandidates
           : locator.strictTitle && targetTitle
@@ -1306,6 +1344,16 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
             : byReceivedCustomerDate.length === 1
               ? byReceivedCustomerDate
               : [];
+
+      if (targetAmount !== null && candidates.length > 1) {
+        const exactAmountCandidates = candidates.filter((idx) => {
+          const parsed = parseSheetNumberCell(rows[idx]?.[3]);
+          return parsed !== null && Math.abs(parsed - targetAmount) <= 0.01;
+        });
+        if (exactAmountCandidates.length > 0) {
+          candidates = exactAmountCandidates;
+        }
+      }
 
       if (candidates.length === 0) return false;
       if (!targetTitle && candidates.length > 1) return false;

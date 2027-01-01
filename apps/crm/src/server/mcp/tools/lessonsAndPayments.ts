@@ -61,6 +61,8 @@ const resolveSumitReceiptInputSchema = z.object({
   action: resolveSumitReceiptSchema.shape.action,
   customer_id: resolveSumitReceiptSchema.shape.customer_id,
   performance_ids: resolveSumitReceiptSchema.shape.performance_ids,
+  partial_payment: resolveSumitReceiptSchema.shape.partial_payment,
+  installment_id: resolveSumitReceiptSchema.shape.installment_id,
   bundle_lesson_count: resolveSumitReceiptSchema.shape.bundle_lesson_count,
   sheet_title: resolveSumitReceiptSchema.shape.sheet_title,
   note: resolveSumitReceiptSchema.shape.note,

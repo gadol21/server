@@ -94,7 +94,7 @@ export type EventKind = (typeof EVENT_KINDS)[number];
 export const PERFORMANCE_STATUSES = ["scheduled", "completed", "canceled"] as const;
 export type PerformanceStatus = (typeof PERFORMANCE_STATUSES)[number];
 
-export const PAYMENT_STATUSES = ["unpaid", "paid"] as const;
+export const PAYMENT_STATUSES = ["unpaid", "partially_paid", "paid"] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const PAYMENT_SOURCES = ["none", "sumit", "manual", "manual_cash", "bundle"] as const;
@@ -148,6 +148,14 @@ export interface PaymentInstallmentInput {
   label?: string;
 }
 
+export interface PerformancePaymentEntry {
+  doc_id: number;
+  doc_number: number | null;
+  amount_ils: number;
+  paid_at: string;
+  payment_source: PaymentSource;
+}
+
 export interface Performance {
   id: number;
   customer_id: number;
@@ -180,6 +188,8 @@ export interface Performance {
   payment_due_date?: string | null;
   payment_installments?: PaymentInstallment[];
   paid_at?: string | null;
+  paid_amount_ils?: number;
+  partial_payments?: PerformancePaymentEntry[];
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
   payment_request_doc_id?: number | null;
@@ -288,11 +298,13 @@ export const SUMIT_RECEIPT_STATUSES = [
 export type SumitReceiptStatus = (typeof SUMIT_RECEIPT_STATUSES)[number];
 
 export type SumitAiAction = "match_events" | "prepaid_bundle" | "append_sheet" | "ignore";
+export type ReceiptResolutionAction = SumitAiAction | "partial_payment";
 
 export interface SumitAiSuggestion {
   action: SumitAiAction;
   customer_id: number | null;
   performance_ids: number[];
+  installment_id?: number | null;
   bundle_lesson_count: number | null;
   confidence: "high" | "medium" | "low";
   reason: string;
@@ -341,7 +353,7 @@ export interface SumitReceiptRecord {
   matched_performance_ids: number[];
   ai_suggestion: SumitAiSuggestion | null;
   resolution_note: string;
-  resolution_action?: SumitAiAction | null;
+  resolution_action?: ReceiptResolutionAction | null;
   bundle_lesson_count?: number | null;
   sheet_synced_at: string | null;
   sheet_row_tab?: string | null;

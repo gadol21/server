@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  getPaidAmountIls,
+  getRemainingBalanceIls,
+  isOpenForPayment,
+  roundIls,
+} from "../../shared/paymentBalance.js";
+import {
   assessReceiptEventsAmountMismatch,
   formatReceiptNumberLabel,
   formatReceiptPaymentMethodLabel,
@@ -51,6 +57,8 @@ interface ReceiptDraft {
   action: SumitAiAction;
   customerId: number | null;
   performanceIds: number[];
+  installmentId: number | null;
+  partialPayment: boolean;
   bundleCount: string;
   sheetTitle: string;
 }
@@ -84,6 +92,8 @@ function defaultDraft(receipt: SumitReceiptRecord): ReceiptDraft {
     action: initialAction,
     customerId: ai?.customer_id ?? receipt.matched_customer_id ?? null,
     performanceIds: ai?.performance_ids ?? receipt.matched_performance_ids ?? [],
+    installmentId: ai?.installment_id ?? null,
+    partialPayment: false,
     bundleCount: ai?.bundle_lesson_count ? String(ai.bundle_lesson_count) : "3",
     sheetTitle: ai?.sheet_title ?? fallbackSheetTitle(receipt),
   };
@@ -94,23 +104,27 @@ function defaultReassignDraft(
   performances: readonly Performance[],
 ): ReceiptDraft {
   const paymentRequest = isPaymentRequestDoc(receipt);
+  const wasPartial = !paymentRequest && receipt.resolution_action === "partial_payment";
   const inferredAction: SumitAiAction = paymentRequest
     ? "match_events"
-    : receipt.resolution_action && receipt.resolution_action !== "ignore"
-      ? receipt.resolution_action
-      : receipt.status === "appended_to_sheet"
-        ? "append_sheet"
-        : /כרטיסייה/.test(receipt.resolution_note)
-          ? "prepaid_bundle"
-          : "match_events";
+    : receipt.resolution_action === "partial_payment"
+      ? "match_events"
+      : receipt.resolution_action && receipt.resolution_action !== "ignore"
+        ? receipt.resolution_action
+        : receipt.status === "appended_to_sheet"
+          ? "append_sheet"
+          : /כרטיסייה/.test(receipt.resolution_note)
+            ? "prepaid_bundle"
+            : "match_events";
 
-  const linkedPerfs = performances.filter(
-    (p) =>
-      p.status !== "canceled" &&
-      (paymentRequest
-        ? p.payment_request_doc_id === receipt.doc_id
-        : p.sumit_doc_id === receipt.doc_id),
-  );
+  const isLinkedToReceipt = (p: Performance): boolean =>
+    paymentRequest
+      ? p.payment_request_doc_id === receipt.doc_id
+      : p.sumit_doc_id === receipt.doc_id ||
+        Boolean(p.partial_payments?.some((pp) => pp.doc_id === receipt.doc_id)) ||
+        Boolean(p.payment_installments?.some((inst) => inst.sumit_doc_id === receipt.doc_id));
+
+  const linkedPerfs = performances.filter((p) => p.status !== "canceled" && isLinkedToReceipt(p));
   const perfIds =
     linkedPerfs.length > 0
       ? linkedPerfs.map((p) => p.id)
@@ -121,9 +135,18 @@ function defaultReassignDraft(
               p.status !== "canceled" &&
               (paymentRequest
                 ? !p.payment_request_doc_id || p.payment_request_doc_id === receipt.doc_id
-                : (p.payment_status ?? "unpaid") === "unpaid" || p.sumit_doc_id === receipt.doc_id),
+                : isOpenForPayment(p) || isLinkedToReceipt(p)),
           ),
         );
+
+  const matchedInstallment =
+    !paymentRequest &&
+    linkedPerfs.length === 1 &&
+    linkedPerfs[0]!.payment_terms === "installments"
+      ? linkedPerfs[0]!.payment_installments?.find(
+          (inst) => inst.sumit_doc_id === receipt.doc_id,
+        ) ?? null
+      : null;
 
   const noteBundleMatch = receipt.resolution_note.match(/כרטיסייה\s*\((\d+)\s*(?:שיעורים|מפגשים|אירועים)\)/);
   const parsedBundleCount =
@@ -136,6 +159,8 @@ function defaultReassignDraft(
     action: inferredAction,
     customerId: receipt.matched_customer_id ?? receipt.ai_suggestion?.customer_id ?? null,
     performanceIds: perfIds,
+    installmentId: matchedInstallment?.id ?? null,
+    partialPayment: wasPartial && !matchedInstallment,
     bundleCount: String(Math.max(1, parsedBundleCount)),
     sheetTitle: receipt.sheet_row_title || receipt.ai_suggestion?.sheet_title || fallbackSheetTitle(receipt),
   };
@@ -249,9 +274,29 @@ function ReceiptAssignmentForm({
     const idSet = new Set(draft.performanceIds);
     return candidateEvents.filter((ev) => idSet.has(ev.id));
   }, [candidateEvents, draft.performanceIds]);
+  const effectiveRemainingForEvent = (ev: Performance): number | null => {
+    if (mode === "reassign" && currentlyAssignedIds?.has(ev.id)) {
+      if (
+        ev.payment_terms === "installments" &&
+        ev.payment_installments &&
+        ev.payment_installments.length > 0
+      ) {
+        const unpaidOrMine = ev.payment_installments
+          .filter((inst) => inst.payment_status === "unpaid" || inst.sumit_doc_id === receipt.doc_id)
+          .reduce((sum, inst) => sum + inst.amount_ils, 0);
+        return roundIls(unpaidOrMine);
+      }
+      if (ev.price_ils === null || ev.price_ils === undefined) return null;
+      const otherPaid = (ev.partial_payments ?? [])
+        .filter((pp) => pp.doc_id !== receipt.doc_id)
+        .reduce((sum, pp) => sum + pp.amount_ils, 0);
+      return roundIls(Math.max(0, ev.price_ils - otherPaid));
+    }
+    return getRemainingBalanceIls(ev);
+  };
   const selectedTotalIls = useMemo(
-    () => selectedEvents.reduce((sum, ev) => sum + (ev.price_ils ?? 0), 0),
-    [selectedEvents],
+    () => selectedEvents.reduce((sum, ev) => sum + (effectiveRemainingForEvent(ev) ?? 0), 0),
+    [selectedEvents, mode, currentlyAssignedIds, receipt.doc_id],
   );
   const selectedHasPrices = useMemo(
     () => selectedEvents.some((ev) => ev.price_ils !== null && ev.price_ils > 0),
@@ -261,6 +306,49 @@ function ReceiptAssignmentForm({
     selectedEvents.length > 0 &&
     selectedHasPrices &&
     Math.abs(selectedTotalIls - receiptAmountIls) <= 0.5;
+  const singleSelectedEvent =
+    !paymentRequest && draft.action === "match_events" && selectedEvents.length === 1
+      ? selectedEvents[0]!
+      : null;
+  const singleSelectedRemaining = singleSelectedEvent
+    ? effectiveRemainingForEvent(singleSelectedEvent)
+    : null;
+  const selectableInstallments = useMemo(() => {
+    if (
+      !singleSelectedEvent ||
+      singleSelectedEvent.payment_terms !== "installments" ||
+      !singleSelectedEvent.payment_installments ||
+      singleSelectedEvent.payment_installments.length === 0
+    ) {
+      return [];
+    }
+    return singleSelectedEvent.payment_installments.filter(
+      (inst) =>
+        inst.payment_status === "unpaid" ||
+        (mode === "reassign" && inst.sumit_doc_id === receipt.doc_id),
+    );
+  }, [mode, receipt.doc_id, singleSelectedEvent]);
+  const isInstallmentsEvent =
+    singleSelectedEvent?.payment_terms === "installments" &&
+    Boolean(singleSelectedEvent.payment_installments?.length);
+  const canChooseInstallment = !paymentRequest && isInstallmentsEvent && selectableInstallments.length > 1;
+  const activeInstallment = useMemo(
+    () =>
+      canChooseInstallment && draft.installmentId !== null
+        ? selectableInstallments.find((inst) => inst.id === draft.installmentId) ?? null
+        : null,
+    [canChooseInstallment, draft.installmentId, selectableInstallments],
+  );
+  const canChoosePartialPayment =
+    !paymentRequest &&
+    singleSelectedEvent !== null &&
+    !isInstallmentsEvent &&
+    receiptAmountIls > 0 &&
+    (singleSelectedRemaining === null || receiptAmountIls < singleSelectedRemaining - 0.5);
+  const projectedRemainingAfterPartial =
+    singleSelectedRemaining !== null
+      ? roundIls(Math.max(0, singleSelectedRemaining - receiptAmountIls))
+      : null;
   const bundleInputId = `${fieldPrefix}-bundle`;
   const titleInputId = `${fieldPrefix}-title`;
 
@@ -292,7 +380,12 @@ function ReceiptAssignmentForm({
                 name={`action-${mode}-${receipt.doc_id}`}
                 checked={draft.action === val}
                 disabled={isBusy}
-                onChange={() => onUpdateDraft({ action: val })}
+                onChange={() =>
+                  onUpdateDraft({
+                    action: val,
+                    ...(val !== "match_events" ? { partialPayment: false, installmentId: null } : {}),
+                  })
+                }
               />
               <span>{label}</span>
             </label>
@@ -313,6 +406,8 @@ function ReceiptAssignmentForm({
               onUpdateDraft({
                 customerId: c ? c.id : null,
                 performanceIds: [],
+                installmentId: null,
+                partialPayment: false,
               })
             }
           />
@@ -349,7 +444,13 @@ function ReceiptAssignmentForm({
                       type="button"
                       className="ghost compact-btn muted-btn"
                       disabled={isBusy}
-                      onClick={() => onUpdateDraft({ performanceIds: [] })}
+                      onClick={() =>
+                        onUpdateDraft({
+                          performanceIds: [],
+                          installmentId: null,
+                          partialPayment: false,
+                        })
+                      }
                     >
                       נקה בחירה
                     </button>
@@ -366,7 +467,9 @@ function ReceiptAssignmentForm({
                     {selectedEvents.length === 1
                       ? "נבחר אירוע 1"
                       : `נבחרו ${selectedEvents.length} אירועים`}
-                    {selectedHasPrices ? ` · סה״כ ${fmtCurrencyIls(selectedTotalIls)}` : ""}
+                    {selectedHasPrices
+                      ? ` · ${selectedEvents.some((ev) => ev.payment_status === "partially_paid") ? "יתרה פתוחה" : "סה״כ"} ${fmtCurrencyIls(selectedTotalIls)}`
+                      : ""}
                   </span>
                   {selectedMatchesReceipt && (
                     <span className="sumit-match-ok">
@@ -396,6 +499,15 @@ function ReceiptAssignmentForm({
                   {filteredEvents.map((ev) => {
                     const isCurrent = Boolean(currentlyAssignedIds?.has(ev.id));
                     const isFuture = ev.event_date > receipt.doc_date;
+                    const isPartial = ev.payment_status === "partially_paid";
+                    const remaining = effectiveRemainingForEvent(ev);
+                    const paid =
+                      mode === "reassign" &&
+                      currentlyAssignedIds?.has(ev.id) &&
+                      ev.price_ils !== null &&
+                      remaining !== null
+                        ? roundIls(Math.max(0, ev.price_ils - remaining))
+                        : getPaidAmountIls(ev);
                     return (
                       <label key={ev.id} className="check-row">
                         <input
@@ -407,7 +519,18 @@ function ReceiptAssignmentForm({
                         <span className="tabular-nums">
                           {ev.customer_name} · {fmtDateFull(ev.event_date)}
                           {ev.event_time ? ` ${ev.event_time}` : ""}
-                          {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
+                          {isPartial
+                            ? remaining !== null
+                              ? ` · יתרה ${fmtCurrencyIls(remaining)} (שולם ${fmtCurrencyIls(paid)} מתוך ${fmtCurrencyIls(ev.price_ils ?? 0)})`
+                              : ` · שולם ${fmtCurrencyIls(paid)}`
+                            : ev.price_ils !== null
+                              ? ` · ${fmtCurrencyIls(ev.price_ils)}`
+                              : ""}
+                          {isPartial && (
+                            <span className="perf-pay-pill pay-tone-partial sumit-partial-tag">
+                              שולם חלקית
+                            </span>
+                          )}
                           {isDeferredPaymentTerms(ev.payment_terms) && (
                             <span className="perf-terms-pill sumit-terms-tag">
                               {formatPaymentTermsBadge(ev)}
@@ -446,6 +569,121 @@ function ReceiptAssignmentForm({
         </div>
       )}
 
+      {canChooseInstallment && singleSelectedEvent && (
+        <fieldset className="sumit-partial-choice tabular-nums">
+          <legend>האירוע פוצל לתשלומים מראש — לאיזה תשלום לשייך את הקבלה?</legend>
+          <div className="sumit-partial-choice-options">
+            {selectableInstallments.map((inst) => {
+              const allInsts = singleSelectedEvent.payment_installments ?? selectableInstallments;
+              const totalCount = allInsts.length;
+              const instOrdinal = Math.max(1, allInsts.findIndex((x) => x.id === inst.id) + 1);
+              const isSelected = activeInstallment?.id === inst.id;
+              const remainingAfter =
+                singleSelectedRemaining !== null
+                  ? roundIls(Math.max(0, singleSelectedRemaining - inst.amount_ils))
+                  : null;
+              return (
+                <label
+                  key={inst.id}
+                  className={`sumit-partial-option${isSelected ? " is-selected" : ""}`}
+                >
+                  <input
+                    type="radio"
+                    name={`installment-mode-${mode}-${receipt.doc_id}`}
+                    checked={isSelected}
+                    disabled={isBusy}
+                    onChange={() =>
+                      onUpdateDraft({ installmentId: inst.id, partialPayment: false })
+                    }
+                  />
+                  <span className="sumit-partial-option-body">
+                    <strong>
+                      תשלום {instOrdinal}/{totalCount}
+                      {inst.label ? ` — ${inst.label}` : ""} · {fmtCurrencyIls(inst.amount_ils)}{" "}
+                      (יעד {fmtDateFull(inst.due_date)})
+                    </strong>
+                    <span className="field-hint">
+                      {remainingAfter !== null && remainingAfter > 0.01
+                        ? `יסמן תשלום זה כשולם (תישאר יתרה ${fmtCurrencyIls(remainingAfter)}) ויעדכן את שורת התשלום באקסל.`
+                        : "יסמן תשלום זה כשולם ויסגור את האירוע במלואו."}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+            <label
+              className={`sumit-partial-option${activeInstallment === null ? " is-selected" : ""}`}
+            >
+              <input
+                type="radio"
+                name={`installment-mode-${mode}-${receipt.doc_id}`}
+                checked={activeInstallment === null}
+                disabled={isBusy}
+                onChange={() =>
+                  onUpdateDraft({ installmentId: null, partialPayment: false })
+                }
+              />
+              <span className="sumit-partial-option-body">
+                <strong>
+                  סגור את כל היתרה הפתוחה ({selectableInstallments.length} תשלומים
+                  {singleSelectedRemaining !== null
+                    ? ` · ${fmtCurrencyIls(singleSelectedRemaining)}`
+                    : ""}
+                  )
+                </strong>
+                <span className="field-hint">
+                  יסמן את כל התשלומים הפתוחים כשולמו במלואם בסכום הקבלה ({fmtCurrencyIls(receiptAmountIls)}).
+                </span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+      )}
+
+      {canChoosePartialPayment && (
+        <fieldset className="sumit-partial-choice tabular-nums">
+          <legend>
+            {singleSelectedRemaining !== null
+              ? `סכום הקבלה (${fmtCurrencyIls(receiptAmountIls)}) נמוך מהיתרה הפתוחה (${fmtCurrencyIls(singleSelectedRemaining)}) — כיצד לשייך?`
+              : "אופן שיוך הקבלה לאירוע"}
+          </legend>
+          <div className="sumit-partial-choice-options">
+            <label className={`sumit-partial-option${draft.partialPayment ? " is-selected" : ""}`}>
+              <input
+                type="radio"
+                name={`partial-mode-${mode}-${receipt.doc_id}`}
+                checked={draft.partialPayment}
+                disabled={isBusy}
+                onChange={() => onUpdateDraft({ partialPayment: true, installmentId: null })}
+              />
+              <span className="sumit-partial-option-body">
+                <strong>תשלום חלקי (מקדמה / תשלום ראשון)</strong>
+                <span className="field-hint">
+                  {projectedRemainingAfterPartial !== null
+                    ? `יסמן כשולם חלקית, יפחית ${fmtCurrencyIls(receiptAmountIls)} (תישאר יתרה ${fmtCurrencyIls(projectedRemainingAfterPartial)}), ויפצל את שורת ה״טרם״ באקסל לשתיים.`
+                    : `יסמן כשולם חלקית ויוסיף שורה משולמת של ${fmtCurrencyIls(receiptAmountIls)} באקסל לצד שורת ה״טרם״.`}
+                </span>
+              </span>
+            </label>
+            <label className={`sumit-partial-option${!draft.partialPayment ? " is-selected" : ""}`}>
+              <input
+                type="radio"
+                name={`partial-mode-${mode}-${receipt.doc_id}`}
+                checked={!draft.partialPayment}
+                disabled={isBusy}
+                onChange={() => onUpdateDraft({ partialPayment: false, installmentId: null })}
+              />
+              <span className="sumit-partial-option-body">
+                <strong>תשלום מלא (סגור יתרה)</strong>
+                <span className="field-hint">
+                  יסמן את האירוע כשולם במלואו בסכום הקבלה ({fmtCurrencyIls(receiptAmountIls)}).
+                </span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+      )}
+
       {!paymentRequest &&
         (draft.action === "append_sheet" ||
           draft.action === "prepaid_bundle" ||
@@ -463,12 +701,43 @@ function ReceiptAssignmentForm({
         )}
 
       {(paymentRequest || draft.action === "match_events") &&
+        !(canChoosePartialPayment && draft.partialPayment) &&
         (() => {
+          if (activeInstallment) {
+            if (Math.abs(receiptAmountIls - activeInstallment.amount_ils) <= 0.5) return null;
+            return (
+              <div className="perf-pending-receipt-warn tabular-nums" role="status">
+                <div className="perf-pending-receipt-warn-row">
+                  <Icon name="alert-triangle" size={14} />
+                  <span>
+                    שים לב: סכום הקבלה ({fmtCurrencyIls(receiptAmountIls)}) שונה מסכום התשלום
+                    שנבחר ({fmtCurrencyIls(activeInstallment.amount_ils)}). עדיין ניתן לשמור.
+                  </span>
+                </div>
+              </div>
+            );
+          }
           const selectedSet = new Set(draft.performanceIds);
           const selected = selectableEvents.filter((ev) => selectedSet.has(ev.id));
           const mismatch = assessReceiptEventsAmountMismatch(
             Math.abs(receipt.total_agorot) / 100,
-            selected,
+            selected.map((ev) => {
+              if (
+                mode === "reassign" &&
+                currentlyAssignedIds?.has(ev.id) &&
+                ev.price_ils !== null &&
+                ev.payment_terms !== "installments"
+              ) {
+                const effRem = effectiveRemainingForEvent(ev) ?? ev.price_ils;
+                const effPaid = roundIls(Math.max(0, ev.price_ils - effRem));
+                return {
+                  ...ev,
+                  payment_status: effPaid > 0 ? ("partially_paid" as const) : ("unpaid" as const),
+                  paid_amount_ils: effPaid,
+                };
+              }
+              return ev;
+            }),
           );
           if (!mismatch) return null;
           return (
@@ -479,7 +748,7 @@ function ReceiptAssignmentForm({
                   שים לב: {paymentRequest ? "סכום דרישת התשלום" : "סכום הקבלה"} (
                   {fmtCurrencyIls(mismatch.receiptAmountIls)}) שונה{" "}
                   {mismatch.selectedCount === 1
-                    ? `ממחיר האירוע שנבחר (${fmtCurrencyIls(mismatch.selectedSumIls)})`
+                    ? `מהיתרה הפתוחה של האירוע שנבחר (${fmtCurrencyIls(mismatch.selectedSumIls)})`
                     : `מסכום ${mismatch.selectedCount} האירועים שנבחרו (${fmtCurrencyIls(mismatch.selectedSumIls)})`}
                   . עדיין ניתן לשמור.
                 </span>
@@ -680,17 +949,32 @@ export function SumitReceiptsDialog({
 
   const linkedPerformancesByDocId = useMemo(() => {
     const map = new Map<number, Performance[]>();
+    const addLink = (docId: number, p: Performance) => {
+      const list = map.get(docId) ?? [];
+      if (!list.some((item) => item.id === p.id)) {
+        list.push(p);
+        map.set(docId, list);
+      }
+    };
     for (const p of performances) {
       if (p.status === "canceled") continue;
       if (p.sumit_doc_id) {
-        const list = map.get(p.sumit_doc_id) ?? [];
-        list.push(p);
-        map.set(p.sumit_doc_id, list);
+        addLink(p.sumit_doc_id, p);
+      }
+      if (p.partial_payments) {
+        for (const entry of p.partial_payments) {
+          addLink(entry.doc_id, p);
+        }
+      }
+      if (p.payment_installments) {
+        for (const inst of p.payment_installments) {
+          if (inst.sumit_doc_id) {
+            addLink(inst.sumit_doc_id, p);
+          }
+        }
       }
       if (p.payment_request_doc_id) {
-        const list = map.get(p.payment_request_doc_id) ?? [];
-        list.push(p);
-        map.set(p.payment_request_doc_id, list);
+        addLink(p.payment_request_doc_id, p);
       }
     }
     return map;
@@ -744,10 +1028,7 @@ export function SumitReceiptsDialog({
   ]);
 
   const openUnpaidEvents = useMemo(
-    () =>
-      performances.filter(
-        (p) => p.status !== "canceled" && (p.payment_status ?? "unpaid") === "unpaid",
-      ),
+    () => performances.filter(isOpenForPayment),
     [performances],
   );
 
@@ -819,7 +1100,42 @@ export function SumitReceiptsDialog({
     const nextIds = exists
       ? current.performanceIds.filter((id) => id !== perfId)
       : [...current.performanceIds, perfId];
-    updateDraft(docId, { performanceIds: nextIds });
+    if (nextIds.length !== 1) {
+      updateDraft(docId, {
+        performanceIds: nextIds,
+        installmentId: null,
+        partialPayment: false,
+      });
+      return;
+    }
+    const onlyPerf = performancesById.get(nextIds[0]!);
+    const receipt = receipts.find((r) => r.doc_id === docId);
+    let inferredInstallmentId: number | null = null;
+    if (
+      onlyPerf &&
+      onlyPerf.payment_terms === "installments" &&
+      onlyPerf.payment_installments &&
+      receipt &&
+      !isPaymentRequestDoc(receipt)
+    ) {
+      const receiptAmount = Math.abs(receipt.total_agorot) / 100;
+      const selectable = onlyPerf.payment_installments.filter(
+        (inst) => inst.payment_status === "unpaid" || inst.sumit_doc_id === docId,
+      );
+      if (selectable.length > 1) {
+        const matched = selectable.filter(
+          (inst) => Math.abs(inst.amount_ils - receiptAmount) <= 0.5,
+        );
+        if (matched.length >= 1) {
+          inferredInstallmentId = matched[0]!.id;
+        }
+      }
+    }
+    updateDraft(docId, {
+      performanceIds: nextIds,
+      installmentId: inferredInstallmentId,
+      ...(onlyPerf?.payment_terms === "installments" ? { partialPayment: false } : {}),
+    });
   };
 
   const toggleHistoryEdit = (receipt: SumitReceiptRecord) => {
@@ -870,7 +1186,7 @@ export function SumitReceiptsDialog({
             ? "הסימון 'כן' בעמודת 'הנפקתי דרישת תשלום?' באקסל ינוקה עבור האירועים המשויכים."
             : "דרישת התשלום לא תסמן אף שורה באקסל ההכנסות."
           : mode === "reassign"
-            ? "האירועים ששויכו לקבלה זו יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם."
+            ? "האירועים ששויכו לקבלה זו יוחזרו לסטטוס המתאים וגיליון ההכנסות יעודכן בהתאם."
             : "הקבלה לא תסמן אף אירוע כשולם ולא תתווסף לאקסל ההכנסות.",
         confirmLabel: paymentRequest ? "כן, התעלם מדרישת תשלום" : "כן, התעלם מקבלה",
         cancelLabel: "חזור",
@@ -878,6 +1194,57 @@ export function SumitReceiptsDialog({
       });
       if (!ok) return;
     }
+    const singlePerf =
+      !paymentRequest && action === "match_events" && draft.performanceIds.length === 1
+        ? performancesById.get(draft.performanceIds[0]!) ?? null
+        : null;
+    const isSingleInstallments =
+      singlePerf?.payment_terms === "installments" &&
+      Boolean(singlePerf.payment_installments?.length);
+    const selectableInsts =
+      isSingleInstallments && singlePerf?.payment_installments
+        ? singlePerf.payment_installments.filter(
+            (inst) =>
+              inst.payment_status === "unpaid" ||
+              (mode === "reassign" && inst.sumit_doc_id === receipt.doc_id),
+          )
+        : [];
+    const selectedInstallmentId =
+      !paymentRequest &&
+      action === "match_events" &&
+      selectableInsts.length > 1 &&
+      draft.installmentId !== null &&
+      selectableInsts.some((inst) => inst.id === draft.installmentId)
+        ? draft.installmentId
+        : null;
+    const receiptAmountIls = Math.abs(receipt.total_agorot) / 100;
+    const effectiveSingleRemaining = (() => {
+      if (!singlePerf) return null;
+      if (
+        mode === "reassign" &&
+        singlePerf.price_ils !== null &&
+        singlePerf.payment_terms !== "installments"
+      ) {
+        const linked = (singlePerf.partial_payments ?? []).some(
+          (pp) => pp.doc_id === receipt.doc_id,
+        );
+        if (linked || singlePerf.sumit_doc_id === receipt.doc_id) {
+          const otherPaid = (singlePerf.partial_payments ?? [])
+            .filter((pp) => pp.doc_id !== receipt.doc_id)
+            .reduce((sum, pp) => sum + pp.amount_ils, 0);
+          return roundIls(Math.max(0, singlePerf.price_ils - otherPaid));
+        }
+      }
+      return getRemainingBalanceIls(singlePerf);
+    })();
+    const isPartialPayment =
+      !paymentRequest &&
+      action === "match_events" &&
+      draft.performanceIds.length === 1 &&
+      !isSingleInstallments &&
+      receiptAmountIls > 0 &&
+      (effectiveSingleRemaining === null || receiptAmountIls < effectiveSingleRemaining - 0.5) &&
+      Boolean(draft.partialPayment);
     setResolvingDocId(receipt.doc_id);
     try {
       const endpoint =
@@ -889,6 +1256,8 @@ export function SumitReceiptsDialog({
         customer_id: draft.customerId,
         performance_ids:
           action === "match_events" || action === "prepaid_bundle" ? draft.performanceIds : [],
+        installment_id: selectedInstallmentId,
+        partial_payment: isPartialPayment,
         bundle_lesson_count:
           action === "prepaid_bundle"
             ? Math.max(1, Number.parseInt(draft.bundleCount, 10) || 1)
@@ -938,7 +1307,9 @@ export function SumitReceiptsDialog({
               : "דרישת התשלום קושרה וסומנה 'כן' באקסל"
             : action === "ignore"
               ? "הקבלה סומנה כהתעלמות"
-              : "הקבלה טופלה בהצלחה",
+              : updatedReceipt.resolution_action === "partial_payment"
+                ? "הקבלה שויכה כתשלום חלקי והיתרה עודכנה"
+                : "הקבלה טופלה בהצלחה",
           "success",
         );
       }
@@ -962,6 +1333,7 @@ export function SumitReceiptsDialog({
     const isBundle =
       !paymentRequest &&
       (receipt.resolution_action === "prepaid_bundle" || /כרטיסייה/.test(receipt.resolution_note));
+    const isPartial = !paymentRequest && receipt.resolution_action === "partial_payment";
 
     let details: string;
     if (paymentRequest) {
@@ -979,9 +1351,12 @@ export function SumitReceiptsDialog({
     } else if (isBundle) {
       details =
         "האירועים שסומנו כשולמו דרך כרטיסייה זו יוחזרו לסטטוס 'לא שולם', יתרת הכרטיסייה תעודכן בהתאם וגיליון ההכנסות יעודכן.";
+    } else if (isPartial) {
+      details =
+        "התשלום החלקי יופחת מהאירוע, יתרת התשלום תוגדל בהתאם וגיליון ההכנסות יעודכן.";
     } else {
       details =
-        "האירועים המשויכים יוחזרו לסטטוס 'לא שולם' וגיליון ההכנסות יעודכן בהתאם.";
+        "האירועים המשויכים יוחזרו לסטטוס המתאים וגיליון ההכנסות יעודכן בהתאם.";
     }
 
     const ok = await confirm({
@@ -1488,6 +1863,9 @@ export function SumitReceiptsDialog({
                                   <span className="receipt-source-badge is-manual">
                                     ידנית{methodLabel ? ` · ${methodLabel}` : ""}
                                   </span>
+                                )}
+                                {r.resolution_action === "partial_payment" && (
+                                  <span className="perf-pay-pill pay-tone-partial">תשלום חלקי</span>
                                 )}
                               </div>
                               <div className="sumit-receipt-meta tabular-nums">

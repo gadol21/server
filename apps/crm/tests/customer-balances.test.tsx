@@ -251,6 +251,79 @@ describe("customerBalances calculations", () => {
     expect(combined.text).toContain("סה״כ לתשלום: ₪440");
     expect(combined.text).toContain("https://app.sumit.co.il/pay/vocal-45");
   });
+
+  it("tracks remaining unpaid installment balance and advance specific_date payments accurately", () => {
+    const now = new Date(2027, 0, 15, 19, 0, 0);
+    const customers = [makeCustomer({ id: 1, full_name: "נועה כהן" })];
+    const performances = [
+      // Event in Feb, split into ₪500 paid deposit (Jan 1) + ₪1,500 unpaid balance (Jan 10 -> overdue!)
+      makePerf({
+        id: 50,
+        customer_id: 1,
+        customer_name: "נועה כהן",
+        event_date: "2027-02-05",
+        price_ils: 2000,
+        payment_terms: "installments",
+        payment_installments: [
+          {
+            id: 1,
+            performance_id: 50,
+            due_date: "2027-01-01",
+            amount_ils: 500,
+            label: "מקדמה",
+            payment_status: "paid",
+            payment_source: "manual",
+            paid_at: "2027-01-01",
+            sumit_doc_id: null,
+            sumit_doc_number: null,
+            reminder_after_sent_at: null,
+            reminder_dismissed_at: null,
+            reminder_snoozed_until: null,
+          },
+          {
+            id: 2,
+            performance_id: 50,
+            due_date: "2027-01-10",
+            amount_ils: 1500,
+            label: "יתרה",
+            payment_status: "unpaid",
+            payment_source: "none",
+            paid_at: null,
+            sumit_doc_id: null,
+            sumit_doc_number: null,
+            reminder_after_sent_at: null,
+            reminder_dismissed_at: null,
+            reminder_snoozed_until: null,
+          },
+        ],
+      }),
+    ];
+
+    const summary = computeMonthlyCustomerBalances(
+      customers,
+      performances,
+      PRODUCTS,
+      "2027-01",
+      now,
+      "2027-01-15",
+    );
+    expect(summary.rows).toHaveLength(1);
+    const row = summary.rows[0]!;
+    expect(row.occurredAmount).toBe(1500);
+    expect(row.overdueAmount).toBe(1500);
+    expect(row.totalAmount).toBe(1500);
+    expect(row.events[0]?.paidAmount).toBe(500);
+    expect(row.events[0]?.unpaidAmount).toBe(1500);
+
+    const msg = buildBalanceRequestMessage({
+      recipientName: row.contactName,
+      selectedEvents: row.events,
+      products: PRODUCTS,
+    });
+    expect(msg.totalAmount).toBe(1500);
+    expect(msg.text).toContain("₪1,500");
+    expect(msg.text).toContain("יתרה לאחר תשלום ₪500");
+  });
 });
 
 describe("CustomerBalancesView and PaymentWhatsappDialog (balance_request)", () => {

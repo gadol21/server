@@ -2,7 +2,13 @@ import crypto from "node:crypto";
 import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
 import { computeAutoEventStatus, hasEventEnded } from "../shared/eventStatus.js";
 import { normalizePaymentLinksByDuration } from "../shared/paymentLinks.js";
-import { normalizePaymentTerms } from "../shared/paymentTerms.js";
+import {
+  deriveAggregatePaymentFromInstallments,
+  doInstallmentsMatchPrice,
+  normalizePaymentTerms,
+  normalizeRelativePaymentTerms,
+  sortInstallmentsByDate,
+} from "../shared/paymentTerms.js";
 import { receiptToPaymentSource } from "../shared/pendingReceipts.js";
 import {
   productDefaultPaymentTerms,
@@ -34,6 +40,8 @@ import {
   type MessageMode,
   type NotificationItem,
   type NotificationKind,
+  type PaymentInstallment,
+  type PaymentInstallmentInput,
   type PaymentSource,
   type PaymentStatus,
   type PaymentTerms,
@@ -248,6 +256,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     payment_status VARCHAR(32) NOT NULL DEFAULT 'unpaid',
     payment_source VARCHAR(32) NOT NULL DEFAULT 'none',
     payment_terms VARCHAR(32) NOT NULL DEFAULT 'same_day',
+    payment_due_date VARCHAR(20) NULL,
     paid_at VARCHAR(20) NULL,
     sumit_doc_id BIGINT NULL,
     sumit_doc_number BIGINT NULL,
@@ -275,6 +284,30 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     INDEX idx_performances_status_date (status, event_date),
     INDEX idx_performances_series (series_id, series_original_date),
     INDEX idx_performances_payment (payment_status, event_date)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS performance_payment_installments (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    performance_id BIGINT NOT NULL,
+    due_date VARCHAR(20) NOT NULL,
+    amount_ils DECIMAL(12, 2) NOT NULL,
+    label VARCHAR(120) NOT NULL DEFAULT '',
+    payment_status VARCHAR(32) NOT NULL DEFAULT 'unpaid',
+    payment_source VARCHAR(32) NOT NULL DEFAULT 'none',
+    paid_at VARCHAR(20) NULL,
+    sumit_doc_id BIGINT NULL,
+    sumit_doc_number BIGINT NULL,
+    reminder_after_sent_at VARCHAR(32) NULL,
+    reminder_dismissed_at VARCHAR(32) NULL,
+    reminder_snoozed_until VARCHAR(20) NULL,
+    sheet_synced_at VARCHAR(32) NULL,
+    sheet_row_tab VARCHAR(32) NULL,
+    sheet_row_customer VARCHAR(255) NULL,
+    sheet_row_date VARCHAR(32) NULL,
+    sheet_row_title VARCHAR(255) NULL,
+    created_at VARCHAR(32) NOT NULL,
+    updated_at VARCHAR(32) NULL,
+    INDEX idx_perf_installments_perf (performance_id, due_date, id),
+    INDEX idx_perf_installments_sumit (sumit_doc_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS sumit_receipts (
     doc_id BIGINT PRIMARY KEY,
@@ -623,6 +656,7 @@ interface PerformanceRow extends RowDataPacket {
   payment_status?: string;
   payment_source?: string;
   payment_terms?: string;
+  payment_due_date?: string | null;
   paid_at?: string | null;
   sumit_doc_id?: number | null;
   sumit_doc_number?: number | null;
@@ -643,6 +677,29 @@ interface PerformanceRow extends RowDataPacket {
   sheet_row_date?: string | null;
   sheet_row_title?: string | null;
   sheet_consolidated_by_doc_id?: number | null;
+  created_at: string;
+  updated_at: string | null;
+}
+
+interface PerformanceInstallmentRow extends RowDataPacket {
+  id: number;
+  performance_id: number;
+  due_date: string;
+  amount_ils: string | number;
+  label: string;
+  payment_status: string;
+  payment_source: string;
+  paid_at: string | null;
+  sumit_doc_id: number | null;
+  sumit_doc_number: number | null;
+  reminder_after_sent_at: string | null;
+  reminder_dismissed_at: string | null;
+  reminder_snoozed_until: string | null;
+  sheet_synced_at: string | null;
+  sheet_row_tab: string | null;
+  sheet_row_customer: string | null;
+  sheet_row_date: string | null;
+  sheet_row_title: string | null;
   created_at: string;
   updated_at: string | null;
 }
@@ -873,7 +930,7 @@ function rowToProduct(row: ProductRow): ProductConfig {
       ? { uses_prepaid_credits: Boolean(row.uses_prepaid_credits) }
       : {}),
     ...(row.default_payment_terms
-      ? { default_payment_terms: normalizePaymentTerms(row.default_payment_terms) }
+      ? { default_payment_terms: normalizeRelativePaymentTerms(row.default_payment_terms) }
       : {}),
     ...(row.default_reminder_before !== null && row.default_reminder_before !== undefined
       ? { default_reminder_before: Boolean(row.default_reminder_before) }
@@ -912,7 +969,7 @@ function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
     start_date: row.start_date,
     end_date: row.end_date ?? null,
     notes: row.notes ?? "",
-    payment_terms: normalizePaymentTerms(row.payment_terms),
+    payment_terms: normalizeRelativePaymentTerms(row.payment_terms),
     payment_reminders_enabled: beforeEnabled || afterEnabled,
     payment_reminder_before_enabled: beforeEnabled,
     payment_reminder_after_enabled: afterEnabled,
@@ -922,10 +979,44 @@ function rowToRecurringSeries(row: RecurringSeriesRow): RecurringLessonSeries {
   };
 }
 
+function rowToInstallment(row: PerformanceInstallmentRow): PaymentInstallment {
+  const paymentStatus: PaymentStatus = row.payment_status === "paid" ? "paid" : "unpaid";
+  const paymentSource: PaymentSource =
+    row.payment_source === "sumit" ||
+    row.payment_source === "manual" ||
+    row.payment_source === "manual_cash" ||
+    row.payment_source === "bundle"
+      ? row.payment_source
+      : "none";
+  return {
+    id: Number(row.id),
+    performance_id: Number(row.performance_id),
+    due_date: row.due_date,
+    amount_ils: Number(row.amount_ils),
+    label: row.label ?? "",
+    payment_status: paymentStatus,
+    payment_source: paymentSource,
+    paid_at: row.paid_at ?? null,
+    sumit_doc_id:
+      row.sumit_doc_id === null || row.sumit_doc_id === undefined ? null : Number(row.sumit_doc_id),
+    sumit_doc_number:
+      row.sumit_doc_number === null || row.sumit_doc_number === undefined
+        ? null
+        : Number(row.sumit_doc_number),
+    reminder_after_sent_at: row.reminder_after_sent_at ?? null,
+    reminder_dismissed_at: row.reminder_dismissed_at ?? null,
+    reminder_snoozed_until: row.reminder_snoozed_until ?? null,
+    sheet_synced_at: row.sheet_synced_at ?? null,
+    sheet_row_tab: row.sheet_row_tab ?? null,
+    sheet_row_customer: row.sheet_row_customer ?? null,
+    sheet_row_date: row.sheet_row_date ?? null,
+    sheet_row_title: row.sheet_row_title ?? null,
+  };
+}
+
 function rowToPerformance(row: PerformanceRow): Performance {
   const eventKind: EventKind = row.event_kind === "lesson" ? "lesson" : "performance";
-  const paymentStatus: PaymentStatus =
-    row.payment_status === "paid" || row.payment_status === "waived" ? row.payment_status : "unpaid";
+  const paymentStatus: PaymentStatus = row.payment_status === "paid" ? "paid" : "unpaid";
   const paymentSource: PaymentSource =
     row.payment_source === "sumit" ||
     row.payment_source === "manual" ||
@@ -971,6 +1062,7 @@ function rowToPerformance(row: PerformanceRow): Performance {
     payment_status: paymentStatus,
     payment_source: paymentSource,
     payment_terms: normalizePaymentTerms(row.payment_terms),
+    payment_due_date: row.payment_due_date ?? null,
     paid_at: row.paid_at ?? null,
     sumit_doc_id:
       row.sumit_doc_id === null || row.sumit_doc_id === undefined ? null : Number(row.sumit_doc_id),
@@ -1283,6 +1375,8 @@ export interface PerformanceCreateData {
   payment_reminder_before_enabled?: boolean;
   payment_reminder_after_enabled?: boolean;
   payment_terms?: PaymentTerms;
+  payment_due_date?: string | null;
+  payment_installments?: PaymentInstallmentInput[];
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
   paid_at?: string | null;
@@ -1306,6 +1400,8 @@ export interface PerformanceUpdateData {
   payment_reminder_before_enabled?: boolean;
   payment_reminder_after_enabled?: boolean;
   payment_terms?: PaymentTerms;
+  payment_due_date?: string | null;
+  payment_installments?: PaymentInstallmentInput[];
   payment_status?: PaymentStatus;
   payment_source?: PaymentSource;
   paid_at?: string | null;
@@ -1581,6 +1677,7 @@ export class CrmStore {
       ["payment_status", "ALTER TABLE performances ADD COLUMN payment_status VARCHAR(32) NOT NULL DEFAULT 'unpaid'"],
       ["payment_source", "ALTER TABLE performances ADD COLUMN payment_source VARCHAR(32) NOT NULL DEFAULT 'none'"],
       ["payment_terms", "ALTER TABLE performances ADD COLUMN payment_terms VARCHAR(32) NOT NULL DEFAULT 'same_day'"],
+      ["payment_due_date", "ALTER TABLE performances ADD COLUMN payment_due_date VARCHAR(20) NULL"],
       ["paid_at", "ALTER TABLE performances ADD COLUMN paid_at VARCHAR(20) NULL"],
       ["sumit_doc_id", "ALTER TABLE performances ADD COLUMN sumit_doc_id BIGINT NULL"],
       ["sumit_doc_number", "ALTER TABLE performances ADD COLUMN sumit_doc_number BIGINT NULL"],
@@ -1619,6 +1716,16 @@ export class CrmStore {
         "UPDATE performances SET payment_reminder_after_enabled = payment_reminders_enabled",
       );
     }
+  }
+
+  private async ensurePerformanceInstallmentColumns(): Promise<void> {
+    await this.ensureColumns("performance_payment_installments", [
+      ["sheet_synced_at", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_synced_at VARCHAR(32) NULL"],
+      ["sheet_row_tab", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_tab VARCHAR(32) NULL"],
+      ["sheet_row_customer", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_customer VARCHAR(255) NULL"],
+      ["sheet_row_date", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_date VARCHAR(32) NULL"],
+      ["sheet_row_title", "ALTER TABLE performance_payment_installments ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
+    ]);
   }
 
   private async ensureRecurringSeriesColumns(): Promise<void> {
@@ -1829,6 +1936,7 @@ export class CrmStore {
     await this.ensureProductColumns();
     await this.ensureSettingsColumns();
     await this.ensurePerformanceColumns();
+    await this.ensurePerformanceInstallmentColumns();
     await this.ensureRecurringSeriesColumns();
     await this.ensureGoogleCalendarSyncStateColumns();
     await this.ensureSumitReceiptColumns();
@@ -2462,11 +2570,131 @@ export class CrmStore {
         await conn.execute("DELETE FROM recurring_series_skips WHERE series_id = ?", [s.id]);
       }
       await conn.execute("DELETE FROM recurring_lesson_series WHERE lead_id = ?", [customerId]);
+      await conn.execute(
+        `DELETE FROM performance_payment_installments
+         WHERE performance_id IN (SELECT id FROM performances WHERE lead_id = ?)`,
+        [customerId],
+      );
       await conn.execute("DELETE FROM leads WHERE id = ?", [customerId]);
       await conn.execute("DELETE FROM message_log WHERE lead_id = ?", [customerId]);
       await conn.execute("DELETE FROM customer_activities WHERE lead_id = ?", [customerId]);
       await conn.execute("DELETE FROM performances WHERE lead_id = ?", [customerId]);
     });
+  }
+
+  private async attachInstallmentsToPerformances(
+    performances: Performance[],
+    conn?: PoolConnection,
+  ): Promise<Performance[]> {
+    const ids = performances
+      .filter((p) => normalizePaymentTerms(p.payment_terms) === "installments")
+      .map((p) => p.id);
+    if (ids.length === 0) return performances;
+
+    const q = conn ?? this.pool;
+    const placeholders = ids.map(() => "?").join(", ");
+    const [instRows] = await q.query<PerformanceInstallmentRow[]>(
+      `SELECT *
+       FROM performance_payment_installments
+       WHERE performance_id IN (${placeholders})
+       ORDER BY due_date ASC, id ASC`,
+      ids,
+    );
+    const byPerf = new Map<number, PaymentInstallment[]>();
+    for (const row of instRows) {
+      const inst = rowToInstallment(row);
+      const list = byPerf.get(inst.performance_id);
+      if (list) list.push(inst);
+      else byPerf.set(inst.performance_id, [inst]);
+    }
+    return performances.map((p) =>
+      normalizePaymentTerms(p.payment_terms) === "installments"
+        ? { ...p, payment_installments: sortInstallmentsByDate(byPerf.get(p.id) ?? []) }
+        : p,
+    );
+  }
+
+  private async syncPerformanceInstallments(
+    performanceId: number,
+    inputs: readonly PaymentInstallmentInput[],
+    conn: PoolConnection,
+    initialStatus?: {
+      payment_status: PaymentStatus;
+      payment_source: PaymentSource;
+      paid_at: string | null;
+      sumit_doc_id: number | null;
+      sumit_doc_number: number | null;
+    },
+  ): Promise<PaymentInstallment[]> {
+    const now = nowIso(this.tz);
+    const [existingRows] = await conn.query<PerformanceInstallmentRow[]>(
+      `SELECT * FROM performance_payment_installments
+       WHERE performance_id = ?
+       ORDER BY due_date ASC, id ASC`,
+      [performanceId],
+    );
+    const existingById = new Map<number, PerformanceInstallmentRow>();
+    for (const row of existingRows) {
+      existingById.set(Number(row.id), row);
+    }
+
+    const keptIds = new Set<number>();
+    for (const item of inputs) {
+      const cleanLabel = (item.label ?? "").trim().slice(0, 120);
+      const existing = item.id !== undefined ? existingById.get(item.id) : undefined;
+      if (existing) {
+        keptIds.add(Number(existing.id));
+        await conn.execute(
+          `UPDATE performance_payment_installments
+           SET due_date = ?, amount_ils = ?, label = ?, updated_at = ?
+           WHERE id = ? AND performance_id = ?`,
+          [item.due_date, item.amount_ils, cleanLabel, now, Number(existing.id), performanceId],
+        );
+      } else {
+        const status: PaymentStatus = initialStatus?.payment_status ?? "unpaid";
+        const source: PaymentSource = status === "paid" ? initialStatus?.payment_source ?? "manual" : "none";
+        const paidAt = status === "paid" ? initialStatus?.paid_at ?? null : null;
+        const sumitDocId = status === "paid" ? initialStatus?.sumit_doc_id ?? null : null;
+        const sumitDocNumber = status === "paid" ? initialStatus?.sumit_doc_number ?? null : null;
+        const [ins] = await conn.execute<ResultSetHeader>(
+          `INSERT INTO performance_payment_installments
+            (performance_id, due_date, amount_ils, label, payment_status, payment_source,
+             paid_at, sumit_doc_id, sumit_doc_number, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          [
+            performanceId,
+            item.due_date,
+            item.amount_ils,
+            cleanLabel,
+            status,
+            source,
+            paidAt,
+            sumitDocId,
+            sumitDocNumber,
+            now,
+          ],
+        );
+        keptIds.add(Number(ins.insertId));
+      }
+    }
+
+    const toDelete = existingRows.map((r) => Number(r.id)).filter((id) => !keptIds.has(id));
+    if (toDelete.length > 0) {
+      const ph = toDelete.map(() => "?").join(", ");
+      await conn.execute(
+        `DELETE FROM performance_payment_installments
+         WHERE performance_id = ? AND id IN (${ph})`,
+        [performanceId, ...toDelete],
+      );
+    }
+
+    const [freshRows] = await conn.query<PerformanceInstallmentRow[]>(
+      `SELECT * FROM performance_payment_installments
+       WHERE performance_id = ?
+       ORDER BY due_date ASC, id ASC`,
+      [performanceId],
+    );
+    return sortInstallmentsByDate(freshRows.map(rowToInstallment));
   }
 
   // ------------------------------------------------------------ performances
@@ -2512,7 +2740,7 @@ export class CrmStore {
        ORDER BY p.event_date ASC, COALESCE(p.event_time, '99:99') ASC, p.id ASC`,
       params,
     );
-    return rows.map(rowToPerformance);
+    return this.attachInstallmentsToPerformances(rows.map(rowToPerformance));
   }
 
   async getPerformance(performanceId: number, conn?: PoolConnection): Promise<Performance> {
@@ -2532,7 +2760,8 @@ export class CrmStore {
     );
     const row = rows[0];
     if (!row) throw new ApiError("האירוע לא נמצא", 404);
-    return rowToPerformance(row);
+    const [hydrated] = await this.attachInstallmentsToPerformances([rowToPerformance(row)], conn);
+    return hydrated!;
   }
 
   async getPerformanceForUpdate(performanceId: number, conn: PoolConnection): Promise<Performance> {
@@ -2673,6 +2902,22 @@ export class CrmStore {
       const paymentTerms = normalizePaymentTerms(
         data.payment_terms ?? (productCfg ? productDefaultPaymentTerms(productCfg) : undefined),
       );
+      const effectivePrice = data.price_ils ?? null;
+      const paymentDueDate =
+        paymentTerms === "specific_date" ? (data.payment_due_date?.trim() || null) : null;
+      if (paymentTerms === "specific_date" && !paymentDueDate) {
+        throw new ApiError("יש לבחור תאריך לתשלום", 400);
+      }
+      const installmentsInput =
+        paymentTerms === "installments" ? (data.payment_installments ?? []) : [];
+      if (paymentTerms === "installments") {
+        if (installmentsInput.length < 2) {
+          throw new ApiError("בתשלום מפוצל יש להגדיר לפחות 2 תשלומים", 400);
+        }
+        if (!doInstallmentsMatchPrice(effectivePrice, installmentsInput)) {
+          throw new ApiError("סכום התשלומים המפוצלים חייב להיות שווה בדיוק למחיר האירוע", 400);
+        }
+      }
       const defaultBefore = productCfg
         ? productDefaultReminderBefore(productCfg, productKey)
         : eventKind === "lesson";
@@ -2698,7 +2943,7 @@ export class CrmStore {
           throw new ApiError("לא ניתן לשייך קבלה לאירוע מבוטל", 400);
         }
         if (paymentStatus !== "unpaid") {
-          throw new ApiError("האירוע כבר מסומן כשולם או פטור – לא ניתן לשייך קבלה", 409);
+          throw new ApiError("האירוע כבר מסומן כשולם – לא ניתן לשייך קבלה", 409);
         }
         lockedReceipt = await this.lockPendingReceiptForLessonSettlement(
           data.settle_sumit_doc_id,
@@ -2734,9 +2979,9 @@ export class CrmStore {
           (lead_id, product_key, event_kind, event_date, event_time, duration_minutes, location, price_ils,
            status, notes, skip_automations, payment_reminders_enabled,
            payment_reminder_before_enabled, payment_reminder_after_enabled,
-           payment_status, payment_source, payment_terms, paid_at, sumit_doc_id, sumit_doc_number,
+           payment_status, payment_source, payment_terms, payment_due_date, paid_at, sumit_doc_id, sumit_doc_number,
            sheet_consolidated_by_doc_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         [
           data.customer_id,
           productKey,
@@ -2745,7 +2990,7 @@ export class CrmStore {
           data.event_time ?? null,
           durationMinutes,
           data.location ?? "",
-          data.price_ils ?? null,
+          effectivePrice,
           initialStatus,
           data.notes ?? "",
           data.skip_automations ? 1 : 0,
@@ -2755,6 +3000,7 @@ export class CrmStore {
           paymentStatus,
           paymentSource,
           paymentTerms,
+          paymentDueDate,
           paidAt,
           sumitDocId,
           sumitDocNumber,
@@ -2763,6 +3009,16 @@ export class CrmStore {
         ],
       );
       const insertedId = Number(res.insertId);
+
+      if (paymentTerms === "installments") {
+        await this.syncPerformanceInstallments(insertedId, installmentsInput, conn, {
+          payment_status: paymentStatus,
+          payment_source: paymentSource,
+          paid_at: paidAt,
+          sumit_doc_id: sumitDocId,
+          sumit_doc_number: sumitDocNumber,
+        });
+      }
 
       let settledReceipt: SumitReceiptRecord | null = null;
       if (lockedReceipt) {
@@ -2910,9 +3166,90 @@ export class CrmStore {
         updates.push("skip_automations = ?");
         values.push(data.skip_automations ? 1 : 0);
       }
+      const nextPaymentTerms =
+        data.payment_terms !== undefined
+          ? normalizePaymentTerms(data.payment_terms)
+          : normalizePaymentTerms(existing.payment_terms);
+      const nextPriceIls = data.price_ils !== undefined ? data.price_ils : existing.price_ils;
+      const nextPaymentDueDate =
+        nextPaymentTerms === "specific_date"
+          ? data.payment_due_date !== undefined
+            ? (data.payment_due_date?.trim() || null)
+            : (existing.payment_due_date ?? null)
+          : null;
+
+      if (nextPaymentTerms === "specific_date" && !nextPaymentDueDate) {
+        throw new ApiError("יש לבחור תאריך לתשלום", 400);
+      }
+
+      let shouldSyncInstallments = false;
+      let installmentsToSync: PaymentInstallmentInput[] = [];
+      if (nextPaymentTerms === "installments") {
+        if (data.payment_installments !== undefined) {
+          shouldSyncInstallments = true;
+          installmentsToSync = data.payment_installments;
+        } else {
+          installmentsToSync = (existing.payment_installments ?? []).map((i) => ({
+            id: i.id,
+            due_date: i.due_date,
+            amount_ils: i.amount_ils,
+            label: i.label,
+          }));
+        }
+        if (
+          data.payment_terms !== undefined ||
+          data.payment_installments !== undefined ||
+          data.price_ils !== undefined
+        ) {
+          if (installmentsToSync.length < 2) {
+            throw new ApiError("בתשלום מפוצל יש להגדיר לפחות 2 תשלומים", 400);
+          }
+          if (!doInstallmentsMatchPrice(nextPriceIls, installmentsToSync)) {
+            throw new ApiError("סכום התשלומים המפוצלים חייב להיות שווה בדיוק למחיר האירוע", 400);
+          }
+        }
+        if (shouldSyncInstallments && existing.payment_terms === "installments") {
+          const existingPaid = (existing.payment_installments ?? []).filter(
+            (i) => i.payment_status === "paid",
+          );
+          for (const paidInst of existingPaid) {
+            const kept = installmentsToSync.find((item) => item.id === paidInst.id);
+            if (!kept) {
+              throw new ApiError(
+                "לא ניתן למחוק תשלום שכבר סומן כשולם — יש להחזיר אותו תחילה לטרם שולם",
+                409,
+              );
+            }
+            if (Math.abs(kept.amount_ils - paidInst.amount_ils) > 0.005) {
+              throw new ApiError(
+                "לא ניתן לשנות סכום של תשלום שכבר סומן כשולם — יש להחזיר אותו תחילה לטרם שולם",
+                409,
+              );
+            }
+          }
+        }
+      } else if (existing.payment_terms === "installments") {
+        const hasPaidInstallment = (existing.payment_installments ?? []).some(
+          (i) => i.payment_status === "paid",
+        );
+        if (hasPaidInstallment) {
+          throw new ApiError(
+            "לא ניתן לבטל פיצול תשלומים לאחר שחלק מהתשלומים כבר סומנו כשולמו — יש להחזיר אותם תחילה לטרם שולם",
+            409,
+          );
+        }
+      }
+
       if (data.payment_terms !== undefined) {
         updates.push("payment_terms = ?");
-        values.push(normalizePaymentTerms(data.payment_terms));
+        values.push(nextPaymentTerms);
+      }
+      if (
+        data.payment_due_date !== undefined ||
+        (data.payment_terms !== undefined && nextPaymentTerms !== "specific_date")
+      ) {
+        updates.push("payment_due_date = ?");
+        values.push(nextPaymentDueDate);
       }
       if (
         data.payment_reminders_enabled !== undefined ||
@@ -2969,7 +3306,7 @@ export class CrmStore {
         if (data.payment_reminder_snoozed_until !== undefined) {
           updates.push("payment_reminder_snoozed_until = ?");
           values.push(data.payment_reminder_snoozed_until);
-        } else if (data.payment_status === "paid" || data.payment_status === "waived") {
+        } else if (data.payment_status === "paid") {
           updates.push("payment_reminder_snoozed_until = ?");
           values.push(null);
         }
@@ -2999,12 +3336,14 @@ export class CrmStore {
         data.price_ils !== undefined ||
         data.product_key !== undefined ||
         data.notes !== undefined ||
-        data.payment_terms !== undefined;
+        data.payment_terms !== undefined ||
+        data.payment_due_date !== undefined ||
+        data.payment_installments !== undefined;
       if (existing.series_id && (data.mark_series_exception || scheduleFieldChanged)) {
         updates.push("series_exception = 1");
       }
 
-      if (updates.length > 0) {
+      if (updates.length > 0 || shouldSyncInstallments) {
         updates.push("updated_at = ?");
         values.push(nowIso(this.tz));
         await conn.execute(`UPDATE performances SET ${updates.join(", ")} WHERE id = ?`, [
@@ -3012,6 +3351,46 @@ export class CrmStore {
           performanceId,
         ]);
       }
+
+      if (nextPaymentTerms === "installments") {
+        if (shouldSyncInstallments) {
+          const synced = await this.syncPerformanceInstallments(
+            performanceId,
+            installmentsToSync,
+            conn,
+            existing.payment_terms !== "installments" && existing.payment_status === "paid"
+              ? {
+                  payment_status: "paid",
+                  payment_source: existing.payment_source ?? "manual",
+                  paid_at: existing.paid_at ?? null,
+                  sumit_doc_id: existing.sumit_doc_id ?? null,
+                  sumit_doc_number: existing.sumit_doc_number ?? null,
+                }
+              : undefined,
+          );
+          const agg = deriveAggregatePaymentFromInstallments(synced);
+          await conn.execute(
+            `UPDATE performances
+             SET payment_status = ?, payment_source = ?, paid_at = ?, sumit_doc_id = ?, sumit_doc_number = ?, updated_at = ?
+             WHERE id = ?`,
+            [
+              agg.payment_status,
+              agg.payment_source,
+              agg.paid_at,
+              agg.sumit_doc_id,
+              agg.sumit_doc_number,
+              nowIso(this.tz),
+              performanceId,
+            ],
+          );
+        }
+      } else if (existing.payment_terms === "installments") {
+        await conn.execute(
+          "DELETE FROM performance_payment_installments WHERE performance_id = ?",
+          [performanceId],
+        );
+      }
+
       return this.getPerformance(performanceId, conn);
     });
   }
@@ -3034,6 +3413,9 @@ export class CrmStore {
           [existing.series_id, existing.series_original_date],
         );
       }
+      await conn.execute("DELETE FROM performance_payment_installments WHERE performance_id = ?", [
+        performanceId,
+      ]);
       await conn.execute("DELETE FROM performances WHERE id = ?", [performanceId]);
       return existing;
     });
@@ -3704,7 +4086,6 @@ export class CrmStore {
     const q = conn ?? this.pool;
     const updatedAt = nowIso(this.tz);
     if (data.clear_payment_links || data.payment_status !== "paid") {
-      const clearSnooze = data.payment_status === "waived";
       await q.execute(
         `UPDATE performances
          SET payment_status = ?,
@@ -3713,11 +4094,36 @@ export class CrmStore {
              sumit_doc_id = NULL,
              sumit_doc_number = NULL,
              sheet_consolidated_by_doc_id = NULL,
-             ${clearSnooze ? "payment_reminder_snoozed_until = NULL," : ""}
              updated_at = ?
          WHERE id = ?`,
         [data.payment_status, data.payment_source, data.paid_at, updatedAt, performanceId],
       );
+      if (data.payment_status === "unpaid") {
+        await q.execute(
+          `UPDATE performance_payment_installments
+           SET payment_status = 'unpaid',
+               payment_source = 'none',
+               paid_at = NULL,
+               sumit_doc_id = NULL,
+               sumit_doc_number = NULL,
+               updated_at = ?
+           WHERE performance_id = ?`,
+          [updatedAt, performanceId],
+        );
+      } else if (data.payment_status === "paid") {
+        await q.execute(
+          `UPDATE performance_payment_installments
+           SET payment_status = 'paid',
+               payment_source = ?,
+               paid_at = ?,
+               sumit_doc_id = NULL,
+               sumit_doc_number = NULL,
+               reminder_snoozed_until = NULL,
+               updated_at = ?
+           WHERE performance_id = ? AND payment_status = 'unpaid'`,
+          [data.payment_source, data.paid_at, updatedAt, performanceId],
+        );
+      }
     } else {
       await q.execute(
         `UPDATE performances
@@ -3741,8 +4147,167 @@ export class CrmStore {
           performanceId,
         ],
       );
+      await q.execute(
+        `UPDATE performance_payment_installments
+         SET payment_status = 'paid',
+             payment_source = ?,
+             paid_at = ?,
+             sumit_doc_id = COALESCE(?, sumit_doc_id),
+             sumit_doc_number = COALESCE(?, sumit_doc_number),
+             reminder_snoozed_until = NULL,
+             updated_at = ?
+         WHERE performance_id = ? AND payment_status = 'unpaid'`,
+        [
+          data.payment_source,
+          data.paid_at,
+          data.sumit_doc_id ?? null,
+          data.sumit_doc_number ?? null,
+          updatedAt,
+          performanceId,
+        ],
+      );
     }
     return this.getPerformance(performanceId, conn);
+  }
+
+  async markInstallmentPayment(
+    performanceId: number,
+    installmentId: number,
+    data: {
+      payment_status: PaymentStatus;
+      payment_source: PaymentSource;
+      paid_at: string | null;
+      sumit_doc_id?: number | null;
+      sumit_doc_number?: number | null;
+      clear_payment_links?: boolean;
+    },
+    conn?: PoolConnection,
+  ): Promise<Performance> {
+    const q = conn ?? this.pool;
+    const updatedAt = nowIso(this.tz);
+    const [existingRows] = await q.query<PerformanceInstallmentRow[]>(
+      "SELECT * FROM performance_payment_installments WHERE id = ? AND performance_id = ?",
+      [installmentId, performanceId],
+    );
+    if (!existingRows[0]) {
+      throw new ApiError("התשלום המפוצל לא נמצא", 404);
+    }
+
+    if (data.clear_payment_links || data.payment_status !== "paid") {
+      await q.execute(
+        `UPDATE performance_payment_installments
+         SET payment_status = ?,
+             payment_source = ?,
+             paid_at = ?,
+             sumit_doc_id = NULL,
+             sumit_doc_number = NULL,
+             updated_at = ?
+         WHERE id = ? AND performance_id = ?`,
+        [data.payment_status, data.payment_source, data.paid_at, updatedAt, installmentId, performanceId],
+      );
+    } else {
+      await q.execute(
+        `UPDATE performance_payment_installments
+         SET payment_status = ?,
+             payment_source = ?,
+             paid_at = ?,
+             sumit_doc_id = COALESCE(?, sumit_doc_id),
+             sumit_doc_number = COALESCE(?, sumit_doc_number),
+             reminder_snoozed_until = NULL,
+             updated_at = ?
+         WHERE id = ? AND performance_id = ?`,
+        [
+          data.payment_status,
+          data.payment_source,
+          data.paid_at,
+          data.sumit_doc_id ?? null,
+          data.sumit_doc_number ?? null,
+          updatedAt,
+          installmentId,
+          performanceId,
+        ],
+      );
+    }
+
+    const [allRows] = await q.query<PerformanceInstallmentRow[]>(
+      `SELECT * FROM performance_payment_installments
+       WHERE performance_id = ?
+       ORDER BY due_date ASC, id ASC`,
+      [performanceId],
+    );
+    const agg = deriveAggregatePaymentFromInstallments(allRows.map(rowToInstallment));
+    await q.execute(
+      `UPDATE performances
+       SET payment_status = ?,
+           payment_source = ?,
+           paid_at = ?,
+           sumit_doc_id = ?,
+           sumit_doc_number = ?,
+           ${agg.payment_status !== "unpaid" ? "payment_reminder_snoozed_until = NULL," : ""}
+           updated_at = ?
+       WHERE id = ?`,
+      [
+        agg.payment_status,
+        agg.payment_source,
+        agg.paid_at,
+        agg.sumit_doc_id,
+        agg.sumit_doc_number,
+        updatedAt,
+        performanceId,
+      ],
+    );
+    return this.getPerformance(performanceId, conn);
+  }
+
+  async clearInstallmentsForSumitDoc(
+    performanceId: number,
+    docId: number,
+    conn?: PoolConnection,
+  ): Promise<{ clearedCount: number; performance: Performance }> {
+    const q = conn ?? this.pool;
+    const updatedAt = nowIso(this.tz);
+    const [res] = await q.execute<ResultSetHeader>(
+      `UPDATE performance_payment_installments
+       SET payment_status = 'unpaid',
+           payment_source = 'none',
+           paid_at = NULL,
+           sumit_doc_id = NULL,
+           sumit_doc_number = NULL,
+           updated_at = ?
+       WHERE performance_id = ? AND sumit_doc_id = ?`,
+      [updatedAt, performanceId, docId],
+    );
+    const clearedCount = Number(res.affectedRows ?? 0);
+    if (clearedCount > 0) {
+      const [allRows] = await q.query<PerformanceInstallmentRow[]>(
+        `SELECT * FROM performance_payment_installments
+         WHERE performance_id = ?
+         ORDER BY due_date ASC, id ASC`,
+        [performanceId],
+      );
+      const agg = deriveAggregatePaymentFromInstallments(allRows.map(rowToInstallment));
+      await q.execute(
+        `UPDATE performances
+         SET payment_status = ?,
+             payment_source = ?,
+             paid_at = ?,
+             sumit_doc_id = ?,
+             sumit_doc_number = ?,
+             sheet_consolidated_by_doc_id = NULL,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          agg.payment_status,
+          agg.payment_source,
+          agg.paid_at,
+          agg.sumit_doc_id,
+          agg.sumit_doc_number,
+          updatedAt,
+          performanceId,
+        ],
+      );
+    }
+    return { clearedCount, performance: await this.getPerformance(performanceId, conn) };
   }
 
   async markPerformancePaymentRequest(
@@ -3773,7 +4338,6 @@ export class CrmStore {
     );
     return this.getPerformance(performanceId, conn);
   }
-
   async markPerformancePaymentLinkSent(performanceId: number): Promise<Performance> {
     const now = nowIso(this.tz);
     await this.pool.execute(
@@ -3786,8 +4350,19 @@ export class CrmStore {
   async markPerformanceReminderSent(
     performanceId: number,
     phase: "before" | "after",
+    installmentId?: number | null,
   ): Promise<Performance> {
     const now = nowIso(this.tz);
+    if (installmentId !== undefined && installmentId !== null) {
+      const [res] = await this.pool.execute<ResultSetHeader>(
+        `UPDATE performance_payment_installments
+         SET reminder_after_sent_at = ?, updated_at = ?
+         WHERE id = ? AND performance_id = ?`,
+        [now, now, installmentId, performanceId],
+      );
+      if (res.affectedRows === 0) throw new ApiError("התשלום המפוצל לא נמצא", 404);
+      return this.getPerformance(performanceId);
+    }
     const col =
       phase === "before" ? "payment_reminder_before_sent_at" : "payment_reminder_after_sent_at";
     await this.pool.execute(`UPDATE performances SET ${col} = ?, updated_at = ? WHERE id = ?`, [
@@ -3798,8 +4373,21 @@ export class CrmStore {
     return this.getPerformance(performanceId);
   }
 
-  async dismissPerformanceReminder(performanceId: number): Promise<Performance> {
+  async dismissPerformanceReminder(
+    performanceId: number,
+    installmentId?: number | null,
+  ): Promise<Performance> {
     const now = nowIso(this.tz);
+    if (installmentId !== undefined && installmentId !== null) {
+      const [res] = await this.pool.execute<ResultSetHeader>(
+        `UPDATE performance_payment_installments
+         SET reminder_dismissed_at = ?, updated_at = ?
+         WHERE id = ? AND performance_id = ?`,
+        [now, now, installmentId, performanceId],
+      );
+      if (res.affectedRows === 0) throw new ApiError("התשלום המפוצל לא נמצא", 404);
+      return this.getPerformance(performanceId);
+    }
     await this.pool.execute(
       "UPDATE performances SET payment_reminder_dismissed_at = ?, updated_at = ? WHERE id = ?",
       [now, now, performanceId],
@@ -3810,8 +4398,19 @@ export class CrmStore {
   async snoozePerformanceReminder(
     performanceId: number,
     untilIso: string | null,
+    installmentId?: number | null,
   ): Promise<Performance> {
     const now = nowIso(this.tz);
+    if (installmentId !== undefined && installmentId !== null) {
+      const [res] = await this.pool.execute<ResultSetHeader>(
+        `UPDATE performance_payment_installments
+         SET reminder_snoozed_until = ?, updated_at = ?
+         WHERE id = ? AND performance_id = ?`,
+        [untilIso, now, installmentId, performanceId],
+      );
+      if (res.affectedRows === 0) throw new ApiError("התשלום המפוצל לא נמצא", 404);
+      return this.getPerformance(performanceId);
+    }
     await this.pool.execute(
       "UPDATE performances SET payment_reminder_snoozed_until = ?, updated_at = ? WHERE id = ?",
       [untilIso, now, performanceId],
@@ -3853,8 +4452,39 @@ export class CrmStore {
     );
   }
 
+  async updateInstallmentSheetSync(
+    installmentId: number,
+    sync: {
+      sheet_synced_at: string | null;
+      sheet_row_tab?: string | null;
+      sheet_row_customer: string | null;
+      sheet_row_date: string | null;
+      sheet_row_title: string | null;
+    },
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute(
+      `UPDATE performance_payment_installments
+       SET sheet_synced_at = ?,
+           sheet_row_tab = ?,
+           sheet_row_customer = ?,
+           sheet_row_date = ?,
+           sheet_row_title = ?
+       WHERE id = ?`,
+      [
+        sync.sheet_synced_at,
+        sync.sheet_row_tab ?? null,
+        sync.sheet_row_customer,
+        sync.sheet_row_date,
+        sync.sheet_row_title,
+        installmentId,
+      ],
+    );
+  }
+
   /**
-   * Lists non-canceled events eligible to have their initial "טרם" row added to the Income Sheet:
+   * Lists non-canceled events eligible to have their initial "טרם" row(s) added to the Income Sheet:
    * performances & ad-hoc lessons immediately, and repeating series lessons within the rolling window (7 days).
    */
   async listEventsDueForSheetSync(rollingWindowEndIso: string): Promise<Performance[]> {
@@ -3870,13 +4500,24 @@ export class CrmStore {
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.status != 'canceled'
          AND p.payment_status = 'unpaid'
-         AND p.sheet_synced_at IS NULL
          AND p.sheet_consolidated_by_doc_id IS NULL
          AND (p.series_id IS NULL OR p.event_date <= ?)
+         AND (
+           p.sheet_synced_at IS NULL
+           OR (
+             p.payment_terms = 'installments'
+             AND EXISTS (
+               SELECT 1 FROM performance_payment_installments pi
+               WHERE pi.performance_id = p.id
+                 AND pi.payment_status = 'unpaid'
+                 AND pi.sheet_synced_at IS NULL
+             )
+           )
+         )
        ORDER BY p.event_date ASC, p.id ASC`,
       [rollingWindowEndIso],
     );
-    return rows.map(rowToPerformance);
+    return this.attachInstallmentsToPerformances(rows.map(rowToPerformance));
   }
 
   async updatePerformanceGoogleSync(
@@ -4322,7 +4963,13 @@ export class CrmStore {
   ): Promise<Performance[]> {
     const q = conn ?? this.pool;
     if (opts?.forUpdate && conn) {
-      await conn.query("SELECT id FROM performances WHERE sumit_doc_id = ? FOR UPDATE", [docId]);
+      await conn.query(
+        `SELECT id FROM performances
+         WHERE sumit_doc_id = ?
+            OR id IN (SELECT performance_id FROM performance_payment_installments WHERE sumit_doc_id = ?)
+         FOR UPDATE`,
+        [docId, docId],
+      );
     }
     const [rows] = await q.query<PerformanceRow[]>(
       `SELECT p.*,
@@ -4335,10 +4982,14 @@ export class CrmStore {
        FROM performances p
        INNER JOIN leads l ON l.id = p.lead_id
        WHERE p.sumit_doc_id = ?
+          OR EXISTS (
+            SELECT 1 FROM performance_payment_installments pi
+            WHERE pi.performance_id = p.id AND pi.sumit_doc_id = ?
+          )
        ORDER BY p.event_date ASC, p.id ASC`,
-      [docId],
+      [docId, docId],
     );
-    return rows.map(rowToPerformance);
+    return this.attachInstallmentsToPerformances(rows.map(rowToPerformance), conn);
   }
 
   async listPerformancesByPaymentRequestDocId(

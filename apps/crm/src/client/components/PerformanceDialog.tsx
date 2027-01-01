@@ -10,7 +10,9 @@ import {
 import { resolveCustomerContact } from "../../shared/contact.js";
 import { resolveProductPaymentLink } from "../../shared/paymentLinks.js";
 import {
+  fromAgorot,
   PAYMENT_REMINDER_SNOOZE_LABELS,
+  toAgorot,
   type PaymentReminderSnoozePreset,
 } from "../../shared/paymentTerms.js";
 import {
@@ -30,9 +32,12 @@ import {
 import {
   MANUAL_RECEIPT_DOC_ID_BASE,
   PAYMENT_TERMS,
+  RELATIVE_PAYMENT_TERMS,
   type AppConfigProductSummary,
   type Customer,
   type EventKind,
+  type PaymentInstallment,
+  type PaymentInstallmentInput,
   type PaymentLinkPreviewResponse,
   type PaymentSource,
   type PaymentStatus,
@@ -54,7 +59,9 @@ import {
 import {
   computeAutoPerformanceStatus,
   computePaymentDueDate,
+  doInstallmentsMatchPrice,
   getEffectivePerformanceStatus,
+  getInstallmentSummary,
   isDeferredPaymentTerms,
   isLessonProductKey,
   normalizePaymentTerms,
@@ -62,9 +69,9 @@ import {
   PAYMENT_STATUS_META,
   PAYMENT_TERMS_LABELS,
   PERFORMANCE_STATUS_META,
+  sortInstallmentsByDate,
 } from "../performanceLabels.js";
 import { useConfirm } from "./ConfirmDialog.js";
-import { SnoozeReminderMenu } from "./SnoozeReminderMenu.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
 import { Icon } from "./Icon.js";
 import { ModalDialog } from "./ModalDialog.js";
@@ -92,6 +99,66 @@ export interface PerformanceDialogProps {
   onOpenManualReceipt?: (performance: Performance) => void;
 }
 
+interface InstallmentDraft {
+  key: string;
+  id?: number;
+  dueDate: string;
+  amountIls: string;
+  label: string;
+  paymentStatus?: PaymentStatus;
+}
+
+let installmentDraftCounter = 1;
+function nextInstallmentDraftKey(): string {
+  installmentDraftCounter += 1;
+  return `inst-${installmentDraftCounter}`;
+}
+
+function shiftIsoDateDays(iso: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return iso;
+  const dt = new Date(
+    Date.UTC(Number.parseInt(m[1]!, 10), Number.parseInt(m[2]!, 10) - 1, Number.parseInt(m[3]!, 10) + days),
+  );
+  const yy = String(dt.getUTCFullYear()).padStart(4, "0");
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+
+function createDefaultInstallmentDrafts(eventDate: string, priceStr: string): InstallmentDraft[] {
+  const baseDate = /^\d{4}-\d{2}-\d{2}$/.test(eventDate.trim()) ? eventDate.trim() : localTodayIso();
+  const secondDate = shiftIsoDateDays(baseDate, 30);
+  const parsedPrice = Number(priceStr.trim());
+  let firstAmount = "";
+  let secondAmount = "";
+  if (priceStr.trim() !== "" && Number.isFinite(parsedPrice) && parsedPrice > 0) {
+    const totalAg = toAgorot(parsedPrice);
+    const firstAg = Math.floor(totalAg / 2);
+    const secondAg = totalAg - firstAg;
+    firstAmount = String(fromAgorot(firstAg));
+    secondAmount = String(fromAgorot(secondAg));
+  }
+  return [
+    { key: nextInstallmentDraftKey(), dueDate: baseDate, amountIls: firstAmount, label: "" },
+    { key: nextInstallmentDraftKey(), dueDate: secondDate, amountIls: secondAmount, label: "" },
+  ];
+}
+
+function draftsFromInstallments(
+  installments: readonly PaymentInstallment[] | undefined,
+): InstallmentDraft[] {
+  if (!installments || installments.length === 0) return [];
+  return sortInstallmentsByDate(installments).map((inst) => ({
+    key: `existing-${inst.id}`,
+    id: inst.id,
+    dueDate: inst.due_date,
+    amountIls: String(inst.amount_ils),
+    label: inst.label ?? "",
+    paymentStatus: inst.payment_status,
+  }));
+}
+
 type RecurrenceMode = "none" | "weekly" | "biweekly";
 
 interface PerformanceFormState {
@@ -109,6 +176,8 @@ interface PerformanceFormState {
   seriesEndDate: string;
   seriesEditScope: "single" | "onwards";
   paymentTerms: PaymentTerms;
+  paymentDueDate: string;
+  paymentInstallments: InstallmentDraft[];
   paymentReminderBefore: boolean;
   paymentReminderAfter: boolean;
   paymentStatus: PaymentStatus;
@@ -222,6 +291,7 @@ function buildInitialState(
       performance.payment_reminder_after_enabled !== undefined
         ? performance.payment_reminder_after_enabled
         : legacyEnabled;
+    const normalizedTerms = normalizePaymentTerms(performance.payment_terms);
     return {
       customerId: performance.customer_id,
       eventKind: kind,
@@ -240,7 +310,12 @@ function buildInitialState(
         : "none",
       seriesEndDate: "",
       seriesEditScope: "single",
-      paymentTerms: normalizePaymentTerms(performance.payment_terms),
+      paymentTerms: normalizedTerms,
+      paymentDueDate: performance.payment_due_date ?? "",
+      paymentInstallments:
+        normalizedTerms === "installments"
+          ? draftsFromInstallments(performance.payment_installments)
+          : [],
       paymentReminderBefore,
       paymentReminderAfter,
       paymentStatus: performance.payment_status ?? "unpaid",
@@ -271,11 +346,31 @@ function buildInitialState(
     seriesEndDate: "",
     seriesEditScope: "single",
     paymentTerms: defaultTerms,
+    paymentDueDate: "",
+    paymentInstallments: [],
     paymentReminderBefore: defaultReminders.before,
     paymentReminderAfter: defaultReminders.after,
     paymentStatus: "unpaid",
     paymentSource: "none",
   };
+}
+
+function areInstallmentDraftsEqual(
+  a: readonly InstallmentDraft[],
+  b: readonly InstallmentDraft[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i]!.id !== b[i]!.id ||
+      a[i]!.dueDate !== b[i]!.dueDate ||
+      a[i]!.amountIls !== b[i]!.amountIls ||
+      a[i]!.label !== b[i]!.label
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean {
@@ -292,6 +387,8 @@ function isStateEqual(a: PerformanceFormState, b: PerformanceFormState): boolean
     a.recurrenceMode === b.recurrenceMode &&
     a.seriesEndDate === b.seriesEndDate &&
     a.paymentTerms === b.paymentTerms &&
+    a.paymentDueDate === b.paymentDueDate &&
+    areInstallmentDraftsEqual(a.paymentInstallments, b.paymentInstallments) &&
     a.paymentReminderBefore === b.paymentReminderBefore &&
     a.paymentReminderAfter === b.paymentReminderAfter
   );
@@ -381,11 +478,17 @@ export function PerformanceDialog({
   const seriesEndDateId = useId();
   const paymentTermsId = useId();
   const paymentTermsHintId = useId();
+  const paymentDueDateId = useId();
+  const paymentDueDateErrorId = useId();
+  const installmentsErrorId = useId();
 
   const toast = useToast();
   const confirm = useConfirm();
   const dateRef = useRef<HTMLInputElement>(null);
   const timeRef = useRef<HTMLInputElement>(null);
+  const priceRef = useRef<HTMLInputElement>(null);
+  const paymentDueDateRef = useRef<HTMLInputElement>(null);
+  const installmentsSectionRef = useRef<HTMLFieldSetElement>(null);
   const customerSearchRef = useRef<HTMLInputElement>(null);
   const quickNameRef = useRef<HTMLInputElement>(null);
 
@@ -423,10 +526,16 @@ export function PerformanceDialog({
   const [dateError, setDateError] = useState<string | null>(null);
   const [timeError, setTimeError] = useState<string | null>(null);
   const [priceError, setPriceError] = useState<string | null>(null);
+  const [paymentDueDateError, setPaymentDueDateError] = useState<string | null>(null);
+  const [installmentsError, setInstallmentsError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
   const [paymentBusy, setPaymentBusy] = useState(false);
+  const [installmentBusyId, setInstallmentBusyId] = useState<number | null>(null);
+  const [liveInstallments, setLiveInstallments] = useState<PaymentInstallment[]>(() =>
+    sortInstallmentsByDate(performance?.payment_installments ?? []),
+  );
   const [paidAt, setPaidAt] = useState<string | null>(() => performance?.paid_at ?? null);
   const [sumitDocId, setSumitDocId] = useState<number | null>(
     () => performance?.sumit_doc_id ?? null,
@@ -505,10 +614,14 @@ export function PerformanceDialog({
     setDateError(null);
     setTimeError(null);
     setPriceError(null);
+    setPaymentDueDateError(null);
+    setInstallmentsError(null);
     setSaving(false);
     setDeleting(false);
     setStatusBusy(false);
     setPaymentBusy(false);
+    setInstallmentBusyId(null);
+    setLiveInstallments(sortInstallmentsByDate(performance?.payment_installments ?? []));
     setPaidAt(performance?.paid_at ?? null);
     setSumitDocId(performance?.sumit_doc_id ?? null);
     setSumitDocNumber(performance?.sumit_doc_number ?? null);
@@ -535,6 +648,7 @@ export function PerformanceDialog({
     setSumitDocId(performance.sumit_doc_id ?? null);
     setSumitDocNumber(performance.sumit_doc_number ?? null);
     setSnoozedUntil(performance.payment_reminder_snoozed_until ?? null);
+    setLiveInstallments(sortInstallmentsByDate(performance.payment_installments ?? []));
     setForm((prev) => ({
       ...prev,
       paymentStatus: performance.payment_status ?? prev.paymentStatus,
@@ -853,17 +967,16 @@ export function PerformanceDialog({
       setSumitDocId(updated.sumit_doc_id ?? null);
       setSumitDocNumber(updated.sumit_doc_number ?? null);
       setSnoozedUntil(updated.payment_reminder_snoozed_until ?? null);
+      setLiveInstallments(sortInstallmentsByDate(updated.payment_installments ?? []));
 
       const baseMsg =
         nextStatus === "paid"
           ? incomeSheetConfigured && !updated.sheet_warning
             ? "סומן כשולם (עודכן גם באקסל הכנסות)"
             : "סומן כשולם"
-          : nextStatus === "waived"
-            ? "סומן כפטור מתשלום"
-            : updated.refunded_credit
-              ? "סומן כטרם שולם והוחזר זיכוי 1 ליתרת הכרטיסייה"
-              : "סומן כטרם שולם";
+          : updated.refunded_credit
+            ? "סומן כטרם שולם והוחזר זיכוי 1 ליתרת הכרטיסייה"
+            : "סומן כטרם שולם";
       const syncWarning = [updated.sheet_warning, updated.calendar_warning]
         .filter(Boolean)
         .join(" | ");
@@ -877,6 +990,102 @@ export function PerformanceDialog({
       toast(getErrorMessage(err), "error");
     } finally {
       setPaymentBusy(false);
+    }
+  };
+
+  const handleInstallmentPayment = async (
+    inst: PaymentInstallment,
+    nextStatus: PaymentStatus,
+    nextSource: PaymentSource = "manual",
+  ) => {
+    if (!performance || paymentBusy || installmentBusyId !== null) return;
+    if (nextStatus === "unpaid" && inst.payment_source === "sumit") {
+      const ok = await confirm({
+        title: "החזרת תשלום מ-Sumit לטרם שולם",
+        message: "תשלום זה הותאם לקבלה מ-Sumit. להחזיר אותו לסטטוס 'טרם שולם'?",
+        confirmLabel: "כן, החזר לטרם שולם",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    setInstallmentBusyId(inst.id);
+    try {
+      const updated = await api<
+        Performance & { sheet_warning?: string; calendar_warning?: string }
+      >("PUT", `/api/performances/${performance.id}/installments/${inst.id}/payment`, {
+        payment_status: nextStatus,
+        payment_source: nextSource,
+      });
+      const sorted = sortInstallmentsByDate(updated.payment_installments ?? []);
+      setLiveInstallments(sorted);
+      setForm((prev) => ({
+        ...prev,
+        paymentStatus: updated.payment_status ?? prev.paymentStatus,
+        paymentSource: updated.payment_source ?? prev.paymentSource,
+        paymentInstallments: prev.paymentInstallments.map((draft) => {
+          const match = sorted.find((s) => s.id === draft.id);
+          return match ? { ...draft, paymentStatus: match.payment_status } : draft;
+        }),
+      }));
+      setPaidAt(updated.paid_at ?? null);
+      setSumitDocId(updated.sumit_doc_id ?? null);
+      setSumitDocNumber(updated.sumit_doc_number ?? null);
+      setSnoozedUntil(updated.payment_reminder_snoozed_until ?? null);
+
+      const baseMsg =
+        nextStatus === "paid"
+          ? updated.payment_status === "paid"
+            ? incomeSheetConfigured && !updated.sheet_warning
+              ? `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם — כל התשלומים הושלמו (עודכן גם באקסל הכנסות)`
+              : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם — כל התשלומים הושלמו`
+            : incomeSheetConfigured && !updated.sheet_warning
+              ? `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם (עודכן גם באקסל הכנסות)`
+              : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) סומן כשולם`
+          : `התשלום (${fmtCurrencyIls(inst.amount_ils)}) הוחזר לטרם שולם`;
+      const syncWarning = [updated.sheet_warning, updated.calendar_warning]
+        .filter(Boolean)
+        .join(" | ");
+      if (syncWarning) {
+        toast(`${baseMsg} ב-CRM, אך ${syncWarning}`, "error");
+      } else {
+        toast(baseMsg, "success");
+      }
+      await onSaved(performance.customer_id);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setInstallmentBusyId(null);
+    }
+  };
+
+  const handleInstallmentSnooze = async (
+    inst: PaymentInstallment,
+    untilIso: string | null,
+    preset?: PaymentReminderSnoozePreset,
+  ) => {
+    if (!performance || paymentBusy || installmentBusyId !== null) return;
+    setInstallmentBusyId(inst.id);
+    try {
+      const updated = await api<Performance>(
+        "POST",
+        `/api/payment-reminders/${performance.id}/snooze`,
+        { until: untilIso, installment_id: inst.id },
+      );
+      setLiveInstallments(sortInstallmentsByDate(updated.payment_installments ?? []));
+      toast(
+        untilIso
+          ? `תזכורת התשלום (${fmtCurrencyIls(inst.amount_ils)}) נדחתה ${preset ? PAYMENT_REMINDER_SNOOZE_LABELS[preset] : ""} (${fmtDayMonth(untilIso)})`.replace(
+              /\s+/g,
+              " ",
+            )
+          : "דחיית התזכורת בוטלה",
+        "success",
+      );
+      await onSaved(performance.customer_id);
+    } catch (err) {
+      toast(getErrorMessage(err), "error");
+    } finally {
+      setInstallmentBusyId(null);
     }
   };
 
@@ -1094,6 +1303,96 @@ export function PerformanceDialog({
     const priceTrimmed = form.priceIls.trim();
     const priceValue = priceTrimmed ? Number(priceTrimmed) : null;
 
+    const isSingleEventSubmission =
+      !(isEditing && performance && performance.series_id && form.seriesEditScope === "onwards") &&
+      !(!isEditing && supportsRecurrence && isRecurringSelected);
+
+    let validatedPaymentDueDate: string | null = null;
+    let validatedInstallments: PaymentInstallmentInput[] | undefined;
+
+    if (isSingleEventSubmission && form.paymentTerms === "specific_date") {
+      const dueStr = form.paymentDueDate.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dueStr)) {
+        setPaymentDueDateError("יש לבחור תאריך תקין לתשלום");
+        setActiveTab("details");
+        queueMicrotask(() => paymentDueDateRef.current?.focus());
+        return;
+      }
+      setPaymentDueDateError(null);
+      validatedPaymentDueDate = dueStr;
+    } else {
+      setPaymentDueDateError(null);
+    }
+
+    if (isSingleEventSubmission && form.paymentTerms === "installments") {
+      if (form.paymentInstallments.length < 2) {
+        setInstallmentsError("בתשלום מפוצל יש להגדיר לפחות 2 תשלומים");
+        setActiveTab("details");
+        queueMicrotask(() => {
+          installmentsSectionRef.current?.querySelector<HTMLElement>("input, button")?.focus();
+        });
+        return;
+      }
+      const parsedItems: PaymentInstallmentInput[] = [];
+      for (let i = 0; i < form.paymentInstallments.length; i += 1) {
+        const row = form.paymentInstallments[i]!;
+        const d = row.dueDate.trim();
+        const amt = Number(row.amountIls.trim());
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+          setInstallmentsError(`יש לבחור תאריך תקין לתשלום #${i + 1}`);
+          setActiveTab("details");
+          queueMicrotask(() => {
+            installmentsSectionRef.current
+              ?.querySelector<HTMLInputElement>(`input[name="installment_due_date_${i}"]`)
+              ?.focus();
+          });
+          return;
+        }
+        if (row.amountIls.trim() === "" || !Number.isFinite(amt) || amt <= 0) {
+          setInstallmentsError(`יש להזין סכום חיובי עבור תשלום #${i + 1}`);
+          setActiveTab("details");
+          queueMicrotask(() => {
+            installmentsSectionRef.current
+              ?.querySelector<HTMLInputElement>(`input[name="installment_amount_${i}"]`)
+              ?.focus();
+          });
+          return;
+        }
+        parsedItems.push({
+          ...(row.id !== undefined ? { id: row.id } : {}),
+          due_date: d,
+          amount_ils: amt,
+          label: row.label.trim(),
+        });
+      }
+      if (priceValue === null || priceValue <= 0) {
+        setPriceError("יש להזין את מחיר האירוע כדי לפצל לתשלומים");
+        setInstallmentsError("יש להזין מחיר אירוע שיתאים לסכום התשלומים המפוצלים");
+        setActiveTab("details");
+        queueMicrotask(() => priceRef.current?.focus());
+        return;
+      }
+      if (!doInstallmentsMatchPrice(priceValue, parsedItems)) {
+        const sumIls = fromAgorot(
+          parsedItems.reduce((acc, item) => acc + toAgorot(item.amount_ils), 0),
+        );
+        setInstallmentsError(
+          `סכום התשלומים (${fmtCurrencyIls(sumIls)}) חייב להיות שווה בדיוק למחיר האירוע (${fmtCurrencyIls(priceValue)})`,
+        );
+        setActiveTab("details");
+        queueMicrotask(() => {
+          installmentsSectionRef.current
+            ?.querySelector<HTMLInputElement>('input[name^="installment_amount_"]:not(:disabled)')
+            ?.focus();
+        });
+        return;
+      }
+      setInstallmentsError(null);
+      validatedInstallments = parsedItems;
+    } else {
+      setInstallmentsError(null);
+    }
+
     setSaving(true);
     try {
       const targetCustomerId = form.customerId;
@@ -1149,6 +1448,11 @@ export function PerformanceDialog({
             price_ils: priceValue,
             notes: form.notes.trim(),
             payment_terms: form.paymentTerms,
+            payment_due_date:
+              form.paymentTerms === "specific_date" ? validatedPaymentDueDate : null,
+            ...(form.paymentTerms === "installments"
+              ? { payment_installments: validatedInstallments }
+              : {}),
             payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
             payment_reminder_before_enabled: form.paymentReminderBefore,
             payment_reminder_after_enabled: form.paymentReminderAfter,
@@ -1228,6 +1532,12 @@ export function PerformanceDialog({
           price_ils: priceValue,
           notes: form.notes.trim(),
           payment_terms: form.paymentTerms,
+          ...(form.paymentTerms === "specific_date"
+            ? { payment_due_date: validatedPaymentDueDate }
+            : {}),
+          ...(form.paymentTerms === "installments"
+            ? { payment_installments: validatedInstallments }
+            : {}),
           payment_reminders_enabled: form.paymentReminderBefore || form.paymentReminderAfter,
           payment_reminder_before_enabled: form.paymentReminderBefore,
           payment_reminder_after_enabled: form.paymentReminderAfter,
@@ -1337,10 +1647,43 @@ export function PerformanceDialog({
   const showPaymentTab = isEditing && activeTab === "payment";
   const reminderSubjectLabel = "האירוע";
   const isDeferredTerms = isDeferredPaymentTerms(form.paymentTerms);
+  const allowCustomDateTerms = !isRecurringSelected && !isEditingSeriesOnwards;
+  const availablePaymentTerms = allowCustomDateTerms ? PAYMENT_TERMS : RELATIVE_PAYMENT_TERMS;
+  const draftInstallmentsForPreview = useMemo(
+    () =>
+      form.paymentInstallments
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.dueDate.trim()))
+        .map((d) => ({
+          due_date: d.dueDate.trim(),
+          payment_status: d.paymentStatus ?? ("unpaid" as PaymentStatus),
+        })),
+    [form.paymentInstallments],
+  );
   const paymentDueDatePreview =
-    /^\d{4}-\d{2}-\d{2}$/.test(form.eventDate.trim())
-      ? computePaymentDueDate(form.eventDate.trim(), form.paymentTerms)
-      : null;
+    form.paymentTerms === "specific_date"
+      ? /^\d{4}-\d{2}-\d{2}$/.test(form.paymentDueDate.trim())
+        ? form.paymentDueDate.trim()
+        : null
+      : form.paymentTerms === "installments"
+        ? draftInstallmentsForPreview.length > 0
+          ? computePaymentDueDate(
+              form.eventDate.trim() || localTodayIso(),
+              "installments",
+              null,
+              draftInstallmentsForPreview,
+            )
+          : null
+        : /^\d{4}-\d{2}-\d{2}$/.test(form.eventDate.trim())
+          ? computePaymentDueDate(form.eventDate.trim(), form.paymentTerms)
+          : null;
+  const liveInstallmentsSummary = useMemo(
+    () =>
+      getInstallmentSummary(
+        { payment_terms: form.paymentTerms, payment_installments: liveInstallments },
+        localTodayIso(),
+      ),
+    [form.paymentTerms, liveInstallments],
+  );
 
   const paymentReminderControls = (
     <fieldset className="reminder-phase-group">
@@ -1377,16 +1720,19 @@ export function PerformanceDialog({
             }
           />
           <span>
-            {isDeferredTerms
-              ? "תזכורת לאחר חלוף מועד התשלום"
-              : `תזכורת יום אחרי ${reminderSubjectLabel}`}
+            {form.paymentTerms === "installments"
+              ? "תזכורת לאחר חלוף מועד כל תשלום מפוצל"
+              : isDeferredTerms
+                ? "תזכורת לאחר חלוף מועד התשלום"
+                : `תזכורת יום אחרי ${reminderSubjectLabel}`}
           </span>
         </label>
       </div>
       {isDeferredTerms && paymentDueDatePreview && (
         <span className="field-hint tabular-nums">
-          מועד תשלום לפי &quot;{PAYMENT_TERMS_LABELS[form.paymentTerms]}&quot;:{" "}
-          {fmtDateFull(paymentDueDatePreview)} — תזכורת והתראה ב״היום״ יופיעו רק אם יום התשלום חלף.
+          {form.paymentTerms === "installments"
+            ? `מועד התשלום הפתוח הקרוב: ${fmtDateFull(paymentDueDatePreview)} — תזכורת והתראה ב״היום״ יופיעו לכל חלק רק לאחר שתאריך התשלום שלו חלף.`
+            : `מועד תשלום לפי "${PAYMENT_TERMS_LABELS[form.paymentTerms]}": ${fmtDateFull(paymentDueDatePreview)} — תזכורת והתראה ב״היום״ יופיעו רק אם יום התשלום חלף.`}
         </span>
       )}
       {selectedPendingReceipt && !isEditing && (
@@ -1457,8 +1803,16 @@ export function PerformanceDialog({
                 onClick={() => setActiveTab("payment")}
               >
                 <span>תשלום ותזכורות</span>
-                <span className={`perf-tab-pay-pill ${paymentMeta.toneClass}`}>
-                  {paymentMeta.label}
+                <span
+                  className={`perf-tab-pay-pill ${
+                    liveInstallmentsSummary.isPartiallyPaid
+                      ? "pay-tone-partial"
+                      : paymentMeta.toneClass
+                  }`}
+                >
+                  {liveInstallmentsSummary.isPartiallyPaid
+                    ? `חלקי ${liveInstallmentsSummary.paidCount}/${liveInstallmentsSummary.totalCount}`
+                    : paymentMeta.label}
                 </span>
               </button>
             </div>
@@ -2027,6 +2381,7 @@ export function PerformanceDialog({
                     <div className="field-group">
                       <label htmlFor={priceInputId}>מחיר (₪)</label>
                       <input
+                        ref={priceRef}
                         id={priceInputId}
                         name="price_ils"
                         type="text"
@@ -2040,6 +2395,7 @@ export function PerformanceDialog({
                         onChange={(e) => {
                           setForm((prev) => ({ ...prev, priceIls: e.target.value }));
                           if (priceError) setPriceError(validatePrice(e.target.value));
+                          if (installmentsError) setInstallmentsError(null);
                         }}
                       />
                       {priceError && (
@@ -2055,12 +2411,26 @@ export function PerformanceDialog({
                         id={paymentTermsId}
                         name="payment_terms"
                         aria-describedby={paymentTermsHintId}
-                        value={form.paymentTerms}
+                        value={
+                          (availablePaymentTerms as readonly string[]).includes(form.paymentTerms)
+                            ? form.paymentTerms
+                            : "same_day"
+                        }
                         onChange={(e) => {
                           const nextTerms = normalizePaymentTerms(e.target.value);
+                          setPaymentDueDateError(null);
+                          setInstallmentsError(null);
                           setForm((prev) => ({
                             ...prev,
                             paymentTerms: nextTerms,
+                            paymentDueDate:
+                              nextTerms === "specific_date"
+                                ? prev.paymentDueDate || prev.eventDate.trim() || localTodayIso()
+                                : prev.paymentDueDate,
+                            paymentInstallments:
+                              nextTerms === "installments" && prev.paymentInstallments.length < 2
+                                ? createDefaultInstallmentDrafts(prev.eventDate, prev.priceIls)
+                                : prev.paymentInstallments,
                             paymentReminderBefore:
                               !isEditing && nextTerms !== "same_day"
                                 ? false
@@ -2068,18 +2438,318 @@ export function PerformanceDialog({
                           }));
                         }}
                       >
-                        {PAYMENT_TERMS.map((term) => (
+                        {availablePaymentTerms.map((term) => (
                           <option key={term} value={term}>
                             {PAYMENT_TERMS_LABELS[term]}
                           </option>
                         ))}
                       </select>
                       <span id={paymentTermsHintId} className="field-hint tabular-nums">
-                        {isDeferredTerms && paymentDueDatePreview
-                          ? `מועד תשלום: ${fmtDateFull(paymentDueDatePreview)} (התראה ב״היום״ רק אם חלף)`
-                          : "התראה ב״היום״ לאחר סיום המפגש אם טרם שולם"}
+                        {form.paymentTerms === "specific_date"
+                          ? paymentDueDatePreview
+                            ? `מועד תשלום: ${fmtDateFull(paymentDueDatePreview)} (התראה ב״היום״ רק אם חלף)`
+                            : "בחרי את התאריך המדויק לתשלום"
+                          : form.paymentTerms === "installments"
+                            ? "פיצול למספר תאריכים וסכומים — מעקב נפרד לכל תשלום"
+                            : isDeferredTerms && paymentDueDatePreview
+                              ? `מועד תשלום: ${fmtDateFull(paymentDueDatePreview)} (התראה ב״היום״ רק אם חלף)`
+                              : "התראה ב״היום״ לאחר סיום המפגש אם טרם שולם"}
                       </span>
                     </div>
+
+                    {allowCustomDateTerms && form.paymentTerms === "specific_date" && (
+                      <div className="field-group">
+                        <label htmlFor={paymentDueDateId}>תאריך תשלום *</label>
+                        <input
+                          ref={paymentDueDateRef}
+                          id={paymentDueDateId}
+                          name="payment_due_date"
+                          type="date"
+                          dir="ltr"
+                          required
+                          aria-invalid={paymentDueDateError ? "true" : undefined}
+                          aria-describedby={paymentDueDateError ? paymentDueDateErrorId : undefined}
+                          value={form.paymentDueDate}
+                          onBlur={(e) => {
+                            const v = e.target.value.trim();
+                            setPaymentDueDateError(
+                              /^\d{4}-\d{2}-\d{2}$/.test(v) ? null : "יש לבחור תאריך תקין לתשלום",
+                            );
+                          }}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setForm((prev) => ({ ...prev, paymentDueDate: nextVal }));
+                            if (paymentDueDateError && /^\d{4}-\d{2}-\d{2}$/.test(nextVal.trim())) {
+                              setPaymentDueDateError(null);
+                            }
+                          }}
+                        />
+                        {paymentDueDateError && (
+                          <span id={paymentDueDateErrorId} className="field-error" role="alert">
+                            {paymentDueDateError}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {allowCustomDateTerms && form.paymentTerms === "installments" && (() => {
+                      const parsedPrice = Number(form.priceIls.trim());
+                      const hasValidPrice =
+                        form.priceIls.trim() !== "" && Number.isFinite(parsedPrice) && parsedPrice > 0;
+                      const sumAgorot = form.paymentInstallments.reduce((acc, row) => {
+                        const n = Number(row.amountIls.trim());
+                        return row.amountIls.trim() !== "" && Number.isFinite(n) && n > 0
+                          ? acc + toAgorot(n)
+                          : acc;
+                      }, 0);
+                      const sumIls = fromAgorot(sumAgorot);
+                      const diffAgorot = hasValidPrice ? toAgorot(parsedPrice) - sumAgorot : 0;
+                      const diffIls = fromAgorot(Math.abs(diffAgorot));
+                      const matchesPrice = hasValidPrice && diffAgorot === 0 && sumAgorot > 0;
+                      const lastUnpaidIdx = [...form.paymentInstallments]
+                        .map((r, i) => ({ r, i }))
+                        .reverse()
+                        .find(({ r }) => (r.paymentStatus ?? "unpaid") === "unpaid")?.i;
+
+                      return (
+                        <fieldset
+                          ref={installmentsSectionRef}
+                          className="wide installments-editor-box"
+                          aria-describedby={installmentsError ? installmentsErrorId : undefined}
+                        >
+                          <legend>פיצול תשלומים לתאריכים</legend>
+                          <div className="installments-editor-rows">
+                            {form.paymentInstallments.map((row, idx) => {
+                              const isSettled = row.paymentStatus === "paid";
+                              const dateFieldId = `${paymentDueDateId}-inst-date-${idx}`;
+                              const amtFieldId = `${paymentDueDateId}-inst-amt-${idx}`;
+                              const labelFieldId = `${paymentDueDateId}-inst-lbl-${idx}`;
+                              return (
+                                <div key={row.key} className="installment-editor-row">
+                                  <div className="installment-row-num tabular-nums">
+                                    <span>#{idx + 1}</span>
+                                    {isSettled && (
+                                      <span
+                                        className={`perf-pay-pill ${PAYMENT_STATUS_META[row.paymentStatus!].toneClass}`}
+                                      >
+                                        {PAYMENT_STATUS_META[row.paymentStatus!].label}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="installment-row-field installment-row-date">
+                                    <label htmlFor={dateFieldId}>תאריך</label>
+                                    <input
+                                      id={dateFieldId}
+                                      name={`installment_due_date_${idx}`}
+                                      type="date"
+                                      dir="ltr"
+                                      required
+                                      value={row.dueDate}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          paymentInstallments: prev.paymentInstallments.map((it, i) =>
+                                            i === idx ? { ...it, dueDate: val } : it,
+                                          ),
+                                        }));
+                                        if (installmentsError) setInstallmentsError(null);
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="installment-row-field installment-row-amount">
+                                    <label htmlFor={amtFieldId}>סכום (₪)</label>
+                                    <input
+                                      id={amtFieldId}
+                                      name={`installment_amount_${idx}`}
+                                      type="text"
+                                      dir="ltr"
+                                      inputMode="decimal"
+                                      placeholder="500"
+                                      disabled={isSettled}
+                                      title={
+                                        isSettled
+                                          ? "כדי לשנות סכום של תשלום שסומן כשולם, בטלי תחילה את סימון התשלום בלשונית ״תשלום ותזכורות״"
+                                          : undefined
+                                      }
+                                      value={row.amountIls}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          paymentInstallments: prev.paymentInstallments.map((it, i) =>
+                                            i === idx ? { ...it, amountIls: val } : it,
+                                          ),
+                                        }));
+                                        if (installmentsError) setInstallmentsError(null);
+                                      }}
+                                    />
+                                  </div>
+                                  <div className="installment-row-field installment-row-label">
+                                    <label htmlFor={labelFieldId}>תיאור (אופציונלי)</label>
+                                    <input
+                                      id={labelFieldId}
+                                      name={`installment_label_${idx}`}
+                                      type="text"
+                                      maxLength={120}
+                                      placeholder="מקדמה / יתרה…"
+                                      value={row.label}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setForm((prev) => ({
+                                          ...prev,
+                                          paymentInstallments: prev.paymentInstallments.map((it, i) =>
+                                            i === idx ? { ...it, label: val } : it,
+                                          ),
+                                        }));
+                                      }}
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="ghost compact-btn installment-remove-btn"
+                                    disabled={form.paymentInstallments.length <= 2 || isSettled}
+                                    aria-label={`הסר תשלום #${idx + 1}`}
+                                    title={
+                                      isSettled
+                                        ? "לא ניתן למחוק תשלום שסומן כשולם"
+                                        : form.paymentInstallments.length <= 2
+                                          ? "נדרשים לפחות 2 תשלומים"
+                                          : "הסר תשלום"
+                                    }
+                                    onClick={() => {
+                                      setForm((prev) => ({
+                                        ...prev,
+                                        paymentInstallments: prev.paymentInstallments.filter(
+                                          (_, i) => i !== idx,
+                                        ),
+                                      }));
+                                      if (installmentsError) setInstallmentsError(null);
+                                    }}
+                                  >
+                                    <Icon name="trash" size={14} />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="installments-editor-footer">
+                            <button
+                              type="button"
+                              className="ghost compact-btn"
+                              disabled={form.paymentInstallments.length >= 24}
+                              onClick={() => {
+                                setForm((prev) => {
+                                  const last = prev.paymentInstallments[prev.paymentInstallments.length - 1];
+                                  const nextDate = last?.dueDate
+                                    ? shiftIsoDateDays(last.dueDate, 30)
+                                    : prev.eventDate.trim() || localTodayIso();
+                                  const remaining =
+                                    hasValidPrice && diffAgorot > 0 ? String(fromAgorot(diffAgorot)) : "";
+                                  return {
+                                    ...prev,
+                                    paymentInstallments: [
+                                      ...prev.paymentInstallments,
+                                      {
+                                        key: nextInstallmentDraftKey(),
+                                        dueDate: nextDate,
+                                        amountIls: remaining,
+                                        label: "",
+                                      },
+                                    ],
+                                  };
+                                });
+                                if (installmentsError) setInstallmentsError(null);
+                              }}
+                            >
+                              <Icon name="plus" size={14} />
+                              <span>הוסף תשלום</span>
+                            </button>
+
+                            <div
+                              className={`installments-sum-summary tabular-nums ${
+                                matchesPrice ? "is-matched" : "is-mismatch"
+                              }`}
+                            >
+                              {matchesPrice ? (
+                                <>
+                                  <Icon name="check-circle" size={14} />
+                                  <span>
+                                    סה״כ תשלומים תואם למחיר האירוע ({fmtCurrencyIls(sumIls)})
+                                  </span>
+                                </>
+                              ) : hasValidPrice ? (
+                                <>
+                                  <span>
+                                    סה״כ תשלומים: {fmtCurrencyIls(sumIls)} מתוך{" "}
+                                    {fmtCurrencyIls(parsedPrice)} (
+                                    {diffAgorot > 0
+                                      ? `חסרים ${fmtCurrencyIls(diffIls)}`
+                                      : `עודף של ${fmtCurrencyIls(diffIls)}`}
+                                    )
+                                  </span>
+                                </>
+                              ) : (
+                                <span>
+                                  סה״כ תשלומים: {fmtCurrencyIls(sumIls)} — יש להזין מחיר אירוע זהה
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {!matchesPrice && (sumAgorot > 0 || (hasValidPrice && diffAgorot > 0)) && (
+                            <div className="installments-quick-actions">
+                              {sumAgorot > 0 && (
+                                <button
+                                  type="button"
+                                  className="ghost compact-btn"
+                                  onClick={() => {
+                                    setForm((prev) => ({ ...prev, priceIls: String(sumIls) }));
+                                    setPriceError(null);
+                                    setInstallmentsError(null);
+                                  }}
+                                >
+                                  עדכן מחיר אירוע ל-{fmtCurrencyIls(sumIls)}
+                                </button>
+                              )}
+                              {hasValidPrice && diffAgorot > 0 && lastUnpaidIdx !== undefined && (
+                                <button
+                                  type="button"
+                                  className="ghost compact-btn"
+                                  onClick={() => {
+                                    setForm((prev) => ({
+                                      ...prev,
+                                      paymentInstallments: prev.paymentInstallments.map((it, i) => {
+                                        if (i !== lastUnpaidIdx) return it;
+                                        const curr = Number(it.amountIls.trim());
+                                        const baseAg =
+                                          it.amountIls.trim() !== "" && Number.isFinite(curr) && curr > 0
+                                            ? toAgorot(curr)
+                                            : 0;
+                                        return {
+                                          ...it,
+                                          amountIls: String(fromAgorot(baseAg + diffAgorot)),
+                                        };
+                                      }),
+                                    }));
+                                    setInstallmentsError(null);
+                                  }}
+                                >
+                                  השלם יתרה ({fmtCurrencyIls(diffIls)}) לתשלום #{lastUnpaidIdx + 1}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {installmentsError && (
+                            <span id={installmentsErrorId} className="field-error" role="alert">
+                              {installmentsError}
+                            </span>
+                          )}
+                        </fieldset>
+                      );
+                    })()}
 
                     <label htmlFor={locationInputId} className="wide">
                       <span>מיקום / קישור זום</span>
@@ -2250,6 +2920,11 @@ export function PerformanceDialog({
                                   setForm((prev) => ({
                                     ...prev,
                                     recurrenceMode: "weekly",
+                                    paymentTerms:
+                                      prev.paymentTerms === "specific_date" ||
+                                      prev.paymentTerms === "installments"
+                                        ? "same_day"
+                                        : prev.paymentTerms,
                                   }))
                                 }
                               />
@@ -2265,6 +2940,11 @@ export function PerformanceDialog({
                                   setForm((prev) => ({
                                     ...prev,
                                     recurrenceMode: "biweekly",
+                                    paymentTerms:
+                                      prev.paymentTerms === "specific_date" ||
+                                      prev.paymentTerms === "installments"
+                                        ? "same_day"
+                                        : prev.paymentTerms,
                                   }))
                                 }
                               />
@@ -2336,15 +3016,23 @@ export function PerformanceDialog({
                 <legend>מצב תשלום ופעולות מיידיות</legend>
                 <div className="payment-controls-wrap">
                   <div className="payment-status-line">
-                    <span className={`pay-status-pill ${paymentMeta.toneClass}`}>
-                      {paymentMeta.label}
+                    <span
+                      className={`pay-status-pill ${
+                        liveInstallmentsSummary.isPartiallyPaid
+                          ? "pay-tone-partial"
+                          : paymentMeta.toneClass
+                      }`}
+                    >
+                      {liveInstallmentsSummary.isPartiallyPaid
+                        ? `שולם חלקית (${liveInstallmentsSummary.paidCount}/${liveInstallmentsSummary.totalCount} · ${fmtCurrencyIls(liveInstallmentsSummary.paidAmountIls)} מתוך ${fmtCurrencyIls(liveInstallmentsSummary.totalAmountIls)})`
+                        : paymentMeta.label}
                       {form.paymentStatus === "paid" && PAYMENT_SOURCE_LABELS[form.paymentSource]
                         ? ` · ${PAYMENT_SOURCE_LABELS[form.paymentSource]}`
                         : ""}
                     </span>
                     <span className="perf-terms-pill tabular-nums">
                       תנאי תשלום: {PAYMENT_TERMS_LABELS[form.paymentTerms]}
-                      {isDeferredTerms && paymentDueDatePreview
+                      {isDeferredTerms && paymentDueDatePreview && form.paymentTerms !== "installments"
                         ? ` · עד ${fmtDateFull(paymentDueDatePreview)}`
                         : ""}
                     </span>
@@ -2357,6 +3045,7 @@ export function PerformanceDialog({
                       <span className="muted-inline tabular-nums">{receiptBadgeLabel}</span>
                     )}
                     {form.paymentStatus === "unpaid" &&
+                      !liveInstallmentsSummary.hasInstallments &&
                       snoozedUntil &&
                       snoozedUntil > localTodayIso() && (
                         <span className="perf-snoozed-pill tabular-nums">
@@ -2372,6 +3061,113 @@ export function PerformanceDialog({
                         </span>
                       )}
                   </div>
+
+                  {liveInstallmentsSummary.hasInstallments && liveInstallments.length > 0 && (
+                    <div className="installments-payment-list">
+                      {liveInstallments.map((inst, idx) => {
+                        const instMeta = PAYMENT_STATUS_META[inst.payment_status];
+                        const isInstBusy = installmentBusyId === inst.id || paymentBusy;
+                        const todayStr = localTodayIso();
+                        const isInstSnoozed =
+                          inst.payment_status === "unpaid" &&
+                          Boolean(inst.reminder_snoozed_until) &&
+                          inst.reminder_snoozed_until! > todayStr;
+                        const isInstOverdue =
+                          inst.payment_status === "unpaid" &&
+                          !isInstSnoozed &&
+                          todayStr > inst.due_date;
+                        const instReceipt =
+                          inst.sumit_doc_number !== null
+                            ? inst.sumit_doc_id !== null &&
+                              inst.sumit_doc_id >= MANUAL_RECEIPT_DOC_ID_BASE
+                              ? `קבלה ידנית #${inst.sumit_doc_number}`
+                              : `קבלה #${inst.sumit_doc_number}`
+                            : null;
+                        return (
+                          <div
+                            key={inst.id}
+                            className={`installment-payment-row${
+                              isInstOverdue ? " is-overdue" : ""
+                            }${inst.payment_status === "paid" ? " is-paid" : ""}`}
+                          >
+                            <div className="installment-payment-info">
+                              <span className="installment-payment-index tabular-nums">
+                                תשלום {idx + 1}/{liveInstallments.length}
+                                {inst.label ? ` · ${inst.label}` : ""}
+                              </span>
+                              <span className="installment-payment-amount tabular-nums">
+                                {fmtCurrencyIls(inst.amount_ils)}
+                              </span>
+                              <span className="installment-payment-date tabular-nums">
+                                מועד: {fmtDateFull(inst.due_date)}
+                              </span>
+                              <span
+                                className={`perf-pay-pill ${
+                                  isInstOverdue ? "pay-tone-overdue" : instMeta.toneClass
+                                }`}
+                              >
+                                {isInstOverdue
+                                  ? "באיחור"
+                                  : instMeta.label}
+                                {inst.payment_status === "paid" &&
+                                PAYMENT_SOURCE_LABELS[inst.payment_source]
+                                  ? ` · ${PAYMENT_SOURCE_LABELS[inst.payment_source]}`
+                                  : ""}
+                              </span>
+                              {inst.paid_at && (
+                                <span className="muted-inline tabular-nums">
+                                  שולם ב-{fmtDayMonth(inst.paid_at)}
+                                </span>
+                              )}
+                              {instReceipt && (
+                                <span className="muted-inline tabular-nums">{instReceipt}</span>
+                              )}
+                              {isInstSnoozed && (
+                                <span className="perf-snoozed-pill tabular-nums">
+                                  <span>נדחה עד {fmtDayMonth(inst.reminder_snoozed_until!)}</span>
+                                  <button
+                                    type="button"
+                                    className="perf-snoozed-clear"
+                                    disabled={isInstBusy}
+                                    onClick={() => void handleInstallmentSnooze(inst, null)}
+                                  >
+                                    בטל
+                                  </button>
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="installment-payment-actions">
+                              {inst.payment_status !== "paid" ? (
+                                <button
+                                  type="button"
+                                  className="ghost compact-btn"
+                                  disabled={isInstBusy}
+                                  onClick={() =>
+                                    void handleInstallmentPayment(inst, "paid", "manual")
+                                  }
+                                >
+                                  <Icon name="check-circle" size={13} />
+                                  <span>סמן כשולם</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="ghost compact-btn"
+                                  disabled={isInstBusy}
+                                  onClick={() =>
+                                    void handleInstallmentPayment(inst, "unpaid", "none")
+                                  }
+                                >
+                                  החזר לטרם שולם
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <p className="field-hint">
                     פעולות התשלום למטה מתעדכנות מיידית (ואין צורך ללחוץ על &quot;שמור שינויים&quot; עבורן).
@@ -2396,15 +3192,11 @@ export function PerformanceDialog({
                           onClick={() => void handleQuickPayment("paid", "manual")}
                         >
                           <Icon name="check-circle" size={14} />
-                          <span>סמן כשולם</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="ghost compact-btn"
-                          disabled={paymentBusy}
-                          onClick={() => void handleQuickPayment("paid", "manual_cash")}
-                        >
-                          <span>שולם במזומן</span>
+                          <span>
+                            {liveInstallmentsSummary.hasInstallments
+                              ? "סמן את כל התשלומים כשולמו"
+                              : "סמן כשולם"}
+                          </span>
                         </button>
                         {onOpenManualReceipt && (
                           <button
@@ -2417,15 +3209,6 @@ export function PerformanceDialog({
                             <span>תעד קבלה ידנית</span>
                           </button>
                         )}
-                        {form.paymentStatus === "unpaid" && (
-                          <SnoozeReminderMenu
-                            todayIso={localTodayIso()}
-                            disabled={paymentBusy}
-                            variant="dialog"
-                            menuLabel={`דחיית תזכורת ל${performance.customer_name}`}
-                            onSelect={(preset, until) => handleSnoozeReminder(until, preset)}
-                          />
-                        )}
                       </>
                     ) : (
                       <button
@@ -2434,7 +3217,9 @@ export function PerformanceDialog({
                         disabled={paymentBusy}
                         onClick={() => void handleQuickPayment("unpaid", "none")}
                       >
-                        החזר לטרם שולם
+                        {liveInstallmentsSummary.hasInstallments
+                          ? "החזר את כל התשלומים לטרם שולם"
+                          : "החזר לטרם שולם"}
                       </button>
                     )}
 

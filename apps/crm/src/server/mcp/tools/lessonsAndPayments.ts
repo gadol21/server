@@ -153,7 +153,7 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
     {
       title: "Update Event Payment Status",
       description:
-        "Mark a performance or vocal lesson as paid (manual / manual_cash / sumit / bundle), unpaid, or waived. Marking paid immediately stops payment reminders and updates the Income Google Sheet.",
+        "Mark a performance or vocal lesson as paid (manual / manual_cash / sumit / bundle) or unpaid. Marking paid immediately stops payment reminders and updates the Income Google Sheet.",
       inputSchema: updateEventPaymentInputSchema,
       annotations: {
         readOnlyHint: false,

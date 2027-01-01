@@ -18,8 +18,8 @@ import type {
 import { api, getErrorMessage } from "../api.js";
 import { fmtCurrencyIls, fmtDateFull } from "../dateUtils.js";
 import {
+  formatPaymentTermsBadge,
   isDeferredPaymentTerms,
-  PAYMENT_TERMS_LABELS,
 } from "../performanceLabels.js";
 import { useConfirm } from "./ConfirmDialog.js";
 import { CustomerCombobox } from "./CustomerCombobox.js";
@@ -410,7 +410,7 @@ function ReceiptAssignmentForm({
                           {ev.price_ils !== null ? ` · ${fmtCurrencyIls(ev.price_ils)}` : ""}
                           {isDeferredPaymentTerms(ev.payment_terms) && (
                             <span className="perf-terms-pill sumit-terms-tag">
-                              {PAYMENT_TERMS_LABELS[ev.payment_terms!]}
+                              {formatPaymentTermsBadge(ev)}
                             </span>
                           )}
                           {isFuture && <span className="sumit-future-tag">עתידי</span>}

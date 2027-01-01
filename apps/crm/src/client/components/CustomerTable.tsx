@@ -15,7 +15,9 @@ import type {
 } from "../../shared/types.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, nextContactUrgency } from "../dateUtils.js";
 import {
-  computePaymentDueDate,
+  computePerformanceDueDate,
+  getEventUnpaidAmountIls,
+  getInstallmentSummary,
   isDeferredPaymentTerms,
   PAYMENT_TERMS_LABELS,
 } from "../performanceLabels.js";
@@ -314,14 +316,27 @@ export function CustomerTable({
         const context = formatCompactContext(c, products);
         const phoneHref = contact.phone ? `tel:${contact.phone.replace(/[^\d+]/g, "")}` : undefined;
 
-        const unpaidTotalIls = unpaidLessons.reduce((sum, ev) => sum + (ev.price_ils ?? 0), 0);
-        const hasAnyUnpaidPrice = unpaidLessons.some((ev) => ev.price_ils !== null);
+        const unpaidTotalIls = unpaidLessons.reduce(
+          (sum, ev) => sum + getEventUnpaidAmountIls(ev),
+          0,
+        );
+        const hasAnyUnpaidPrice = unpaidLessons.some(
+          (ev) => ev.price_ils !== null || (ev.payment_installments?.length ?? 0) > 0,
+        );
         const singleUnpaidDeferred = Boolean(
           singleUnpaid && isDeferredPaymentTerms(singleUnpaid.payment_terms),
         );
-        const singleUnpaidDueDate = singleUnpaid
-          ? computePaymentDueDate(singleUnpaid.event_date, singleUnpaid.payment_terms)
-          : "";
+        const singleUnpaidDueDate = singleUnpaid ? computePerformanceDueDate(singleUnpaid) : "";
+        const singleUnpaidInstSummary = singleUnpaid
+          ? getInstallmentSummary(singleUnpaid, todayIso)
+          : null;
+        const singleUnpaidDisplayAmount = singleUnpaid
+          ? singleUnpaidInstSummary?.hasInstallments
+            ? singleUnpaidInstSummary.overdueAmountIls > 0
+              ? singleUnpaidInstSummary.overdueAmountIls
+              : singleUnpaidInstSummary.unpaidAmountIls
+            : singleUnpaid.price_ils
+          : null;
         const unpaidSingleDateLabel = oldestUnpaid
           ? oldestUnpaid.event_date === todayIso
             ? "היום"
@@ -333,7 +348,7 @@ export function CustomerTable({
               tone: "is-payment",
               icon: "receipt" as const,
               text: singleUnpaid
-                ? `תשלום פתוח${singleUnpaid.price_ils !== null ? ` · ${fmtCurrencyIls(singleUnpaid.price_ils)}` : ""} (${singleUnpaidDeferred ? `מועד ${fmtDayMonth(singleUnpaidDueDate)}` : unpaidSingleDateLabel})`
+                ? `תשלום פתוח${singleUnpaidDisplayAmount !== null ? ` · ${fmtCurrencyIls(singleUnpaidDisplayAmount)}` : ""} (${singleUnpaidDeferred ? `מועד ${fmtDayMonth(singleUnpaidDueDate)}` : unpaidSingleDateLabel})`
                 : `${unpaidLessons.length} תשלומים פתוחים${hasAnyUnpaidPrice ? ` · ${fmtCurrencyIls(unpaidTotalIls)}` : ""}`,
               title: singleUnpaid
                 ? `אירוע מ-${fmtDateFull(singleUnpaid.event_date)}${singleUnpaidDeferred ? ` (${PAYMENT_TERMS_LABELS[singleUnpaid.payment_terms!]})` : ""}`

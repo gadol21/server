@@ -24,6 +24,8 @@ const updatePerformanceInputSchema = z.object({
   payment_reminder_before_enabled: updatePerformanceSchema.shape.payment_reminder_before_enabled,
   payment_reminder_after_enabled: updatePerformanceSchema.shape.payment_reminder_after_enabled,
   payment_terms: updatePerformanceSchema.shape.payment_terms,
+  payment_due_date: updatePerformanceSchema.shape.payment_due_date,
+  payment_installments: updatePerformanceSchema.shape.payment_installments,
   payment_status: updatePerformanceSchema.shape.payment_status,
   payment_source: updatePerformanceSchema.shape.payment_source,
   paid_at: updatePerformanceSchema.shape.paid_at,
@@ -39,7 +41,7 @@ export const registerPerformanceTools: McpRegistrar = (server, service) => {
     {
       title: "List Performances & Vocal Lessons",
       description:
-        "List scheduled, completed, or canceled performances and vocal lessons ordered chronologically, optionally filtered by date range (from/to YYYY-MM-DD), customer_id, status, event_kind ('performance' | 'lesson'), or payment_status ('unpaid' | 'paid' | 'waived').",
+        "List scheduled, completed, or canceled performances and vocal lessons ordered chronologically, optionally filtered by date range (from/to YYYY-MM-DD), customer_id, status, event_kind ('performance' | 'lesson'), or payment_status ('unpaid' | 'paid').",
       inputSchema: listPerformancesQuerySchema,
       annotations: {
         readOnlyHint: true,

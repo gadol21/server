@@ -281,12 +281,7 @@ export function buildCalendarEventInput(
     customerOrg && customerOrg !== customerName ? `${customerName} (${customerOrg})` : customerName;
   const summary = customerLabel ? `${baseTitle} – ${customerLabel}` : baseTitle;
 
-  const paymentStatusLabel =
-    performance.payment_status === "paid"
-      ? "שולם"
-      : performance.payment_status === "waived"
-        ? "פטור"
-        : "לא שולם";
+  const paymentStatusLabel = performance.payment_status === "paid" ? "שולם" : "לא שולם";
 
   const lines: string[] = [
     `שירות: ${baseTitle}`,

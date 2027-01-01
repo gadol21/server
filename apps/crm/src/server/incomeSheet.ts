@@ -40,6 +40,8 @@ export interface SheetRowLocator {
   customer: string;
   date: string; // D.M.YY
   title?: string | null;
+  /** When true and title is provided, require an exact Col H match (used for split installments). */
+  strictTitle?: boolean;
 }
 
 export interface SheetUnpaidRowInput {
@@ -125,6 +127,19 @@ export function buildSheetRowDescriptor(
     title,
     amount: performance.price_ils,
   };
+}
+
+export function buildInstallmentSheetTitle(
+  baseTitle: string,
+  inst: { label?: string | null },
+  index: number,
+  total: number,
+): string {
+  const label = (inst.label ?? "").trim();
+  const suffix = label
+    ? `(תשלום ${index + 1}/${total} – ${label})`
+    : `(תשלום ${index + 1}/${total})`;
+  return `${baseTitle} ${suffix}`.trim();
 }
 
 /**
@@ -220,7 +235,7 @@ export interface FindDynamicRowOptions {
  */
 export function findDynamicRowIndex(
   rows: ReadonlyArray<ReadonlyArray<unknown>>,
-  locator: Pick<SheetRowLocator, "customer" | "date" | "title">,
+  locator: Pick<SheetRowLocator, "customer" | "date" | "title" | "strictTitle">,
   excludeIndices: ReadonlySet<number> = new Set(),
   opts: FindDynamicRowOptions = {},
 ): number {
@@ -247,6 +262,9 @@ export function findDynamicRowIndex(
     const colCustomer = normCell(r[1]);
     const colDate = normalizeSheetDateCell(r[8]);
     if (colCustomer === targetCustomer && colDate === targetDate) {
+      if (locator.strictTitle && targetTitle && normCell(r[7]) !== targetTitle) {
+        continue;
+      }
       candidates.push(i);
     }
   }
@@ -1283,9 +1301,11 @@ export class GoogleIncomeSheetClient implements IncomeSheetClient {
       const candidates =
         exactTitleCandidates.length > 0
           ? exactTitleCandidates
-          : byReceivedCustomerDate.length === 1
-            ? byReceivedCustomerDate
-            : [];
+          : locator.strictTitle && targetTitle
+            ? []
+            : byReceivedCustomerDate.length === 1
+              ? byReceivedCustomerDate
+              : [];
 
       if (candidates.length === 0) return false;
       if (!targetTitle && candidates.length > 1) return false;

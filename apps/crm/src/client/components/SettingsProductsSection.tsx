@@ -13,7 +13,7 @@ import {
   productTracksMissingNextEvent,
   productUsesPrepaidCredits,
 } from "../../shared/productCapabilities.js";
-import { PAYMENT_TERMS, type PaymentTerms, type ProductConfig } from "../../shared/types.js";
+import { RELATIVE_PAYMENT_TERMS, type PaymentTerms, type ProductConfig } from "../../shared/types.js";
 import { Icon } from "./Icon.js";
 import {
   insertTokenAtSelection,
@@ -483,7 +483,7 @@ export function SettingsProductsSection({
                             }))
                           }
                         >
-                          {PAYMENT_TERMS.map((term) => (
+                          {RELATIVE_PAYMENT_TERMS.map((term) => (
                             <option key={term} value={term}>
                               {PAYMENT_TERMS_LABELS[term]}
                             </option>

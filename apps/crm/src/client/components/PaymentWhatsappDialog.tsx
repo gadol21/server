@@ -177,6 +177,9 @@ export function PaymentWhatsappDialog({
         phaseLabel,
         item.event_title,
         `${fmtDayMonth(item.event_date)}${item.event_time ? ` ${item.event_time}` : ""}`,
+        item.installment_id
+          ? `תשלום ${item.installment_index}/${item.installment_count}${item.installment_label ? ` (${item.installment_label})` : ""}`
+          : "",
         item.price_ils !== null ? fmtCurrencyIls(item.price_ils) : "",
       ].filter(Boolean);
       setPreview({
@@ -224,7 +227,7 @@ export function PaymentWhatsappDialog({
   const selectedBalanceTotal = useMemo(() => {
     if (target?.mode !== "balance_request") return 0;
     return target.balance.events.reduce(
-      (sum, ev) => (selectedEventIds.has(ev.performance.id) ? sum + (ev.performance.price_ils ?? 0) : sum),
+      (sum, ev) => (selectedEventIds.has(ev.performance.id) ? sum + ev.unpaidAmount : sum),
       0,
     );
   }, [selectedEventIds, target]);
@@ -254,6 +257,9 @@ export function PaymentWhatsappDialog({
       } else if (target.mode === "payment_reminder") {
         await api("POST", `/api/payment-reminders/${target.reminder.performance_id}/sent`, {
           phase: target.reminder.phase,
+          ...(target.reminder.installment_id
+            ? { installment_id: target.reminder.installment_id }
+            : {}),
         });
         toast(`תזכורת התשלום ל${preview.customerName} נפתחה בוואטסאפ`, "success");
       } else {

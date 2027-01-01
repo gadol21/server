@@ -4598,10 +4598,222 @@ dialog.drawer-dialog::backdrop {
   color: var(--ok-ink);
   border: 1px solid var(--ok-border);
 }
-.pay-tone-waived {
-  background: var(--surface-subtle);
-  color: var(--muted);
+.pay-tone-partial {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line-soft));
+}
+.pay-tone-overdue {
+  background: color-mix(in srgb, var(--danger) 12%, var(--card));
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line-soft));
+}
+
+/* Split payment installments editor & schedule */
+.installments-editor-box {
+  margin: 0;
+  padding: 12px 14px;
   border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 10px;
+}
+.installments-editor-box > legend {
+  padding-inline: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.installments-editor-rows {
+  display: grid;
+  gap: 8px;
+}
+.installment-editor-row {
+  display: grid;
+  grid-template-columns: auto minmax(135px, 1fr) minmax(95px, 120px) minmax(110px, 1.1fr) auto;
+  gap: 8px;
+  align-items: end;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+}
+.installment-row-num {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 34px;
+  padding-block-end: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.installment-row-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.installment-row-field > label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.installment-row-field > input {
+  width: 100%;
+  min-height: 40px;
+}
+.installment-remove-btn {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.installments-editor-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.installments-sum-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.installments-sum-summary.is-matched {
+  color: var(--ok-ink);
+}
+.installments-sum-summary.is-mismatch {
+  color: var(--warn-ink);
+}
+.installments-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.installments-payment-list {
+  display: grid;
+  gap: 8px;
+  margin-block: 4px;
+}
+.installment-payment-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--line-soft);
+}
+.installment-payment-row.is-overdue {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line-soft));
+}
+.installment-payment-row.is-paid {
+  background: color-mix(in srgb, var(--ok-bg) 35%, var(--card));
+}
+.installment-payment-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.installment-payment-index {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.installment-payment-amount {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.installment-payment-date {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.installment-payment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 680px) {
+  .installments-editor-box {
+    padding: 10px;
+    gap: 8px;
+  }
+  .installment-editor-row {
+    grid-template-columns: minmax(156px, 1.55fr) minmax(88px, 1fr);
+    align-items: stretch;
+    gap: 6px 8px;
+    padding: 8px 10px;
+  }
+  .installment-row-num {
+    grid-column: 1;
+    grid-row: 1;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+    padding-block-end: 0;
+  }
+  .installment-remove-btn {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: center;
+    min-height: 36px;
+    min-width: 36px;
+  }
+  .installment-row-date {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .installment-row-amount {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .installment-row-label {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+}
+@media (max-width: 360px) {
+  .installment-editor-row {
+    grid-template-columns: 1fr;
+  }
+  .installment-row-num {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .installment-remove-btn {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .installment-row-date {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .installment-row-amount {
+    grid-column: 1;
+    grid-row: 3;
+  }
+  .installment-row-label {
+    grid-column: 1;
+    grid-row: 4;
+  }
 }
 .perf-ev-paid-mark {
   display: inline-flex;
@@ -4718,6 +4930,8 @@ dialog.drawer-dialog::backdrop {
   font-size: 11px;
   font-weight: 700;
   margin-inline-start: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .perf-credits-hint {
   display: inline-flex;
@@ -5663,6 +5877,17 @@ dialog.drawer-dialog::backdrop {
   }
   .perf-dlg-tabs-bar {
     padding: 10px 14px;
+  }
+  .perf-dlg-tabs-bar .seg-tab {
+    padding: 6px 8px;
+    gap: 5px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .perf-dlg-tabs-bar .perf-tab-pay-pill {
+    margin-inline-start: 2px;
+    padding: 1px 6px;
+    font-size: 10.5px;
   }
 }
 

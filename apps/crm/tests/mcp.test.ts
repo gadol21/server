@@ -1261,10 +1261,18 @@ class InMemoryCrmStore implements CrmStorePort {
     return max;
   }
 
+  async setCustomerSumitId(customerId: number, sumitCustomerId: number | null): Promise<void> {
+    const existing = this.customers.get(customerId);
+    if (existing) {
+      this.customers.set(customerId, { ...existing, sumit_customer_id: sumitCustomerId });
+    }
+  }
+
   async insertSumitReceipt(data: {
     doc_id: number;
     doc_number: number | null;
     doc_date: string;
+    payment_date?: string | null;
     customer_name: string;
     customer_phone: string | null;
     customer_email: string | null;
@@ -1287,10 +1295,13 @@ class InMemoryCrmStore implements CrmStorePort {
     sheet_row_customer?: string | null;
     sheet_row_date?: string | null;
     sheet_row_title?: string | null;
+    document_download_url?: string | null;
+    document_payment_url?: string | null;
     resolved_at: string | null;
   }): Promise<SumitReceiptRecord> {
     const rec: SumitReceiptRecord = {
       ...data,
+      payment_date: data.payment_date ?? null,
       source: data.source ?? (data.doc_id >= MANUAL_RECEIPT_DOC_ID_BASE ? "manual" : "sumit"),
       payment_method: data.payment_method ?? null,
       created_at: nowIso(this.tz),
@@ -1423,7 +1434,10 @@ function parseToolJson<T>(result: { content?: unknown; isError?: boolean }): T {
 
 function createTestHarness(
   extraRegistrars?: readonly McpRegistrar[],
-  opts?: { sumitSync?: { budgetInternalUrl: string; internalSecret: string } },
+  opts?: {
+    sumitSync?: { budgetInternalUrl: string; internalSecret: string };
+    incomeSheet?: import("../src/server/incomeSheet.js").IncomeSheetClient;
+  },
 ) {
   const store = new InMemoryCrmStore();
   let followupRuns = 0;
@@ -1437,6 +1451,7 @@ function createTestHarness(
     smtp: SIMULATED_SMTP,
     scheduler,
     ...(opts?.sumitSync ? { sumitSync: opts.sumitSync } : {}),
+    ...(opts?.incomeSheet ? { incomeSheet: opts.incomeSheet } : {}),
   });
   const mcpHandler = createCrmMcpHandler(
     service,
@@ -1496,11 +1511,13 @@ describe("CRM MCP server", () => {
         "get_customer_messages",
         "get_customer_timeline",
         "issue_sumit_document",
+        "link_sumit_customer",
         "list_customers",
         "list_notifications",
         "list_payment_reminders",
         "list_performances",
         "list_recurring_lesson_series",
+        "list_sumit_customers",
         "list_sumit_products",
         "list_sumit_receipts",
         "mark_notifications_read",
@@ -2513,10 +2530,63 @@ describe("CRM MCP server", () => {
     }
   });
 
-  it("supports two-step preview_sumit_document -> issue_sumit_document (payment request + receipt closing it) via MCP", async () => {
+  it("supports two-step preview_sumit_document -> issue_sumit_document with customer dedup guard and cross-year payment_date -> Income Sheet tab via MCP", async () => {
     const gatewayCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const appendedPaidRows: Array<{ tab: string; receivedText: string; grossAmount: number | null }> =
+      [];
+    const fakeSheet = {
+      enabled: true,
+      async ensureTab() {},
+      async appendUnpaidRow() {},
+      async appendPaidRow(row: { tab: string; receivedText: string; grossAmount: number | null }) {
+        appendedPaidRows.push({
+          tab: row.tab,
+          receivedText: row.receivedText,
+          grossAmount: row.grossAmount,
+        });
+      },
+      async updateUnpaidRow() {
+        return true;
+      },
+      async updatePaidRow() {
+        return true;
+      },
+      async setPaymentRequestIssued() {
+        return true;
+      },
+      async markRowPaid() {
+        return false;
+      },
+      async revertRowToUnpaid() {
+        return true;
+      },
+      async deleteMatchingRows() {
+        return 0;
+      },
+    };
+
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      if (url.includes("/api/internal/sumit/customers")) {
+        return new Response(
+          JSON.stringify({
+            configured: true,
+            calls_this_month: 1,
+            monthly_limit: 240,
+            updated_at: "2027-01-02T08:00:00Z",
+            customers: [
+              {
+                id: 777001,
+                name: "גן אילן רמת גן",
+                email: "gan@example.com",
+                phone: "054-6694755",
+                company_number: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       if (url.includes("/api/internal/sumit/documents")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         gatewayCalls.push({ url, body });
@@ -2529,7 +2599,7 @@ describe("CRM MCP server", () => {
             customer_id: 777001,
             document_download_url: `https://app.sumit.co.il/download/${isPr ? "pr" : "rcpt"}`,
             document_payment_url: isPr ? "https://app.sumit.co.il/pay/pr" : null,
-            calls_this_month: gatewayCalls.length,
+            calls_this_month: gatewayCalls.length + 1,
             monthly_limit: 240,
             budget_imported: !isPr,
             budget_held: false,
@@ -2553,6 +2623,7 @@ describe("CRM MCP server", () => {
 
     const harness = createTestHarness(undefined, {
       sumitSync: { budgetInternalUrl: "http://budget.internal:3000", internalSecret: "sec" },
+      incomeSheet: fakeSheet as unknown as import("../src/server/incomeSheet.js").IncomeSheetClient,
     });
     const client = await harness.connectClient();
     try {
@@ -2561,6 +2632,13 @@ describe("CRM MCP server", () => {
       );
       expect(productsList.configured).toBe(true);
       expect(productsList.products[0]?.name).toBe("הופעה בגנים");
+
+      const customersList = parseToolJson<{
+        configured: boolean;
+        customers: Array<{ id: number; name: string }>;
+      }>(await client.callTool({ name: "list_sumit_customers", arguments: {} }));
+      expect(customersList.configured).toBe(true);
+      expect(customersList.customers[0]?.id).toBe(777001);
 
       const created = parseToolJson<{ customer: Customer }>(
         await client.callTool({
@@ -2597,11 +2675,15 @@ describe("CRM MCP server", () => {
         }),
       );
 
-      // Step 1: Preview monthly payment request by month filter ("השיעורים של חודש שעבר")
-      const prPreview = parseToolJson<{
+      // Step 1: Preview detects existing Sumit customer with a different name ("גן אילן רמת גן")
+      const unlinkedPreview = parseToolJson<{
         preview_token: string;
         total_ils: number;
         lines: Array<{ description: string; unit_price_ils: number }>;
+        sumit_link: {
+          status: string;
+          suggested_matches: Array<{ customer: { id: number; name: string } }>;
+        };
         delivery: { send_email: boolean; prepare_whatsapp: boolean };
       }>(
         await client.callTool({
@@ -2613,10 +2695,51 @@ describe("CRM MCP server", () => {
           },
         }),
       );
-      expect(prPreview.total_ils).toBe(600);
-      expect(prPreview.lines).toHaveLength(2);
-      expect(prPreview.delivery.send_email).toBe(true);
-      expect(prPreview.delivery.prepare_whatsapp).toBe(true);
+      expect(unlinkedPreview.total_ils).toBe(600);
+      expect(unlinkedPreview.lines).toHaveLength(2);
+      expect(unlinkedPreview.sumit_link.status).toBe("suggested_match");
+      expect(unlinkedPreview.sumit_link.suggested_matches[0]?.customer.id).toBe(777001);
+
+      // Issuing while unlinked with a suggested match is blocked (409) to prevent duplicate customer
+      const dupBlocked = await client.callTool({
+        name: "issue_sumit_document",
+        arguments: {
+          document_type: "payment_request",
+          customer_id: created.customer.id,
+          month: "2026-10",
+          preview_token: unlinkedPreview.preview_token,
+        },
+      });
+      expect(dupBlocked.isError).toBe(true);
+      expect(gatewayCalls).toHaveLength(0);
+
+      // Link CRM customer explicitly to existing Sumit customer #777001
+      const linked = parseToolJson<{ customer: Customer }>(
+        await client.callTool({
+          name: "link_sumit_customer",
+          arguments: {
+            customer_id: created.customer.id,
+            sumit_customer_id: 777001,
+          },
+        }),
+      );
+      expect(linked.customer.sumit_customer_id).toBe(777001);
+
+      // Re-preview after linking
+      const prPreview = parseToolJson<{
+        preview_token: string;
+        sumit_link: { status: string };
+      }>(
+        await client.callTool({
+          name: "preview_sumit_document",
+          arguments: {
+            document_type: "payment_request",
+            customer_id: created.customer.id,
+            month: "2026-10",
+          },
+        }),
+      );
+      expect(prPreview.sumit_link.status).toBe("linked");
 
       // Rejects issue without matching preview_token
       const badIssue = await client.callTool({
@@ -2631,7 +2754,7 @@ describe("CRM MCP server", () => {
       expect(badIssue.isError).toBe(true);
       expect(gatewayCalls).toHaveLength(0);
 
-      // Step 2: Issue payment request with valid preview_token
+      // Step 2: Issue payment request with valid preview_token -> uses exact Sumit CustomerID (SearchMode: 1)
       const prIssued = parseToolJson<{
         doc_id: number;
         doc_number: number | null;
@@ -2657,6 +2780,11 @@ describe("CRM MCP server", () => {
       expect(prIssued.whatsapp.url).toContain("https://wa.me/972546694755");
       expect(gatewayCalls).toHaveLength(1);
       expect(gatewayCalls[0]!.body.doc_type).toBe(13);
+      const prDetails = (gatewayCalls[0]!.body.payload as Record<string, unknown>).Details as Record<
+        string,
+        unknown
+      >;
+      expect(prDetails.Customer).toEqual({ ID: 777001, SearchMode: 1 });
 
       // Verify both lessons are marked with payment_request_doc_id = 88001
       const afterPr1 = await harness.store.getPerformance(l1.performance.id);
@@ -2664,9 +2792,13 @@ describe("CRM MCP server", () => {
       expect(afterPr1.payment_request_doc_id).toBe(88001);
       expect(afterPr2.payment_request_doc_id).toBe(88001);
 
-      // Step 3: Preview & issue VAT-exempt receipt (Type=1) — auto-links OriginalDocumentID=88001
+      // Step 3: Preview & issue VAT-exempt receipt (Type=1) with cross-year payment_date ("2026-12-31")
+      // Document issue date stays TODAY, while Sumit payment DueDate, budget-tracking date,
+      // CRM paid_at, and Income Sheet tab ("2026") + Col A ("31/12/2026") all use payment_date!
       const rcptPreview = parseToolJson<{
         preview_token: string;
+        document_date: string;
+        payment_date: string | null;
         original_document_id: number | null;
         total_ils: number;
       }>(
@@ -2677,15 +2809,20 @@ describe("CRM MCP server", () => {
             customer_id: created.customer.id,
             month: "2026-10",
             payment_method: "bank_transfer",
+            payment_date: "2026-12-31",
           },
         }),
       );
       expect(rcptPreview.original_document_id).toBe(88001);
+      expect(rcptPreview.payment_date).toBe("2026-12-31");
+      expect(rcptPreview.document_date).not.toBe("2026-12-31");
       expect(rcptPreview.total_ils).toBe(600);
 
       const rcptIssued = parseToolJson<{
         doc_id: number;
         doc_number: number | null;
+        document_date: string;
+        payment_date: string | null;
         budget_imported: boolean;
       }>(
         await client.callTool({
@@ -2695,25 +2832,42 @@ describe("CRM MCP server", () => {
             customer_id: created.customer.id,
             month: "2026-10",
             payment_method: "bank_transfer",
+            payment_date: "2026-12-31",
             preview_token: rcptPreview.preview_token,
           },
         }),
       );
       expect(rcptIssued.doc_id).toBe(88002);
       expect(rcptIssued.doc_number).toBe(40012);
+      expect(rcptIssued.payment_date).toBe("2026-12-31");
       expect(rcptIssued.budget_imported).toBe(true);
       expect(gatewayCalls).toHaveLength(2);
       expect(gatewayCalls[1]!.body.doc_type).toBe(1);
-      expect((gatewayCalls[1]!.body.payload as Record<string, unknown>).OriginalDocumentID).toBe(
-        88001,
-      );
+      expect(gatewayCalls[1]!.body.date).toBe("2026-12-31");
+      const rcptPayload = gatewayCalls[1]!.body.payload as Record<string, unknown>;
+      expect(rcptPayload.OriginalDocumentID).toBe(88001);
+      expect((rcptPayload.Details as Record<string, unknown>).Date).toBe(rcptPreview.document_date);
+      expect(rcptPayload.Payments).toEqual([
+        {
+          Amount: 600,
+          Type: 3,
+          Details_BankTransfer: { DueDate: "2026-12-31" },
+        },
+      ]);
 
-      // Both lessons are now marked paid by Sumit doc 88002
+      // Income Sheet received 1 consolidated row in tab "2026" (payment year) with Col A = "31.12.26"
+      expect(appendedPaidRows).toEqual([
+        { tab: "2026", receivedText: "31.12.26", grossAmount: 600 },
+      ]);
+
+      // Both lessons are marked paid with paid_at = payment_date ("2026-12-31")
       const paid1 = await harness.store.getPerformance(l1.performance.id);
       const paid2 = await harness.store.getPerformance(l2.performance.id);
       expect(paid1.payment_status).toBe("paid");
+      expect(paid1.paid_at).toBe("2026-12-31");
       expect(paid1.sumit_doc_id).toBe(88002);
       expect(paid2.payment_status).toBe("paid");
+      expect(paid2.paid_at).toBe("2026-12-31");
       expect(paid2.sumit_doc_id).toBe(88002);
     } finally {
       fetchSpy.mockRestore();

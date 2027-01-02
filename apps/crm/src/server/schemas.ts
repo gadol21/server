@@ -1150,12 +1150,14 @@ export const previewSumitDocumentSchema = z.object({
     .optional()
     .default("per_event")
     .describe("PDF line layout: 'per_event' (default: one line per lesson/performance with its date) or 'consolidated' (single combined line)."),
-  document_date: z
+  payment_date: z
     .preprocess(
       (v) => (v === "" || v === null ? undefined : typeof v === "string" ? v.trim() : v),
-      z.string().refine((s) => isValidIsoDate(s), "תאריך מסמך לא תקין (YYYY-MM-DD)").optional(),
+      z.string().refine((s) => isValidIsoDate(s), "תאריך תשלום לא תקין (YYYY-MM-DD)").optional(),
     )
-    .describe("Optional document date (YYYY-MM-DD; defaults to today in Israel time)."),
+    .describe(
+      "Actual payment date (YYYY-MM-DD) for receipts; defaults to today. Document issue date is always today, while payment_date drives the Sumit payment record, Income Sheet first column, and year tab.",
+    ),
   due_date: nullableIsoDateSchema
     .optional()
     .describe("Optional payment due date (YYYY-MM-DD) for payment requests."),
@@ -1198,6 +1200,17 @@ export const previewSumitDocumentSchema = z.object({
     .max(64, "מספר ח.פ./ע.מ. ארוך מדי")
     .optional()
     .describe("Optional Israeli ID / company number override for the Sumit document."),
+  sumit_customer_id: z
+    .preprocess(
+      (v) => (v === "" || v === undefined ? undefined : v === null ? null : v),
+      z.coerce.number().int().positive("מזהה לקוח Sumit לא תקין").nullable().optional(),
+    )
+    .describe("Optional existing Sumit customer ID to link to this CRM customer before issuing (prevents duplicate Sumit customers)."),
+  create_new_sumit_customer: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Set true to explicitly create a new customer in Sumit even when similar existing Sumit customers were detected."),
   as_draft: z
     .boolean()
     .optional()
@@ -1221,5 +1234,12 @@ export const issueSumitDocumentSchema = previewSumitDocumentSchema.extend({
     .max(100)
     .optional()
     .describe("Optional custom line items overriding the auto-generated lines."),
+});
+
+export const linkSumitCustomerSchema = z.object({
+  sumit_customer_id: z.preprocess(
+    (v) => (v === "" || v === null || v === undefined ? null : v),
+    z.coerce.number().int().positive("מזהה לקוח Sumit לא תקין").nullable(),
+  ),
 });
 

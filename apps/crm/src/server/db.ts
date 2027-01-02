@@ -329,6 +329,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     doc_id BIGINT PRIMARY KEY,
     doc_number BIGINT NULL,
     doc_date VARCHAR(20) NOT NULL,
+    payment_date VARCHAR(20) NULL,
     customer_name VARCHAR(255) NOT NULL DEFAULT '',
     customer_phone VARCHAR(100) NULL,
     customer_email VARCHAR(255) NULL,
@@ -739,6 +740,7 @@ interface SumitReceiptRow extends RowDataPacket {
   doc_id: number;
   doc_number: number | null;
   doc_date: string;
+  payment_date?: string | null;
   customer_name: string;
   customer_phone: string | null;
   customer_email: string | null;
@@ -1191,6 +1193,7 @@ function rowToSumitReceipt(row: SumitReceiptRow): SumitReceiptRecord {
     doc_id: Number(row.doc_id),
     doc_number: row.doc_number === null ? null : Number(row.doc_number),
     doc_date: row.doc_date,
+    payment_date: row.payment_date ?? null,
     customer_name: row.customer_name ?? "",
     customer_phone: row.customer_phone ?? null,
     customer_email: row.customer_email ?? null,
@@ -1499,6 +1502,7 @@ export interface SumitReceiptInsertData {
   doc_id: number;
   doc_number: number | null;
   doc_date: string;
+  payment_date?: string | null;
   customer_name: string;
   customer_phone: string | null;
   customer_email: string | null;
@@ -1967,6 +1971,7 @@ export class CrmStore {
       ["sheet_row_title", "ALTER TABLE sumit_receipts ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
       ["document_download_url", "ALTER TABLE sumit_receipts ADD COLUMN document_download_url TEXT NULL"],
       ["document_payment_url", "ALTER TABLE sumit_receipts ADD COLUMN document_payment_url TEXT NULL"],
+      ["payment_date", "ALTER TABLE sumit_receipts ADD COLUMN payment_date VARCHAR(20) NULL"],
     ]);
   }
 
@@ -5261,7 +5266,7 @@ export class CrmStore {
 
   async setCustomerSumitId(
     customerId: number,
-    sumitCustomerId: number,
+    sumitCustomerId: number | null,
     conn?: PoolConnection,
   ): Promise<void> {
     const q = conn ?? this.pool;
@@ -5278,16 +5283,17 @@ export class CrmStore {
     const paymentMethod: ManualPaymentMethod | null = data.payment_method ?? null;
     await q.execute(
       `INSERT INTO sumit_receipts
-        (doc_id, doc_number, doc_date, customer_name, customer_phone, customer_email, description,
+        (doc_id, doc_number, doc_date, payment_date, customer_name, customer_phone, customer_email, description,
          total_agorot, doc_type, is_credit, items_json, source, payment_method, status, matched_customer_id,
          matched_performance_ids_json, ai_suggestion_json, resolution_note, resolution_action,
          bundle_lesson_count, sheet_synced_at, sheet_row_tab, sheet_row_customer, sheet_row_date,
          sheet_row_title, document_download_url, document_payment_url, created_at, resolved_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.doc_id,
         data.doc_number,
         data.doc_date,
+        data.payment_date ?? null,
         data.customer_name,
         data.customer_phone,
         data.customer_email,

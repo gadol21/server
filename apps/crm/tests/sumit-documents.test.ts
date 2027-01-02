@@ -8,6 +8,7 @@ import {
   buildSumitDocumentWhatsappMessage,
   buildSumitPaymentObject,
   computeSumitPreviewToken,
+  findSumitCustomerMatches,
   inferOriginalPaymentRequest,
 } from "../src/server/sumitDocumentBuilder.js";
 import type { Customer, Performance, RuntimeConfig } from "../src/shared/types.js";
@@ -253,7 +254,10 @@ describe("sumitDocumentBuilder", () => {
       customer_id: 10,
       performance_ids: [2, 1],
       total_ils: 600,
-      document_date: "2026-11-01",
+      document_date: "2027-01-02",
+      payment_date: null,
+      sumit_customer_id: null,
+      create_new_sumit_customer: false,
       as_draft: false,
     });
     const t2 = computeSumitPreviewToken({
@@ -261,9 +265,91 @@ describe("sumitDocumentBuilder", () => {
       customer_id: 10,
       performance_ids: [1, 2],
       total_ils: 600,
-      document_date: "2026-11-01",
+      document_date: "2027-01-02",
+      payment_date: null,
+      sumit_customer_id: null,
+      create_new_sumit_customer: false,
       as_draft: false,
     });
     expect(t1).toBe(t2);
+  });
+
+  it("keeps document_date on Details.Date while sending separate payment_date on Sumit Payments", () => {
+    const customer = buildBillingCustomer(makeCustomer({ sumit_customer_id: 444 }));
+    const payload = buildSumitCreatePayload({
+      document_type: "receipt",
+      document_date: "2027-01-02",
+      payment_date: "2026-12-31",
+      due_date: null,
+      description: "הופעות דצמבר 2026",
+      payment_request_text: "",
+      as_draft: false,
+      customer,
+      customer_create_mode: "linked",
+      lines: [{ item_name: "הופעה בגנים", description: "10/12/2026", quantity: 1, unit_price_ils: 300 }],
+      total_ils: 300,
+      original_document_id: null,
+      payment_method: "bank_transfer",
+      payment_reference: "TX-9",
+      send_email: false,
+      email_address: "",
+    });
+    const details = payload.Details as Record<string, unknown>;
+    expect(details.Date).toBe("2027-01-02");
+    expect(payload.Payments).toEqual([
+      {
+        Amount: 300,
+        Type: 3,
+        Details_BankTransfer: { Reference: "TX-9", DueDate: "2026-12-31" },
+      },
+    ]);
+
+    const digital = buildSumitPaymentObject(300, "bit_paybox", "", "2026-12-31", "2027-01-02");
+    expect(digital).toEqual({
+      Amount: 300,
+      Type: 6,
+      Details_Digital: { Description: "Bit / PayBox (31/12/2026)" },
+    });
+  });
+
+  it("finds existing Sumit customer matches even when names differ across systems", () => {
+    const crmCustomer = makeCustomer({
+      full_name: "אילנה לוי",
+      organization: "גן אילן",
+      phone: "054-6694755",
+      email: "gan@example.com",
+      id_number: "512345678",
+    });
+    const billing = buildBillingCustomer(crmCustomer);
+    const sumitList = [
+      {
+        id: 100,
+        name: "לקוח אחר לגמרי",
+        phone: "050-0000000",
+        email: "other@example.com",
+        company_number: null,
+      },
+      {
+        id: 200,
+        name: "גן אילן רמת גן",
+        phone: "+972-54-6694755",
+        email: null,
+        company_number: null,
+      },
+      {
+        id: 300,
+        name: "עמותת אילן בע״מ",
+        phone: null,
+        email: "gan@example.com",
+        company_number: "512345678",
+      },
+    ];
+
+    const matches = findSumitCustomerMatches(crmCustomer, billing, sumitList);
+    expect(matches.map((m) => m.customer.id)).toEqual([300, 200]);
+    expect(matches[0]!.reasons).toContain("ח.פ. / ת.ז. זהה");
+    expect(matches[0]!.reasons).toContain("אימייל זהה");
+    expect(matches[1]!.reasons).toContain("טלפון זהה");
+    expect(matches[1]!.reasons).toContain("שם דומה");
   });
 });

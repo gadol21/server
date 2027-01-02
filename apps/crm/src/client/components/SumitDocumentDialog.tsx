@@ -3,6 +3,8 @@ import type {
   AppConfigProductSummary,
   Customer,
   Performance,
+  SumitCustomerSummary,
+  SumitCustomersResponse,
   SumitDocumentIssueResponse,
   SumitDocumentPreviewResponse,
   SumitIssueDocumentType,
@@ -56,7 +58,7 @@ export function SumitDocumentDialog({
   const [documentType, setDocumentType] = useState<SumitIssueDocumentType>("payment_request");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [lineMode, setLineMode] = useState<SumitLineMode>("per_event");
-  const [documentDate, setDocumentDate] = useState(localTodayIso());
+  const [paymentDate, setPaymentDate] = useState(localTodayIso());
   const [dueDate, setDueDate] = useState("");
   const [description, setDescription] = useState("");
   const [descriptionTouched, setDescriptionTouched] = useState(false);
@@ -65,6 +67,12 @@ export function SumitDocumentDialog({
   const [paymentReference, setPaymentReference] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [customerIdNumber, setCustomerIdNumber] = useState("");
+  const [selectedSumitCustomerId, setSelectedSumitCustomerId] = useState<number | null>(null);
+  const [createNewSumitCustomer, setCreateNewSumitCustomer] = useState(false);
+  const [editingSumitLink, setEditingSumitLink] = useState(false);
+  const [sumitCustomers, setSumitCustomers] = useState<SumitCustomerSummary[]>([]);
+  const [sumitCustomerQuery, setSumitCustomerQuery] = useState("");
+  const [refreshingCustomers, setRefreshingCustomers] = useState(false);
   const [sendEmail, setSendEmail] = useState(true);
   const [emailAddress, setEmailAddress] = useState("");
   const [prepareWhatsapp, setPrepareWhatsapp] = useState(true);
@@ -110,6 +118,29 @@ export function SumitDocumentDialog({
     );
   }, [performances, target]);
 
+  const loadSumitCustomers = useCallback(
+    async (refresh: boolean) => {
+      if (refresh) setRefreshingCustomers(true);
+      try {
+        const res = await api<SumitCustomersResponse>(
+          "GET",
+          `/api/sumit/customers${refresh ? "?refresh=true" : ""}`,
+        );
+        setSumitCustomers(res.customers ?? []);
+        if (refresh) {
+          toast(`סונכרנו ${res.customers.length} לקוחות מ-Sumit`, "success");
+        }
+      } catch (err) {
+        if (refresh) {
+          toast(getErrorMessage(err), "error");
+        }
+      } finally {
+        if (refresh) setRefreshingCustomers(false);
+      }
+    },
+    [toast],
+  );
+
   // Reset state whenever dialog opens for a new target
   useEffect(() => {
     if (!target) {
@@ -134,7 +165,7 @@ export function SumitDocumentDialog({
     setDocumentType(target.initialDocumentType);
     setSelectedIds(initialIds);
     setLineMode("per_event");
-    setDocumentDate(localTodayIso());
+    setPaymentDate(localTodayIso());
     setDueDate("");
     setDescription("");
     setDescriptionTouched(false);
@@ -143,6 +174,10 @@ export function SumitDocumentDialog({
     setPaymentReference("");
     setCustomerName(defaultName);
     setCustomerIdNumber(cust?.id_number?.trim() || "");
+    setSelectedSumitCustomerId(cust?.sumit_customer_id ?? null);
+    setCreateNewSumitCustomer(false);
+    setEditingSumitLink(false);
+    setSumitCustomerQuery("");
     setEmailAddress(defaultEmail);
     setSendEmail(Boolean(defaultEmail));
     setWhatsappPhone(defaultPhone);
@@ -154,6 +189,7 @@ export function SumitDocumentDialog({
     setSubmitError(null);
     setIssuedResult(null);
     setWhatsappTextDraft("");
+    void loadSumitCustomers(false);
   }, [target]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refreshPreview = useCallback(async () => {
@@ -172,7 +208,7 @@ export function SumitDocumentDialog({
         performance_ids: selectedIds,
         month: target.month,
         line_mode: lineMode,
-        document_date: documentDate || undefined,
+        payment_date: documentType === "receipt" ? (paymentDate || undefined) : undefined,
         due_date: documentType === "payment_request" ? (dueDate || null) : null,
         description: descriptionTouched ? description : undefined,
         payment_request_text: documentType === "payment_request" ? paymentRequestText : undefined,
@@ -184,6 +220,8 @@ export function SumitDocumentDialog({
         whatsapp_phone: whatsappPhone,
         customer_name_override: customerName,
         customer_id_number_override: customerIdNumber,
+        sumit_customer_id: selectedSumitCustomerId,
+        create_new_sumit_customer: createNewSumitCustomer,
         as_draft: asDraft,
       });
       setPreview(res);
@@ -200,20 +238,22 @@ export function SumitDocumentDialog({
     }
   }, [
     asDraft,
+    createNewSumitCustomer,
     customerIdNumber,
     customerName,
     description,
     descriptionTouched,
-    documentDate,
     documentType,
     dueDate,
     emailAddress,
     lineMode,
+    paymentDate,
     paymentMethod,
     paymentReference,
     paymentRequestText,
     prepareWhatsapp,
     selectedIds,
+    selectedSumitCustomerId,
     sendEmail,
     target,
     whatsappPhone,
@@ -226,6 +266,11 @@ export function SumitDocumentDialog({
     }, 140);
     return () => window.clearTimeout(timer);
   }, [target, issuedResult, refreshPreview]);
+
+  const handleRefreshSumitCustomers = async () => {
+    await loadSumitCustomers(true);
+    await refreshPreview();
+  };
 
   const toggleEvent = (id: number) => {
     setConfirmDuplicate(false);
@@ -244,6 +289,20 @@ export function SumitDocumentDialog({
     [candidateEvents],
   );
 
+  const filteredSumitCustomers = useMemo(() => {
+    const q = sumitCustomerQuery.trim().toLowerCase();
+    if (!q) return sumitCustomers.slice(0, 8);
+    return sumitCustomers
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          (c.email ?? "").toLowerCase().includes(q) ||
+          (c.phone ?? "").replace(/\D/g, "").includes(q.replace(/\D/g, "")) ||
+          String(c.id).includes(q),
+      )
+      .slice(0, 10);
+  }, [sumitCustomerQuery, sumitCustomers]);
+
   const hasDuplicateWarning = useMemo(() => {
     if (!preview || asDraft) return false;
     return preview.performances.some((p) =>
@@ -253,6 +312,15 @@ export function SumitDocumentDialog({
     );
   }, [asDraft, documentType, preview]);
 
+  const needsCustomerLinkConfirmation = useMemo(() => {
+    if (!preview || asDraft) return false;
+    return (
+      selectedSumitCustomerId === null &&
+      preview.sumit_link.suggested_matches.length > 0 &&
+      !createNewSumitCustomer
+    );
+  }, [asDraft, createNewSumitCustomer, preview, selectedSumitCustomerId]);
+
   const canSubmit =
     Boolean(target) &&
     selectedIds.length > 0 &&
@@ -260,7 +328,8 @@ export function SumitDocumentDialog({
     !submitting &&
     Boolean(preview) &&
     (preview?.blocking_errors.length ?? 0) === 0 &&
-    (!hasDuplicateWarning || confirmDuplicate);
+    (!hasDuplicateWarning || confirmDuplicate) &&
+    !needsCustomerLinkConfirmation;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -274,7 +343,7 @@ export function SumitDocumentDialog({
         performance_ids: selectedIds,
         month: target.month,
         line_mode: lineMode,
-        document_date: documentDate || undefined,
+        payment_date: documentType === "receipt" ? (paymentDate || undefined) : undefined,
         due_date: documentType === "payment_request" ? (dueDate || null) : null,
         description: description.trim() || undefined,
         payment_request_text: documentType === "payment_request" ? paymentRequestText : undefined,
@@ -286,6 +355,8 @@ export function SumitDocumentDialog({
         whatsapp_phone: whatsappPhone,
         customer_name_override: customerName,
         customer_id_number_override: customerIdNumber,
+        sumit_customer_id: selectedSumitCustomerId,
+        create_new_sumit_customer: createNewSumitCustomer,
         as_draft: asDraft,
         preview_token: preview.preview_token,
         confirm_duplicate: confirmDuplicate,
@@ -746,6 +817,189 @@ export function SumitDocumentDialog({
             {/* 3. Document & Billing Details */}
             <fieldset className="form-section sumit-doc-section">
               <legend>פרטי לקוח ומסמך</legend>
+
+              {/* Sumit Customer Link / Deduplication */}
+              {(() => {
+                const linkedFromCache =
+                  selectedSumitCustomerId !== null
+                    ? preview?.sumit_link.linked_customer ??
+                      sumitCustomers.find((c) => c.id === selectedSumitCustomerId) ??
+                      null
+                    : null;
+                const suggested = preview?.sumit_link.suggested_matches ?? [];
+                const cacheEmpty =
+                  preview?.sumit_link.status === "cache_empty" && sumitCustomers.length === 0;
+                const isLinked = selectedSumitCustomerId !== null;
+                const boxTone = isLinked
+                  ? "is-linked"
+                  : suggested.length > 0 && !createNewSumitCustomer
+                    ? "is-warn"
+                    : "";
+
+                return (
+                  <div className={`sumit-doc-link-box ${boxTone}`}>
+                    <div className="sumit-doc-link-head">
+                      <span className="sumit-doc-link-status">
+                        <Icon
+                          name={isLinked ? "check-circle" : suggested.length > 0 ? "alert-triangle" : "user-plus"}
+                          size={15}
+                        />
+                        {isLinked ? (
+                          <span>
+                            מקושר ללקוח ב-Sumit:{" "}
+                            {linkedFromCache ? `"${linkedFromCache.name}" ` : ""}
+                            (#{selectedSumitCustomerId})
+                          </span>
+                        ) : createNewSumitCustomer ? (
+                          <span>ייווצר כרטיס לקוח חדש ב-Sumit והמזהה יישמר אוטומטית ב-CRM</span>
+                        ) : suggested.length > 0 ? (
+                          <span>נמצאו לקוחות דומים ב-Sumit – בחר לקישור למניעת כפילות</span>
+                        ) : cacheEmpty ? (
+                          <span>לקוח זה עדיין לא מקושר ל-Sumit (רשימת לקוחות Sumit טרם סונכרנה)</span>
+                        ) : (
+                          <span>לקוח חדש ב-Sumit – ייווצר אוטומטית ויקושר ל-CRM</span>
+                        )}
+                      </span>
+                      <div className="sumit-doc-link-head-actions">
+                        {isLinked && !editingSumitLink && (
+                          <button
+                            type="button"
+                            className="ghost compact-btn"
+                            onClick={() => setEditingSumitLink(true)}
+                          >
+                            שנה קישור
+                          </button>
+                        )}
+                        {(!isLinked || editingSumitLink) && (
+                          <button
+                            type="button"
+                            className="ghost compact-btn"
+                            disabled={refreshingCustomers}
+                            onClick={() => void handleRefreshSumitCustomers()}
+                          >
+                            <Icon name="refresh-cw" size={13} />
+                            <span>
+                              {refreshingCustomers ? "מרענן…" : "רענן לקוחות מ-Sumit"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {(!isLinked || editingSumitLink) && (
+                      <>
+                        {suggested.length > 0 && (
+                          <div className="sumit-doc-match-list">
+                            {suggested.map((m) => (
+                              <div key={m.customer.id} className="sumit-doc-match-row">
+                                <div className="sumit-doc-match-meta">
+                                  <div className="sumit-doc-match-name">
+                                    <span>{m.customer.name}</span>
+                                    <span className="sumit-doc-match-sub tabular-nums">
+                                      #{m.customer.id}
+                                    </span>
+                                    {m.reasons.map((reason) => (
+                                      <span key={reason} className="sumit-doc-match-reason">
+                                        {reason}
+                                      </span>
+                                    ))}
+                                  </div>
+                                  {(m.customer.email || m.customer.phone || m.customer.company_number) && (
+                                    <div className="sumit-doc-match-sub" dir="ltr">
+                                      {[m.customer.phone, m.customer.email, m.customer.company_number]
+                                        .filter(Boolean)
+                                        .join(" · ")}
+                                    </div>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="ghost btn-sm"
+                                  onClick={() => {
+                                    setSelectedSumitCustomerId(m.customer.id);
+                                    setCreateNewSumitCustomer(false);
+                                    setEditingSumitLink(false);
+                                  }}
+                                >
+                                  קשר ללקוח זה
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {sumitCustomers.length > 0 && (
+                          <div className="sumit-doc-customer-search">
+                            <input
+                              type="search"
+                              value={sumitCustomerQuery}
+                              onChange={(e) => setSumitCustomerQuery(e.target.value)}
+                              placeholder={`חיפוש מבין ${sumitCustomers.length} לקוחות ב-Sumit לפי שם, טלפון או מייל…`}
+                              aria-label="חיפוש לקוח קיים ב-Sumit"
+                            />
+                            {(sumitCustomerQuery.trim() || editingSumitLink) && (
+                              <div className="sumit-doc-customer-results">
+                                {filteredSumitCustomers.length === 0 ? (
+                                  <div className="field-hint">לא נמצאו לקוחות תואמים ברשימת Sumit.</div>
+                                ) : (
+                                  filteredSumitCustomers.map((sc) => (
+                                    <div key={sc.id} className="sumit-doc-match-row">
+                                      <div className="sumit-doc-match-meta">
+                                        <div className="sumit-doc-match-name">
+                                          <span>{sc.name}</span>
+                                          <span className="sumit-doc-match-sub tabular-nums">
+                                            #{sc.id}
+                                          </span>
+                                        </div>
+                                        {(sc.email || sc.phone) && (
+                                          <div className="sumit-doc-match-sub" dir="ltr">
+                                            {[sc.phone, sc.email].filter(Boolean).join(" · ")}
+                                          </div>
+                                        )}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        className="ghost btn-sm"
+                                        onClick={() => {
+                                          setSelectedSumitCustomerId(sc.id);
+                                          setCreateNewSumitCustomer(false);
+                                          setEditingSumitLink(false);
+                                          setSumitCustomerQuery("");
+                                        }}
+                                      >
+                                        בחר
+                                      </button>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {(suggested.length > 0 || editingSumitLink) && (
+                          <label className="sumit-doc-confirm-dup">
+                            <input
+                              type="checkbox"
+                              checked={createNewSumitCustomer}
+                              onChange={(e) => {
+                                const next = e.target.checked;
+                                setCreateNewSumitCustomer(next);
+                                if (next) {
+                                  setSelectedSumitCustomerId(null);
+                                  setEditingSumitLink(false);
+                                }
+                              }}
+                            />
+                            <span>אין ללקוח כרטיס קיים ב-Sumit – צור לקוח חדש</span>
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="grid">
                 <label>
                   <span>שם לקוח / משלם על המסמך *</span>
@@ -767,15 +1021,14 @@ export function SumitDocumentDialog({
                     placeholder="מספר זיהוי לחשבונית"
                   />
                 </label>
-                <label>
-                  <span>תאריך מסמך</span>
-                  <input
-                    type="date"
-                    dir="ltr"
-                    value={documentDate}
-                    onChange={(e) => setDocumentDate(e.target.value)}
-                  />
-                </label>
+
+                <div className="sumit-doc-readonly-field">
+                  <span className="sumit-doc-readonly-label">תאריך מסמך (קבוע ליום ההנפקה)</span>
+                  <div className="sumit-doc-readonly-value tabular-nums">
+                    <Icon name="calendar" size={14} />
+                    <span>היום · {fmtDateFull(preview?.document_date ?? today)}</span>
+                  </div>
+                </div>
 
                 {documentType === "payment_request" ? (
                   <label>
@@ -789,18 +1042,45 @@ export function SumitDocumentDialog({
                   </label>
                 ) : (
                   <label>
-                    <span>אמצעי תשלום</span>
-                    <select
-                      value={paymentMethod}
-                      onChange={(e) => setPaymentMethod(e.target.value as SumitPaymentMethod)}
-                    >
-                      {PAYMENT_METHOD_LABELS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                    <span>תאריך תשלום *</span>
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={paymentDate}
+                      onChange={(e) => setPaymentDate(e.target.value)}
+                      required
+                    />
+                    <span className="field-hint">
+                      נרשם בעמודה הראשונה ובגיליון {(paymentDate || today).slice(0, 4)} במסמך ההכנסות
+                    </span>
                   </label>
+                )}
+
+                {documentType === "receipt" && (
+                  <>
+                    <label>
+                      <span>אמצעי תשלום</span>
+                      <select
+                        value={paymentMethod}
+                        onChange={(e) => setPaymentMethod(e.target.value as SumitPaymentMethod)}
+                      >
+                        {PAYMENT_METHOD_LABELS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span>אסמכתא / הערת תשלום (אופציונלי)</span>
+                      <input
+                        type="text"
+                        value={paymentReference}
+                        onChange={(e) => setPaymentReference(e.target.value)}
+                        placeholder="מספר העברה, 4 ספרות או פרטים"
+                      />
+                    </label>
+                  </>
                 )}
 
                 <label className="wide">
@@ -816,17 +1096,7 @@ export function SumitDocumentDialog({
                   />
                 </label>
 
-                {documentType === "receipt" ? (
-                  <label className="wide">
-                    <span>אסמכתא / הערת תשלום (אופציונלי)</span>
-                    <input
-                      type="text"
-                      value={paymentReference}
-                      onChange={(e) => setPaymentReference(e.target.value)}
-                      placeholder="מספר העברה, 4 ספרות או פרטים נוספים"
-                    />
-                  </label>
-                ) : (
+                {documentType === "payment_request" && (
                   <label className="wide">
                     <span>טקסט נוסף בדרישת התשלום (אופציונלי)</span>
                     <input

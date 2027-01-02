@@ -36,6 +36,7 @@ pub const CALLS_KEY: &str = "sumit_calls";
 pub const NOTICES_KEY: &str = "sumit_notices";
 pub const RECEIPTS_KEY: &str = "sumit_receipts";
 pub const PRODUCTS_KEY: &str = "sumit_product_map";
+pub const CUSTOMERS_KEY: &str = "sumit_customers";
 
 const DEFAULT_BASE: &str = "https://api.sumit.co.il";
 const DEFAULT_LIMIT: u32 = 240;
@@ -237,6 +238,30 @@ pub struct CreateDocumentResult {
     pub tx_ids: Vec<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SumitCustomer {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub company_number: Option<String>,
+}
+
+pub struct CustomerListPage {
+    pub customers: Vec<SumitCustomer>,
+    pub has_next: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CustomerCache {
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub customers: Vec<SumitCustomer>,
+}
+
 #[async_trait]
 pub trait SumitApi: Send + Sync {
     /// One page (index `page`) of receipts dated `from` through `to`.
@@ -251,6 +276,10 @@ pub trait SumitApi: Send + Sync {
     }
     /// Names of all the products (income items) of the account, in one call.
     async fn products(&self) -> Result<Vec<String>>;
+    /// One page of customers from `/accounting/customers/list/`.
+    async fn customers(&self, _page: usize) -> Result<CustomerListPage> {
+        bail!("customers list is not implemented")
+    }
     /// Issue a new accounting document via `/accounting/documents/create/`.
     async fn create_document(&self, _payload: Value) -> Result<CreatedDocument> {
         bail!("create_document is not implemented")
@@ -438,6 +467,34 @@ pub fn parse_created_document(v: &Value) -> Result<CreatedDocument> {
     })
 }
 
+pub fn parse_customers(v: &Value) -> CustomerListPage {
+    let data = &v["Data"];
+    let customers = data["Customers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| {
+            let id = c["ID"].as_i64()?;
+            let name = c["Name"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(SumitCustomer {
+                id,
+                name,
+                email: non_empty_str(&c["EmailAddress"]).or_else(|| non_empty_str(&c["Email"])),
+                phone: non_empty_str(&c["Phone"]).or_else(|| non_empty_str(&c["Mobile"])),
+                company_number: non_empty_str(&c["CompanyNumber"]),
+            })
+        })
+        .collect();
+    CustomerListPage {
+        customers,
+        has_next: data["HasNextPage"].as_bool().unwrap_or(false),
+    }
+}
+
 #[async_trait]
 impl SumitApi for HttpApi {
     async fn list(&self, from: NaiveDate, to: NaiveDate, page: usize) -> Result<ListPage> {
@@ -478,6 +535,16 @@ impl SumitApi for HttpApi {
             )
             .await?;
         Ok(parse_products(&v))
+    }
+
+    async fn customers(&self, page: usize) -> Result<CustomerListPage> {
+        let v = self
+            .call(
+                "/accounting/customers/list/",
+                json!({"Paging": {"StartIndex": page * 1000, "PageSize": 1000}}),
+            )
+            .await?;
+        Ok(parse_customers(&v))
     }
 
     async fn create_document(&self, payload: Value) -> Result<CreatedDocument> {
@@ -1489,6 +1556,62 @@ pub async fn refresh_products(
     Ok(count)
 }
 
+const MAX_CUSTOMER_PAGES: usize = 5;
+
+/// Quota-guarded refresh of the account's Sumit customers list, cached in `CUSTOMERS_KEY` so CRM
+/// can link existing customers without creating duplicates (typically 1 API call for up to 1,000
+/// customers).
+pub async fn refresh_customers(
+    db: &dyn Storage,
+    api: &dyn SumitApi,
+    cfg: &Config,
+    now: DateTime<Utc>,
+) -> Result<CustomerCache> {
+    let mut by_id: BTreeMap<i64, SumitCustomer> = BTreeMap::new();
+    for page in 0..MAX_CUSTOMER_PAGES {
+        spend_call(db, cfg.monthly_limit, now).await?;
+        let batch = api.customers(page).await?;
+        for c in batch.customers {
+            by_id.insert(c.id, c);
+        }
+        if !batch.has_next {
+            break;
+        }
+    }
+    let mut customers: Vec<SumitCustomer> = by_id.into_values().collect();
+    customers.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    let cache = CustomerCache {
+        updated_at: Some(now.to_rfc3339()),
+        customers,
+    };
+    save(db, CUSTOMERS_KEY, &cache).await?;
+    Ok(cache)
+}
+
+async fn upsert_cached_customer(db: &dyn Storage, incoming: SumitCustomer) -> Result<()> {
+    let mut cache: CustomerCache = load(db, CUSTOMERS_KEY).await?;
+    if let Some(existing) = cache.customers.iter_mut().find(|c| c.id == incoming.id) {
+        if !incoming.name.is_empty() {
+            existing.name = incoming.name;
+        }
+        if existing.email.is_none() {
+            existing.email = incoming.email;
+        }
+        if existing.phone.is_none() {
+            existing.phone = incoming.phone;
+        }
+        if existing.company_number.is_none() {
+            existing.company_number = incoming.company_number;
+        }
+    } else {
+        cache.customers.push(incoming);
+        cache
+            .customers
+            .sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    }
+    save(db, CUSTOMERS_KEY, &cache).await
+}
+
 /// Issue a new Sumit document (payment request or receipt) through the shared quota-guarded
 /// gateway. For non-draft receipts, imports directly into budget-tracking transactions using the
 /// already-known line items (saving a `getdetails` API call during the next poll) and marks the
@@ -1524,6 +1647,23 @@ async fn create_document_and_record_inner(
 
     spend_call(db, cfg.monthly_limit, now).await?;
     let created = api.create_document(input.payload).await?;
+
+    if let Some(cid) = created.customer_id {
+        let name = input.customer.trim().to_string();
+        if !name.is_empty() {
+            let _ = upsert_cached_customer(
+                db,
+                SumitCustomer {
+                    id: cid,
+                    name,
+                    email: input.customer_email.clone(),
+                    phone: input.customer_phone.clone(),
+                    company_number: None,
+                },
+            )
+            .await;
+        }
+    }
 
     let mut budget_imported = false;
     let mut budget_held = false;
@@ -2521,5 +2661,102 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("monthly call limit"));
         assert_eq!(*api.creates.lock().unwrap(), 2);
+
+        // Customer returned from document creation is automatically cached for CRM linking.
+        let cached: CustomerCache = load(&db, CUSTOMERS_KEY).await.unwrap();
+        assert_eq!(cached.customers.len(), 1);
+        assert_eq!(cached.customers[0].id, 9002);
+        assert_eq!(cached.customers[0].name, "גן אילן");
+    }
+
+    #[test]
+    fn parse_customers_reads_fields_and_has_next() {
+        let raw = json!({
+            "Status": 0,
+            "Data": {
+                "HasNextPage": true,
+                "Customers": [
+                    {
+                        "ID": 101,
+                        "Name": " גן אילן רמת גן ",
+                        "EmailAddress": "ilan@gan.co.il",
+                        "Phone": "050-1234567",
+                        "CompanyNumber": "515123456"
+                    },
+                    {
+                        "ID": 102,
+                        "Name": "",
+                        "EmailAddress": "skip@me.co.il"
+                    }
+                ]
+            }
+        });
+        let page = parse_customers(&raw);
+        assert!(page.has_next);
+        assert_eq!(page.customers.len(), 1);
+        assert_eq!(page.customers[0].id, 101);
+        assert_eq!(page.customers[0].name, "גן אילן רמת גן");
+        assert_eq!(page.customers[0].email.as_deref(), Some("ilan@gan.co.il"));
+        assert_eq!(page.customers[0].phone.as_deref(), Some("050-1234567"));
+        assert_eq!(
+            page.customers[0].company_number.as_deref(),
+            Some("515123456")
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_customers_caches_and_counts_calls() {
+        struct CustomersFake {
+            pages: Vec<Vec<SumitCustomer>>,
+        }
+        #[async_trait]
+        impl SumitApi for CustomersFake {
+            async fn list(&self, _: NaiveDate, _: NaiveDate, _: usize) -> Result<ListPage> {
+                Ok(ListPage {
+                    docs: vec![],
+                    has_next: false,
+                })
+            }
+            async fn items(&self, _: i64) -> Result<Vec<DocItem>> {
+                Ok(vec![])
+            }
+            async fn products(&self) -> Result<Vec<String>> {
+                Ok(vec![])
+            }
+            async fn customers(&self, page: usize) -> Result<CustomerListPage> {
+                let customers = self.pages.get(page).cloned().unwrap_or_default();
+                Ok(CustomerListPage {
+                    customers,
+                    has_next: page + 1 < self.pages.len(),
+                })
+            }
+        }
+
+        let db = crate::testdb::fresh().await;
+        let now: DateTime<Utc> = "2027-01-02T10:00:00Z".parse().unwrap();
+        let api = CustomersFake {
+            pages: vec![
+                vec![SumitCustomer {
+                    id: 20,
+                    name: "מתנ״ס תל אביב".into(),
+                    email: Some("m@ta.co.il".into()),
+                    phone: None,
+                    company_number: None,
+                }],
+                vec![SumitCustomer {
+                    id: 10,
+                    name: "גן אילן".into(),
+                    email: None,
+                    phone: Some("050-1112222".into()),
+                    company_number: None,
+                }],
+            ],
+        };
+        let cache = refresh_customers(&db, &api, &cfg(), now).await.unwrap();
+        assert_eq!(cache.customers.len(), 2);
+        assert!(cache.updated_at.is_some());
+        assert_eq!(cache.customers[0].id, 10);
+        assert_eq!(cache.customers[1].id, 20);
+        assert_eq!(calls_this_month(&db, now).await.unwrap(), 2);
     }
 }

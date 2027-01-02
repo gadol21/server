@@ -218,6 +218,9 @@ export function computeSumitPreviewToken(input: {
   performance_ids: number[];
   total_ils: number;
   document_date: string;
+  payment_date: string | null;
+  sumit_customer_id: number | null;
+  create_new_sumit_customer: boolean;
   as_draft: boolean;
 }): string {
   const canonical = JSON.stringify({
@@ -226,6 +229,9 @@ export function computeSumitPreviewToken(input: {
     p: [...input.performance_ids].sort((a, b) => a - b),
     a: roundShekels(input.total_ils),
     d: input.document_date,
+    pd: input.payment_date ?? "",
+    sc: input.sumit_customer_id ?? null,
+    cn: Boolean(input.create_new_sumit_customer),
     dr: Boolean(input.as_draft),
   });
   return crypto.createHash("sha256").update(canonical).digest("hex").slice(0, 24);
@@ -254,10 +260,15 @@ export function buildSumitPaymentObject(
   amountIls: number,
   method: SumitPaymentMethod,
   reference: string,
-  documentDate: string,
+  paymentDate: string,
+  documentDate?: string,
 ): Record<string, unknown> {
   const amount = roundShekels(amountIls);
   const ref = reference.trim();
+  const dateNote =
+    documentDate && paymentDate && paymentDate !== documentDate
+      ? ` (${formatIsoDateShort(paymentDate)})`
+      : "";
   switch (method) {
     case "cash":
       return { Amount: amount, Type: 2, Details_Cash: {} };
@@ -267,7 +278,7 @@ export function buildSumitPaymentObject(
         Type: 3,
         Details_BankTransfer: {
           ...(ref ? { Reference: ref } : {}),
-          DueDate: documentDate,
+          DueDate: paymentDate,
         },
       };
     case "cheque":
@@ -276,7 +287,7 @@ export function buildSumitPaymentObject(
         Type: 4,
         Details_Cheque: {
           ...(ref ? { ChequeNumber: ref } : {}),
-          DueDate: documentDate,
+          DueDate: paymentDate,
         },
       };
     case "credit_card":
@@ -292,7 +303,7 @@ export function buildSumitPaymentObject(
         Amount: amount,
         Type: 6,
         Details_Digital: {
-          Description: ref || "Bit / PayBox",
+          Description: `${ref || "Bit / PayBox"}${dateNote}`,
         },
       };
     case "other":
@@ -302,20 +313,26 @@ export function buildSumitPaymentObject(
         Type: 8,
         Details_Other: {
           ...(ref ? { Description: ref } : {}),
-          DueDate: documentDate,
+          DueDate: paymentDate,
         },
       };
   }
 }
 
+export type SumitCustomerCreateMode = "linked" | "create_new" | "auto";
+
 export function buildSumitCreatePayload(params: {
   document_type: SumitIssueDocumentType;
+  /** Document issue date — always today. */
   document_date: string;
+  /** Actual payment date for receipts (falls back to document_date). */
+  payment_date?: string | null;
   due_date: string | null;
   description: string;
   payment_request_text: string;
   as_draft: boolean;
   customer: SumitDocumentCustomerPreview;
+  customer_create_mode?: SumitCustomerCreateMode;
   lines: Array<{
     item_name: string;
     description: string;
@@ -334,22 +351,29 @@ export function buildSumitCreatePayload(params: {
       ? SUMIT_DOC_TYPE_PAYMENT_REQUEST
       : SUMIT_DOC_TYPE_INVOICE_RECEIPT;
 
-  // Use stored Sumit CustomerID with SearchMode: 1 (None) to guarantee zero duplicate customer
-  // records; otherwise SearchMode: 0 (Automatic) matches by Name/Email/Phone/CompanyNumber.
-  const customerObj: Record<string, unknown> = params.customer.sumit_customer_id
-    ? {
-        ID: params.customer.sumit_customer_id,
-        SearchMode: 1,
-      }
-    : {
-        Name: params.customer.name,
-        ...(params.customer.email ? { EmailAddress: params.customer.email } : {}),
-        ...(params.customer.phone ? { Phone: params.customer.phone } : {}),
-        ...(params.customer.company_number ? { CompanyNumber: params.customer.company_number } : {}),
-        ...(params.customer.address ? { Address: params.customer.address } : {}),
-        ...(params.customer.city ? { City: params.customer.city } : {}),
-        SearchMode: 0,
-      };
+  const mode: SumitCustomerCreateMode =
+    params.customer_create_mode ??
+    (params.customer.sumit_customer_id ? "linked" : "auto");
+
+  // Linked: pass Sumit ID + SearchMode: 1 (None) for exact, zero-duplicate linking.
+  // Explicit create_new: pass SearchMode: 1 (None) + ExternalIdentifier so Sumit creates a clean new card.
+  // Fallback auto (only when customer cache hasn't been synced yet): SearchMode: 0 (Automatic).
+  const customerObj: Record<string, unknown> =
+    mode === "linked" && params.customer.sumit_customer_id
+      ? {
+          ID: params.customer.sumit_customer_id,
+          SearchMode: 1,
+        }
+      : {
+          Name: params.customer.name,
+          ...(params.customer.email ? { EmailAddress: params.customer.email } : {}),
+          ...(params.customer.phone ? { Phone: params.customer.phone } : {}),
+          ...(params.customer.company_number ? { CompanyNumber: params.customer.company_number } : {}),
+          ...(params.customer.address ? { Address: params.customer.address } : {}),
+          ...(params.customer.city ? { City: params.customer.city } : {}),
+          ExternalIdentifier: `crm:${params.customer.customer_id}`,
+          SearchMode: mode === "create_new" ? 1 : 0,
+        };
 
   const details: Record<string, unknown> = {
     Type: sumitDocType,
@@ -397,6 +421,7 @@ export function buildSumitCreatePayload(params: {
   };
 
   if (params.document_type === "receipt") {
+    const effectivePaymentDate = params.payment_date || params.document_date;
     if (params.original_document_id) {
       payload.OriginalDocumentID = params.original_document_id;
     }
@@ -405,12 +430,152 @@ export function buildSumitCreatePayload(params: {
         params.total_ils,
         params.payment_method,
         params.payment_reference,
+        effectivePaymentDate,
         params.document_date,
       ),
     ];
   }
 
   return payload;
+}
+
+function normalizeDigits(val: string | null | undefined): string {
+  return (val ?? "").replace(/\D+/g, "");
+}
+
+function normalizeIsraeliPhone(val: string | null | undefined): string {
+  const digits = normalizeDigits(val);
+  if (!digits) return "";
+  if (digits.startsWith("972") && digits.length >= 11) {
+    return `0${digits.slice(3)}`;
+  }
+  return digits;
+}
+
+function normalizeEmail(val: string | null | undefined): string {
+  return (val ?? "").trim().toLowerCase();
+}
+
+function normalizeTextForMatch(val: string | null | undefined): string {
+  return (val ?? "")
+    .toLowerCase()
+    .replace(/["'״׳`.,\-–—()[\]/\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const GENERIC_ORG_STOPWORDS = new Set([
+  "בעמ",
+  "בע״מ",
+  "חברה",
+  "עמותת",
+  "עמותה",
+  "מרכז",
+  "קבוצת",
+  "של",
+  "את",
+  "ה",
+]);
+
+function significantTokens(text: string): string[] {
+  return normalizeTextForMatch(text)
+    .split(" ")
+    .filter((t) => t.length >= 2 && !GENERIC_ORG_STOPWORDS.has(t));
+}
+
+export function findSumitCustomerMatches(
+  crmCustomer: Customer,
+  billingCustomer: SumitDocumentCustomerPreview,
+  sumitCustomers: readonly import("../shared/types.js").SumitCustomerSummary[],
+): import("../shared/types.js").SumitCustomerMatchSuggestion[] {
+  if (sumitCustomers.length === 0) return [];
+
+  const targetCompanyNum = normalizeDigits(billingCustomer.company_number || crmCustomer.id_number);
+  const targetEmails = new Set(
+    [billingCustomer.email, crmCustomer.payer_email, crmCustomer.email]
+      .map(normalizeEmail)
+      .filter(Boolean),
+  );
+  const targetPhones = new Set(
+    [billingCustomer.phone, crmCustomer.payer_phone, crmCustomer.phone]
+      .map(normalizeIsraeliPhone)
+      .filter((p) => p.length >= 7),
+  );
+  const targetNames = Array.from(
+    new Set(
+      [billingCustomer.name, crmCustomer.payer_name, crmCustomer.organization, crmCustomer.full_name]
+        .map(normalizeTextForMatch)
+        .filter(Boolean),
+    ),
+  );
+  const targetTokenSets = targetNames
+    .map((n) => significantTokens(n))
+    .filter((t) => t.length > 0);
+
+  const scored: import("../shared/types.js").SumitCustomerMatchSuggestion[] = [];
+
+  for (const sc of sumitCustomers) {
+    let score = 0;
+    const reasons: string[] = [];
+
+    const scCompany = normalizeDigits(sc.company_number);
+    if (targetCompanyNum && targetCompanyNum.length >= 5 && scCompany && scCompany === targetCompanyNum) {
+      score += 100;
+      reasons.push("ח.פ. / ת.ז. זהה");
+    }
+
+    const scEmail = normalizeEmail(sc.email);
+    if (scEmail && targetEmails.has(scEmail)) {
+      score += 95;
+      reasons.push("אימייל זהה");
+    }
+
+    const scPhone = normalizeIsraeliPhone(sc.phone);
+    if (scPhone && scPhone.length >= 7 && targetPhones.has(scPhone)) {
+      score += 95;
+      reasons.push("טלפון זהה");
+    }
+
+    const scNameNorm = normalizeTextForMatch(sc.name);
+    if (scNameNorm) {
+      if (targetNames.includes(scNameNorm)) {
+        score += 90;
+        reasons.push("שם זהה");
+      } else {
+        const substringMatch = targetNames.some(
+          (tn) => tn.length >= 3 && (scNameNorm.includes(tn) || tn.includes(scNameNorm)),
+        );
+        if (substringMatch) {
+          score += 75;
+          reasons.push("שם דומה");
+        } else {
+          const scTokens = new Set(significantTokens(scNameNorm));
+          if (scTokens.size > 0) {
+            let bestOverlap = 0;
+            for (const tTokens of targetTokenSets) {
+              const overlap = tTokens.filter((t) => scTokens.has(t)).length;
+              const minLen = Math.min(tTokens.length, scTokens.size);
+              if (overlap > 0 && minLen > 0) {
+                const ratio = overlap / minLen;
+                if (ratio > bestOverlap) bestOverlap = ratio;
+              }
+            }
+            if (bestOverlap >= 0.5 && scTokens.size >= 1) {
+              score += Math.round(50 + bestOverlap * 20);
+              reasons.push("שם דומה");
+            }
+          }
+        }
+      }
+    }
+
+    if (score >= 60) {
+      scored.push({ customer: sc, score, reasons });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.customer.name.localeCompare(b.customer.name, "he"));
+  return scored.slice(0, 5);
 }
 
 const ORG_PREFIX_WORDS = new Set([

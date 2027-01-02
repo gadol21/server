@@ -94,28 +94,53 @@ const EVENTS: Performance[] = [
   },
 ];
 
-function mockPreview(body: Record<string, unknown>): SumitDocumentPreviewResponse {
+function mockPreview(
+  body: Record<string, unknown>,
+  extra?: Partial<SumitDocumentPreviewResponse>,
+): SumitDocumentPreviewResponse {
   const lineMode = body.line_mode === "consolidated" ? "consolidated" : "per_event";
   const docType = body.document_type === "receipt" ? "receipt" : "payment_request";
+  const linkedId = typeof body.sumit_customer_id === "number" ? body.sumit_customer_id : null;
   return {
     preview_token: "tok-123456",
     document_type: docType,
     sumit_doc_type: docType === "receipt" ? 1 : 13,
     line_mode: lineMode,
-    document_date: "2026-11-01",
+    document_date: "2027-01-02",
+    payment_date:
+      docType === "receipt"
+        ? typeof body.payment_date === "string" && body.payment_date
+          ? body.payment_date
+          : "2027-01-02"
+        : null,
     due_date: docType === "payment_request" ? "2026-11-30" : null,
     description: "הופעות אוקטובר 2026 (2 הופעות)",
     payment_request_text: "",
     as_draft: Boolean(body.as_draft),
     customer: {
       customer_id: 7,
-      sumit_customer_id: null,
+      sumit_customer_id: linkedId,
       name: "גן אילן",
       email: "omerkattan@gmail.com",
       phone: "054-6694755",
       company_number: "512345678",
       address: "",
       city: "תל אביב",
+    },
+    sumit_link: {
+      status: linkedId ? "linked" : "will_create_new",
+      linked_customer: linkedId
+        ? {
+            id: linkedId,
+            name: "גן אילן רמת גן",
+            email: "omerkattan@gmail.com",
+            phone: "054-6694755",
+            company_number: null,
+          }
+        : null,
+      suggested_matches: [],
+      cache_updated_at: "2027-01-02T08:00:00Z",
+      cached_count: 1,
     },
     performances: EVENTS.map((e) => ({
       id: e.id,
@@ -172,11 +197,12 @@ function mockPreview(body: Record<string, unknown>): SumitDocumentPreviewRespons
       email_address: "omerkattan@gmail.com",
       prepare_whatsapp: body.prepare_whatsapp !== false,
       whatsapp_phone: "054-6694755",
-      whatsapp_preview_text: "היי גן אילן,\nמצרף דרישת תשלום על סך ₪600.",
+      whatsapp_preview_text: "היי אילנה,\nמצרף דרישת תשלום על סך ₪600.",
     },
     warnings: [],
     blocking_errors: [],
     sumit_configured: true,
+    ...extra,
   };
 }
 
@@ -198,6 +224,8 @@ describe("SumitDocumentDialog UI", () => {
       sumit_customer_id: 555,
       performance_ids: [101, 102],
       total_ils: 600,
+      document_date: "2027-01-02",
+      payment_date: null,
       document_download_url: "https://app.sumit.co.il/download/1001",
       document_payment_url: "https://app.sumit.co.il/pay/1001",
       email_sent: false,
@@ -205,7 +233,7 @@ describe("SumitDocumentDialog UI", () => {
       whatsapp: {
         prepared: true,
         phone: "054-6694755",
-        text: "היי גן אילן,\nמצרף דרישת תשלום מס׳ 1001 על סך ₪600.\nhttps://app.sumit.co.il/pay/1001",
+        text: "היי אילנה,\nמצרף דרישת תשלום מס׳ 1001 על סך ₪600.\nhttps://app.sumit.co.il/pay/1001",
         url: "https://wa.me/972546694755?text=hello",
       },
       calls_this_month: 5,
@@ -218,6 +246,18 @@ describe("SumitDocumentDialog UI", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.includes("/api/sumit/customers")) {
+        return new Response(
+          JSON.stringify({
+            configured: true,
+            calls_this_month: 1,
+            monthly_limit: 240,
+            updated_at: "2027-01-02T08:00:00Z",
+            customers: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       if (url.includes("/api/sumit/documents/preview")) {
         return new Response(JSON.stringify(mockPreview(body)), {
           status: 200,
@@ -262,6 +302,9 @@ describe("SumitDocumentDialog UI", () => {
       expect(screen.getByText(/18\/10\/2026/)).toBeTruthy();
     });
 
+    // Document date is read-only today (not an editable date input)
+    expect(screen.getByText(/תאריך מסמך \(קבוע ליום ההנפקה\)/)).toBeTruthy();
+
     // Both Email and WhatsApp checkboxes are checked by default and independently toggleable
     const emailCheckbox = screen.getByLabelText(/שלח במייל אוטומטית/) as HTMLInputElement;
     const waCheckbox = screen.getByLabelText(/הכן הודעת WhatsApp/) as HTMLInputElement;
@@ -304,5 +347,150 @@ describe("SumitDocumentDialog UI", () => {
     });
 
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("requires resolving suggested Sumit customer match and sends selected payment_date for receipts", async () => {
+    const issuePayloads: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.includes("/api/sumit/customers")) {
+        return new Response(
+          JSON.stringify({
+            configured: true,
+            calls_this_month: 1,
+            monthly_limit: 240,
+            updated_at: "2027-01-02T08:00:00Z",
+            customers: [
+              {
+                id: 777001,
+                name: "גן אילן רמת גן",
+                email: "omerkattan@gmail.com",
+                phone: "054-6694755",
+                company_number: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/sumit/documents/preview")) {
+        const linkedId = typeof body.sumit_customer_id === "number" ? body.sumit_customer_id : null;
+        return new Response(
+          JSON.stringify(
+            mockPreview(body, {
+              sumit_link: linkedId
+                ? {
+                    status: "linked",
+                    linked_customer: {
+                      id: 777001,
+                      name: "גן אילן רמת גן",
+                      email: "omerkattan@gmail.com",
+                      phone: "054-6694755",
+                      company_number: null,
+                    },
+                    suggested_matches: [],
+                    cache_updated_at: "2027-01-02T08:00:00Z",
+                    cached_count: 1,
+                  }
+                : {
+                    status: "suggested_match",
+                    linked_customer: null,
+                    suggested_matches: [
+                      {
+                        customer: {
+                          id: 777001,
+                          name: "גן אילן רמת גן",
+                          email: "omerkattan@gmail.com",
+                          phone: "054-6694755",
+                          company_number: null,
+                        },
+                        score: 170,
+                        reasons: ["אימייל זהה", "שם דומה"],
+                      },
+                    ],
+                    cache_updated_at: "2027-01-02T08:00:00Z",
+                    cached_count: 1,
+                  },
+            }),
+          ),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/sumit/documents/issue")) {
+        issuePayloads.push(body);
+        return new Response(
+          JSON.stringify({
+            doc_id: 2881109999,
+            doc_number: 40012,
+            document_type: "receipt",
+            sumit_doc_type: 1,
+            is_draft: false,
+            customer_id: 7,
+            sumit_customer_id: 777001,
+            performance_ids: [101, 102],
+            total_ils: 600,
+            document_date: "2027-01-02",
+            payment_date: "2026-12-31",
+            document_download_url: "https://app.sumit.co.il/download/40012",
+            document_payment_url: null,
+            email_sent: true,
+            email_address: "omerkattan@gmail.com",
+            whatsapp: { prepared: false, phone: "", text: "", url: null },
+            calls_this_month: 6,
+            monthly_limit: 240,
+            budget_imported: true,
+            budget_held: false,
+            receipt: null,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    });
+
+    render(
+      <ToastProvider>
+        <SumitDocumentDialog
+          target={{
+            customerId: 7,
+            initialDocumentType: "receipt",
+            initialPerformanceIds: [101, 102],
+            candidatePerformances: EVENTS,
+          }}
+          customers={[CUSTOMER]}
+          performances={EVENTS}
+          products={PRODUCTS}
+          onClose={vi.fn()}
+          onIssued={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ToastProvider>,
+    );
+
+    // Suggested match appears and blocks submit until linked or explicitly overridden
+    await waitFor(() => {
+      expect(screen.getByText("גן אילן רמת גן")).toBeTruthy();
+      const submitBtn = screen.getByRole("button", { name: /הפק קבלה/ }) as HTMLButtonElement;
+      expect(submitBtn.disabled).toBe(true);
+    });
+
+    // Change payment date to 2026-12-31 and link to the suggested Sumit customer
+    const payDateInput = screen.getByLabelText(/תאריך תשלום/) as HTMLInputElement;
+    fireEvent.change(payDateInput, { target: { value: "2026-12-31" } });
+    expect(screen.getByText(/בגיליון 2026 במסמך ההכנסות/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "קשר ללקוח זה" }));
+
+    await waitFor(() => {
+      const submitBtn = screen.getByRole("button", { name: /הפק קבלה/ }) as HTMLButtonElement;
+      expect(submitBtn.disabled).toBe(false);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /הפק קבלה/ }));
+    await waitFor(() => {
+      expect(issuePayloads).toHaveLength(1);
+    });
+    expect(issuePayloads[0]!.sumit_customer_id).toBe(777001);
+    expect(issuePayloads[0]!.payment_date).toBe("2026-12-31");
   });
 });

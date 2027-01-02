@@ -192,6 +192,10 @@ pub(crate) fn router_with(db: Db, email: Arc<crate::email::Service>) -> Router {
             get(sumit::internal_products),
         )
         .route(
+            "/api/internal/sumit/customers",
+            get(sumit::internal_customers),
+        )
+        .route(
             "/api/internal/sumit/documents",
             axum::routing::post(sumit::internal_create_document),
         )

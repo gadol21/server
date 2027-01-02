@@ -367,6 +367,34 @@ export interface SumitProductsResponse {
   products: SumitProductSummary[];
 }
 
+export interface SumitCustomerSummary {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  company_number: string | null;
+}
+
+export interface SumitCustomersResponse {
+  configured: boolean;
+  calls_this_month: number;
+  monthly_limit: number;
+  updated_at: string | null;
+  customers: SumitCustomerSummary[];
+}
+
+export interface SumitCustomerMatchSuggestion {
+  customer: SumitCustomerSummary;
+  score: number;
+  reasons: string[];
+}
+
+export type SumitCustomerLinkStatus =
+  | "linked"
+  | "suggested_match"
+  | "cache_empty"
+  | "will_create_new";
+
 export interface SumitDocumentLineItemPreview {
   performance_ids: number[];
   item_name: string;
@@ -398,7 +426,8 @@ export interface SumitDocumentPreviewRequest {
   only_unpaid?: boolean;
   exclude_already_requested?: boolean;
   line_mode?: SumitLineMode;
-  document_date?: string;
+  /** Actual payment date (YYYY-MM-DD) for receipts; defaults to today. Document issue date is always today. */
+  payment_date?: string;
   due_date?: string | null;
   description?: string;
   payment_request_text?: string;
@@ -410,6 +439,10 @@ export interface SumitDocumentPreviewRequest {
   whatsapp_phone?: string;
   customer_name_override?: string;
   customer_id_number_override?: string;
+  /** Explicitly link to an existing Sumit customer ID (overrides/saves CRM customer link). */
+  sumit_customer_id?: number | null;
+  /** Explicitly confirm creating a new Sumit customer even when similar names exist in Sumit. */
+  create_new_sumit_customer?: boolean;
   as_draft?: boolean;
 }
 
@@ -418,12 +451,22 @@ export interface SumitDocumentPreviewResponse {
   document_type: SumitIssueDocumentType;
   sumit_doc_type: number;
   line_mode: SumitLineMode;
+  /** Document issue date — always today in Israel time. */
   document_date: string;
+  /** Actual payment date for receipts (drives Income Sheet column A & year tab); null for payment requests. */
+  payment_date: string | null;
   due_date: string | null;
   description: string;
   payment_request_text: string;
   as_draft: boolean;
   customer: SumitDocumentCustomerPreview;
+  sumit_link: {
+    status: SumitCustomerLinkStatus;
+    linked_customer: SumitCustomerSummary | null;
+    suggested_matches: SumitCustomerMatchSuggestion[];
+    cache_updated_at: string | null;
+    cached_count: number;
+  };
   performances: Array<{
     id: number;
     event_date: string;
@@ -478,6 +521,8 @@ export interface SumitDocumentIssueResponse {
   sumit_customer_id: number | null;
   performance_ids: number[];
   total_ils: number;
+  document_date: string;
+  payment_date: string | null;
   document_download_url: string | null;
   document_payment_url: string | null;
   email_sent: boolean;
@@ -502,6 +547,8 @@ export interface SumitReceiptRecord {
   doc_id: number;
   doc_number: number | null;
   doc_date: string;
+  /** Optional actual payment date when different from document issue date (drives Sheet tab & Col A). */
+  payment_date?: string | null;
   customer_name: string;
   customer_phone: string | null;
   customer_email: string | null;

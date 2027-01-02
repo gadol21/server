@@ -391,6 +391,56 @@ pub(crate) async fn internal_products(
     }))
 }
 
+#[derive(Serialize)]
+pub(crate) struct InternalCustomersResponse {
+    configured: bool,
+    calls_this_month: u32,
+    monthly_limit: u32,
+    updated_at: Option<String>,
+    customers: Vec<sumit::SumitCustomer>,
+}
+
+/// Return cached Sumit customers for CRM customer linking (0 API calls unless `?refresh=true`).
+pub(crate) async fn internal_customers(
+    State(db): State<Db>,
+    headers: HeaderMap,
+    Query(q): Query<InternalProductsQuery>,
+) -> Result<Json<InternalCustomersResponse>, ApiError> {
+    check_internal_access(&headers)?;
+    let cfg = sumit::Config::from_env().ok().flatten();
+    let now = Utc::now();
+    let cache = if q.refresh {
+        let cfg_ref = cfg.as_ref().ok_or_else(|| {
+            ApiError::new(StatusCode::BAD_REQUEST, "Sumit is not configured".into())
+        })?;
+        let api = sumit::HttpApi::new(cfg_ref.clone());
+        sumit::refresh_customers(db.as_ref(), &api, cfg_ref, now)
+            .await
+            .map_err(|e| {
+                let msg = format!("{e:#}");
+                let status = if msg.contains("monthly call limit") {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                ApiError::new(status, msg)
+            })?
+    } else {
+        sumit::load(db.as_ref(), sumit::CUSTOMERS_KEY)
+            .await
+            .map_err(internal)?
+    };
+    Ok(Json(InternalCustomersResponse {
+        configured: cfg.is_some(),
+        calls_this_month: sumit::calls_this_month(db.as_ref(), now)
+            .await
+            .map_err(internal)?,
+        monthly_limit: cfg.as_ref().map_or(0, |c| c.monthly_limit),
+        updated_at: cache.updated_at,
+        customers: cache.customers,
+    }))
+}
+
 /// Issue a new Sumit document (payment request or receipt) on behalf of CRM through the shared
 /// quota-guarded Sumit gateway, immediately importing receipts into budget-tracking & Paamonim.
 pub(crate) async fn internal_create_document(

@@ -55,6 +55,9 @@ import type {
   StatusConfig,
   SumitAiAction,
   SumitAiSuggestion,
+  SumitCustomerLinkStatus,
+  SumitCustomerSummary,
+  SumitCustomersResponse,
   SumitDocumentIssueRequest,
   SumitDocumentIssueResponse,
   SumitDocumentPreviewRequest,
@@ -131,12 +134,14 @@ import {
   buildSumitCreatePayload,
   buildSumitDocumentWhatsappMessage,
   computeSumitPreviewToken,
+  findSumitCustomerMatches,
   formatIls,
   formatIsoDateShort,
   inferOriginalPaymentRequest,
   mapSumitPaymentMethodToManual,
   resolveSumitItemName,
   roundShekels,
+  type SumitCustomerCreateMode,
 } from "./sumitDocumentBuilder.js";
 import {
   addDaysIso,
@@ -5196,10 +5201,14 @@ export class CrmService {
     }
 
     const amountShekels = Math.abs(receipt.total_agorot) / 100;
-    const paidDateFormatted = formatSheetDate(receipt.doc_date);
-    const sheetReceivedText = this.receiptSheetReceivedText(receipt);
+    const effectivePaidDate = receipt.payment_date || receipt.doc_date;
+    const paidDateFormatted = formatSheetDate(effectivePaidDate);
+    const sheetReceivedText = this.receiptSheetReceivedText({
+      ...receipt,
+      doc_date: effectivePaidDate,
+    });
     const resolvedPaymentSource = receiptToPaymentSource(receipt);
-    const receiptTab = this.resolveYearTab(receipt.doc_date);
+    const receiptTab = this.resolveYearTab(effectivePaidDate);
     const defaultItemTitle =
       input.sheet_title?.trim() ||
       receipt.items.map((i) => i.name).filter(Boolean).join(" + ") ||
@@ -5439,7 +5448,7 @@ export class CrmService {
                 doc_id: receipt.doc_id,
                 doc_number: receipt.doc_number,
                 amount_ils: amountShekels,
-                paid_at: receipt.doc_date,
+                paid_at: effectivePaidDate,
                 payment_source: resolvedPaymentSource,
               },
               conn,
@@ -5449,7 +5458,7 @@ export class CrmService {
               {
                 payment_status: "partially_paid",
                 payment_source: resolvedPaymentSource,
-                paid_at: receipt.doc_date,
+                paid_at: effectivePaidDate,
                 paid_amount_ils: nextPaid,
                 sumit_doc_id: receipt.doc_id,
                 sumit_doc_number: receipt.doc_number,
@@ -5607,7 +5616,7 @@ export class CrmService {
               {
                 payment_status: "paid",
                 payment_source: resolvedPaymentSource,
-                paid_at: receipt.doc_date,
+                paid_at: effectivePaidDate,
                 sumit_doc_id: receipt.doc_id,
                 sumit_doc_number: receipt.doc_number,
               },
@@ -5634,7 +5643,7 @@ export class CrmService {
                   doc_id: receipt.doc_id,
                   doc_number: receipt.doc_number,
                   amount_ils: amountShekels,
-                  paid_at: receipt.doc_date,
+                  paid_at: effectivePaidDate,
                   payment_source: resolvedPaymentSource,
                 },
                 conn,
@@ -5645,7 +5654,7 @@ export class CrmService {
               {
                 payment_status: "paid",
                 payment_source: resolvedPaymentSource,
-                paid_at: receipt.doc_date,
+                paid_at: effectivePaidDate,
                 paid_amount_ils: isInstallments
                   ? single.price_ils ?? nextPaid
                   : wasAlreadyPartiallyPaid
@@ -5773,7 +5782,7 @@ export class CrmService {
                 doc_id: receipt.doc_id,
                 doc_number: receipt.doc_number,
                 amount_ils: remaining,
-                paid_at: receipt.doc_date,
+                paid_at: effectivePaidDate,
                 payment_source: resolvedPaymentSource,
               },
               conn,
@@ -5784,7 +5793,7 @@ export class CrmService {
             {
               payment_status: "paid",
               payment_source: resolvedPaymentSource,
-              paid_at: receipt.doc_date,
+              paid_at: effectivePaidDate,
               paid_amount_ils: wasPartial
                 ? roundIls((e.paid_amount_ils ?? 0) + remaining)
                 : e.price_ils ?? null,
@@ -5910,7 +5919,7 @@ export class CrmService {
           {
             payment_status: "paid",
             payment_source: "bundle",
-            paid_at: receipt.doc_date,
+            paid_at: effectivePaidDate,
             sumit_doc_id: receipt.doc_id,
             sumit_doc_number: receipt.doc_number,
             sheet_consolidated_by_doc_id: receipt.doc_id,
@@ -7319,16 +7328,110 @@ export class CrmService {
     };
   }
 
+  /** Fetches cached Sumit customers from budget-tracking (0 API calls unless refresh=true). */
+  async listSumitCustomers(refresh = false): Promise<SumitCustomersResponse> {
+    if (!this.sumitSync.budgetInternalUrl) {
+      if (refresh) {
+        throw new ApiError("סנכרון Sumit מול אפליקציית התקציב לא מוגדר (BUDGET_INTERNAL_URL)", 503);
+      }
+      return {
+        configured: false,
+        calls_this_month: 0,
+        monthly_limit: 0,
+        updated_at: null,
+        customers: [],
+      };
+    }
+    const headers: Record<string, string> = {};
+    if (this.sumitSync.internalSecret) {
+      headers["X-Internal-Secret"] = this.sumitSync.internalSecret;
+    }
+    const url = `${this.sumitSync.budgetInternalUrl}/api/internal/sumit/customers${refresh ? "?refresh=true" : ""}`;
+    let resp: Response;
+    try {
+      resp = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(refresh ? 30_000 : 4_000),
+      });
+    } catch (err) {
+      if (!refresh) {
+        return {
+          configured: false,
+          calls_this_month: 0,
+          monthly_limit: 0,
+          updated_at: null,
+          customers: [],
+        };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new ApiError(
+        `לא ניתן להתחבר לשירות Sumit באפליקציית התקציב (${this.sumitSync.budgetInternalUrl}): ${msg}`,
+        502,
+      );
+    }
+    if (!resp.ok) {
+      const detail = extractRemoteErrorMessage(await resp.text().catch(() => ""));
+      if (!refresh) {
+        return {
+          configured: false,
+          calls_this_month: 0,
+          monthly_limit: 0,
+          updated_at: null,
+          customers: [],
+        };
+      }
+      if (resp.status === 429) {
+        throw new ApiError(`חרגת ממכסת קריאות ה-API החודשית ל-Sumit${detail ? `: ${detail}` : ""}`, 429);
+      }
+      throw new ApiError(
+        `טעינת רשימת הלקוחות מ-Sumit נכשלה (HTTP ${resp.status})${detail ? `: ${detail}` : ""}`,
+        502,
+      );
+    }
+    const data = (await resp.json()) as Partial<SumitCustomersResponse>;
+    return {
+      configured: Boolean(data.configured),
+      calls_this_month: Number(data.calls_this_month ?? 0),
+      monthly_limit: Number(data.monthly_limit ?? 0),
+      updated_at: typeof data.updated_at === "string" ? data.updated_at : null,
+      customers: Array.isArray(data.customers) ? data.customers : [],
+    };
+  }
+
+  /** Explicitly links (or unlinks) a CRM customer to an existing Sumit customer ID. */
+  async linkCustomerToSumit(
+    customerId: number,
+    sumitCustomerId: number | null,
+  ): Promise<Customer> {
+    const existing = await this.store.getCustomer(customerId);
+    if (this.store.setCustomerSumitId) {
+      await this.store.setCustomerSumitId(customerId, sumitCustomerId);
+    }
+    if (existing.sumit_customer_id !== sumitCustomerId) {
+      await this.store
+        .createActivity(customerId, {
+          kind: "note",
+          content: sumitCustomerId
+            ? `הלקוח קושר לכרטיס לקוח ב-Sumit (#${sumitCustomerId})`
+            : "הוסר הקישור לכרטיס לקוח ב-Sumit",
+        })
+        .catch(() => {});
+    }
+    return this.store.getCustomer(customerId);
+  }
+
   /**
    * Builds a complete, read-only preview of a Sumit payment request or receipt (0 Sumit API calls).
-   * Returns a deterministic `preview_token` that MCP clients pass back to `issueSumitDocument`.
+   * Document issue date is always today; for receipts, `payment_date` can differ from today and
+   * drives the Income Sheet first column, year tab, and CRM `paid_at`.
    */
   async previewSumitDocument(
     input: SumitDocumentPreviewRequest,
   ): Promise<SumitDocumentPreviewResponse> {
-    const [cfg, customer] = await Promise.all([
+    const [cfg, customer, sumitCustomersCache] = await Promise.all([
       this.store.loadRuntimeConfig(),
       this.store.getCustomer(input.customer_id),
+      this.listSumitCustomers(false),
     ]);
     const today = todayIso(this.store.tz);
     const lineMode = input.line_mode ?? "per_event";
@@ -7387,16 +7490,56 @@ export class CrmService {
         a.id - b.id,
     );
 
+    const createNewSumitCustomer = Boolean(input.create_new_sumit_customer);
+    const effectiveSumitCustomerId = createNewSumitCustomer
+      ? null
+      : input.sumit_customer_id !== undefined
+        ? input.sumit_customer_id
+        : (customer.sumit_customer_id ?? null);
+
     const billingCustomer = buildBillingCustomer(customer, {
       customer_name_override: input.customer_name_override,
       email_address: input.email_address,
       whatsapp_phone: input.whatsapp_phone,
       customer_id_number_override: input.customer_id_number_override,
     });
+    billingCustomer.sumit_customer_id = effectiveSumitCustomerId;
+
+    let linkedSumitCustomer: SumitCustomerSummary | null = null;
+    let suggestedMatches: ReturnType<typeof findSumitCustomerMatches> = [];
+    let sumitLinkStatus: SumitCustomerLinkStatus;
+
+    if (effectiveSumitCustomerId !== null) {
+      sumitLinkStatus = "linked";
+      linkedSumitCustomer =
+        sumitCustomersCache.customers.find((c) => c.id === effectiveSumitCustomerId) ?? null;
+    } else {
+      suggestedMatches = findSumitCustomerMatches(
+        customer,
+        billingCustomer,
+        sumitCustomersCache.customers,
+      );
+      if (createNewSumitCustomer) {
+        sumitLinkStatus = "will_create_new";
+      } else if (suggestedMatches.length > 0) {
+        sumitLinkStatus = "suggested_match";
+      } else if (
+        sumitCustomersCache.configured &&
+        sumitCustomersCache.customers.length === 0 &&
+        !sumitCustomersCache.updated_at
+      ) {
+        sumitLinkStatus = "cache_empty";
+      } else {
+        sumitLinkStatus = "will_create_new";
+      }
+    }
 
     const lines = buildDocumentLines(performances, cfg, lineMode);
     const totalIls = roundShekels(lines.reduce((sum, l) => sum + l.total_ils, 0));
-    const documentDate = input.document_date || today;
+    // Document issue date is ALWAYS today (statutory accounting rule in Israel).
+    const documentDate = today;
+    const paymentDate =
+      input.document_type === "receipt" ? (input.payment_date || today) : null;
 
     let dueDate: string | null = null;
     if (input.document_type === "payment_request") {
@@ -7460,6 +7603,20 @@ export class CrmService {
       }
     }
 
+    if (sumitLinkStatus === "suggested_match" && suggestedMatches.length > 0) {
+      const topLabels = suggestedMatches
+        .slice(0, 2)
+        .map((m) => `"${m.customer.name}" (#${m.customer.id})`)
+        .join(" או ");
+      warnings.push(
+        `לקוח זה אינו מקושר עדיין ל-Sumit ונמצא לקוח דומה ב-Sumit (${topLabels}) – בחר לקישור כדי למנוע כפילות, או אשר יצירת לקוח חדש`,
+      );
+    } else if (sumitLinkStatus === "cache_empty") {
+      warnings.push(
+        "רשימת הלקוחות מ-Sumit טרם סונכרנה – מומלץ לרענן לקוחות מ-Sumit (קריאת API אחת) כדי למנוע כפילות לקוח",
+      );
+    }
+
     if (sendEmail && !emailAddress) {
       blockingErrors.push("סומנה שליחה במייל אך חסרה כתובת אימייל ללקוח");
     }
@@ -7488,6 +7645,9 @@ export class CrmService {
       performance_ids: performances.map((p) => p.id),
       total_ils: totalIls,
       document_date: documentDate,
+      payment_date: paymentDate,
+      sumit_customer_id: effectiveSumitCustomerId,
+      create_new_sumit_customer: createNewSumitCustomer,
       as_draft: asDraft,
     });
 
@@ -7497,11 +7657,19 @@ export class CrmService {
       sumit_doc_type: sumitDocType,
       line_mode: lineMode,
       document_date: documentDate,
+      payment_date: paymentDate,
       due_date: dueDate,
       description,
       payment_request_text: paymentRequestText,
       as_draft: asDraft,
       customer: billingCustomer,
+      sumit_link: {
+        status: sumitLinkStatus,
+        linked_customer: linkedSumitCustomer,
+        suggested_matches: suggestedMatches,
+        cache_updated_at: sumitCustomersCache.updated_at,
+        cached_count: sumitCustomersCache.customers.length,
+      },
       performances: performances.map((p) => {
         const { productTitle, sumitItemName } = resolveSumitItemName(p, cfg);
         return {
@@ -7595,6 +7763,23 @@ export class CrmService {
         }
       }
 
+      // Guard against accidental duplicate Sumit customers when similar names/phones/emails exist in Sumit.
+      if (
+        !preview.as_draft &&
+        preview.customer.sumit_customer_id === null &&
+        preview.sumit_link.suggested_matches.length > 0 &&
+        !input.create_new_sumit_customer
+      ) {
+        const top = preview.sumit_link.suggested_matches
+          .slice(0, 2)
+          .map((m) => `"${m.customer.name}" (#${m.customer.id})`)
+          .join(" או ");
+        throw new ApiError(
+          `לקוח זה אינו מקושר ל-Sumit ונמצאו לקוחות דומים ב-Sumit (${top}). בחר לקוח קיים לקישור כדי למנוע כפילות, או אשר במפורש יצירת לקוח חדש`,
+          409,
+        );
+      }
+
       if (!preview.as_draft && !input.confirm_duplicate) {
         if (preview.document_type === "payment_request") {
           const alreadyReq = preview.performances.find((p) => Boolean(p.payment_request_doc_id));
@@ -7618,14 +7803,21 @@ export class CrmService {
       }
 
       const paymentMethod = preview.payment_method ?? "bank_transfer";
+      const customerCreateMode: SumitCustomerCreateMode = preview.customer.sumit_customer_id
+        ? "linked"
+        : input.create_new_sumit_customer || preview.sumit_link.cache_updated_at !== null
+          ? "create_new"
+          : "auto";
       const sumitPayload = buildSumitCreatePayload({
         document_type: preview.document_type,
         document_date: preview.document_date,
+        payment_date: preview.payment_date,
         due_date: preview.due_date,
         description: preview.description,
         payment_request_text: preview.payment_request_text,
         as_draft: preview.as_draft,
         customer: preview.customer,
+        customer_create_mode: customerCreateMode,
         lines: effectiveLines,
         total_ils: effectiveTotal,
         original_document_id: preview.original_document_id,
@@ -7640,6 +7832,12 @@ export class CrmService {
         headers["X-Internal-Secret"] = this.sumitSync.internalSecret;
       }
 
+      // Budget-tracking records income transactions by actual payment date (matching the Income Sheet).
+      const budgetDate =
+        preview.document_type === "receipt"
+          ? (preview.payment_date ?? preview.document_date)
+          : preview.document_date;
+
       let resp: Response;
       try {
         resp = await fetch(`${this.sumitSync.budgetInternalUrl}/api/internal/sumit/documents`, {
@@ -7648,7 +7846,7 @@ export class CrmService {
           body: JSON.stringify({
             payload: sumitPayload,
             doc_type: preview.sumit_doc_type,
-            date: preview.document_date,
+            date: budgetDate,
             customer: preview.customer.name,
             customer_phone: preview.customer.phone || null,
             customer_email: preview.customer.email || null,
@@ -7710,16 +7908,12 @@ export class CrmService {
       };
 
       const sumitCustomerId = created.customer_id ?? preview.customer.sumit_customer_id;
-      if (
-        created.customer_id &&
-        created.customer_id !== preview.customer.sumit_customer_id &&
-        this.store.setCustomerSumitId
-      ) {
+      if (sumitCustomerId && this.store.setCustomerSumitId) {
         await this.store
-          .setCustomerSumitId(preview.customer.customer_id, created.customer_id)
+          .setCustomerSumitId(preview.customer.customer_id, sumitCustomerId)
           .catch((err: unknown) => {
             console.warn(
-              `[sumit] failed to persist sumit_customer_id=${created.customer_id} on customer=${preview.customer.customer_id}:`,
+              `[sumit] failed to persist sumit_customer_id=${sumitCustomerId} on customer=${preview.customer.customer_id}:`,
               err instanceof Error ? err.message : String(err),
             );
           });
@@ -7768,6 +7962,8 @@ export class CrmService {
           sumit_customer_id: sumitCustomerId,
           performance_ids: perfIds,
           total_ils: effectiveTotal,
+          document_date: preview.document_date,
+          payment_date: preview.payment_date,
           document_download_url: created.document_download_url ?? null,
           document_payment_url: created.document_payment_url ?? null,
           email_sent: false,
@@ -7790,6 +7986,7 @@ export class CrmService {
         doc_id: created.doc_id,
         doc_number: created.doc_number,
         doc_date: preview.document_date,
+        payment_date: preview.payment_date,
         customer_name: preview.customer.name,
         customer_phone: preview.customer.phone || null,
         customer_email: preview.customer.email || null,
@@ -7870,7 +8067,7 @@ export class CrmService {
         .catch(() => {});
 
       console.log(
-        `[sumit] issued ${preview.document_type} doc_id=${created.doc_id} number=${created.doc_number ?? "-"} customer=${preview.customer.customer_id} events=${perfIds.length} total=${effectiveTotal} email=${preview.delivery.send_email}`,
+        `[sumit] issued ${preview.document_type} doc_id=${created.doc_id} number=${created.doc_number ?? "-"} customer=${preview.customer.customer_id} events=${perfIds.length} total=${effectiveTotal} docDate=${preview.document_date} payDate=${preview.payment_date ?? "-"} email=${preview.delivery.send_email}`,
       );
 
       return {
@@ -7883,6 +8080,8 @@ export class CrmService {
         sumit_customer_id: sumitCustomerId,
         performance_ids: perfIds,
         total_ils: effectiveTotal,
+        document_date: preview.document_date,
+        payment_date: preview.payment_date,
         document_download_url: created.document_download_url ?? null,
         document_payment_url: created.document_payment_url ?? null,
         email_sent: Boolean(preview.delivery.send_email && preview.delivery.email_address),

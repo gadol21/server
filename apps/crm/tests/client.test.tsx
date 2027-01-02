@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { App } from "../src/client/App.js";
 import { normalizeTime24h } from "../src/client/components/PerformanceDialog.js";
+import { PerformancesView } from "../src/client/components/PerformancesView.js";
 import { localTodayIso } from "../src/client/dateUtils.js";
 import { computeReminderSnoozeDate } from "../src/shared/paymentTerms.js";
 import type {
@@ -5959,6 +5960,103 @@ describe("React CRM client", () => {
       >;
       expect(payload.interval_weeks).toBe(1);
     });
+  });
+
+  it("applies lifecycle x payment color classes across monthly and weekly calendar views while keeping the green paid checkmark", () => {
+    const now = new Date(2026, 11, 23, 18, 0, 0);
+    const todayIso = "2026-12-23";
+    const mkPerf = (
+      id: number,
+      name: string,
+      event_date: string,
+      event_time: string | null,
+      status: "scheduled" | "completed" | "canceled",
+      payment_status: "unpaid" | "partially_paid" | "paid",
+    ): Performance => ({
+      id,
+      customer_id: 1,
+      customer_name: name,
+      customer_organization: "",
+      customer_phone: "050-0000000",
+      product_key: "sing_along",
+      event_kind: "performance",
+      event_date,
+      event_time,
+      duration_minutes: 60,
+      location: "תל אביב",
+      price_ils: 500,
+      status,
+      notes: "",
+      google_event_id: null,
+      google_synced_at: null,
+      reminder_sent_at: null,
+      thank_you_sent_at: null,
+      skip_automations: false,
+      payment_status,
+      payment_source: payment_status === "paid" ? "manual" : "none",
+      created_at: "2026-12-01T10:00:00",
+      updated_at: null,
+    });
+
+    const perfs: Performance[] = [
+      mkPerf(901, "דנה עבר לא שולם", "2026-12-21", "10:00", "scheduled", "unpaid"),
+      mkPerf(902, "רוני עתיד לא שולם", "2026-12-24", "12:00", "scheduled", "unpaid"),
+      mkPerf(903, "תמר עתיד שולם", "2026-12-24", "14:00", "scheduled", "paid"),
+      mkPerf(904, "יעל עבר שולם", "2026-12-21", "16:00", "completed", "paid"),
+      mkPerf(905, "מיכל בוטל", "2026-12-22", "18:00", "canceled", "unpaid"),
+      mkPerf(906, "נועה ללא שעה שולם", "2026-12-25", null, "scheduled", "paid"),
+    ];
+
+    const baseProps = {
+      performances: perfs,
+      products: { sing_along: { title: "שירה בציבור", kind: "performance" as const } },
+      todayIso,
+      nowDate: now,
+      monthIso: "2026-12",
+      weekStartIso: "2026-12-20",
+      onChangeMonth: () => {},
+      onChangeViewMode: () => {},
+      onCreatePerformance: () => {},
+      onEditPerformance: () => {},
+      onOpenCustomer: () => {},
+    };
+
+    const expectations: Array<[number, string, string, boolean]> = [
+      [901, "דנה עבר לא שולם", "perf-cal-tone-completed-unpaid", false],
+      [902, "רוני עתיד לא שולם", "perf-cal-tone-scheduled-unpaid", false],
+      [903, "תמר עתיד שולם", "perf-cal-tone-scheduled-paid", true],
+      [904, "יעל עבר שולם", "perf-cal-tone-completed-paid", true],
+      [905, "מיכל בוטל", "perf-cal-tone-canceled", false],
+      [906, "נועה ללא שעה שולם", "perf-cal-tone-scheduled-paid", true],
+    ];
+
+    // 1. Monthly view (desktop chips + mobile dots)
+    const { rerender } = render(<PerformancesView {...baseProps} viewMode="calendar" />);
+    const monthlyDesktop = document.querySelector(".perf-calendar-desktop") as HTMLElement;
+    const monthlyMobile = document.querySelector(".perf-calendar-mobile") as HTMLElement;
+    for (const [, name, expectedClass, expectCheck] of expectations) {
+      const chip = within(monthlyDesktop).getByRole("button", { name: new RegExp(name) });
+      expect(chip.classList.contains("perf-event-chip")).toBe(true);
+      expect(chip.classList.contains(expectedClass)).toBe(true);
+      expect(Boolean(chip.querySelector(".perf-ev-paid-mark"))).toBe(expectCheck);
+    }
+    expect(monthlyMobile.querySelectorAll(".perf-mobile-dot.perf-cal-tone-completed-unpaid").length).toBe(1);
+    expect(monthlyMobile.querySelectorAll(".perf-mobile-dot.perf-cal-tone-scheduled-unpaid").length).toBe(1);
+    expect(monthlyMobile.querySelectorAll(".perf-mobile-dot.perf-cal-tone-scheduled-paid").length).toBe(2);
+    expect(monthlyMobile.querySelectorAll(".perf-mobile-dot.perf-cal-tone-completed-paid").length).toBe(1);
+    expect(monthlyMobile.querySelectorAll(".perf-mobile-dot.perf-cal-tone-canceled").length).toBe(1);
+
+    // 2. Weekly view (desktop timed blocks, all-day chip, and mobile dots)
+    rerender(<PerformancesView {...baseProps} viewMode="week" />);
+    const weeklyDesktop = document.querySelector(".perf-week-desktop") as HTMLElement;
+    for (const [id, , expectedClass, expectCheck] of expectations) {
+      const el = weeklyDesktop.querySelector(`[data-performance-id="${id}"]`) as HTMLElement | null;
+      expect(el).toBeTruthy();
+      expect(el!.classList.contains(expectedClass)).toBe(true);
+      expect(Boolean(el!.querySelector(".perf-ev-paid-mark"))).toBe(expectCheck);
+    }
+    expect(document.querySelectorAll(".perf-week-mobile .perf-mobile-dot.perf-cal-tone-completed-unpaid").length).toBe(1);
+    expect(document.querySelectorAll(".perf-week-mobile .perf-mobile-dot.perf-cal-tone-scheduled-paid").length).toBe(2);
   });
 });
 

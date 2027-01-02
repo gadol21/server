@@ -6,8 +6,7 @@ import {
   type WeekDayInfo,
 } from "../dateUtils.js";
 import {
-  getEffectivePerformanceStatus,
-  PERFORMANCE_STATUS_META,
+  getCalendarEventToneClass,
   performanceTitle,
 } from "../performanceLabels.js";
 import {
@@ -137,7 +136,7 @@ export function WeeklyCalendarView({
   };
 
   const renderUntimedChip = (p: Performance) => {
-    const meta = PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
+    const toneClass = getCalendarEventToneClass(p, refNow, todayIso);
     const isPaid = p.payment_status === "paid";
     const show = performanceTitle(p, products);
     return (
@@ -145,7 +144,7 @@ export function WeeklyCalendarView({
         key={p.id}
         type="button"
         data-performance-id={p.id}
-        className={`perf-event-chip perf-week-allday-chip ${meta.toneClass}`}
+        className={`perf-event-chip perf-week-allday-chip ${toneClass}`}
         title={`ללא שעה · ${show} – ${p.customer_name}${isPaid ? " (שולם)" : ""}`}
         onClick={() => onEditPerformance(p)}
       >
@@ -164,7 +163,7 @@ export function WeeklyCalendarView({
 
   const renderTimedEventBlock = (ev: PlacedWeekEvent, day: WeekDayInfo) => {
     const p = ev.performance;
-    const meta = PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
+    const toneClass = getCalendarEventToneClass(p, refNow, todayIso);
     const isPaid = p.payment_status === "paid";
     const show = performanceTitle(p, products);
     const visualSpanMin = ev.visualEndMinutes - ev.startMinutes;
@@ -191,7 +190,7 @@ export function WeeklyCalendarView({
         data-performance-id={p.id}
         data-start-time={p.event_time ?? ""}
         data-duration={ev.durationMinutes}
-        className={`perf-week-event ${meta.toneClass}${
+        className={`perf-week-event ${toneClass}${
           isCompact ? " is-compact" : ""
         }${ev.totalColumns > 1 ? " is-overlapping" : ""}`}
         style={{
@@ -429,10 +428,7 @@ export function WeeklyCalendarView({
                       {dayEvents.slice(0, 3).map((p) => (
                         <span
                           key={p.id}
-                          className={`perf-mobile-dot ${
-                            PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)]
-                              .toneClass
-                          }`}
+                          className={`perf-mobile-dot ${getCalendarEventToneClass(p, refNow, todayIso)}`}
                         />
                       ))}
                     </span>

@@ -4,6 +4,8 @@ import {
   cancelRecurringSeriesFromDateSchema,
   createManualReceiptSchema,
   createRecurringSeriesSchema,
+  issueSumitDocumentSchema,
+  previewSumitDocumentSchema,
   resolveSumitReceiptSchema,
   unassignSumitReceiptSchema,
   updatePaymentSchema,
@@ -318,5 +320,131 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
     },
     async ({ doc_id }) =>
       runTool("delete_manual_receipt", async () => service.deleteManualReceipt(doc_id)),
+  );
+
+  server.registerTool(
+    "list_sumit_products",
+    {
+      title: "List Sumit Income Items",
+      description:
+        "List cached Sumit income item (product) names from budget-tracking (0 Sumit API calls by default). Useful when checking how CRM products map to Sumit items.",
+      inputSchema: z.object({
+        refresh: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Set true to refresh the list live from Sumit (spends 1 monthly API call)."),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ refresh }) =>
+      runTool("list_sumit_products", async () => service.listSumitProducts(Boolean(refresh))),
+  );
+
+  server.registerTool(
+    "list_sumit_customers",
+    {
+      title: "List Sumit Customers",
+      description:
+        "List cached Sumit customers from budget-tracking (0 Sumit API calls by default; pass refresh=true to fetch up to 1,000 customers per call from Sumit). Use this when a CRM customer is not yet linked to Sumit (sumit_customer_id is null) to verify whether they already exist in Sumit under a different name before issuing a document.",
+      inputSchema: z.object({
+        refresh: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Set true to refresh the customer list live from Sumit (spends 1 monthly API call per 1,000 customers)."),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ refresh }) =>
+      runTool("list_sumit_customers", async () => service.listSumitCustomers(Boolean(refresh))),
+  );
+
+  server.registerTool(
+    "link_sumit_customer",
+    {
+      title: "Link CRM Customer to Sumit Customer",
+      description:
+        "Persist the link between a CRM customer and an existing Sumit customer ID (or pass null to unlink). Once linked, all future Sumit documents for this customer use that exact Sumit ID (SearchMode=None) so duplicate Sumit customers can never be created.",
+      inputSchema: z.object({
+        customer_id: positiveIntIdSchema.describe("Numeric CRM customer ID."),
+        sumit_customer_id: z
+          .coerce
+          .number()
+          .int()
+          .positive()
+          .nullable()
+          .describe("Existing Sumit customer ID to link, or null to clear the link."),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ customer_id, sumit_customer_id }) =>
+      runTool("link_sumit_customer", async () => {
+        const customer = await service.linkCustomerToSumit(customer_id, sumit_customer_id);
+        return { customer };
+      }),
+  );
+
+  server.registerTool(
+    "preview_sumit_document",
+    {
+      title: "Preview Sumit Payment Request or Receipt",
+      description:
+        "Build a complete read-only preview of a Sumit payment request (דרישת תשלום, Type=13) or VAT-exempt invoice/receipt (חשבון/קבלה, Type=1) without calling Sumit (0 API calls). Document issue date is ALWAYS today; for receipts, pass payment_date (YYYY-MM-DD) when the payment occurred on a different date (payment_date drives the Income Sheet first column, year tab, and CRM paid_at). Supports either explicit performance_ids OR smart filters like month ('YYYY-MM') or from/to date ranges. Check sumit_link in the response: if status is 'suggested_match', ask the user whether to link an existing Sumit customer (pass sumit_customer_id) or create a new one (create_new_sumit_customer=true) to avoid duplicates. ALWAYS call this tool first, show the itemized breakdown, dates, customer link status, total amount, warnings, and delivery channels (send_email and/or prepare_whatsapp) to the user, and ask for explicit confirmation before calling issue_sumit_document with the returned preview_token.",
+      inputSchema: previewSumitDocumentSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input) =>
+      runTool("preview_sumit_document", async () => service.previewSumitDocument(input)),
+  );
+
+  const issueSumitDocumentMcpSchema = issueSumitDocumentSchema.extend({
+    preview_token: z
+      .string()
+      .trim()
+      .min(1, "preview_token is required — call preview_sumit_document first and get user approval")
+      .describe(
+        "Required preview_token returned by preview_sumit_document after the user has reviewed and approved the preview.",
+      ),
+  });
+
+  server.registerTool(
+    "issue_sumit_document",
+    {
+      title: "Issue Sumit Payment Request or Receipt",
+      description:
+        "Issue a real accounting document in Sumit — either a payment request (דרישת תשלום, Type=13) or a VAT-exempt invoice/receipt (חשבון/קבלה, Type=1) — through budget-tracking's quota-guarded gateway (spends 1 Sumit API call). Document date is always today; for receipts, payment_date sets the payment date in Sumit, CRM, budget-tracking, and the Income Google Sheet (first column + matching year tab, 1 consolidated row per payment). Refuses with 409 if similar unlinked Sumit customers exist unless sumit_customer_id is chosen or create_new_sumit_customer=true. Requires preview_token from preview_sumit_document. ONLY invoke after presenting the preview to the user and confirming approval + delivery channels (send_email and/or prepare_whatsapp). When prepare_whatsapp is true, share the returned whatsapp.url and whatsapp.text so the user can send it in one tap.",
+      inputSchema: issueSumitDocumentMcpSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (input) =>
+      runTool("issue_sumit_document", async () =>
+        service.issueSumitDocument(input, { requirePreviewToken: true }),
+      ),
   );
 };

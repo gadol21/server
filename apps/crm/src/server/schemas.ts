@@ -16,6 +16,9 @@ import {
   PERFORMANCE_STATUSES,
   PRODUCT_KINDS,
   RELATIVE_PAYMENT_TERMS,
+  SUMIT_ISSUE_DOCUMENT_TYPES,
+  SUMIT_LINE_MODES,
+  SUMIT_PAYMENT_METHODS,
   type RecurrenceIntervalWeeks,
 } from "../shared/types.js";
 import { ApiError } from "./db.js";
@@ -347,6 +350,11 @@ export const productSchema = z.object({
     .boolean()
     .optional()
     .describe("Whether to flag active customers of this product when they have no upcoming scheduled event."),
+  sumit_item_name: trimmedString
+    .max(255, "שם הפריט ב-Sumit ארוך מדי")
+    .optional()
+    .default("")
+    .describe("Optional exact Sumit income item name used when issuing documents for this product (defaults to product title)."),
 });
 
 export const sendOfferEmailSchema = z.object({
@@ -1069,5 +1077,169 @@ export const pushUnsubscribeSchema = z
 
 export const pushTestSchema = z.object({
   endpoint: trimmedString.min(1).max(2048).optional(),
+});
+
+export const sumitIssueDocumentTypeSchema = z.enum(SUMIT_ISSUE_DOCUMENT_TYPES);
+export const sumitLineModeSchema = z.enum(SUMIT_LINE_MODES);
+export const sumitPaymentMethodSchema = z.enum(SUMIT_PAYMENT_METHODS);
+
+const MONTH_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+const sumitDocumentLineOverrideSchema = z.object({
+  item_name: trimmedString.min(1, "שם פריט הוא שדה חובה").max(255),
+  description: trimmedString.max(1000).optional().default(""),
+  quantity: z.coerce
+    .number({ message: "כמות לא תקינה" })
+    .finite()
+    .positive("כמות חייבת להיות גדולה מ-0")
+    .max(1000),
+  unit_price_ils: z.coerce
+    .number({ message: "מחיר יחידה לא תקין" })
+    .finite()
+    .positive("מחיר חייב להיות גדול מ-0")
+    .max(10_000_000),
+});
+
+export const previewSumitDocumentSchema = z.object({
+  document_type: sumitIssueDocumentTypeSchema.describe(
+    "Document type to issue: 'payment_request' (דרישת תשלום, Sumit Type=13) or 'receipt' (חשבון/קבלה לעוסק פטור, Sumit Type=1).",
+  ),
+  customer_id: z.coerce
+    .number({ message: "יש לבחור לקוח" })
+    .int()
+    .positive("יש לבחור לקוח")
+    .describe("Numeric CRM customer ID."),
+  performance_ids: z
+    .array(z.coerce.number().int().positive())
+    .max(100, "ניתן לכלול עד 100 מפגשים במסמך אחד")
+    .optional()
+    .describe(
+      "Explicit list of performance/lesson IDs to include. If omitted, provide 'month' (YYYY-MM) or 'from'/'to' date range.",
+    ),
+  month: z
+    .preprocess(
+      (v) => (v === "" || v === null ? undefined : typeof v === "string" ? v.trim() : v),
+      z.string().regex(MONTH_YM_RE, "פורמט חודש לא תקין (YYYY-MM)").optional(),
+    )
+    .describe("Optional month filter (YYYY-MM, e.g. '2026-10') when performance_ids is omitted."),
+  from: z
+    .preprocess(
+      (v) => (v === "" || v === null ? undefined : typeof v === "string" ? v.trim() : v),
+      z.string().refine((s) => isValidIsoDate(s), "תאריך התחלה לא תקין (YYYY-MM-DD)").optional(),
+    )
+    .describe("Optional start date filter (YYYY-MM-DD) when performance_ids is omitted."),
+  to: z
+    .preprocess(
+      (v) => (v === "" || v === null ? undefined : typeof v === "string" ? v.trim() : v),
+      z.string().refine((s) => isValidIsoDate(s), "תאריך סיום לא תקין (YYYY-MM-DD)").optional(),
+    )
+    .describe("Optional end date filter (YYYY-MM-DD) when performance_ids is omitted."),
+  only_occurred: z
+    .boolean()
+    .optional()
+    .describe("When filtering by month/date range, include only events whose date <= today (default true)."),
+  only_unpaid: z
+    .boolean()
+    .optional()
+    .describe("When filtering by month/date range, include only unpaid events (default true)."),
+  exclude_already_requested: z
+    .boolean()
+    .optional()
+    .describe("When filtering by month/date range for payment_request, exclude events that already have a payment request (default true for payment_request, false for receipt)."),
+  line_mode: sumitLineModeSchema
+    .optional()
+    .default("per_event")
+    .describe("PDF line layout: 'per_event' (default: one line per lesson/performance with its date) or 'consolidated' (single combined line)."),
+  payment_date: z
+    .preprocess(
+      (v) => (v === "" || v === null ? undefined : typeof v === "string" ? v.trim() : v),
+      z.string().refine((s) => isValidIsoDate(s), "תאריך תשלום לא תקין (YYYY-MM-DD)").optional(),
+    )
+    .describe(
+      "Actual payment date (YYYY-MM-DD) for receipts; defaults to today. Document issue date is always today, while payment_date drives the Sumit payment record, Income Sheet first column, and year tab.",
+    ),
+  due_date: nullableIsoDateSchema
+    .optional()
+    .describe("Optional payment due date (YYYY-MM-DD) for payment requests."),
+  description: trimmedString
+    .max(500, "התיאור ארוך מדי")
+    .optional()
+    .describe("Optional Hebrew document description header."),
+  payment_request_text: trimmedString
+    .max(2000, "הטקסט לדרישת התשלום ארוך מדי")
+    .optional()
+    .describe("Optional extra note printed on payment requests."),
+  payment_method: sumitPaymentMethodSchema
+    .optional()
+    .describe("Payment method for receipts: 'bank_transfer' (default), 'bit_paybox', 'cash', 'credit_card', 'cheque', or 'other'."),
+  payment_reference: trimmedString
+    .max(120, "אסמכתא ארוכה מדי")
+    .optional()
+    .describe("Optional payment reference / transaction note for receipts."),
+  send_email: z
+    .boolean()
+    .optional()
+    .describe("Whether Sumit should email the document to the customer upon issuance (defaults to true when email is available)."),
+  email_address: trimmedString
+    .max(255, "כתובת מייל ארוכה מדי")
+    .optional()
+    .describe("Optional recipient email override."),
+  prepare_whatsapp: z
+    .boolean()
+    .optional()
+    .describe("Whether to generate a ready-to-send WhatsApp message and wa.me link with the document URL (defaults to true when phone is available)."),
+  whatsapp_phone: trimmedString
+    .max(100, "מספר טלפון ארוך מדי")
+    .optional()
+    .describe("Optional recipient WhatsApp phone override."),
+  customer_name_override: trimmedString
+    .max(255, "שם הלקוח ארוך מדי")
+    .optional()
+    .describe("Optional billing name override for the Sumit document."),
+  customer_id_number_override: trimmedString
+    .max(64, "מספר ח.פ./ע.מ. ארוך מדי")
+    .optional()
+    .describe("Optional Israeli ID / company number override for the Sumit document."),
+  sumit_customer_id: z
+    .preprocess(
+      (v) => (v === "" || v === undefined ? undefined : v === null ? null : v),
+      z.coerce.number().int().positive("מזהה לקוח Sumit לא תקין").nullable().optional(),
+    )
+    .describe("Optional existing Sumit customer ID to link to this CRM customer before issuing (prevents duplicate Sumit customers)."),
+  create_new_sumit_customer: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Set true to explicitly create a new customer in Sumit even when similar existing Sumit customers were detected."),
+  as_draft: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("If true, create a Sumit draft only (no email sent, no payment/sheet changes in CRM)."),
+});
+
+export const issueSumitDocumentSchema = previewSumitDocumentSchema.extend({
+  preview_token: trimmedString
+    .max(128)
+    .optional()
+    .describe("Preview token returned by preview_sumit_document (required by MCP tool to guarantee user reviewed the preview)."),
+  confirm_duplicate: z
+    .boolean()
+    .optional()
+    .default(false)
+    .describe("Set true to explicitly proceed when a selected event already has a payment request or receipt."),
+  lines_override: z
+    .array(sumitDocumentLineOverrideSchema)
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Optional custom line items overriding the auto-generated lines."),
+});
+
+export const linkSumitCustomerSchema = z.object({
+  sumit_customer_id: z.preprocess(
+    (v) => (v === "" || v === null || v === undefined ? null : v),
+    z.coerce.number().int().positive("מזהה לקוח Sumit לא תקין").nullable(),
+  ),
 });
 

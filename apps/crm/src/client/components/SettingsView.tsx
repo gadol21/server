@@ -235,6 +235,23 @@ export function SettingsView({
     isNotificationsDirty ||
     isProductDirty;
 
+  const [sumitProductNames, setSumitProductNames] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (activeSection !== "products") return;
+    let active = true;
+    api<{ products?: Array<{ name: string }> }>("GET", "/api/sumit/products")
+      .then((res) => {
+        if (!active) return;
+        const names = (res.products ?? []).map((p) => p.name).filter(Boolean);
+        setSumitProductNames(names);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeSection]);
+
   useEffect(() => {
     onDirtyChange?.(hasAnyDirty);
     return () => onDirtyChange?.(false);
@@ -688,6 +705,7 @@ export function SettingsView({
       default_reminder_before: productForm.default_reminder_before,
       default_reminder_after: productForm.default_reminder_after,
       track_missing_next_event: productForm.track_missing_next_event,
+      sumit_item_name: productForm.sumit_item_name.trim(),
       summary: productForm.summary.trim(),
       videos,
       pdf: productForm.pdf.trim(),
@@ -1163,6 +1181,7 @@ export function SettingsView({
                   deletingProduct={deletingProduct}
                   durationLinksError={durationLinksError}
                   productUsageCounts={productUsageCounts}
+                  sumitProductNames={sumitProductNames}
                   businessName={general.business_name}
                   senderName={general.sender_name}
                   activeSubTab={productSubTab}

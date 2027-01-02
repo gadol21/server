@@ -44,6 +44,10 @@ import { PerformanceDialog } from "./components/PerformanceDialog.js";
 import { PerformancesView } from "./components/PerformancesView.js";
 import { SettingsView } from "./components/SettingsView.js";
 import type { ManualReceiptPrefill } from "./components/ManualReceiptForm.js";
+import {
+  SumitDocumentDialog,
+  type SumitDocumentTarget,
+} from "./components/SumitDocumentDialog.js";
 import { SumitReceiptsDialog } from "./components/SumitReceiptsDialog.js";
 import { ToastProvider, useToast } from "./components/Toast.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
@@ -240,6 +244,8 @@ function CrmWorkspace() {
   const [whatsappPreviewCustomerId, setWhatsappPreviewCustomerId] = useState<number | null>(null);
   const [paymentWhatsappTarget, setPaymentWhatsappTarget] =
     useState<PaymentWhatsappTarget | null>(null);
+  const [sumitDocumentTarget, setSumitDocumentTarget] =
+    useState<SumitDocumentTarget | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
@@ -1563,6 +1569,19 @@ function CrmWorkspace() {
                           businessName: config.business_name,
                         })
                       }
+                      onIssueSumitDocument={(balance, docType, initialScope) => {
+                        const initialEvents =
+                          initialScope === "occurred" && balance.occurredEvents.length > 0
+                            ? balance.occurredEvents
+                            : balance.events;
+                        setSumitDocumentTarget({
+                          customerId: balance.customerId,
+                          initialDocumentType: docType,
+                          initialPerformanceIds: initialEvents.map((e) => e.performance.id),
+                          candidatePerformances: balance.events.map((e) => e.performance),
+                          month: balancesMonth,
+                        });
+                      }}
                     />
                   ) : (
                     <CustomerTable
@@ -1669,6 +1688,27 @@ function CrmWorkspace() {
         onEditPerformance={(perf) =>
           setPerformanceDialog({ open: true, performance: perf })
         }
+        onIssueSumitDocument={(customerId, docType) => {
+          const custPerfs = performances.filter(
+            (p) => p.customer_id === customerId && p.status !== "canceled",
+          );
+          const unpaidOccurred = custPerfs.filter(
+            (p) => p.payment_status !== "paid" && p.event_date <= todayIso,
+          );
+          const unpaidAll = custPerfs.filter((p) => p.payment_status !== "paid");
+          const initialPerfs =
+            unpaidOccurred.length > 0
+              ? unpaidOccurred
+              : unpaidAll.length > 0
+                ? unpaidAll
+                : custPerfs.slice(-1);
+          setSumitDocumentTarget({
+            customerId,
+            initialDocumentType: docType,
+            initialPerformanceIds: initialPerfs.map((p) => p.id),
+            candidatePerformances: custPerfs,
+          });
+        }}
       />
 
       <PerformanceDialog
@@ -1715,6 +1755,34 @@ function CrmWorkspace() {
             action: "match_events",
           });
           setSumitDialogOpen(true);
+        }}
+        onIssueSumitDocument={(perf, docType) => {
+          setPerformanceDialog({ open: false, performance: null });
+          const otherUnpaid = performances.filter(
+            (p) =>
+              p.customer_id === perf.customer_id &&
+              p.status !== "canceled" &&
+              (p.id === perf.id || p.payment_status !== "paid"),
+          );
+          setSumitDocumentTarget({
+            customerId: perf.customer_id,
+            initialDocumentType: docType,
+            initialPerformanceIds: [perf.id],
+            candidatePerformances: otherUnpaid.some((p) => p.id === perf.id)
+              ? otherUnpaid
+              : [perf, ...otherUnpaid],
+          });
+        }}
+      />
+
+      <SumitDocumentDialog
+        target={sumitDocumentTarget}
+        customers={customers}
+        performances={performances}
+        products={config.products}
+        onClose={() => setSumitDocumentTarget(null)}
+        onIssued={async (res) => {
+          await handlePerformanceSaved(res.customer_id);
         }}
       />
 

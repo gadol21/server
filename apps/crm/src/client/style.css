@@ -9811,3 +9811,910 @@ button.focus-reason-pill {
     margin: 8px auto 0;
   }
 }
+
+/* ============================================================
+   Sumit Document Issuance Dialog & Action Buttons
+   ============================================================ */
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.btn-sumit-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--mail-border);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.btn-sumit-row:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.btn-sumit-row:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-ink);
+  border-color: var(--line-soft);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.btn-sumit-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-sumit-sm:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-sumit-sm:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-ink);
+  border-color: var(--line-soft);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+dialog[open].sumit-doc-dialog {
+  width: min(760px, calc(100vw - 24px));
+  max-height: min(90dvh, 880px);
+  padding: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sumit-doc-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: min(90dvh, 880px);
+  min-height: 0;
+}
+
+.sumit-doc-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sumit-doc-head-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sumit-doc-head-title h1 {
+  margin: 0;
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sumit-doc-tax-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border: 1px solid var(--line-soft);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.sumit-doc-body,
+.sumit-doc-success-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.sumit-doc-type-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sumit-doc-type-tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line-soft);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  text-align: right;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sumit-doc-type-tab:hover {
+  border-color: var(--line);
+}
+
+.sumit-doc-type-tab.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-soft-ink);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.sumit-doc-tab-title {
+  display: block;
+  font-size: 0.94rem;
+  font-weight: 700;
+}
+
+.sumit-doc-tab-sub {
+  display: block;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.sumit-doc-type-tab.is-active .sumit-doc-tab-sub {
+  color: var(--accent-soft-ink);
+  opacity: 0.85;
+}
+
+.sumit-doc-section {
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--card);
+  min-inline-size: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.sumit-doc-section > legend {
+  padding: 0 6px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sumit-doc-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sumit-doc-section-head legend {
+  float: none;
+  padding: 0;
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sumit-doc-quick-select {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.82rem;
+}
+
+.sumit-doc-events-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.sumit-doc-event-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.sumit-doc-event-row.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--mail-border);
+}
+
+.sumit-doc-event-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.sumit-doc-event-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sumit-doc-event-date {
+  font-weight: 700;
+  font-size: 0.86rem;
+  color: var(--ink);
+}
+
+.sumit-doc-event-title {
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.sumit-doc-event-price {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.sumit-doc-info-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border: 1px solid var(--ok-border);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.sumit-doc-line-mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sumit-doc-lines-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sumit-doc-lines-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+.sumit-doc-lines-table th,
+.sumit-doc-lines-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: right;
+  vertical-align: top;
+}
+
+.sumit-doc-lines-table th {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--surface-subtle);
+}
+
+.sumit-doc-lines-table th.num,
+.sumit-doc-lines-table td.num {
+  text-align: left;
+  white-space: nowrap;
+}
+
+.sumit-doc-line-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sumit-doc-line-desc {
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.sumit-doc-line-total {
+  font-weight: 600;
+}
+
+.sumit-doc-lines-table tfoot td {
+  border-bottom: none;
+  border-top: 1.5px solid var(--line);
+  font-weight: 700;
+  padding-top: 10px;
+}
+
+.sumit-doc-grand-total {
+  font-size: 1rem;
+  color: var(--accent-soft-ink);
+}
+
+.sumit-doc-delivery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sumit-doc-channel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.sumit-doc-channel-card.is-enabled {
+  background: var(--card);
+  border-color: var(--mail-border);
+}
+
+.sumit-doc-channel-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.sumit-doc-channel-check input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.sumit-doc-wa-snippet {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--wa-soft);
+  border: 1px solid var(--ok-border);
+}
+
+.sumit-doc-wa-snippet-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ok-ink);
+  margin-bottom: 4px;
+}
+
+.sumit-doc-wa-snippet pre {
+  margin: 0;
+  font-family: inherit;
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.sumit-doc-draft-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.sumit-doc-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.sumit-doc-alert.is-error {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border: 1px solid var(--err-border);
+}
+
+.sumit-doc-alert.is-warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+}
+
+.sumit-doc-confirm-dup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sumit-doc-empty-events,
+.sumit-doc-loading {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 0.86rem;
+  text-align: center;
+}
+
+.sumit-doc-success-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border: 1px solid var(--ok-border);
+}
+
+.sumit-doc-success-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ok-ink);
+  flex-shrink: 0;
+}
+
+.sumit-doc-success-title {
+  font-size: 1.04rem;
+  font-weight: 700;
+}
+
+.sumit-doc-success-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 0.86rem;
+  opacity: 0.9;
+}
+
+.sumit-doc-status-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sumit-doc-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border: 1px solid var(--line-soft);
+}
+
+.sumit-doc-pill.is-ok {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+}
+
+.sumit-doc-pill.is-warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: var(--warn-border);
+}
+
+.sumit-doc-links-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sumit-doc-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+}
+
+.sumit-doc-link-label {
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.sumit-doc-link-hint {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.sumit-doc-link-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sumit-doc-link-actions a.ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.sumit-doc-link-actions a.ghost:hover {
+  background: var(--surface-hover);
+}
+
+.sumit-doc-dialog select {
+  text-align: right;
+  text-align-last: right;
+}
+
+.sumit-doc-readonly-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sumit-doc-readonly-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.sumit-doc-readonly-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.sumit-doc-link-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--surface-subtle);
+}
+
+.sumit-doc-link-box.is-linked {
+  border-color: var(--ok-border);
+  background: color-mix(in srgb, var(--ok-bg) 55%, var(--card));
+}
+
+.sumit-doc-link-box.is-warn {
+  border-color: var(--warn-border);
+  background: color-mix(in srgb, var(--warn-bg) 45%, var(--card));
+}
+
+.sumit-doc-link-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sumit-doc-link-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sumit-doc-link-box.is-linked .sumit-doc-link-status {
+  color: var(--ok-ink);
+}
+
+.sumit-doc-link-box.is-warn .sumit-doc-link-status {
+  color: var(--warn-ink);
+}
+
+.sumit-doc-link-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sumit-doc-match-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sumit-doc-match-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--card);
+}
+
+.sumit-doc-match-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sumit-doc-match-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sumit-doc-match-sub {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.sumit-doc-match-reason {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+}
+
+.sumit-doc-customer-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sumit-doc-customer-results {
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sumit-doc-wa-ready {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ok-border);
+  background: var(--wa-soft);
+}
+
+.sumit-doc-wa-ready-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sumit-doc-wa-ready-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  color: var(--ok-ink);
+}
+
+.sumit-doc-wa-ready textarea {
+  width: 100%;
+  box-sizing: border-box;
+  direction: rtl;
+  text-align: right;
+  resize: vertical;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  background: var(--card);
+  color: var(--ink);
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.sumit-doc-wa-ready-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.sumit-doc-wa-ready-actions a.btn-wa-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 16px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  dialog[open].sumit-doc-dialog {
+    width: 100%;
+    max-width: 100%;
+    max-height: 92dvh;
+    inset: auto 0 0 0;
+    margin: 0;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .sumit-doc-dialog .dlg-head {
+    padding: 16px 14px 12px;
+    align-items: flex-start;
+  }
+
+  .sumit-doc-head-title h1 {
+    font-size: 1.02rem;
+  }
+
+  .sumit-doc-type-tabs,
+  .sumit-doc-delivery-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sumit-doc-body,
+  .sumit-doc-success-body {
+    padding: 14px 12px;
+  }
+
+  .sumit-doc-section {
+    padding: 12px;
+  }
+
+  .sumit-doc-lines-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .sumit-doc-lines-table {
+    font-size: 0.78rem;
+  }
+
+  .sumit-doc-lines-table th,
+  .sumit-doc-lines-table td {
+    padding: 7px 6px;
+  }
+
+  .sumit-doc-line-desc {
+    font-size: 0.73rem;
+  }
+
+  .sumit-doc-match-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sumit-doc-match-row > button {
+    width: 100%;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .sumit-doc-link-actions {
+    width: 100%;
+  }
+
+  .sumit-doc-link-actions > * {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .sumit-doc-wa-ready-head {
+    flex-wrap: wrap;
+  }
+
+  .sumit-doc-wa-ready-head button {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .sumit-doc-wa-ready-actions a.btn-wa-row {
+    width: 100%;
+  }
+}
+

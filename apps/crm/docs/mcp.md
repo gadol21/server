@@ -78,6 +78,15 @@ Discovery & OAuth endpoints exposed when enabled:
 | `mark_notifications_read` | Mark one notification (by `id`) or all notifications as read. |
 | `run_followups` | Trigger the follow-up scheduler sweep immediately. |
 
+### Sumit Documents (Payment Requests & Receipts)
+| Tool | Description |
+|---|---|
+| `list_sumit_products` | List cached Sumit income item names from `budget-tracking` (0 API calls unless `refresh: true`). |
+| `list_sumit_customers` | List cached Sumit customers from `budget-tracking` (0 API calls unless `refresh: true`, up to 1,000 customers per call) to avoid duplicate Sumit customer cards. |
+| `link_sumit_customer` | Persist the link between a CRM customer and an existing Sumit customer ID (or `null` to unlink) so future documents always use `SearchMode: 1` (exact ID). |
+| `preview_sumit_document` | Read-only preview (0 API calls) of a Sumit payment request (`Type=13`) or VAT-exempt invoice/receipt (`Type=1`) for explicit `performance_ids` or a `month`/`from`/`to` filter. Document issue date is always today; receipts accept `payment_date` (which drives the Income Sheet first column and year tab). Returns `preview_token`, `sumit_link` (existing link or suggested Sumit matches), itemized lines, total, warnings, and delivery preview. |
+| `issue_sumit_document` | Issue the Sumit document via `budget-tracking` (requires `preview_token` from `preview_sumit_document` + user confirmation), guards against duplicate Sumit customers (`sumit_customer_id` or `create_new_sumit_customer: true`), optionally sends via Sumit email (`send_email`), returns a ready-to-tap WhatsApp `wa.me` link (`prepare_whatsapp`), marks events & updates the Income Google Sheet (1 row per payment, placed in the year tab matching `payment_date`). |
+
 ## Exposed Resources
 
 - `crm://config` (`application/json`) — Current statuses, products, business settings, and email delivery mode.

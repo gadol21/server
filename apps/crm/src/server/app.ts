@@ -30,8 +30,11 @@ import {
   createPerformanceSchema,
   createRecurringSeriesSchema,
   internalSumitBatchSchema,
+  issueSumitDocumentSchema,
+  linkSumitCustomerSchema,
   listPerformancesQuerySchema,
   parsePositiveId,
+  previewSumitDocumentSchema,
   productSchema,
   pushPreferencesSchema,
   pushPreferencesUpdateSchema,
@@ -592,6 +595,41 @@ export function createApp({
     const body = (await c.req.json().catch(() => ({}))) as { poll?: unknown };
     const triggerPoll = Boolean(body.poll);
     return c.json(await service.pullCachedSumitReceipts(triggerPoll));
+  });
+
+  app.get("/api/sumit/products", async (c) => {
+    const refresh = c.req.query("refresh") === "true" || c.req.query("refresh") === "1";
+    return c.json(await service.listSumitProducts(refresh));
+  });
+
+  app.get("/api/sumit/customers", async (c) => {
+    const refresh = c.req.query("refresh") === "true" || c.req.query("refresh") === "1";
+    return c.json(await service.listSumitCustomers(refresh));
+  });
+
+  app.put("/api/customers/:id/sumit-link", async (c) => {
+    const id = parsePositiveId(c.req.param("id"));
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = linkSumitCustomerSchema.parse(body);
+    return c.json(await service.linkCustomerToSumit(id, parsed.sumit_customer_id));
+  });
+
+  app.post("/api/sumit/documents/preview", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = previewSumitDocumentSchema.parse(body);
+    return c.json(await service.previewSumitDocument(parsed));
+  });
+
+  app.post("/api/sumit/documents/issue", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new ApiError("JSON לא תקין");
+    });
+    const parsed = issueSumitDocumentSchema.parse(body);
+    return c.json(await service.issueSumitDocument(parsed), 201);
   });
 
   app.post("/api/sumit/receipts/manual", async (c) => {

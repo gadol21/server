@@ -1,5 +1,9 @@
 import { useId, useState } from "react";
-import type { AppConfigProductSummary, Performance } from "../../shared/types.js";
+import type {
+  AppConfigProductSummary,
+  Performance,
+  SumitIssueDocumentType,
+} from "../../shared/types.js";
 import {
   DEFAULT_BALANCES_DATE_MODE,
   type BalancesDateMode,
@@ -34,6 +38,11 @@ export interface CustomerBalancesViewProps {
   onEditPerformance?: (performance: Performance) => void;
   onMarkPaid?: (performance: Performance) => void;
   onRequestPayment: (row: CustomerMonthlyBalance, initialScope: BalanceRequestInitialScope) => void;
+  onIssueSumitDocument?: (
+    row: CustomerMonthlyBalance,
+    docType: SumitIssueDocumentType,
+    initialScope: BalanceRequestInitialScope,
+  ) => void;
 }
 
 export function CustomerBalancesView({
@@ -54,6 +63,7 @@ export function CustomerBalancesView({
   onEditPerformance,
   onMarkPaid,
   onRequestPayment,
+  onIssueSumitDocument,
 }: CustomerBalancesViewProps) {
   const baseId = useId();
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() => new Set());
@@ -422,6 +432,19 @@ export function CustomerBalancesView({
                         <Icon name="whatsapp" size={14} />
                         <span>בקש תשלום</span>
                       </button>
+                      {onIssueSumitDocument && (
+                        <button
+                          type="button"
+                          className="btn-sumit-row"
+                          title={`הפקת דרישת תשלום או קבלה ב-Sumit עבור ${row.customerName}`}
+                          onClick={() =>
+                            onIssueSumitDocument(row, "payment_request", defaultScope)
+                          }
+                        >
+                          <Icon name="receipt" size={14} />
+                          <span>מסמך Sumit</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn-card-row"
@@ -478,6 +501,11 @@ export function CustomerBalancesView({
                                 {isPartial && (
                                   <span className="balances-pill pay-tone-partial">
                                     שולם חלקית
+                                  </span>
+                                )}
+                                {p.payment_request_doc_id && (
+                                  <span className="show-pill show-pill-credit tabular-nums">
+                                    דרישה{p.payment_request_doc_number ? ` #${p.payment_request_doc_number}` : ""}
                                   </span>
                                 )}
                                 {item.isPriorMonth && (
@@ -556,6 +584,30 @@ export function CustomerBalancesView({
                           פתח כרטיס לקוח
                         </button>
                         <div className="balances-detail-pay-btns">
+                          {onIssueSumitDocument && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-sumit-sm"
+                                onClick={() =>
+                                  onIssueSumitDocument(row, "payment_request", defaultScope)
+                                }
+                              >
+                                <Icon name="clipboard-list" size={14} />
+                                <span>הפק דרישת תשלום</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost btn-sm"
+                                onClick={() =>
+                                  onIssueSumitDocument(row, "receipt", defaultScope)
+                                }
+                              >
+                                <Icon name="receipt" size={14} />
+                                <span>הפק קבלה</span>
+                              </button>
+                            </>
+                          )}
                           {row.occurredCount > 0 && (
                             <button
                               type="button"

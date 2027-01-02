@@ -8154,6 +8154,13 @@ input[type="checkbox"][switch].push-switch-input:focus-visible {
   margin-inline-start: 2px;
 }
 
+.balances-date-mode-seg {
+  flex-wrap: nowrap;
+}
+.balances-date-mode-seg .filter-chip {
+  white-space: nowrap;
+}
+
 .balances-workspace {
   display: flex;
   flex-direction: column;
@@ -9547,14 +9554,17 @@ button.focus-reason-pill {
     box-sizing: border-box;
   }
 
-  .focus-meta-controls .balances-audience-seg {
+  .focus-meta-controls .balances-audience-seg,
+  .focus-meta-controls .balances-date-mode-seg {
     flex: 1 1 auto;
     min-width: 0;
     justify-content: space-between;
   }
 
-  .focus-meta-controls .balances-audience-seg .audience-seg-btn {
+  .focus-meta-controls .balances-audience-seg .audience-seg-btn,
+  .focus-meta-controls .balances-date-mode-seg .filter-chip {
     flex: 1;
+    min-height: 36px;
     justify-content: center;
   }
 

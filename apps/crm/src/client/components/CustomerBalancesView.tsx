@@ -1,8 +1,10 @@
 import { useId, useState } from "react";
 import type { AppConfigProductSummary, Performance } from "../../shared/types.js";
-import type {
-  BalancesTotals,
-  CustomerMonthlyBalance,
+import {
+  DEFAULT_BALANCES_DATE_MODE,
+  type BalancesDateMode,
+  type BalancesTotals,
+  type CustomerMonthlyBalance,
 } from "../customerBalances.js";
 import { fmtCurrencyIls, fmtDateFull, fmtDayMonth, fmtMonthYearHebrew, shiftMonthIso } from "../dateUtils.js";
 import {
@@ -16,6 +18,7 @@ export type BalanceRequestInitialScope = "occurred" | "both";
 
 export interface CustomerBalancesViewProps {
   monthIso: string;
+  dateMode?: BalancesDateMode;
   rows: readonly CustomerMonthlyBalance[];
   totals: BalancesTotals;
   totalInMonth: number;
@@ -35,6 +38,7 @@ export interface CustomerBalancesViewProps {
 
 export function CustomerBalancesView({
   monthIso,
+  dateMode = DEFAULT_BALANCES_DATE_MODE,
   rows,
   totals,
   totalInMonth,
@@ -192,7 +196,9 @@ export function CustomerBalancesView({
               {fmtCurrencyIls(totals.expectedAmount)}
             </div>
             <div className="balances-kpi-sub">
-              אירועים מתוכננים עד סוף {monthLabel} שטרם שולמו מראש
+              {dateMode === "due_date"
+                ? `אירועים שמועד תשלומם עד סוף ${monthLabel} וטרם התקיימו`
+                : `אירועים מתוכננים עד סוף ${monthLabel} שטרם שולמו מראש`}
             </div>
           </div>
 
@@ -210,7 +216,7 @@ export function CustomerBalancesView({
               {fmtCurrencyIls(totals.totalAmount)}
             </div>
             <div className="balances-kpi-sub tabular-nums">
-              עד סוף {monthLabel}
+              {dateMode === "due_date" ? `לתשלום עד סוף ${monthLabel}` : `עד סוף ${monthLabel}`}
               {totals.priorMonthCount > 0 ? " (כולל יתרות קודמות)" : ""}
               {totals.missingPriceCount > 0
                 ? ` · ${totals.missingPriceCount} ללא מחיר`
@@ -242,9 +248,15 @@ export function CustomerBalancesView({
             <div className="empty-icon empty-icon-ok">
               <Icon name="check-circle" size={28} />
             </div>
-            <div className="empty-title">אין יתרות פתוחות עד סוף {monthLabel}</div>
+            <div className="empty-title">
+              {dateMode === "due_date"
+                ? `אין יתרות לתשלום עד סוף ${monthLabel}`
+                : `אין יתרות פתוחות עד סוף ${monthLabel}`}
+            </div>
             <p className="empty-sub">
-              כל האירועים עד סוף חודש זה כבר שולמו, או שטרם נקבעו אירועים פתוחים.
+              {dateMode === "due_date"
+                ? "כל האירועים שמועד תשלומם עד סוף חודש זה כבר שולמו, או שטרם נקבעו תשלומים לחודש זה."
+                : "כל האירועים עד סוף חודש זה כבר שולמו, או שטרם נקבעו אירועים פתוחים."}
             </p>
             <div className="empty-actions">
               <button
@@ -425,7 +437,9 @@ export function CustomerBalancesView({
                     <div id={detailId} className="balances-row-detail">
                       <div className="balances-detail-head">
                         <span className="balances-detail-title">
-                          פירוט אירועים פתוחים עד סוף {monthLabel} ({row.events.length})
+                          {dateMode === "due_date"
+                            ? `פירוט אירועים פתוחים לתשלום עד סוף ${monthLabel} (${row.events.length})`
+                            : `פירוט אירועים פתוחים עד סוף ${monthLabel} (${row.events.length})`}
                         </span>
                       </div>
 
@@ -450,6 +464,10 @@ export function CustomerBalancesView({
 
                           const isPartial = p.payment_status === "partially_paid";
                           const remaining = item.remainingAmount;
+                          const showDueDateHint =
+                            deferred &&
+                            item.dueDate !== p.event_date &&
+                            p.payment_terms !== "specific_date";
 
                           return (
                             <div key={p.id} className="balances-event-item">
@@ -485,6 +503,7 @@ export function CustomerBalancesView({
                                     title={`מועד תשלום: ${fmtDateFull(item.dueDate)}`}
                                   >
                                     {formatPaymentTermsBadge(p)}
+                                    {showDueDateHint ? ` · לתשלום ${fmtDayMonth(item.dueDate)}` : ""}
                                   </span>
                                 )}
                               </div>

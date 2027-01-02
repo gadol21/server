@@ -114,24 +114,63 @@ function makeCustomer(overrides: Partial<Customer> = {}): Customer {
 }
 
 describe("payment terms calculation & overdue alerting", () => {
-  it("computes due dates accurately for same_day, end_of_month, net_30, net_45, and net_60", () => {
+  it("computes due dates accurately for same_day, end_of_month, net_15, net_30, net_45, and net_60", () => {
     expect(computePaymentDueDate("2026-04-12", "same_day")).toBe("2026-04-12");
     expect(computePaymentDueDate("2026-04-12", "end_of_month")).toBe("2026-04-30");
+    expect(computePaymentDueDate("2026-04-12", "net_15")).toBe("2026-05-15");
     expect(computePaymentDueDate("2026-04-12", "net_30")).toBe("2026-05-30");
     expect(computePaymentDueDate("2026-04-12", "net_45")).toBe("2026-06-14");
     expect(computePaymentDueDate("2026-04-12", "net_60")).toBe("2026-06-29");
 
     // Leap year February & year rollover
     expect(computePaymentDueDate("2024-02-05", "end_of_month")).toBe("2024-02-29");
+    expect(computePaymentDueDate("2024-02-05", "net_15")).toBe("2024-03-15");
     expect(computePaymentDueDate("2026-02-05", "end_of_month")).toBe("2026-02-28");
+    expect(computePaymentDueDate("2026-02-05", "net_15")).toBe("2026-03-15");
     expect(computePaymentDueDate("2026-12-10", "end_of_month")).toBe("2026-12-31");
+    expect(computePaymentDueDate("2026-12-10", "net_15")).toBe("2027-01-15");
     expect(computePaymentDueDate("2026-12-10", "net_30")).toBe("2027-01-30");
     expect(computePaymentDueDate("2026-12-10", "net_60")).toBe("2027-03-01");
 
     expect(normalizePaymentTerms("invalid")).toBe("same_day");
+    expect(normalizePaymentTerms("net_15")).toBe("net_15");
     expect(isDeferredPaymentTerms("same_day")).toBe(false);
+    expect(isDeferredPaymentTerms("net_15")).toBe(true);
     expect(isDeferredPaymentTerms("net_45")).toBe(true);
+    expect(PAYMENT_TERMS_LABELS.net_15).toBe("שוטף + 15");
     expect(PAYMENT_TERMS_LABELS.net_45).toBe("שוטף + 45");
+
+    // Schemas accept net_15
+    expect(
+      createPerformanceSchema.parse({
+        customer_id: 1,
+        event_date: "2026-03-10",
+        payment_terms: "net_15",
+      }).payment_terms,
+    ).toBe("net_15");
+    expect(updatePerformanceSchema.parse({ payment_terms: "net_15" }).payment_terms).toBe("net_15");
+    expect(
+      createRecurringSeriesSchema.parse({
+        customer_id: 1,
+        start_date: "2026-03-10",
+        payment_terms: "net_15",
+      }).payment_terms,
+    ).toBe("net_15");
+    expect(
+      updateRecurringSeriesFromDateSchema.parse({
+        from_date: "2026-03-10",
+        payment_terms: "net_15",
+      }).payment_terms,
+    ).toBe("net_15");
+    expect(
+      productSchema.parse({
+        key: "vocal_lesson",
+        title: "שיעור",
+        email_subject: "שיעור פיתוח קול",
+        email_body: "פרטים נוספים",
+        default_payment_terms: "net_15",
+      }).default_payment_terms,
+    ).toBe("net_15");
   });
 
   it("alerts in Today for both lessons and performances ONLY once payment due date has passed", () => {
@@ -157,6 +196,20 @@ describe("payment terms calculation & overdue alerting", () => {
       payment_terms: "same_day",
       price_ils: 3500,
     });
+    const marchLessonNet15 = makePerf({
+      id: 4,
+      event_kind: "lesson",
+      event_date: "2026-03-10",
+      payment_terms: "net_15",
+    });
+
+    // March net_15 lesson is due April 15 -> NOT overdue on Apr 15, overdue on Apr 16
+    expect(isUnpaidOverdueEvent(marchLessonNet15, new Date(2026, 3, 15, 19, 0), "2026-04-15")).toBe(
+      false,
+    );
+    expect(isUnpaidOverdueEvent(marchLessonNet15, new Date(2026, 3, 16, 9, 0), "2026-04-16")).toBe(
+      true,
+    );
 
     // On April 20: same_day show is overdue, but EOM lesson (due Apr 30) and Net+30 show (due May 30) are NOT
     const apr20 = new Date(2026, 3, 20, 12, 0);

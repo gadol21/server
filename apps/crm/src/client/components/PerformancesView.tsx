@@ -26,6 +26,7 @@ import {
 import {
   computePerformanceDueDate,
   formatPaymentTermsBadge,
+  getCalendarEventToneClass,
   getEffectivePerformanceStatus,
   isDeferredPaymentTerms,
   PAYMENT_STATUS_META,
@@ -1045,15 +1046,14 @@ export function PerformancesView({
 
                     <div className="perf-cal-events">
                       {shown.map((p) => {
-                        const meta =
-                          PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)];
+                        const toneClass = getCalendarEventToneClass(p, refNow, todayIso);
                         const isPaid = p.payment_status === "paid";
                         const show = performanceTitle(p, products);
                         return (
                           <button
                             key={p.id}
                             type="button"
-                            className={`perf-event-chip ${meta.toneClass}`}
+                            className={`perf-event-chip ${toneClass}`}
                             title={`${p.event_time ? `${p.event_time} · ` : ""}${show} – ${p.customer_name}${
                               isPaid ? " (שולם)" : ""
                             }`}
@@ -1176,10 +1176,7 @@ export function PerformancesView({
                           {dayPerfs.slice(0, 3).map((p) => (
                             <span
                               key={p.id}
-                              className={`perf-mobile-dot ${
-                                PERFORMANCE_STATUS_META[getEffectivePerformanceStatus(p, refNow, todayIso)]
-                                  .toneClass
-                              }`}
+                              className={`perf-mobile-dot ${getCalendarEventToneClass(p, refNow, todayIso)}`}
                             />
                           ))}
                         </span>

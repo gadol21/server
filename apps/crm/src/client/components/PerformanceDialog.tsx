@@ -51,6 +51,7 @@ import {
   type PerformanceStatus,
   type RecurrenceIntervalWeeks,
   type RecurringLessonSeries,
+  type SumitIssueDocumentType,
   type SumitReceiptRecord,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
@@ -102,6 +103,7 @@ export interface PerformanceDialogProps {
   onOpenPaymentLinkPreview?: (performanceId: number) => void;
   onOpenSumitReceipts?: () => void;
   onOpenManualReceipt?: (performance: Performance) => void;
+  onIssueSumitDocument?: (performance: Performance, docType: SumitIssueDocumentType) => void;
 }
 
 interface InstallmentDraft {
@@ -464,6 +466,7 @@ export function PerformanceDialog({
   onOpenPaymentLinkPreview,
   onOpenSumitReceipts,
   onOpenManualReceipt,
+  onIssueSumitDocument,
 }: PerformanceDialogProps) {
   const titleId = useId();
   const comboboxInputId = useId();
@@ -3076,6 +3079,14 @@ export function PerformanceDialog({
                       (!performance.partial_payments || performance.partial_payments.length <= 1) && (
                         <span className="muted-inline tabular-nums">{receiptBadgeLabel}</span>
                       )}
+                    {performance.payment_request_doc_id && (
+                      <span className="show-pill show-pill-credit tabular-nums">
+                        דרישת תשלום
+                        {performance.payment_request_doc_number
+                          ? ` #${performance.payment_request_doc_number}`
+                          : ""}
+                      </span>
+                    )}
                     {isOpenPaymentStatus(form.paymentStatus) &&
                       !liveInstallmentsSummary.hasInstallments &&
                       snoozedUntil &&
@@ -3264,6 +3275,28 @@ export function PerformanceDialog({
                                 : "סמן כשולם"}
                           </span>
                         </button>
+                        {onIssueSumitDocument && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-sumit-sm"
+                              disabled={paymentBusy}
+                              onClick={() => onIssueSumitDocument(performance, "payment_request")}
+                            >
+                              <Icon name="clipboard-list" size={14} />
+                              <span>הפק דרישת תשלום (Sumit)</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost compact-btn"
+                              disabled={paymentBusy}
+                              onClick={() => onIssueSumitDocument(performance, "receipt")}
+                            >
+                              <Icon name="receipt" size={14} />
+                              <span>הפק קבלה (Sumit)</span>
+                            </button>
+                          </>
+                        )}
                         {onOpenManualReceipt && (
                           <button
                             type="button"
@@ -3277,16 +3310,29 @@ export function PerformanceDialog({
                         )}
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        className="ghost compact-btn"
-                        disabled={paymentBusy}
-                        onClick={() => void handleQuickPayment("unpaid", "none")}
-                      >
-                        {liveInstallmentsSummary.hasInstallments
-                          ? "החזר את כל התשלומים לטרם שולם"
-                          : "החזר לטרם שולם"}
-                      </button>
+                      <>
+                        {onIssueSumitDocument && !performance.sumit_doc_id && (
+                          <button
+                            type="button"
+                            className="btn-sumit-sm"
+                            disabled={paymentBusy}
+                            onClick={() => onIssueSumitDocument(performance, "receipt")}
+                          >
+                            <Icon name="receipt" size={14} />
+                            <span>הפק קבלה (Sumit)</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="ghost compact-btn"
+                          disabled={paymentBusy}
+                          onClick={() => void handleQuickPayment("unpaid", "none")}
+                        >
+                          {liveInstallmentsSummary.hasInstallments
+                            ? "החזר את כל התשלומים לטרם שולם"
+                            : "החזר לטרם שולם"}
+                        </button>
+                      </>
                     )}
 
                     {(supportsRecurrence || tracksMissingNext) &&

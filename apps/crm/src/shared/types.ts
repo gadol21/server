@@ -49,6 +49,7 @@ export interface Customer {
   lesson_default_location?: string;
   prepaid_lesson_credits?: number;
   trusted_student?: boolean;
+  sumit_customer_id?: number | null;
 }
 
 export const MANUAL_ACTIVITY_KINDS = ["note", "call", "meeting", "quote"] as const;
@@ -331,8 +332,171 @@ export type ManualPaymentMethod = (typeof MANUAL_PAYMENT_METHODS)[number];
  */
 export const MANUAL_RECEIPT_DOC_ID_BASE = 900_000_000_000_000;
 
+/** Sumit DocumentType enum value for חשבון/קבלה (InvoiceAndReceipt — used for VAT-exempt itemized receipts). */
+export const SUMIT_DOC_TYPE_INVOICE_RECEIPT = 1 as const;
+
 /** Sumit DocumentType enum value for דרישת תשלום (PaymentRequest). */
 export const SUMIT_DOC_TYPE_PAYMENT_REQUEST = 13 as const;
+
+export const SUMIT_ISSUE_DOCUMENT_TYPES = ["payment_request", "receipt"] as const;
+export type SumitIssueDocumentType = (typeof SUMIT_ISSUE_DOCUMENT_TYPES)[number];
+
+export const SUMIT_LINE_MODES = ["per_event", "consolidated"] as const;
+export type SumitLineMode = (typeof SUMIT_LINE_MODES)[number];
+
+export const SUMIT_PAYMENT_METHODS = [
+  "bank_transfer",
+  "bit_paybox",
+  "cash",
+  "credit_card",
+  "cheque",
+  "other",
+] as const;
+export type SumitPaymentMethod = (typeof SUMIT_PAYMENT_METHODS)[number];
+
+export interface SumitProductSummary {
+  name: string;
+  business_id: number | null;
+  category_id: number | null;
+}
+
+export interface SumitProductsResponse {
+  configured: boolean;
+  calls_this_month: number;
+  monthly_limit: number;
+  products: SumitProductSummary[];
+}
+
+export interface SumitDocumentLineItemPreview {
+  performance_ids: number[];
+  item_name: string;
+  description: string;
+  quantity: number;
+  unit_price_ils: number;
+  total_ils: number;
+}
+
+export interface SumitDocumentCustomerPreview {
+  customer_id: number;
+  sumit_customer_id: number | null;
+  name: string;
+  email: string;
+  phone: string;
+  company_number: string;
+  address: string;
+  city: string;
+}
+
+export interface SumitDocumentPreviewRequest {
+  document_type: SumitIssueDocumentType;
+  customer_id: number;
+  performance_ids?: number[];
+  month?: string;
+  from?: string;
+  to?: string;
+  only_occurred?: boolean;
+  only_unpaid?: boolean;
+  exclude_already_requested?: boolean;
+  line_mode?: SumitLineMode;
+  document_date?: string;
+  due_date?: string | null;
+  description?: string;
+  payment_request_text?: string;
+  payment_method?: SumitPaymentMethod;
+  payment_reference?: string;
+  send_email?: boolean;
+  email_address?: string;
+  prepare_whatsapp?: boolean;
+  whatsapp_phone?: string;
+  customer_name_override?: string;
+  customer_id_number_override?: string;
+  as_draft?: boolean;
+}
+
+export interface SumitDocumentPreviewResponse {
+  preview_token: string;
+  document_type: SumitIssueDocumentType;
+  sumit_doc_type: number;
+  line_mode: SumitLineMode;
+  document_date: string;
+  due_date: string | null;
+  description: string;
+  payment_request_text: string;
+  as_draft: boolean;
+  customer: SumitDocumentCustomerPreview;
+  performances: Array<{
+    id: number;
+    event_date: string;
+    event_time: string | null;
+    product_key: string | null;
+    product_title: string;
+    sumit_item_name: string;
+    price_ils: number | null;
+    status: PerformanceStatus;
+    payment_status: PaymentStatus;
+    payment_request_doc_id: number | null;
+    payment_request_doc_number: number | null;
+    sumit_doc_id: number | null;
+    sumit_doc_number: number | null;
+  }>;
+  lines: SumitDocumentLineItemPreview[];
+  total_ils: number;
+  original_document_id: number | null;
+  original_document_number: number | null;
+  payment_method: SumitPaymentMethod | null;
+  payment_reference: string;
+  delivery: {
+    send_email: boolean;
+    email_address: string;
+    prepare_whatsapp: boolean;
+    whatsapp_phone: string;
+    whatsapp_preview_text: string;
+  };
+  warnings: string[];
+  blocking_errors: string[];
+  sumit_configured: boolean;
+}
+
+export interface SumitDocumentIssueRequest extends SumitDocumentPreviewRequest {
+  preview_token?: string;
+  confirm_duplicate?: boolean;
+  lines_override?: Array<{
+    item_name: string;
+    description?: string;
+    quantity: number;
+    unit_price_ils: number;
+  }>;
+}
+
+export interface SumitDocumentIssueResponse {
+  doc_id: number;
+  doc_number: number | null;
+  document_type: SumitIssueDocumentType;
+  sumit_doc_type: number;
+  is_draft: boolean;
+  customer_id: number;
+  sumit_customer_id: number | null;
+  performance_ids: number[];
+  total_ils: number;
+  document_download_url: string | null;
+  document_payment_url: string | null;
+  email_sent: boolean;
+  email_address: string | null;
+  whatsapp: {
+    prepared: boolean;
+    phone: string;
+    text: string;
+    url: string | null;
+  };
+  calls_this_month: number;
+  monthly_limit: number;
+  budget_imported: boolean;
+  budget_held: boolean;
+  receipt: SumitReceiptRecord | null;
+  sheet_warning?: string;
+  calendar_warning?: string;
+  resolution_warning?: string;
+}
 
 export interface SumitReceiptRecord {
   doc_id: number;
@@ -360,6 +524,8 @@ export interface SumitReceiptRecord {
   sheet_row_customer?: string | null;
   sheet_row_date?: string | null;
   sheet_row_title?: string | null;
+  document_download_url?: string | null;
+  document_payment_url?: string | null;
   created_at: string;
   resolved_at: string | null;
 }
@@ -495,6 +661,7 @@ export interface ProductConfig {
   default_reminder_before?: boolean;
   default_reminder_after?: boolean;
   track_missing_next_event?: boolean;
+  sumit_item_name?: string;
 }
 
 export interface BusinessSettings {
@@ -532,6 +699,7 @@ export interface AppConfigProductSummary {
   default_reminder_before?: boolean;
   default_reminder_after?: boolean;
   track_missing_next_event?: boolean;
+  sumit_item_name?: string;
 }
 
 export interface GoogleCalendarSyncResult {

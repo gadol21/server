@@ -55,9 +55,18 @@ import type {
   StatusConfig,
   SumitAiAction,
   SumitAiSuggestion,
+  SumitDocumentIssueRequest,
+  SumitDocumentIssueResponse,
+  SumitDocumentPreviewRequest,
+  SumitDocumentPreviewResponse,
+  SumitProductsResponse,
   SumitReceiptRecord,
   SumitReceiptStatus,
   WhatsappPreviewResponse,
+} from "../shared/types.js";
+import {
+  SUMIT_DOC_TYPE_INVOICE_RECEIPT,
+  SUMIT_DOC_TYPE_PAYMENT_REQUEST,
 } from "../shared/types.js";
 import {
   evaluateCalendarLessonExtraction,
@@ -115,6 +124,20 @@ import {
   type IncomingSumitReceipt,
   type ReceiptAiCorrelator,
 } from "./sumitCorrelator.js";
+import {
+  buildBillingCustomer,
+  buildDefaultDocumentDescription,
+  buildDocumentLines,
+  buildSumitCreatePayload,
+  buildSumitDocumentWhatsappMessage,
+  computeSumitPreviewToken,
+  formatIls,
+  formatIsoDateShort,
+  inferOriginalPaymentRequest,
+  mapSumitPaymentMethodToManual,
+  resolveSumitItemName,
+  roundShekels,
+} from "./sumitDocumentBuilder.js";
 import {
   addDaysIso,
   daysBetweenIso,
@@ -213,7 +236,8 @@ export type CrmStorePort = Pick<
   | "notifyWithId"
   | "notifyOnceIfUnread"
   | "markNotificationRead"
->;
+> &
+  Partial<Pick<CrmStore, "setCustomerSumitId">>;
 
 const CONTACT_ACTIVITY_KINDS = new Set(["call", "meeting", "quote"]);
 const REPEATING_SHEET_ROLLING_DAYS = 7;
@@ -423,6 +447,7 @@ export class CrmService {
   }
   private readonly calendarSyncInFlight = new Set<number>();
   private readonly resolvingReceiptIds = new Set<number>();
+  private readonly issuingSumitCustomerIds = new Set<number>();
   private readonly resolvingCalendarImportIds = new Set<number>();
   private sumitIngestQueue: Promise<unknown> = Promise.resolve();
   private sheetSweepBackoffUntilMs = 0;
@@ -535,6 +560,7 @@ export class CrmService {
           ...(p.default_reminder_before !== undefined ? { default_reminder_before: p.default_reminder_before } : {}),
           ...(p.default_reminder_after !== undefined ? { default_reminder_after: p.default_reminder_after } : {}),
           ...(p.track_missing_next_event !== undefined ? { track_missing_next_event: p.track_missing_next_event } : {}),
+          ...(p.sumit_item_name ? { sumit_item_name: p.sumit_item_name } : {}),
         };
       }
     }
@@ -5126,6 +5152,7 @@ export class CrmService {
       bundle_lesson_count?: number | null;
       sheet_title?: string;
       note?: string;
+      allow_overwrite_payment_request?: boolean;
     },
   ): Promise<SumitReceiptRecord & { sheet_warning?: string }> {
     if (this.resolvingReceiptIds.has(docId)) {
@@ -5150,6 +5177,7 @@ export class CrmService {
       bundle_lesson_count?: number | null;
       sheet_title?: string;
       note?: string;
+      allow_overwrite_payment_request?: boolean;
     },
   ): Promise<SumitReceiptRecord & { sheet_warning?: string }> {
     const [cfg, receipt] = await Promise.all([
@@ -5925,6 +5953,7 @@ export class CrmService {
       customer_id?: number | null;
       performance_ids?: number[];
       note?: string;
+      allow_overwrite_payment_request?: boolean;
     },
   ): Promise<SumitReceiptRecord & { sheet_warning?: string }> {
     if (input.action === "ignore") {
@@ -5971,7 +6000,11 @@ export class CrmService {
       if (ev.status === "canceled") {
         throw new ApiError(`לא ניתן לשייך דרישת תשלום לאירוע מבוטל (${ev.event_date})`, 409);
       }
-      if (ev.payment_request_doc_id && ev.payment_request_doc_id !== docId) {
+      if (
+        !input.allow_overwrite_payment_request &&
+        ev.payment_request_doc_id &&
+        ev.payment_request_doc_id !== docId
+      ) {
         throw new ApiError(
           `לאירוע בתאריך ${ev.event_date} (${ev.customer_name}) כבר משויכת דרישת תשלום אחרת`,
           409,
@@ -7233,6 +7266,648 @@ export class CrmService {
     const data = (await resp.json()) as { receipts?: IncomingSumitReceipt[] };
     const summary = await this.ingestSumitReceipts(data.receipts ?? []);
     return { polled: triggerPoll, ...summary };
+  }
+
+  /** Fetches cached Sumit income items from budget-tracking (0 API calls unless refresh=true). */
+  async listSumitProducts(refresh = false): Promise<SumitProductsResponse> {
+    if (!this.sumitSync.budgetInternalUrl) {
+      if (refresh) {
+        throw new ApiError("סנכרון Sumit מול אפליקציית התקציב לא מוגדר (BUDGET_INTERNAL_URL)", 503);
+      }
+      return { configured: false, calls_this_month: 0, monthly_limit: 0, products: [] };
+    }
+    const headers: Record<string, string> = {};
+    if (this.sumitSync.internalSecret) {
+      headers["X-Internal-Secret"] = this.sumitSync.internalSecret;
+    }
+    const url = `${this.sumitSync.budgetInternalUrl}/api/internal/sumit/products${refresh ? "?refresh=true" : ""}`;
+    let resp: Response;
+    try {
+      resp = await fetch(url, {
+        headers,
+        signal: AbortSignal.timeout(refresh ? 30_000 : 10_000),
+      });
+    } catch (err) {
+      if (!refresh) {
+        return { configured: false, calls_this_month: 0, monthly_limit: 0, products: [] };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new ApiError(
+        `לא ניתן להתחבר לשירות Sumit באפליקציית התקציב (${this.sumitSync.budgetInternalUrl}): ${msg}`,
+        502,
+      );
+    }
+    if (!resp.ok) {
+      const detail = extractRemoteErrorMessage(await resp.text().catch(() => ""));
+      if (!refresh) {
+        return { configured: false, calls_this_month: 0, monthly_limit: 0, products: [] };
+      }
+      if (resp.status === 429) {
+        throw new ApiError(`חרגת ממכסת קריאות ה-API החודשית ל-Sumit${detail ? `: ${detail}` : ""}`, 429);
+      }
+      throw new ApiError(
+        `טעינת רשימת המוצרים מ-Sumit נכשלה (HTTP ${resp.status})${detail ? `: ${detail}` : ""}`,
+        502,
+      );
+    }
+    const data = (await resp.json()) as Partial<SumitProductsResponse>;
+    return {
+      configured: Boolean(data.configured),
+      calls_this_month: Number(data.calls_this_month ?? 0),
+      monthly_limit: Number(data.monthly_limit ?? 0),
+      products: Array.isArray(data.products) ? data.products : [],
+    };
+  }
+
+  /**
+   * Builds a complete, read-only preview of a Sumit payment request or receipt (0 Sumit API calls).
+   * Returns a deterministic `preview_token` that MCP clients pass back to `issueSumitDocument`.
+   */
+  async previewSumitDocument(
+    input: SumitDocumentPreviewRequest,
+  ): Promise<SumitDocumentPreviewResponse> {
+    const [cfg, customer] = await Promise.all([
+      this.store.loadRuntimeConfig(),
+      this.store.getCustomer(input.customer_id),
+    ]);
+    const today = todayIso(this.store.tz);
+    const lineMode = input.line_mode ?? "per_event";
+    const asDraft = Boolean(input.as_draft);
+    const sumitDocType =
+      input.document_type === "payment_request"
+        ? SUMIT_DOC_TYPE_PAYMENT_REQUEST
+        : SUMIT_DOC_TYPE_INVOICE_RECEIPT;
+
+    let performances: Performance[] = [];
+    if (Array.isArray(input.performance_ids) && input.performance_ids.length > 0) {
+      const uniqueIds = Array.from(new Set(input.performance_ids));
+      for (const pid of uniqueIds) {
+        const perf = await this.store.getPerformance(pid);
+        if (perf.customer_id !== customer.id) {
+          throw new ApiError(
+            `האירוע בתאריך ${formatIsoDateShort(perf.event_date)} שייך ללקוח אחר (${perf.customer_name})`,
+            400,
+          );
+        }
+        performances.push(perf);
+      }
+    } else {
+      let from = input.from;
+      let to = input.to;
+      if (input.month) {
+        const [yStr, mStr] = input.month.split("-");
+        const year = Number.parseInt(yStr!, 10);
+        const monthNum = Number.parseInt(mStr!, 10);
+        const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+        from = `${input.month}-01`;
+        to = `${input.month}-${String(lastDay).padStart(2, "0")}`;
+      }
+      const listed = await this.store.listPerformances({
+        customerId: customer.id,
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+      });
+      const onlyOccurred = input.only_occurred ?? true;
+      const onlyUnpaid = input.only_unpaid ?? true;
+      const excludeAlreadyRequested =
+        input.exclude_already_requested ?? (input.document_type === "payment_request");
+      performances = listed.filter((p) => {
+        if (p.status === "canceled") return false;
+        if (onlyOccurred && p.event_date > today) return false;
+        if (onlyUnpaid && p.payment_status === "paid") return false;
+        if (excludeAlreadyRequested && p.payment_request_doc_id) return false;
+        return true;
+      });
+    }
+
+    performances.sort(
+      (a, b) =>
+        a.event_date.localeCompare(b.event_date) ||
+        (a.event_time ?? "").localeCompare(b.event_time ?? "") ||
+        a.id - b.id,
+    );
+
+    const billingCustomer = buildBillingCustomer(customer, {
+      customer_name_override: input.customer_name_override,
+      email_address: input.email_address,
+      whatsapp_phone: input.whatsapp_phone,
+      customer_id_number_override: input.customer_id_number_override,
+    });
+
+    const lines = buildDocumentLines(performances, cfg, lineMode);
+    const totalIls = roundShekels(lines.reduce((sum, l) => sum + l.total_ils, 0));
+    const documentDate = input.document_date || today;
+
+    let dueDate: string | null = null;
+    if (input.document_type === "payment_request") {
+      if (input.due_date !== undefined) {
+        dueDate = input.due_date;
+      } else {
+        const dueDates = performances
+          .map((p) => p.payment_due_date)
+          .filter((d): d is string => Boolean(d))
+          .sort();
+        dueDate = dueDates.length > 0 ? dueDates[dueDates.length - 1]! : null;
+      }
+    }
+
+    const description =
+      input.description?.trim() ||
+      buildDefaultDocumentDescription(performances, cfg, billingCustomer.name, input.month);
+    const paymentRequestText =
+      input.document_type === "payment_request" ? (input.payment_request_text?.trim() ?? "") : "";
+    const paymentMethod =
+      input.document_type === "receipt" ? (input.payment_method ?? "bank_transfer") : null;
+    const paymentReference =
+      input.document_type === "receipt" ? (input.payment_reference?.trim() ?? "") : "";
+
+    const emailAddress = (input.email_address ?? billingCustomer.email).trim();
+    const sendEmail = asDraft ? false : (input.send_email ?? Boolean(emailAddress));
+    const whatsappPhone = (input.whatsapp_phone ?? billingCustomer.phone).trim();
+    const prepareWhatsapp = asDraft ? false : (input.prepare_whatsapp ?? Boolean(whatsappPhone));
+
+    const originalPr =
+      input.document_type === "receipt" ? inferOriginalPaymentRequest(performances) : null;
+
+    const blockingErrors: string[] = [];
+    const warnings: string[] = [];
+
+    if (performances.length === 0) {
+      blockingErrors.push("לא נמצאו אירועים או שיעורים מתאימים להפקת מסמך");
+    }
+    if (!billingCustomer.name) {
+      blockingErrors.push("חסר שם לקוח להפקת המסמך");
+    }
+    for (const p of performances) {
+      const d = formatIsoDateShort(p.event_date);
+      if (p.status === "canceled") {
+        blockingErrors.push(`לא ניתן להפיק מסמך לאירוע מבוטל (${d})`);
+      }
+      if (p.price_ils === null || p.price_ils <= 0) {
+        blockingErrors.push(`לאירוע בתאריך ${d} חסר מחיר – יש להזין מחיר לפני הפקת המסמך`);
+      }
+      if (input.document_type === "payment_request") {
+        if (p.payment_request_doc_id) {
+          const num = p.payment_request_doc_number ? ` #${p.payment_request_doc_number}` : "";
+          warnings.push(`לאירוע בתאריך ${d} כבר הופקה דרישת תשלום${num}`);
+        }
+        if (p.payment_status === "paid") {
+          warnings.push(`האירוע בתאריך ${d} כבר מסומן כשולם`);
+        }
+      } else if (p.sumit_doc_id || p.payment_status === "paid") {
+        const num = p.sumit_doc_number ? ` #${p.sumit_doc_number}` : "";
+        warnings.push(`האירוע בתאריך ${d} כבר משויך לקבלה${num} או מסומן כשולם`);
+      }
+    }
+
+    if (sendEmail && !emailAddress) {
+      blockingErrors.push("סומנה שליחה במייל אך חסרה כתובת אימייל ללקוח");
+    }
+    if (prepareWhatsapp && !whatsappPhone) {
+      blockingErrors.push("סומנה שליחה בוואטסאפ אך חסר מספר טלפון ללקוח");
+    }
+    if (!this.sumitSync.budgetInternalUrl) {
+      warnings.push("חיבור Sumit מול אפליקציית התקציב אינו מוגדר (BUDGET_INTERNAL_URL)");
+    }
+
+    const whatsappPreview = buildSumitDocumentWhatsappMessage({
+      document_type: input.document_type,
+      customer_name: billingCustomer.name,
+      contact_name: customer.payer_name?.trim() || customer.full_name.trim(),
+      description,
+      total_ils: totalIls,
+      doc_number: null,
+      document_url: "[קישור למסמך יתווסף אוטומטית לאחר ההפקה]",
+      sender_name: cfg.settings.sender_name,
+      phone: whatsappPhone,
+    });
+
+    const previewToken = computeSumitPreviewToken({
+      document_type: input.document_type,
+      customer_id: customer.id,
+      performance_ids: performances.map((p) => p.id),
+      total_ils: totalIls,
+      document_date: documentDate,
+      as_draft: asDraft,
+    });
+
+    return {
+      preview_token: previewToken,
+      document_type: input.document_type,
+      sumit_doc_type: sumitDocType,
+      line_mode: lineMode,
+      document_date: documentDate,
+      due_date: dueDate,
+      description,
+      payment_request_text: paymentRequestText,
+      as_draft: asDraft,
+      customer: billingCustomer,
+      performances: performances.map((p) => {
+        const { productTitle, sumitItemName } = resolveSumitItemName(p, cfg);
+        return {
+          id: p.id,
+          event_date: p.event_date,
+          event_time: p.event_time,
+          product_key: p.product_key,
+          product_title: productTitle,
+          sumit_item_name: sumitItemName,
+          price_ils: p.price_ils,
+          status: p.status,
+          payment_status: p.payment_status ?? "unpaid",
+          payment_request_doc_id: p.payment_request_doc_id ?? null,
+          payment_request_doc_number: p.payment_request_doc_number ?? null,
+          sumit_doc_id: p.sumit_doc_id ?? null,
+          sumit_doc_number: p.sumit_doc_number ?? null,
+        };
+      }),
+      lines,
+      total_ils: totalIls,
+      original_document_id: originalPr?.doc_id ?? null,
+      original_document_number: originalPr?.doc_number ?? null,
+      payment_method: paymentMethod,
+      payment_reference: paymentReference,
+      delivery: {
+        send_email: sendEmail,
+        email_address: emailAddress,
+        prepare_whatsapp: prepareWhatsapp,
+        whatsapp_phone: whatsappPhone,
+        whatsapp_preview_text: whatsappPreview.text,
+      },
+      warnings,
+      blocking_errors: blockingErrors,
+      sumit_configured: Boolean(this.sumitSync.budgetInternalUrl),
+    };
+  }
+
+  /**
+   * Issues a Sumit payment request (Type=13) or VAT-exempt invoice/receipt (Type=1) through
+   * budget-tracking's quota-guarded gateway, immediately updates CRM performances + Income Sheet +
+   * Google Calendar, and returns PDF/payment/WhatsApp links.
+   */
+  async issueSumitDocument(
+    input: SumitDocumentIssueRequest,
+    opts?: { requirePreviewToken?: boolean },
+  ): Promise<SumitDocumentIssueResponse> {
+    if (!this.sumitSync.budgetInternalUrl) {
+      throw new ApiError("סנכרון Sumit מול אפליקציית התקציב לא מוגדר (BUDGET_INTERNAL_URL)", 503);
+    }
+    if (this.issuingSumitCustomerIds.has(input.customer_id)) {
+      throw new ApiError("מסמך עבור לקוח זה כבר נמצא בתהליך הפקה – אנא המתן רגע", 409);
+    }
+    this.issuingSumitCustomerIds.add(input.customer_id);
+    try {
+      const preview = await this.previewSumitDocument(input);
+      const effectiveLines =
+        input.lines_override && input.lines_override.length > 0
+          ? input.lines_override.map((l) => ({
+              item_name: l.item_name.trim(),
+              description: (l.description ?? "").trim(),
+              quantity: l.quantity,
+              unit_price_ils: roundShekels(l.unit_price_ils),
+              total_ils: roundShekels(l.quantity * l.unit_price_ils),
+            }))
+          : preview.lines;
+      const effectiveTotal = roundShekels(
+        effectiveLines.reduce((sum, l) => sum + l.total_ils, 0),
+      );
+
+      if (preview.blocking_errors.length > 0) {
+        // If custom lines were supplied and the only blocking error was missing event price, allow it.
+        const remainingBlocking =
+          input.lines_override && input.lines_override.length > 0
+            ? preview.blocking_errors.filter((e) => !e.includes("חסר מחיר"))
+            : preview.blocking_errors;
+        if (remainingBlocking.length > 0) {
+          throw new ApiError(remainingBlocking[0]!, 400);
+        }
+      }
+      if (effectiveTotal <= 0) {
+        throw new ApiError("סכום המסמך חייב להיות גדול מ-0", 400);
+      }
+
+      if (opts?.requirePreviewToken) {
+        const provided = input.preview_token?.trim();
+        if (!provided || provided !== preview.preview_token) {
+          throw new ApiError(
+            "נדרש אישור על תצוגה מקדימה עדכנית לפני הפקת מסמך ב-Sumit – יש להריץ preview_sumit_document ולהציג למשתמש לאישור",
+            409,
+          );
+        }
+      }
+
+      if (!preview.as_draft && !input.confirm_duplicate) {
+        if (preview.document_type === "payment_request") {
+          const alreadyReq = preview.performances.find((p) => Boolean(p.payment_request_doc_id));
+          if (alreadyReq) {
+            throw new ApiError(
+              `לאירוע בתאריך ${formatIsoDateShort(alreadyReq.event_date)} כבר הופקה דרישת תשלום קיימת – אשר במפורש אם ברצונך להפיק שוב`,
+              409,
+            );
+          }
+        } else {
+          const alreadyPaid = preview.performances.find(
+            (p) => Boolean(p.sumit_doc_id) || p.payment_status === "paid",
+          );
+          if (alreadyPaid) {
+            throw new ApiError(
+              `לאירוע בתאריך ${formatIsoDateShort(alreadyPaid.event_date)} כבר קיימת קבלה או שהוא מסומן כשולם – אשר במפורש אם ברצונך להפיק שוב`,
+              409,
+            );
+          }
+        }
+      }
+
+      const paymentMethod = preview.payment_method ?? "bank_transfer";
+      const sumitPayload = buildSumitCreatePayload({
+        document_type: preview.document_type,
+        document_date: preview.document_date,
+        due_date: preview.due_date,
+        description: preview.description,
+        payment_request_text: preview.payment_request_text,
+        as_draft: preview.as_draft,
+        customer: preview.customer,
+        lines: effectiveLines,
+        total_ils: effectiveTotal,
+        original_document_id: preview.original_document_id,
+        payment_method: paymentMethod,
+        payment_reference: preview.payment_reference,
+        send_email: preview.delivery.send_email,
+        email_address: preview.delivery.email_address,
+      });
+
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (this.sumitSync.internalSecret) {
+        headers["X-Internal-Secret"] = this.sumitSync.internalSecret;
+      }
+
+      let resp: Response;
+      try {
+        resp = await fetch(`${this.sumitSync.budgetInternalUrl}/api/internal/sumit/documents`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            payload: sumitPayload,
+            doc_type: preview.sumit_doc_type,
+            date: preview.document_date,
+            customer: preview.customer.name,
+            customer_phone: preview.customer.phone || null,
+            customer_email: preview.customer.email || null,
+            description: preview.description || null,
+            is_draft: preview.as_draft,
+            total_shekels: effectiveTotal,
+            items: effectiveLines.map((l) => ({
+              name: l.item_name,
+              quantity: l.quantity,
+              total: l.total_ils,
+            })),
+          }),
+          signal: AbortSignal.timeout(35_000),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new ApiError(
+          `לא ניתן להתחבר לשירות Sumit באפליקציית התקציב (${this.sumitSync.budgetInternalUrl}): ${msg}`,
+          502,
+        );
+      }
+
+      if (!resp.ok) {
+        const detail = extractRemoteErrorMessage(await resp.text().catch(() => ""));
+        if (resp.status === 401) {
+          throw new ApiError(
+            "אימות מול אפליקציית התקציב נכשל (HTTP 401) – יש לוודא ש-INTERNAL_SUMIT_SECRET זהה בשתי האפליקציות",
+            502,
+          );
+        }
+        if (resp.status === 429) {
+          throw new ApiError(
+            `חרגת ממכסת קריאות ה-API החודשית ל-Sumit${detail ? `: ${detail}` : ""}`,
+            429,
+          );
+        }
+        if (resp.status === 400 && /not configured/i.test(detail)) {
+          throw new ApiError(
+            "חיבור Sumit אינו מוגדר באפליקציית התקציב (חסרים SUMIT_API_KEY / SUMIT_COMPANY_ID)",
+            502,
+          );
+        }
+        throw new ApiError(
+          `הפקת המסמך ב-Sumit נכשלה (HTTP ${resp.status})${detail ? `: ${detail}` : ""}`,
+          502,
+        );
+      }
+
+      const created = (await resp.json()) as {
+        doc_id: number;
+        doc_number: number | null;
+        customer_id: number | null;
+        document_download_url: string | null;
+        document_payment_url: string | null;
+        calls_this_month: number;
+        monthly_limit: number;
+        budget_imported: boolean;
+        budget_held: boolean;
+      };
+
+      const sumitCustomerId = created.customer_id ?? preview.customer.sumit_customer_id;
+      if (
+        created.customer_id &&
+        created.customer_id !== preview.customer.sumit_customer_id &&
+        this.store.setCustomerSumitId
+      ) {
+        await this.store
+          .setCustomerSumitId(preview.customer.customer_id, created.customer_id)
+          .catch((err: unknown) => {
+            console.warn(
+              `[sumit] failed to persist sumit_customer_id=${created.customer_id} on customer=${preview.customer.customer_id}:`,
+              err instanceof Error ? err.message : String(err),
+            );
+          });
+      }
+
+      const [cfg, freshCustomer] = await Promise.all([
+        this.store.loadRuntimeConfig(),
+        this.store.getCustomer(preview.customer.customer_id),
+      ]);
+      const whatsappLinkTarget =
+        preview.document_type === "payment_request"
+          ? created.document_payment_url || created.document_download_url
+          : created.document_download_url;
+      const whatsappMsg = buildSumitDocumentWhatsappMessage({
+        document_type: preview.document_type,
+        customer_name: preview.customer.name,
+        contact_name: freshCustomer.payer_name?.trim() || freshCustomer.full_name.trim(),
+        description: preview.description,
+        total_ils: effectiveTotal,
+        doc_number: created.doc_number,
+        document_url: whatsappLinkTarget,
+        sender_name: cfg.settings.sender_name,
+        phone: preview.delivery.whatsapp_phone,
+      });
+
+      const perfIds = preview.performances.map((p) => p.id);
+      const docTypeLabel =
+        preview.document_type === "payment_request" ? "דרישת תשלום" : "קבלה";
+      const docNumLabel = created.doc_number ? ` #${created.doc_number}` : "";
+
+      if (preview.as_draft) {
+        await this.store
+          .createActivity(preview.customer.customer_id, {
+            kind: "note",
+            content: `הופקה טיוטת ${docTypeLabel}${docNumLabel} ב-Sumit על סך ${formatIls(effectiveTotal)} (${preview.description})`,
+          })
+          .catch(() => {});
+
+        return {
+          doc_id: created.doc_id,
+          doc_number: created.doc_number,
+          document_type: preview.document_type,
+          sumit_doc_type: preview.sumit_doc_type,
+          is_draft: true,
+          customer_id: preview.customer.customer_id,
+          sumit_customer_id: sumitCustomerId,
+          performance_ids: perfIds,
+          total_ils: effectiveTotal,
+          document_download_url: created.document_download_url ?? null,
+          document_payment_url: created.document_payment_url ?? null,
+          email_sent: false,
+          email_address: null,
+          whatsapp: {
+            prepared: false,
+            phone: preview.delivery.whatsapp_phone,
+            text: whatsappMsg.text,
+            url: null,
+          },
+          calls_this_month: Number(created.calls_this_month ?? 0),
+          monthly_limit: Number(created.monthly_limit ?? 0),
+          budget_imported: false,
+          budget_held: false,
+          receipt: null,
+        };
+      }
+
+      const inserted = await this.store.insertSumitReceipt({
+        doc_id: created.doc_id,
+        doc_number: created.doc_number,
+        doc_date: preview.document_date,
+        customer_name: preview.customer.name,
+        customer_phone: preview.customer.phone || null,
+        customer_email: preview.customer.email || null,
+        description: preview.description,
+        total_agorot: Math.round(effectiveTotal * 100),
+        doc_type: preview.sumit_doc_type,
+        is_credit: false,
+        items: effectiveLines.map((l) => ({
+          name: l.item_name,
+          quantity: l.quantity,
+          total: l.total_ils,
+        })),
+        source: "sumit",
+        payment_method:
+          preview.document_type === "receipt" ? mapSumitPaymentMethodToManual(paymentMethod) : null,
+        status: "pending_review",
+        matched_customer_id: preview.customer.customer_id,
+        matched_performance_ids: perfIds,
+        ai_suggestion: null,
+        resolution_note: `הופק ישירות מה-CRM (${docTypeLabel}${docNumLabel})`,
+        sheet_synced_at: null,
+        document_download_url: created.document_download_url ?? null,
+        document_payment_url: created.document_payment_url ?? null,
+        resolved_at: null,
+      });
+
+      let resolvedReceipt: SumitReceiptRecord = inserted;
+      let sheetWarning: string | undefined;
+      let resolutionWarning: string | undefined;
+      let calendarWarning: string | undefined;
+
+      try {
+        const resolved = await this.resolveSumitReceipt(created.doc_id, {
+          action: "match_events",
+          customer_id: preview.customer.customer_id,
+          performance_ids: perfIds,
+          note: `הופק ישירות מה-CRM (${docTypeLabel}${docNumLabel})`,
+          allow_overwrite_payment_request: Boolean(input.confirm_duplicate),
+        });
+        resolvedReceipt = resolved;
+        sheetWarning = resolved.sheet_warning;
+      } catch (err) {
+        resolutionWarning =
+          err instanceof Error
+            ? `המסמך הופק ב-Sumit בהצלחה, אך שיוך האירועים/האקסל ב-CRM דורש השלמה ידנית: ${err.message}`
+            : "המסמך הופק ב-Sumit בהצלחה, אך שיוך האירועים ב-CRM נכשל";
+      }
+
+      if (
+        !resolutionWarning &&
+        this.googleCalendar.enabled &&
+        resolvedReceipt.matched_performance_ids.length > 0
+      ) {
+        for (const pid of resolvedReceipt.matched_performance_ids) {
+          try {
+            const perf = await this.store.getPerformance(pid);
+            if (perf.status !== "canceled" && perf.google_event_id) {
+              const calRes = await this.syncPerformanceToGoogleCalendar(perf, cfg);
+              if (calRes.warning && !calendarWarning) {
+                calendarWarning = calRes.warning;
+              }
+            }
+          } catch {
+            // ignore if event was concurrently removed
+          }
+        }
+      }
+
+      const emailNote =
+        preview.delivery.send_email && preview.delivery.email_address
+          ? ` · נשלח במייל ל-${preview.delivery.email_address}`
+          : "";
+      await this.store
+        .createActivity(preview.customer.customer_id, {
+          kind: "note",
+          content: `הופקה ${docTypeLabel}${docNumLabel} ב-Sumit על סך ${formatIls(effectiveTotal)} (${preview.description})${emailNote}`,
+        })
+        .catch(() => {});
+
+      console.log(
+        `[sumit] issued ${preview.document_type} doc_id=${created.doc_id} number=${created.doc_number ?? "-"} customer=${preview.customer.customer_id} events=${perfIds.length} total=${effectiveTotal} email=${preview.delivery.send_email}`,
+      );
+
+      return {
+        doc_id: created.doc_id,
+        doc_number: created.doc_number,
+        document_type: preview.document_type,
+        sumit_doc_type: preview.sumit_doc_type,
+        is_draft: false,
+        customer_id: preview.customer.customer_id,
+        sumit_customer_id: sumitCustomerId,
+        performance_ids: perfIds,
+        total_ils: effectiveTotal,
+        document_download_url: created.document_download_url ?? null,
+        document_payment_url: created.document_payment_url ?? null,
+        email_sent: Boolean(preview.delivery.send_email && preview.delivery.email_address),
+        email_address:
+          preview.delivery.send_email && preview.delivery.email_address
+            ? preview.delivery.email_address
+            : null,
+        whatsapp: {
+          prepared: Boolean(preview.delivery.prepare_whatsapp && whatsappMsg.url),
+          phone: preview.delivery.whatsapp_phone,
+          text: whatsappMsg.text,
+          url: preview.delivery.prepare_whatsapp ? whatsappMsg.url : null,
+        },
+        calls_this_month: Number(created.calls_this_month ?? 0),
+        monthly_limit: Number(created.monthly_limit ?? 0),
+        budget_imported: Boolean(created.budget_imported),
+        budget_held: Boolean(created.budget_held),
+        receipt: resolvedReceipt,
+        ...(sheetWarning ? { sheet_warning: sheetWarning } : {}),
+        ...(calendarWarning ? { calendar_warning: calendarWarning } : {}),
+        ...(resolutionWarning ? { resolution_warning: resolutionWarning } : {}),
+      };
+    } finally {
+      this.issuingSumitCustomerIds.delete(input.customer_id);
+    }
   }
 
   async prepareWhatsappMessage(

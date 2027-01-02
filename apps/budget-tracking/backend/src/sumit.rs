@@ -195,6 +195,48 @@ pub struct ListPage {
     pub has_next: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatedDocument {
+    pub doc_id: i64,
+    pub doc_number: Option<i64>,
+    pub customer_id: Option<i64>,
+    pub document_download_url: Option<String>,
+    pub document_payment_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateDocumentInput {
+    pub payload: Value,
+    pub doc_type: i64,
+    pub date: String,
+    pub customer: String,
+    #[serde(default)]
+    pub customer_phone: Option<String>,
+    #[serde(default)]
+    pub customer_email: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub is_draft: bool,
+    pub total_shekels: f64,
+    #[serde(default)]
+    pub items: Vec<DocItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateDocumentResult {
+    pub doc_id: i64,
+    pub doc_number: Option<i64>,
+    pub customer_id: Option<i64>,
+    pub document_download_url: Option<String>,
+    pub document_payment_url: Option<String>,
+    pub calls_this_month: u32,
+    pub monthly_limit: u32,
+    pub budget_imported: bool,
+    pub budget_held: bool,
+    pub tx_ids: Vec<i64>,
+}
+
 #[async_trait]
 pub trait SumitApi: Send + Sync {
     /// One page (index `page`) of receipts dated `from` through `to`.
@@ -209,6 +251,10 @@ pub trait SumitApi: Send + Sync {
     }
     /// Names of all the products (income items) of the account, in one call.
     async fn products(&self) -> Result<Vec<String>>;
+    /// Issue a new accounting document via `/accounting/documents/create/`.
+    async fn create_document(&self, _payload: Value) -> Result<CreatedDocument> {
+        bail!("create_document is not implemented")
+    }
 }
 
 pub struct HttpApi {
@@ -378,6 +424,20 @@ pub fn parse_details(v: &Value) -> DocDetails {
     }
 }
 
+pub fn parse_created_document(v: &Value) -> Result<CreatedDocument> {
+    let data = &v["Data"];
+    let doc_id = data["DocumentID"]
+        .as_i64()
+        .ok_or_else(|| anyhow!("sumit response missing Data.DocumentID"))?;
+    Ok(CreatedDocument {
+        doc_id,
+        doc_number: data["DocumentNumber"].as_i64(),
+        customer_id: data["CustomerID"].as_i64(),
+        document_download_url: non_empty_str(&data["DocumentDownloadURL"]),
+        document_payment_url: non_empty_str(&data["DocumentPaymentURL"]),
+    })
+}
+
 #[async_trait]
 impl SumitApi for HttpApi {
     async fn list(&self, from: NaiveDate, to: NaiveDate, page: usize) -> Result<ListPage> {
@@ -418,6 +478,11 @@ impl SumitApi for HttpApi {
             )
             .await?;
         Ok(parse_products(&v))
+    }
+
+    async fn create_document(&self, payload: Value) -> Result<CreatedDocument> {
+        let v = self.call("/accounting/documents/create/", payload).await?;
+        parse_created_document(&v)
     }
 }
 
@@ -1408,6 +1473,161 @@ pub async fn poll_and_notify(
     }
 }
 
+/// Quota-guarded refresh of the account's Sumit income items (products), cached in `STATE_KEY`.
+pub async fn refresh_products(
+    db: &dyn Storage,
+    api: &dyn SumitApi,
+    cfg: &Config,
+    now: DateTime<Utc>,
+) -> Result<usize> {
+    spend_call(db, cfg.monthly_limit, now).await?;
+    let names = api.products().await?;
+    let count = names.len();
+    let mut state: State = load(db, STATE_KEY).await?;
+    state.products.extend(names);
+    save(db, STATE_KEY, &state).await?;
+    Ok(count)
+}
+
+/// Issue a new Sumit document (payment request or receipt) through the shared quota-guarded
+/// gateway. For non-draft receipts, imports directly into budget-tracking transactions using the
+/// already-known line items (saving a `getdetails` API call during the next poll) and marks the
+/// cached record `crm_sent = true` so CRM doesn't receive a redundant echo.
+pub async fn create_document_and_record(
+    db: &dyn Storage,
+    api: &dyn SumitApi,
+    cfg: &Config,
+    input: CreateDocumentInput,
+    now: DateTime<Utc>,
+) -> Result<CreateDocumentResult> {
+    crate::oplog::as_sync(create_document_and_record_inner(db, api, cfg, input, now)).await
+}
+
+async fn create_document_and_record_inner(
+    db: &dyn Storage,
+    api: &dyn SumitApi,
+    cfg: &Config,
+    input: CreateDocumentInput,
+    now: DateTime<Utc>,
+) -> Result<CreateDocumentResult> {
+    if !input.payload.is_object() {
+        bail!("payload must be a JSON object");
+    }
+    if !matches!(input.doc_type, 1 | 2 | PAYMENT_REQUEST_TYPE) {
+        bail!("unsupported Sumit document type: {}", input.doc_type);
+    }
+    if !(input.total_shekels.is_finite() && input.total_shekels > 0.0) {
+        bail!("total_shekels must be a positive number");
+    }
+    let parsed_date = NaiveDate::parse_from_str(input.date.trim(), "%Y-%m-%d")
+        .context("date must be YYYY-MM-DD")?;
+
+    spend_call(db, cfg.monthly_limit, now).await?;
+    let created = api.create_document(input.payload).await?;
+
+    let mut budget_imported = false;
+    let mut budget_held = false;
+    let mut tx_ids: Vec<i64> = Vec::new();
+
+    if !input.is_draft {
+        let mut state: State = load(db, STATE_KEY).await?;
+        let prev_last_date = state.last_date.clone();
+        let mut recs: Vec<ReceiptRecord> = load(db, RECEIPTS_KEY).await?;
+        let mut notices: Vec<Notice> = load(db, NOTICES_KEY).await?;
+
+        let doc = DocSummary {
+            id: created.doc_id,
+            number: created.doc_number,
+            date: parsed_date,
+            customer: input.customer.trim().to_string(),
+            total: input.total_shekels,
+            doc_type: input.doc_type,
+        };
+        let details = DocDetails {
+            items: input.items.clone(),
+            customer_phone: input.customer_phone.clone(),
+            customer_email: input.customer_email.clone(),
+            description: input.description.clone(),
+        };
+
+        if is_payment_request(&doc) {
+            for item in &details.items {
+                if !item.name.is_empty() {
+                    state.products.insert(item.name.clone());
+                }
+            }
+            if !state.seen.contains(&doc.id) {
+                state.seen.push(doc.id);
+            }
+            let mut rec = build_receipt_record(&doc, &details, Vec::new(), |_| None);
+            rec.crm_sent = true;
+            upsert_receipt_record(&mut recs, rec);
+        } else {
+            let settled =
+                settle_doc(db, &mut state, doc, details, now, &mut recs, &mut notices).await?;
+            match settled {
+                Some(_) => {
+                    budget_imported = true;
+                    if let Some(rec) = recs.iter_mut().find(|r| r.doc_id == created.doc_id) {
+                        tx_ids = rec.tx_ids.clone();
+                        rec.crm_sent = true;
+                    }
+                }
+                None => {
+                    budget_held = true;
+                    if let Some(rec) = recs.iter_mut().find(|r| r.doc_id == created.doc_id) {
+                        rec.crm_sent = true;
+                    }
+                }
+            }
+            // Do not advance `last_date` or `watermark` past potentially unseen manual Sumit docs;
+            // `state.seen` / `state.held` already prevents the next poll from re-fetching this doc.
+            if prev_last_date.is_some() {
+                state.last_date = prev_last_date;
+            }
+        }
+
+        state.seen.sort_unstable();
+        state.seen.dedup();
+        if state.seen.len() > MAX_SEEN {
+            let cut = state.seen.len() - MAX_SEEN;
+            state.seen.drain(..cut);
+        }
+        if recs.len() > MAX_RECEIPTS {
+            let mut excess = recs.len() - MAX_RECEIPTS;
+            recs.retain(|r| {
+                if excess > 0 && r.crm_sent {
+                    excess -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if notices.len() > MAX_NOTICES {
+            let cut = notices.len() - MAX_NOTICES;
+            notices.drain(..cut);
+        }
+        save(db, RECEIPTS_KEY, &recs).await?;
+        save(db, NOTICES_KEY, &notices).await?;
+        save(db, STATE_KEY, &state).await?;
+    }
+
+    let calls_this_month = calls_this_month(db, now).await?;
+    Ok(CreateDocumentResult {
+        doc_id: created.doc_id,
+        doc_number: created.doc_number,
+        customer_id: created.customer_id,
+        document_download_url: created.document_download_url,
+        document_payment_url: created.document_payment_url,
+        calls_this_month,
+        monthly_limit: cfg.monthly_limit,
+        budget_imported,
+        budget_held,
+        tx_ids,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2038,5 +2258,268 @@ mod tests {
         // Polling again skips the already-seen payment request.
         let s2 = poll_once(&db, &api, &cfg(), now).await.unwrap();
         assert_eq!((s2.payment_requests, s2.calls), (0, 1));
+    }
+
+    struct CreateFake {
+        created: CreatedDocument,
+        docs: Vec<DocSummary>,
+        creates: Mutex<u32>,
+        details: Mutex<u32>,
+    }
+
+    #[async_trait]
+    impl SumitApi for CreateFake {
+        async fn list(&self, _: NaiveDate, _: NaiveDate, _: usize) -> Result<ListPage> {
+            Ok(ListPage {
+                docs: self.docs.clone(),
+                has_next: false,
+            })
+        }
+        async fn items(&self, _: i64) -> Result<Vec<DocItem>> {
+            *self.details.lock().unwrap() += 1;
+            Ok(vec![])
+        }
+        async fn products(&self) -> Result<Vec<String>> {
+            Ok(vec!["הופעה בגנים".into(), "שיעור פיתוח קול".into()])
+        }
+        async fn create_document(&self, _: Value) -> Result<CreatedDocument> {
+            *self.creates.lock().unwrap() += 1;
+            Ok(self.created.clone())
+        }
+    }
+
+    #[test]
+    fn parses_created_document_response() {
+        let v = json!({
+            "Status": 0,
+            "Data": {
+                "DocumentID": 2881107322_i64,
+                "DocumentNumber": 40012_i64,
+                "CustomerID": 2881106839_i64,
+                "DocumentDownloadURL": "https://app.sumit.co.il/download/abc",
+                "DocumentPaymentURL": null
+            }
+        });
+        let doc = parse_created_document(&v).unwrap();
+        assert_eq!(doc.doc_id, 2881107322);
+        assert_eq!(doc.doc_number, Some(40012));
+        assert_eq!(doc.customer_id, Some(2881106839));
+        assert_eq!(
+            doc.document_download_url.as_deref(),
+            Some("https://app.sumit.co.il/download/abc")
+        );
+        assert!(doc.document_payment_url.is_none());
+        assert!(parse_created_document(&json!({"Data": {}})).is_err());
+    }
+
+    #[tokio::test]
+    async fn create_receipt_imports_immediately_and_poll_skips_it() {
+        let db = crate::testdb::fresh().await;
+        let biz = db.insert_business("הופעות", false).await.unwrap();
+        let cat = db
+            .insert_category("הכנסות מהופעות", true, None)
+            .await
+            .unwrap();
+        armed(&db).await;
+        save(
+            &db,
+            PRODUCTS_KEY,
+            &BTreeMap::from([(product_key("הופעה בגנים"), rule(Some(biz), Some(cat)))]),
+        )
+        .await
+        .unwrap();
+        let now: DateTime<Utc> = "2026-11-10T10:00:00Z".parse().unwrap();
+        let created_doc = DocSummary {
+            id: 505,
+            number: Some(40012),
+            date: NaiveDate::from_ymd_opt(2026, 11, 10).unwrap(),
+            customer: "גן אילן".into(),
+            total: 600.0,
+            doc_type: 1,
+        };
+        let api = CreateFake {
+            created: CreatedDocument {
+                doc_id: 505,
+                doc_number: Some(40012),
+                customer_id: Some(9001),
+                document_download_url: Some("https://sumit.example/pdf/505".into()),
+                document_payment_url: None,
+            },
+            docs: vec![created_doc],
+            creates: Mutex::new(0),
+            details: Mutex::new(0),
+        };
+        let res = create_document_and_record(
+            &db,
+            &api,
+            &cfg(),
+            CreateDocumentInput {
+                payload: json!({"Details": {"Type": 1}}),
+                doc_type: 1,
+                date: "2026-11-10".into(),
+                customer: "גן אילן".into(),
+                customer_phone: Some("0546694755".into()),
+                customer_email: Some("gan@example.com".into()),
+                description: Some("הופעות אוקטובר".into()),
+                is_draft: false,
+                total_shekels: 600.0,
+                items: vec![
+                    DocItem {
+                        name: "הופעה בגנים".into(),
+                        quantity: 1.0,
+                        total: 300.0,
+                    },
+                    DocItem {
+                        name: "הופעה בגנים".into(),
+                        quantity: 1.0,
+                        total: 300.0,
+                    },
+                ],
+            },
+            now,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.doc_id, 505);
+        assert_eq!(res.doc_number, Some(40012));
+        assert_eq!(res.customer_id, Some(9001));
+        assert_eq!(res.calls_this_month, 1);
+        assert!(res.budget_imported);
+        assert!(!res.budget_held);
+        assert_eq!(res.tx_ids.len(), 1);
+        assert_eq!(*api.creates.lock().unwrap(), 1);
+
+        let txs = db.list_transactions().await.unwrap();
+        assert_eq!(txs.len(), 1);
+        assert_eq!(txs[0].amount_agorot, 60_000);
+        assert_eq!(txs[0].category_id, Some(cat));
+        assert!(txs[0].note.contains("[sumit:505]"));
+
+        // Cached with crm_sent = true so evening poll will neither re-fetch nor echo to CRM.
+        let recs: Vec<ReceiptRecord> = load(&db, RECEIPTS_KEY).await.unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].doc_id, 505);
+        assert!(recs[0].crm_sent);
+
+        // Watermark stays at 0 so unseen older manual docs aren't skipped; seen contains 505.
+        let st: State = load(&db, STATE_KEY).await.unwrap();
+        assert_eq!(st.watermark, Some(0));
+        assert!(st.seen.contains(&505));
+
+        // Polling later sees doc 505 in `list` and skips it with 0 `getdetails` calls.
+        let poll = poll_once(&db, &api, &cfg(), now).await.unwrap();
+        assert_eq!((poll.new_receipts, poll.transactions), (0, 0));
+        assert_eq!(*api.details.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn create_payment_request_and_draft_do_not_create_income_and_respect_limit() {
+        let db = crate::testdb::fresh().await;
+        armed(&db).await;
+        let now: DateTime<Utc> = "2026-11-10T10:00:00Z".parse().unwrap();
+        let mut c = cfg();
+        c.monthly_limit = 2;
+        let api = CreateFake {
+            created: CreatedDocument {
+                doc_id: 601,
+                doc_number: Some(1001),
+                customer_id: Some(9002),
+                document_download_url: Some("https://sumit.example/pdf/601".into()),
+                document_payment_url: Some("https://sumit.example/pay/601".into()),
+            },
+            docs: vec![],
+            creates: Mutex::new(0),
+            details: Mutex::new(0),
+        };
+
+        // 1) Payment request: no budget tx, recorded as seen & crm_sent=true.
+        let pr = create_document_and_record(
+            &db,
+            &api,
+            &c,
+            CreateDocumentInput {
+                payload: json!({"Details": {"Type": 13}}),
+                doc_type: PAYMENT_REQUEST_TYPE,
+                date: "2026-11-10".into(),
+                customer: "גן אילן".into(),
+                customer_phone: None,
+                customer_email: None,
+                description: None,
+                is_draft: false,
+                total_shekels: 600.0,
+                items: vec![DocItem {
+                    name: "הופעה בגנים".into(),
+                    quantity: 2.0,
+                    total: 600.0,
+                }],
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        assert!(!pr.budget_imported);
+        assert!(!pr.budget_held);
+        assert!(pr.tx_ids.is_empty());
+        assert_eq!(pr.calls_this_month, 1);
+        assert!(db.list_transactions().await.unwrap().is_empty());
+        let recs: Vec<ReceiptRecord> = load(&db, RECEIPTS_KEY).await.unwrap();
+        assert_eq!(recs.len(), 1);
+        assert!(recs[0].crm_sent);
+
+        // 2) Draft receipt: spends a call, touches neither receipts cache nor budget transactions.
+        let draft = create_document_and_record(
+            &db,
+            &api,
+            &c,
+            CreateDocumentInput {
+                payload: json!({"Details": {"Type": 1, "IsDraft": true}}),
+                doc_type: 1,
+                date: "2026-11-10".into(),
+                customer: "גן אילן".into(),
+                customer_phone: None,
+                customer_email: None,
+                description: None,
+                is_draft: true,
+                total_shekels: 600.0,
+                items: vec![],
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        assert!(!draft.budget_imported);
+        assert_eq!(draft.calls_this_month, 2);
+        assert_eq!(
+            load::<Vec<ReceiptRecord>>(&db, RECEIPTS_KEY)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // 3) Third call hits monthly limit and does NOT call Sumit.
+        let err = create_document_and_record(
+            &db,
+            &api,
+            &c,
+            CreateDocumentInput {
+                payload: json!({"Details": {"Type": 1}}),
+                doc_type: 1,
+                date: "2026-11-10".into(),
+                customer: "גן אילן".into(),
+                customer_phone: None,
+                customer_email: None,
+                description: None,
+                is_draft: false,
+                total_shekels: 600.0,
+                items: vec![],
+            },
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("monthly call limit"));
+        assert_eq!(*api.creates.lock().unwrap(), 2);
     }
 }

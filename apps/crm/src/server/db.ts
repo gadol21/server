@@ -135,6 +135,7 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     lesson_default_location VARCHAR(255) NOT NULL DEFAULT '',
     prepaid_lesson_credits INT NOT NULL DEFAULT 0,
     trusted_student TINYINT(1) NOT NULL DEFAULT 0,
+    sumit_customer_id BIGINT NULL,
     INDEX idx_leads_followup (followup_sent_at, followup_due_at),
     INDEX idx_leads_next_contact (next_contact_date)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -205,7 +206,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     default_payment_terms VARCHAR(32) NULL,
     default_reminder_before TINYINT(1) NULL,
     default_reminder_after TINYINT(1) NULL,
-    track_missing_next_event TINYINT(1) NULL
+    track_missing_next_event TINYINT(1) NULL,
+    sumit_item_name VARCHAR(255) NOT NULL DEFAULT ''
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS recurring_lesson_series (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -349,6 +351,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
     sheet_row_customer VARCHAR(255) NULL,
     sheet_row_date VARCHAR(32) NULL,
     sheet_row_title VARCHAR(255) NULL,
+    document_download_url TEXT NULL,
+    document_payment_url TEXT NULL,
     created_at VARCHAR(32) NOT NULL,
     resolved_at VARCHAR(32) NULL,
     INDEX idx_sumit_receipts_status (status, doc_date)
@@ -544,6 +548,7 @@ interface CustomerRow extends RowDataPacket {
   lesson_default_location?: string;
   prepaid_lesson_credits?: number;
   trusted_student?: number;
+  sumit_customer_id?: number | null;
 }
 
 interface ActivityRow extends RowDataPacket {
@@ -615,6 +620,7 @@ interface ProductRow extends RowDataPacket {
   default_reminder_before?: number | null;
   default_reminder_after?: number | null;
   track_missing_next_event?: number | null;
+  sumit_item_name?: string | null;
 }
 
 interface RecurringSeriesRow extends RowDataPacket {
@@ -755,6 +761,8 @@ interface SumitReceiptRow extends RowDataPacket {
   sheet_row_customer?: string | null;
   sheet_row_date?: string | null;
   sheet_row_title?: string | null;
+  document_download_url?: string | null;
+  document_payment_url?: string | null;
   created_at: string;
   resolved_at: string | null;
 }
@@ -860,6 +868,7 @@ function rowToCustomer(row: CustomerRow): Customer {
     lesson_default_location: row.lesson_default_location ?? "",
     prepaid_lesson_credits: Number(row.prepaid_lesson_credits ?? 0) || 0,
     trusted_student: Boolean(row.trusted_student),
+    sumit_customer_id: parseNullableNumber(row.sumit_customer_id),
   };
 }
 
@@ -966,6 +975,7 @@ function rowToProduct(row: ProductRow): ProductConfig {
     ...(row.track_missing_next_event !== null && row.track_missing_next_event !== undefined
       ? { track_missing_next_event: Boolean(row.track_missing_next_event) }
       : {}),
+    sumit_item_name: (row.sumit_item_name ?? "").trim(),
   };
 }
 
@@ -1206,6 +1216,8 @@ function rowToSumitReceipt(row: SumitReceiptRow): SumitReceiptRecord {
     sheet_row_customer: row.sheet_row_customer ?? null,
     sheet_row_date: row.sheet_row_date ?? null,
     sheet_row_title: row.sheet_row_title ?? null,
+    document_download_url: row.document_download_url ?? null,
+    document_payment_url: row.document_payment_url ?? null,
     created_at: row.created_at,
     resolved_at: row.resolved_at ?? null,
   };
@@ -1509,6 +1521,8 @@ export interface SumitReceiptInsertData {
   sheet_row_customer?: string | null;
   sheet_row_date?: string | null;
   sheet_row_title?: string | null;
+  document_download_url?: string | null;
+  document_payment_url?: string | null;
   resolved_at: string | null;
 }
 
@@ -1647,6 +1661,7 @@ export class CrmStore {
       ["lesson_default_location", "ALTER TABLE leads ADD COLUMN lesson_default_location VARCHAR(255) NOT NULL DEFAULT ''"],
       ["prepaid_lesson_credits", "ALTER TABLE leads ADD COLUMN prepaid_lesson_credits INT NOT NULL DEFAULT 0"],
       ["trusted_student", "ALTER TABLE leads ADD COLUMN trusted_student TINYINT(1) NOT NULL DEFAULT 0"],
+      ["sumit_customer_id", "ALTER TABLE leads ADD COLUMN sumit_customer_id BIGINT NULL"],
     ]);
     if (!existing.has("products_json")) {
       await this.pool.query("ALTER TABLE leads ADD COLUMN products_json TEXT NULL");
@@ -1692,6 +1707,10 @@ export class CrmStore {
       [
         "track_missing_next_event",
         "ALTER TABLE products ADD COLUMN track_missing_next_event TINYINT(1) NULL",
+      ],
+      [
+        "sumit_item_name",
+        "ALTER TABLE products ADD COLUMN sumit_item_name VARCHAR(255) NOT NULL DEFAULT ''",
       ],
     ]);
   }
@@ -1946,6 +1965,8 @@ export class CrmStore {
       ["sheet_row_customer", "ALTER TABLE sumit_receipts ADD COLUMN sheet_row_customer VARCHAR(255) NULL"],
       ["sheet_row_date", "ALTER TABLE sumit_receipts ADD COLUMN sheet_row_date VARCHAR(32) NULL"],
       ["sheet_row_title", "ALTER TABLE sumit_receipts ADD COLUMN sheet_row_title VARCHAR(255) NULL"],
+      ["document_download_url", "ALTER TABLE sumit_receipts ADD COLUMN document_download_url TEXT NULL"],
+      ["document_payment_url", "ALTER TABLE sumit_receipts ADD COLUMN document_payment_url TEXT NULL"],
     ]);
   }
 
@@ -2222,6 +2243,7 @@ export class CrmStore {
       ...(product.track_missing_next_event !== undefined
         ? { track_missing_next_event: product.track_missing_next_event }
         : {}),
+      sumit_item_name: (product.sumit_item_name ?? "").trim(),
     };
     const paymentLinksJson =
       Object.keys(paymentLinksByDuration).length > 0 ? JSON.stringify(paymentLinksByDuration) : null;
@@ -2230,8 +2252,8 @@ export class CrmStore {
         (product_key, title, summary, videos_json, pdf, email_subject, email_body, sort_order,
          kind, default_duration_minutes, default_price_ils, payment_link, payment_links_by_duration_json,
          supports_recurrence, uses_prepaid_credits, default_payment_terms,
-         default_reminder_before, default_reminder_after, track_missing_next_event)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         default_reminder_before, default_reminder_after, track_missing_next_event, sumit_item_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
         title = VALUES(title),
         summary = VALUES(summary),
@@ -2250,7 +2272,8 @@ export class CrmStore {
         default_payment_terms = VALUES(default_payment_terms),
         default_reminder_before = VALUES(default_reminder_before),
         default_reminder_after = VALUES(default_reminder_after),
-        track_missing_next_event = VALUES(track_missing_next_event)`,
+        track_missing_next_event = VALUES(track_missing_next_event),
+        sumit_item_name = VALUES(sumit_item_name)`,
       [
         normalized.key,
         normalized.title,
@@ -2283,6 +2306,7 @@ export class CrmStore {
           : normalized.track_missing_next_event
             ? 1
             : 0,
+        normalized.sumit_item_name ?? "",
       ],
     );
     return normalized;
@@ -5235,6 +5259,18 @@ export class CrmStore {
     return rows.map(rowToPerformance);
   }
 
+  async setCustomerSumitId(
+    customerId: number,
+    sumitCustomerId: number,
+    conn?: PoolConnection,
+  ): Promise<void> {
+    const q = conn ?? this.pool;
+    await q.execute("UPDATE leads SET sumit_customer_id = ? WHERE id = ?", [
+      sumitCustomerId,
+      customerId,
+    ]);
+  }
+
   async insertSumitReceipt(data: SumitReceiptInsertData, conn?: PoolConnection): Promise<SumitReceiptRecord> {
     const q = conn ?? this.pool;
     const createdAt = nowIso(this.tz);
@@ -5246,8 +5282,8 @@ export class CrmStore {
          total_agorot, doc_type, is_credit, items_json, source, payment_method, status, matched_customer_id,
          matched_performance_ids_json, ai_suggestion_json, resolution_note, resolution_action,
          bundle_lesson_count, sheet_synced_at, sheet_row_tab, sheet_row_customer, sheet_row_date,
-         sheet_row_title, created_at, resolved_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         sheet_row_title, document_download_url, document_payment_url, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.doc_id,
         data.doc_number,
@@ -5274,6 +5310,8 @@ export class CrmStore {
         data.sheet_row_customer ?? null,
         data.sheet_row_date ?? null,
         data.sheet_row_title ?? null,
+        data.document_download_url ?? null,
+        data.document_payment_url ?? null,
         createdAt,
         data.resolved_at,
       ],

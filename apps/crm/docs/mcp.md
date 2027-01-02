@@ -78,6 +78,13 @@ Discovery & OAuth endpoints exposed when enabled:
 | `mark_notifications_read` | Mark one notification (by `id`) or all notifications as read. |
 | `run_followups` | Trigger the follow-up scheduler sweep immediately. |
 
+### Sumit Documents (Payment Requests & Receipts)
+| Tool | Description |
+|---|---|
+| `list_sumit_products` | List cached Sumit income item names from `budget-tracking` (0 API calls unless `refresh: true`). |
+| `preview_sumit_document` | Read-only preview (0 API calls) of a Sumit payment request (`Type=13`) or VAT-exempt invoice/receipt (`Type=1`) for explicit `performance_ids` or a `month`/`from`/`to` filter. Returns `preview_token`, itemized lines, total, warnings, and delivery preview. |
+| `issue_sumit_document` | Issue the Sumit document via `budget-tracking` (requires `preview_token` from `preview_sumit_document` + user confirmation), optionally send via Sumit email (`send_email`), return a ready-to-tap WhatsApp `wa.me` link (`prepare_whatsapp`), mark events & update the Income Google Sheet (1 row per payment). |
+
 ## Exposed Resources
 
 - `crm://config` (`application/json`) — Current statuses, products, business settings, and email delivery mode.

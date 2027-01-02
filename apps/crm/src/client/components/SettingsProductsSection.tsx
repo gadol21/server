@@ -41,6 +41,7 @@ export interface ProductFormState {
   default_reminder_before: boolean;
   default_reminder_after: boolean;
   track_missing_next_event: boolean;
+  sumit_item_name: string;
   summary: string;
   videos: string;
   pdf: string;
@@ -77,6 +78,7 @@ export function productToForm(p: ProductConfig | null): ProductFormState {
       payment_link: "",
       payment_links_by_duration: [],
       ...defaults,
+      sumit_item_name: "",
       summary: "",
       videos: "",
       pdf: "",
@@ -106,6 +108,7 @@ export function productToForm(p: ProductConfig | null): ProductFormState {
     default_reminder_before: productDefaultReminderBefore(p, p.key),
     default_reminder_after: productDefaultReminderAfter(p, p.key),
     track_missing_next_event: productTracksMissingNextEvent(p, p.key),
+    sumit_item_name: p.sumit_item_name ?? "",
     summary: p.summary,
     videos: p.videos.join("\n"),
     pdf: p.pdf,
@@ -140,6 +143,7 @@ export function isProductFormEqual(a: ProductFormState, b: ProductFormState): bo
     a.default_reminder_before === b.default_reminder_before &&
     a.default_reminder_after === b.default_reminder_after &&
     a.track_missing_next_event === b.track_missing_next_event &&
+    a.sumit_item_name === b.sumit_item_name &&
     a.summary === b.summary &&
     a.videos === b.videos &&
     a.pdf === b.pdf &&
@@ -159,6 +163,7 @@ export interface SettingsProductsSectionProps {
   deletingProduct: boolean;
   durationLinksError: string | null;
   productUsageCounts: Record<string, number>;
+  sumitProductNames?: readonly string[];
   businessName: string;
   senderName: string;
   activeSubTab: ProductSubTab;
@@ -186,6 +191,7 @@ export function SettingsProductsSection({
   deletingProduct,
   durationLinksError,
   productUsageCounts,
+  sumitProductNames = [],
   businessName,
   senderName,
   activeSubTab,
@@ -489,6 +495,31 @@ export function SettingsProductsSection({
                             </option>
                           ))}
                         </select>
+                      </label>
+
+                      <label htmlFor={`${baseId}-sumit-item-name`}>
+                        <span>שם פריט ב-Sumit (אופציונלי)</span>
+                        <input
+                          id={`${baseId}-sumit-item-name`}
+                          name="sumit_item_name"
+                          type="text"
+                          list={`${baseId}-sumit-items-list`}
+                          placeholder={productForm.title || "זהה לשם השירות"}
+                          value={productForm.sumit_item_name}
+                          onChange={(e) =>
+                            onUpdateForm((prev) => ({
+                              ...prev,
+                              sumit_item_name: e.target.value,
+                            }))
+                          }
+                        />
+                        {sumitProductNames.length > 0 && (
+                          <datalist id={`${baseId}-sumit-items-list`}>
+                            {sumitProductNames.map((name) => (
+                              <option key={name} value={name} />
+                            ))}
+                          </datalist>
+                        )}
                       </label>
                     </div>
 

@@ -314,3 +314,109 @@ pub(crate) async fn internal_poll(
     check_internal_access(&headers)?;
     poll_now(State(db)).await
 }
+
+#[derive(Deserialize)]
+pub(crate) struct InternalProductsQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct InternalProductsResponse {
+    configured: bool,
+    calls_this_month: u32,
+    monthly_limit: u32,
+    products: Vec<Product>,
+}
+
+/// Return cached Sumit income items (products) for CRM product mapping (0 API calls unless `?refresh=true`).
+pub(crate) async fn internal_products(
+    State(db): State<Db>,
+    headers: HeaderMap,
+    Query(q): Query<InternalProductsQuery>,
+) -> Result<Json<InternalProductsResponse>, ApiError> {
+    check_internal_access(&headers)?;
+    let cfg = sumit::Config::from_env().ok().flatten();
+    let now = Utc::now();
+    if q.refresh {
+        let cfg_ref = cfg.as_ref().ok_or_else(|| {
+            ApiError::new(StatusCode::BAD_REQUEST, "Sumit is not configured".into())
+        })?;
+        let api = sumit::HttpApi::new(cfg_ref.clone());
+        sumit::refresh_products(db.as_ref(), &api, cfg_ref, now)
+            .await
+            .map_err(|e| {
+                let msg = format!("{e:#}");
+                let status = if msg.contains("monthly call limit") {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                ApiError::new(status, msg)
+            })?;
+    }
+    let state: SumitState = sumit::load(db.as_ref(), sumit::STATE_KEY)
+        .await
+        .map_err(internal)?;
+    let map = sumit::product_map(db.as_ref()).await.map_err(internal)?;
+    let mut products: Vec<Product> = state
+        .products
+        .iter()
+        .map(|n| {
+            let r = map.get(&sumit::product_key(n)).copied().unwrap_or_default();
+            Product {
+                name: n.clone(),
+                business_id: r.business_id,
+                category_id: r.category_id,
+            }
+        })
+        .collect();
+    for (k, b) in &map {
+        if !state.products.iter().any(|n| sumit::product_key(n) == *k) {
+            products.push(Product {
+                name: k.clone(),
+                business_id: b.business_id,
+                category_id: b.category_id,
+            });
+        }
+    }
+    products.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(Json(InternalProductsResponse {
+        configured: cfg.is_some(),
+        calls_this_month: sumit::calls_this_month(db.as_ref(), now)
+            .await
+            .map_err(internal)?,
+        monthly_limit: cfg.as_ref().map_or(0, |c| c.monthly_limit),
+        products,
+    }))
+}
+
+/// Issue a new Sumit document (payment request or receipt) on behalf of CRM through the shared
+/// quota-guarded Sumit gateway, immediately importing receipts into budget-tracking & Paamonim.
+pub(crate) async fn internal_create_document(
+    State(db): State<Db>,
+    headers: HeaderMap,
+    Json(input): Json<sumit::CreateDocumentInput>,
+) -> Result<Json<sumit::CreateDocumentResult>, ApiError> {
+    check_internal_access(&headers)?;
+    let cfg = config()?
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Sumit is not configured".into()))?;
+    let api = sumit::HttpApi::new(cfg.clone());
+    let created = sumit::create_document_and_record(db.as_ref(), &api, &cfg, input, Utc::now())
+        .await
+        .map_err(|e| {
+            let msg = format!("{e:#}");
+            let status = if msg.contains("monthly call limit") {
+                StatusCode::TOO_MANY_REQUESTS
+            } else if msg.contains("must be") || msg.contains("unsupported Sumit document type") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            ApiError::new(status, msg)
+        })?;
+    if created.budget_imported {
+        super::trigger_mirror(&db);
+    }
+    Ok(Json(created))
+}

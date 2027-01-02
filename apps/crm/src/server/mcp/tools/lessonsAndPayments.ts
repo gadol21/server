@@ -4,6 +4,8 @@ import {
   cancelRecurringSeriesFromDateSchema,
   createManualReceiptSchema,
   createRecurringSeriesSchema,
+  issueSumitDocumentSchema,
+  previewSumitDocumentSchema,
   resolveSumitReceiptSchema,
   unassignSumitReceiptSchema,
   updatePaymentSchema,
@@ -318,5 +320,77 @@ export const registerLessonsAndPaymentTools: McpRegistrar = (server, service) =>
     },
     async ({ doc_id }) =>
       runTool("delete_manual_receipt", async () => service.deleteManualReceipt(doc_id)),
+  );
+
+  server.registerTool(
+    "list_sumit_products",
+    {
+      title: "List Sumit Income Items",
+      description:
+        "List cached Sumit income item (product) names from budget-tracking (0 Sumit API calls by default). Useful when checking how CRM products map to Sumit items.",
+      inputSchema: z.object({
+        refresh: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Set true to refresh the list live from Sumit (spends 1 monthly API call)."),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ refresh }) =>
+      runTool("list_sumit_products", async () => service.listSumitProducts(Boolean(refresh))),
+  );
+
+  server.registerTool(
+    "preview_sumit_document",
+    {
+      title: "Preview Sumit Payment Request or Receipt",
+      description:
+        "Build a complete read-only preview of a Sumit payment request (דרישת תשלום, Type=13) or VAT-exempt invoice/receipt (חשבון/קבלה, Type=1) without calling Sumit (0 API calls). Supports either explicit performance_ids OR smart filters like month ('YYYY-MM') or from/to date ranges (e.g. 'issue a payment request to Gan Ilan for last month's lessons'). Defaults to one PDF line per lesson/performance (line_mode='per_event'). ALWAYS call this tool first, show the itemized breakdown, total amount, warnings, and delivery channels (send_email via Sumit and/or prepare_whatsapp for a wa.me link) to the user, and ask for explicit confirmation before calling issue_sumit_document with the returned preview_token.",
+      inputSchema: previewSumitDocumentSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input) =>
+      runTool("preview_sumit_document", async () => service.previewSumitDocument(input)),
+  );
+
+  const issueSumitDocumentMcpSchema = issueSumitDocumentSchema.extend({
+    preview_token: z
+      .string()
+      .trim()
+      .min(1, "preview_token is required — call preview_sumit_document first and get user approval")
+      .describe(
+        "Required preview_token returned by preview_sumit_document after the user has reviewed and approved the preview.",
+      ),
+  });
+
+  server.registerTool(
+    "issue_sumit_document",
+    {
+      title: "Issue Sumit Payment Request or Receipt",
+      description:
+        "Issue a real accounting document in Sumit — either a payment request (דרישת תשלום, Type=13) or a VAT-exempt invoice/receipt (חשבון/קבלה, Type=1) — through budget-tracking's quota-guarded gateway (spends 1 Sumit API call). Automatically links the selected lessons/performances in the CRM, updates the Income Google Sheet (1 consolidated row per payment for receipts), and imports receipts into budget-tracking. Requires preview_token from preview_sumit_document. ONLY invoke after presenting the preview to the user and confirming approval + delivery channels (send_email and/or prepare_whatsapp). When prepare_whatsapp is true, share the returned whatsapp.url (wa.me link with document URL) and whatsapp.text so the user can send it in one tap.",
+      inputSchema: issueSumitDocumentMcpSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (input) =>
+      runTool("issue_sumit_document", async () =>
+        service.issueSumitDocument(input, { requirePreviewToken: true }),
+      ),
   );
 };

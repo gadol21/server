@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import type { PoolConnection } from "mysql2/promise";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/server/app.js";
 import type { SmtpConfig } from "../src/server/config.js";
@@ -1421,7 +1421,10 @@ function parseToolJson<T>(result: { content?: unknown; isError?: boolean }): T {
   return JSON.parse(text!) as T;
 }
 
-function createTestHarness(extraRegistrars?: readonly McpRegistrar[]) {
+function createTestHarness(
+  extraRegistrars?: readonly McpRegistrar[],
+  opts?: { sumitSync?: { budgetInternalUrl: string; internalSecret: string } },
+) {
   const store = new InMemoryCrmStore();
   let followupRuns = 0;
   const scheduler = {
@@ -1429,7 +1432,12 @@ function createTestHarness(extraRegistrars?: readonly McpRegistrar[]) {
       followupRuns += 1;
     },
   };
-  const service = new CrmService({ store, smtp: SIMULATED_SMTP, scheduler });
+  const service = new CrmService({
+    store,
+    smtp: SIMULATED_SMTP,
+    scheduler,
+    ...(opts?.sumitSync ? { sumitSync: opts.sumitSync } : {}),
+  });
   const mcpHandler = createCrmMcpHandler(
     service,
     extraRegistrars ? [...MCP_REGISTRARS, ...extraRegistrars] : MCP_REGISTRARS,
@@ -1487,14 +1495,17 @@ describe("CRM MCP server", () => {
         "get_customer",
         "get_customer_messages",
         "get_customer_timeline",
+        "issue_sumit_document",
         "list_customers",
         "list_notifications",
         "list_payment_reminders",
         "list_performances",
         "list_recurring_lesson_series",
+        "list_sumit_products",
         "list_sumit_receipts",
         "mark_notifications_read",
         "prepare_whatsapp_message",
+        "preview_sumit_document",
         "reassign_sumit_receipt",
         "resolve_sumit_receipt",
         "run_followups",
@@ -1515,6 +1526,11 @@ describe("CRM MCP server", () => {
       expect(deleteCustomerTool?.annotations?.destructiveHint).toBe(true);
       const listCustomersTool = tools.find((t) => t.name === "list_customers");
       expect(listCustomersTool?.annotations?.readOnlyHint).toBe(true);
+      const previewSumitTool = tools.find((t) => t.name === "preview_sumit_document");
+      expect(previewSumitTool?.annotations?.readOnlyHint).toBe(true);
+      const issueSumitTool = tools.find((t) => t.name === "issue_sumit_document");
+      expect(issueSumitTool?.annotations?.destructiveHint).toBe(true);
+      expect(issueSumitTool?.annotations?.openWorldHint).toBe(true);
 
       const { resources } = await client.listResources();
       expect(resources.map((r) => r.uri).sort()).toEqual([
@@ -2492,6 +2508,215 @@ describe("CRM MCP server", () => {
       expect(revertedLesson.payment_status).toBe("unpaid");
       expect(revertedLesson.sumit_doc_id).toBeNull();
     } finally {
+      await client.close();
+      await harness.mcpHandler.close();
+    }
+  });
+
+  it("supports two-step preview_sumit_document -> issue_sumit_document (payment request + receipt closing it) via MCP", async () => {
+    const gatewayCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/internal/sumit/documents")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        gatewayCalls.push({ url, body });
+        const docType = Number(body.doc_type);
+        const isPr = docType === 13;
+        return new Response(
+          JSON.stringify({
+            doc_id: isPr ? 88001 : 88002,
+            doc_number: isPr ? 1001 : 40012,
+            customer_id: 777001,
+            document_download_url: `https://app.sumit.co.il/download/${isPr ? "pr" : "rcpt"}`,
+            document_payment_url: isPr ? "https://app.sumit.co.il/pay/pr" : null,
+            calls_this_month: gatewayCalls.length,
+            monthly_limit: 240,
+            budget_imported: !isPr,
+            budget_held: false,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/internal/sumit/products")) {
+        return new Response(
+          JSON.stringify({
+            configured: true,
+            calls_this_month: 1,
+            monthly_limit: 240,
+            products: [{ name: "הופעה בגנים", business_id: 1, category_id: 2 }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL in test: ${url}`);
+    });
+
+    const harness = createTestHarness(undefined, {
+      sumitSync: { budgetInternalUrl: "http://budget.internal:3000", internalSecret: "sec" },
+    });
+    const client = await harness.connectClient();
+    try {
+      const productsList = parseToolJson<{ configured: boolean; products: Array<{ name: string }> }>(
+        await client.callTool({ name: "list_sumit_products", arguments: {} }),
+      );
+      expect(productsList.configured).toBe(true);
+      expect(productsList.products[0]?.name).toBe("הופעה בגנים");
+
+      const created = parseToolJson<{ customer: Customer }>(
+        await client.callTool({
+          name: "create_customer",
+          arguments: {
+            full_name: "אילנה לוי",
+            organization: "גן אילן",
+            phone: "054-6694755",
+            email: "gan@example.com",
+            products: ["vocal_lesson"],
+          },
+        }),
+      );
+      const l1 = parseToolJson<{ performance: Performance }>(
+        await client.callTool({
+          name: "create_performance",
+          arguments: {
+            customer_id: created.customer.id,
+            product_key: "vocal_lesson",
+            event_date: "2026-10-05",
+            price_ils: 300,
+          },
+        }),
+      );
+      const l2 = parseToolJson<{ performance: Performance }>(
+        await client.callTool({
+          name: "create_performance",
+          arguments: {
+            customer_id: created.customer.id,
+            product_key: "vocal_lesson",
+            event_date: "2026-10-19",
+            price_ils: 300,
+          },
+        }),
+      );
+
+      // Step 1: Preview monthly payment request by month filter ("השיעורים של חודש שעבר")
+      const prPreview = parseToolJson<{
+        preview_token: string;
+        total_ils: number;
+        lines: Array<{ description: string; unit_price_ils: number }>;
+        delivery: { send_email: boolean; prepare_whatsapp: boolean };
+      }>(
+        await client.callTool({
+          name: "preview_sumit_document",
+          arguments: {
+            document_type: "payment_request",
+            customer_id: created.customer.id,
+            month: "2026-10",
+          },
+        }),
+      );
+      expect(prPreview.total_ils).toBe(600);
+      expect(prPreview.lines).toHaveLength(2);
+      expect(prPreview.delivery.send_email).toBe(true);
+      expect(prPreview.delivery.prepare_whatsapp).toBe(true);
+
+      // Rejects issue without matching preview_token
+      const badIssue = await client.callTool({
+        name: "issue_sumit_document",
+        arguments: {
+          document_type: "payment_request",
+          customer_id: created.customer.id,
+          month: "2026-10",
+          preview_token: "wrong-token",
+        },
+      });
+      expect(badIssue.isError).toBe(true);
+      expect(gatewayCalls).toHaveLength(0);
+
+      // Step 2: Issue payment request with valid preview_token
+      const prIssued = parseToolJson<{
+        doc_id: number;
+        doc_number: number | null;
+        email_sent: boolean;
+        whatsapp: { prepared: boolean; url: string | null };
+      }>(
+        await client.callTool({
+          name: "issue_sumit_document",
+          arguments: {
+            document_type: "payment_request",
+            customer_id: created.customer.id,
+            month: "2026-10",
+            preview_token: prPreview.preview_token,
+            send_email: true,
+            prepare_whatsapp: true,
+          },
+        }),
+      );
+      expect(prIssued.doc_id).toBe(88001);
+      expect(prIssued.doc_number).toBe(1001);
+      expect(prIssued.email_sent).toBe(true);
+      expect(prIssued.whatsapp.prepared).toBe(true);
+      expect(prIssued.whatsapp.url).toContain("https://wa.me/972546694755");
+      expect(gatewayCalls).toHaveLength(1);
+      expect(gatewayCalls[0]!.body.doc_type).toBe(13);
+
+      // Verify both lessons are marked with payment_request_doc_id = 88001
+      const afterPr1 = await harness.store.getPerformance(l1.performance.id);
+      const afterPr2 = await harness.store.getPerformance(l2.performance.id);
+      expect(afterPr1.payment_request_doc_id).toBe(88001);
+      expect(afterPr2.payment_request_doc_id).toBe(88001);
+
+      // Step 3: Preview & issue VAT-exempt receipt (Type=1) — auto-links OriginalDocumentID=88001
+      const rcptPreview = parseToolJson<{
+        preview_token: string;
+        original_document_id: number | null;
+        total_ils: number;
+      }>(
+        await client.callTool({
+          name: "preview_sumit_document",
+          arguments: {
+            document_type: "receipt",
+            customer_id: created.customer.id,
+            month: "2026-10",
+            payment_method: "bank_transfer",
+          },
+        }),
+      );
+      expect(rcptPreview.original_document_id).toBe(88001);
+      expect(rcptPreview.total_ils).toBe(600);
+
+      const rcptIssued = parseToolJson<{
+        doc_id: number;
+        doc_number: number | null;
+        budget_imported: boolean;
+      }>(
+        await client.callTool({
+          name: "issue_sumit_document",
+          arguments: {
+            document_type: "receipt",
+            customer_id: created.customer.id,
+            month: "2026-10",
+            payment_method: "bank_transfer",
+            preview_token: rcptPreview.preview_token,
+          },
+        }),
+      );
+      expect(rcptIssued.doc_id).toBe(88002);
+      expect(rcptIssued.doc_number).toBe(40012);
+      expect(rcptIssued.budget_imported).toBe(true);
+      expect(gatewayCalls).toHaveLength(2);
+      expect(gatewayCalls[1]!.body.doc_type).toBe(1);
+      expect((gatewayCalls[1]!.body.payload as Record<string, unknown>).OriginalDocumentID).toBe(
+        88001,
+      );
+
+      // Both lessons are now marked paid by Sumit doc 88002
+      const paid1 = await harness.store.getPerformance(l1.performance.id);
+      const paid2 = await harness.store.getPerformance(l2.performance.id);
+      expect(paid1.payment_status).toBe("paid");
+      expect(paid1.sumit_doc_id).toBe(88002);
+      expect(paid2.payment_status).toBe("paid");
+      expect(paid2.sumit_doc_id).toBe(88002);
+    } finally {
+      fetchSpy.mockRestore();
       await client.close();
       await harness.mcpHandler.close();
     }

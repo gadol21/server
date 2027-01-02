@@ -20,6 +20,7 @@ import type {
   ProductConfig,
   RecurringLessonSeries,
   StatusConfig,
+  SumitIssueDocumentType,
   SumitReceiptRecord,
 } from "../../shared/types.js";
 import { api, getErrorMessage } from "../api.js";
@@ -85,6 +86,7 @@ export interface CustomerDrawerProps {
   onSchedulePerformance?: (customerId: number) => void;
   onScheduleLesson?: (customerId: number) => void;
   onEditPerformance?: (performance: Performance) => void;
+  onIssueSumitDocument?: (customerId: number, docType: SumitIssueDocumentType) => void;
 }
 
 type DrawerMobileTab = "timeline" | "details";
@@ -121,6 +123,7 @@ export function CustomerDrawer({
   onSchedulePerformance,
   onScheduleLesson,
   onEditPerformance,
+  onIssueSumitDocument,
 }: CustomerDrawerProps) {
   const open = customer !== null;
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -1113,6 +1116,16 @@ export function CustomerDrawer({
                         אירועים ומפגשים ({performances.length})
                       </span>
                       <div className="drawer-perf-head-btns">
+                        {onIssueSumitDocument && performances.length > 0 && (
+                          <button
+                            type="button"
+                            className="link-inline"
+                            onClick={() => onIssueSumitDocument(customer.id, "payment_request")}
+                          >
+                            <Icon name="receipt" size={13} />
+                            <span>הפק מסמך (Sumit)</span>
+                          </button>
+                        )}
                         {(onSchedulePerformance || onScheduleLesson) && (
                           <button
                             type="button"

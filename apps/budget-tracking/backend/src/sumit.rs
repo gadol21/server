@@ -51,6 +51,11 @@ pub const PAYMENT_REQUEST_TYPE: i64 = 13;
 /// Everything a poll asks Sumit for: receipts (InvoiceAndReceipt 1, Receipt 2, DonationReceipt 4),
 /// the credits, and payment requests (PaymentRequest 13).
 const DOC_TYPES: [i64; 8] = [1, 2, 4, 5, 6, 7, 13, 14];
+/// Sumit `/accounting/documents/list/` accepts up to 1000 records per page.
+const LIST_PAGE_SIZE: usize = 1000;
+/// How far back each poll looks by document date so backdated receipts are still returned;
+/// `watermark`, `seen`, and `held` skip anything already processed.
+const LOOKBACK_DAYS: i64 = 365;
 const MAX_PAGES: usize = 3;
 const MAX_SEEN: usize = 1500;
 const MAX_NOTICES: usize = 30;
@@ -495,19 +500,22 @@ pub fn parse_customers(v: &Value) -> CustomerListPage {
     }
 }
 
+fn list_request_body(from: NaiveDate, to: NaiveDate, page: usize) -> Value {
+    json!({
+        "DocumentTypes": DOC_TYPES,
+        "DateFrom": format!("{from}T00:00:00"),
+        "DateTo": format!("{to}T23:59:59"),
+        "IncludeDrafts": false,
+        "Paging": {"StartIndex": page * LIST_PAGE_SIZE, "PageSize": LIST_PAGE_SIZE},
+    })
+}
 #[async_trait]
 impl SumitApi for HttpApi {
     async fn list(&self, from: NaiveDate, to: NaiveDate, page: usize) -> Result<ListPage> {
         let v = self
             .call(
                 "/accounting/documents/list/",
-                json!({
-                    "DocumentTypes": DOC_TYPES,
-                    "DateFrom": format!("{from}T00:00:00"),
-                    "DateTo": format!("{to}T23:59:59"),
-                    "IncludeDrafts": false,
-                    "Paging": {"StartIndex": page * 100, "PageSize": 100},
-                }),
+                list_request_body(from, to, page),
             )
             .await?;
         Ok(parse_list(&v))
@@ -561,7 +569,7 @@ pub struct State {
     /// Sumit document ids already imported.
     #[serde(default)]
     pub seen: Vec<i64>,
-    /// Date of the newest receipt seen: the next list call starts a few days before it.
+    /// Date of the newest receipt seen (kept for backwards compatibility with saved state).
     pub last_date: Option<String>,
     /// Highest Sumit document id that was already looked at: only newer receipts are imported.
     /// Unset until the first successful poll, which only records it (a baseline).
@@ -1088,16 +1096,10 @@ pub async fn poll_once(
         // Receipts imported before the watermark existed.
         state.watermark = state.seen.iter().max().copied();
     }
-    // A few days before the newest receipt, in case one was dated back.
-    let from = match state
-        .last_date
-        .as_deref()
-        .and_then(|d| d.parse::<NaiveDate>().ok())
-    {
-        _ if baseline => today - Duration::days(60),
-        Some(d) => d - Duration::days(3),
-        None => today - Duration::days(14),
-    };
+    // Look back a full year by document date so backdated receipts are returned (with
+    // PageSize 1000, this stays a single API call for most accounts). `watermark`, `seen`,
+    // and `held` skip documents already looked at.
+    let from = today - Duration::days(LOOKBACK_DAYS);
     let result = run_poll(
         db,
         api,
@@ -2758,5 +2760,101 @@ mod tests {
         assert_eq!(cache.customers[0].id, 10);
         assert_eq!(cache.customers[1].id, 20);
         assert_eq!(calls_this_month(&db, now).await.unwrap(), 2);
+    }
+
+    #[test]
+    fn list_request_uses_max_page_size() {
+        let from = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        let to = NaiveDate::from_ymd_opt(2027, 1, 3).unwrap();
+        let p0 = list_request_body(from, to, 0);
+        assert_eq!(p0["DateFrom"], "2026-01-02T00:00:00");
+        assert_eq!(p0["DateTo"], "2027-01-03T23:59:59");
+        assert_eq!(p0["IncludeDrafts"], false);
+        assert_eq!(p0["Paging"]["StartIndex"], 0);
+        assert_eq!(p0["Paging"]["PageSize"], 1000);
+        let p2 = list_request_body(from, to, 2);
+        assert_eq!(p2["Paging"]["StartIndex"], 2000);
+        assert_eq!(p2["Paging"]["PageSize"], 1000);
+    }
+
+    #[tokio::test]
+    async fn poll_uses_year_lookback_and_imports_backdated_receipt() {
+        struct RecordingApi {
+            docs: Vec<DocSummary>,
+            windows: Mutex<Vec<(NaiveDate, NaiveDate)>>,
+        }
+        #[async_trait]
+        impl SumitApi for RecordingApi {
+            async fn list(&self, from: NaiveDate, to: NaiveDate, _: usize) -> Result<ListPage> {
+                self.windows.lock().unwrap().push((from, to));
+                let docs = self
+                    .docs
+                    .iter()
+                    .filter(|d| d.date >= from && d.date <= to)
+                    .cloned()
+                    .collect();
+                Ok(ListPage {
+                    docs,
+                    has_next: false,
+                })
+            }
+            async fn items(&self, _: i64) -> Result<Vec<DocItem>> {
+                Ok(vec![DocItem {
+                    name: "שיעור".into(),
+                    quantity: 1.0,
+                    total: 180.0,
+                }])
+            }
+            async fn products(&self) -> Result<Vec<String>> {
+                Ok(vec![])
+            }
+        }
+
+        let db = crate::testdb::fresh().await;
+        let cat = db.insert_category("הכנסות", true, None).await.unwrap();
+        save(
+            &db,
+            PRODUCTS_KEY,
+            &BTreeMap::from([(product_key("שיעור"), rule(None, Some(cat)))]),
+        )
+        .await
+        .unwrap();
+        save(
+            &db,
+            STATE_KEY,
+            &State {
+                watermark: Some(100),
+                last_date: Some("2027-01-01".into()),
+                ..State::default()
+            },
+        )
+        .await
+        .unwrap();
+        let now: DateTime<Utc> = "2027-01-02T10:00:00Z".parse().unwrap();
+        let api = RecordingApi {
+            docs: vec![DocSummary {
+                id: 101,
+                number: Some(500),
+                date: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+                customer: "לקוח".into(),
+                total: 180.0,
+                doc_type: 2,
+            }],
+            windows: Mutex::new(Vec::new()),
+        };
+
+        let s = poll_once(&db, &api, &cfg(), now).await.unwrap();
+        assert_eq!(s.new_receipts, 1);
+        assert_eq!(s.transactions, 1);
+        assert_eq!(
+            *api.windows.lock().unwrap(),
+            vec![(
+                NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
+                NaiveDate::from_ymd_opt(2027, 1, 3).unwrap(),
+            )]
+        );
+        let txs = db.list_transactions().await.unwrap();
+        assert_eq!(txs.len(), 1);
+        assert_eq!(txs[0].date, "2026-11-01");
     }
 }

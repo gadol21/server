@@ -337,7 +337,7 @@ export const productSchema = z.object({
     .describe("Whether events of this product consume prepaid lesson bundle credits."),
   default_payment_terms: relativePaymentTermsSchema
     .optional()
-    .describe("Default payment terms for new events of this product (e.g. 'same_day', 'end_of_month', 'net_30')."),
+    .describe("Default payment terms for new events of this product (e.g. 'same_day', 'end_of_month', 'net_15', 'net_30')."),
   default_reminder_before: z
     .boolean()
     .optional()
@@ -472,7 +472,7 @@ export const createPerformanceSchema = z.object({
   payment_terms: paymentTermsSchema
     .optional()
     .describe(
-      "Payment terms: 'same_day' (default), 'end_of_month', 'net_30', 'net_45', 'net_60', 'specific_date', or 'installments'.",
+      "Payment terms: 'same_day' (default), 'end_of_month', 'net_15', 'net_30', 'net_45', 'net_60', 'specific_date', or 'installments'.",
     ),
   payment_due_date: nullableIsoDateSchema
     .optional()
@@ -600,7 +600,7 @@ export const updatePerformanceSchema = z
     payment_terms: paymentTermsSchema
       .optional()
       .describe(
-        "Updated payment terms ('same_day', 'end_of_month', 'net_30', 'net_45', 'net_60', 'specific_date', or 'installments').",
+        "Updated payment terms ('same_day', 'end_of_month', 'net_15', 'net_30', 'net_45', 'net_60', 'specific_date', or 'installments').",
       ),
     payment_due_date: nullableIsoDateSchema
       .optional()
@@ -740,7 +740,7 @@ export const createRecurringSeriesSchema = z.object({
     .describe("Enable day-after unpaid payment reminder (defaults to true)."),
   payment_terms: relativePaymentTermsSchema
     .optional()
-    .describe("Payment terms applied to each event in the series ('same_day', 'end_of_month', 'net_30', 'net_45', 'net_60')."),
+    .describe("Payment terms applied to each event in the series ('same_day', 'end_of_month', 'net_15', 'net_30', 'net_45', 'net_60')."),
   activate_customer: z.boolean().default(true).describe("Mark customer as active."),
   settle_sumit_doc_id: nullableSumitDocIdSchema
     .optional()

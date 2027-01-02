@@ -12,6 +12,11 @@ import {
   startOfWeekSundayIso,
 } from "../src/client/dateUtils.js";
 import {
+  CALENDAR_EVENT_TONE_META,
+  getCalendarEventTone,
+  getCalendarEventToneClass,
+} from "../src/client/performanceLabels.js";
+import {
   computeInitialScrollHour,
   DEFAULT_WEEK_SCROLL_HOUR,
   layoutDayEvents,
@@ -179,3 +184,71 @@ describe("weekly calendar layout engine", () => {
     expect(offsetPxToSnappedTime(9999)).toBe("23:30");
   });
 });
+
+describe("calendar event color tones", () => {
+  const now = new Date(2026, 11, 23, 18, 0, 0); // 2026-12-23 18:00 local
+  const todayIso = "2026-12-23";
+
+  it("maps all 4 lifecycle x payment combinations plus canceled and partial payments", () => {
+    const completedUnpaid = makePerf({
+      id: 1,
+      event_date: "2026-12-20",
+      status: "scheduled", // auto-resolves to completed because it's in the past
+      payment_status: "unpaid",
+    });
+    const completedPartial = makePerf({
+      id: 2,
+      event_date: "2026-12-23",
+      event_time: "16:00",
+      duration_minutes: 45, // ended at 16:45 < 18:00
+      status: "scheduled",
+      payment_status: "partially_paid",
+    });
+    const scheduledUnpaid = makePerf({
+      id: 3,
+      event_date: "2026-12-25",
+      status: "scheduled",
+      payment_status: "unpaid",
+    });
+    const scheduledPaid = makePerf({
+      id: 4,
+      event_date: "2026-12-23",
+      event_time: "19:00", // upcoming today
+      status: "scheduled",
+      payment_status: "paid",
+    });
+    const completedPaid = makePerf({
+      id: 5,
+      event_date: "2026-12-21",
+      status: "completed",
+      payment_status: "paid",
+    });
+    const canceled = makePerf({
+      id: 6,
+      event_date: "2026-12-21",
+      status: "canceled",
+      payment_status: "unpaid",
+    });
+
+    expect(getCalendarEventTone(completedUnpaid, now, todayIso)).toBe("completed-unpaid");
+    expect(getCalendarEventToneClass(completedUnpaid, now, todayIso)).toBe(
+      CALENDAR_EVENT_TONE_META["completed-unpaid"].toneClass,
+    );
+    expect(getCalendarEventTone(completedPartial, now, todayIso)).toBe("completed-unpaid");
+    expect(getCalendarEventTone(scheduledUnpaid, now, todayIso)).toBe("scheduled-unpaid");
+    expect(getCalendarEventToneClass(scheduledUnpaid, now, todayIso)).toBe(
+      "perf-cal-tone-scheduled-unpaid",
+    );
+    expect(getCalendarEventTone(scheduledPaid, now, todayIso)).toBe("scheduled-paid");
+    expect(getCalendarEventToneClass(scheduledPaid, now, todayIso)).toBe(
+      "perf-cal-tone-scheduled-paid",
+    );
+    expect(getCalendarEventTone(completedPaid, now, todayIso)).toBe("completed-paid");
+    expect(getCalendarEventToneClass(completedPaid, now, todayIso)).toBe(
+      "perf-cal-tone-completed-paid",
+    );
+    expect(getCalendarEventTone(canceled, now, todayIso)).toBe("canceled");
+    expect(getCalendarEventToneClass(canceled, now, todayIso)).toBe("perf-cal-tone-canceled");
+  });
+});
+

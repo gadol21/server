@@ -14,6 +14,7 @@ export const DEFAULT_PAYMENT_TERMS: RelativePaymentTerms = "same_day";
 export const PAYMENT_TERMS_LABELS: Record<PaymentTerms, string> = {
   same_day: "באותו היום",
   end_of_month: "בסוף החודש",
+  net_15: "שוטף + 15",
   net_30: "שוטף + 30",
   net_45: "שוטף + 45",
   net_60: "שוטף + 60",
@@ -89,7 +90,7 @@ export function sortInstallmentsByDate<T extends Pick<PaymentInstallment, "due_d
  * Computes the calendar due date (YYYY-MM-DD) for an event under Israeli payment terms:
  * - `same_day`: the event date itself
  * - `end_of_month`: the last calendar day of the event's month (שוטף)
- * - `net_30` / `net_45` / `net_60`: end of the event's month + 30 / 45 / 60 calendar days (שוטף + X)
+ * - `net_15` / `net_30` / `net_45` / `net_60`: end of the event's month + 15 / 30 / 45 / 60 calendar days (שוטף + X)
  * - `specific_date`: the explicitly configured `explicitDueDate` (falls back to `eventDateIso`)
  * - `installments`: the earliest due date among unpaid installments (or latest installment date if settled)
  */
@@ -131,11 +132,13 @@ export function computePaymentDueDate(
   const extraDays =
     normalized === "end_of_month"
       ? 0
-      : normalized === "net_30"
-        ? 30
-        : normalized === "net_45"
-          ? 45
-          : 60;
+      : normalized === "net_15"
+        ? 15
+        : normalized === "net_30"
+          ? 30
+          : normalized === "net_45"
+            ? 45
+            : 60;
   const due = new Date(Date.UTC(year, month, extraDays));
   return formatUtcIsoDate(due);
 }

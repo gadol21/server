@@ -53,9 +53,11 @@ import { ToastProvider, useToast } from "./components/Toast.js";
 import { WhatsappPreviewDialog } from "./components/WhatsappPreviewDialog.js";
 import {
   computeMonthlyCustomerBalances,
+  DEFAULT_BALANCES_DATE_MODE,
   filterCustomerBalanceRows,
   summarizeBalanceRows,
   type BalancesAudienceFilter,
+  type BalancesDateMode,
 } from "./customerBalances.js";
 import {
   addLocalDaysIso,
@@ -185,6 +187,9 @@ function CrmWorkspace() {
       initialUrl.tab === "balances" && initialUrl.month
         ? initialUrl.month
         : currentMonthIso(localTodayIso()),
+  );
+  const [balancesDateMode, setBalancesDateMode] = useState<BalancesDateMode>(
+    () => initialUrl.balancesMode ?? DEFAULT_BALANCES_DATE_MODE,
   );
   const [calendarWeekStart, setCalendarWeekStart] = useState<string>(() =>
     startOfWeekSundayIso(initialUrl.week ?? localTodayIso()),
@@ -417,6 +422,7 @@ function CrmWorkspace() {
       month: activeMonth !== currentMonthIso(todayIso) ? activeMonth : undefined,
       week: calendarWeekStart !== currentWeekStart ? calendarWeekStart : undefined,
       perfView,
+      balancesMode: balancesDateMode,
       tab: workspaceTab,
       filters,
       sortKey,
@@ -432,6 +438,7 @@ function CrmWorkspace() {
     settingsTab,
     calendarMonth,
     balancesMonth,
+    balancesDateMode,
     calendarWeekStart,
     todayIso,
     perfView,
@@ -725,8 +732,9 @@ function CrmWorkspace() {
         balancesMonth,
         nowDate,
         todayIso,
+        balancesDateMode,
       ),
-    [customers, performances, config.products, balancesMonth, nowDate, todayIso],
+    [customers, performances, config.products, balancesMonth, nowDate, todayIso, balancesDateMode],
   );
 
   const balancesAudience: BalancesAudienceFilter =
@@ -1460,6 +1468,7 @@ function CrmWorkspace() {
                   activeCount={activeCustomers.length}
                   balancesCount={monthlyBalancesSummary.rows.length}
                   balancesMonth={balancesMonth}
+                  balancesDateMode={balancesDateMode}
                   currentMonth={currentMonthIso(todayIso)}
                   archivedCount={archivedCustomers.length}
                   missingNextLessonCount={missingNextLessonCount}
@@ -1505,6 +1514,7 @@ function CrmWorkspace() {
                   searchInputRef={searchInputRef}
                   onSelectWorkspaceTab={handleSelectWorkspaceTab}
                   onChangeBalancesMonth={setBalancesMonth}
+                  onChangeBalancesDateMode={setBalancesDateMode}
                   onChangeAudienceFilter={setAudienceFilter}
                   onChangeFilters={setFilters}
                   onClearFilters={handleClearFilters}
@@ -1529,6 +1539,7 @@ function CrmWorkspace() {
                   {workspaceTab === "balances" ? (
                     <CustomerBalancesView
                       monthIso={balancesMonth}
+                      dateMode={balancesDateMode}
                       rows={visibleBalanceRows}
                       totals={visibleBalanceTotals}
                       totalInMonth={monthlyBalancesSummary.rows.length}

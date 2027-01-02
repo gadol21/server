@@ -81,6 +81,60 @@ export const PERFORMANCE_STATUS_META: Record<
   canceled: { label: "בוטל", toneClass: "perf-tone-canceled" },
 };
 
+export type CalendarEventTone =
+  | "completed-unpaid"
+  | "scheduled-unpaid"
+  | "scheduled-paid"
+  | "completed-paid"
+  | "canceled";
+
+export const CALENDAR_EVENT_TONE_META: Record<
+  CalendarEventTone,
+  { label: string; toneClass: string }
+> = {
+  "completed-unpaid": { label: "היה ולא שולם", toneClass: "perf-cal-tone-completed-unpaid" },
+  "scheduled-unpaid": { label: "לא היה ולא שולם", toneClass: "perf-cal-tone-scheduled-unpaid" },
+  "scheduled-paid": { label: "לא היה ושולם", toneClass: "perf-cal-tone-scheduled-paid" },
+  "completed-paid": { label: "היה ושולם", toneClass: "perf-cal-tone-completed-paid" },
+  canceled: { label: "בוטל", toneClass: "perf-cal-tone-canceled" },
+};
+
+/**
+ * Resolves the calendar color tone for an event from its effective lifecycle status and payment status:
+ * - completed & not paid  -> red ("completed-unpaid")
+ * - scheduled & not paid  -> yellow ("scheduled-unpaid")
+ * - scheduled & paid      -> blue ("scheduled-paid")
+ * - completed & paid      -> green ("completed-paid")
+ * - canceled              -> muted strikethrough ("canceled")
+ */
+export function getCalendarEventTone(
+  p: Pick<
+    Performance,
+    "event_date" | "event_time" | "duration_minutes" | "status" | "event_kind" | "payment_status"
+  >,
+  now: Date = new Date(),
+  todayIso: string = localTodayIso(now),
+): CalendarEventTone {
+  const effectiveStatus = getEffectivePerformanceStatus(p, now, todayIso);
+  if (effectiveStatus === "canceled") return "canceled";
+  const isPaid = p.payment_status === "paid";
+  if (effectiveStatus === "completed") {
+    return isPaid ? "completed-paid" : "completed-unpaid";
+  }
+  return isPaid ? "scheduled-paid" : "scheduled-unpaid";
+}
+
+export function getCalendarEventToneClass(
+  p: Pick<
+    Performance,
+    "event_date" | "event_time" | "duration_minutes" | "status" | "event_kind" | "payment_status"
+  >,
+  now: Date = new Date(),
+  todayIso: string = localTodayIso(now),
+): string {
+  return CALENDAR_EVENT_TONE_META[getCalendarEventTone(p, now, todayIso)].toneClass;
+}
+
 export const PAYMENT_STATUS_META: Record<
   PaymentStatus,
   { label: string; toneClass: string }
@@ -207,7 +261,7 @@ export function computeAutoPerformanceStatus(
  * Returns true for any non-canceled unpaid lesson or performance whose payment due date has passed
  * and whose payment reminder is not currently snoozed into the future:
  * - `same_day` (default): once the event has ended (`hasLessonEnded`)
- * - `end_of_month` / `net_30` / `net_45` / `net_60` / `specific_date`: strictly after the due date (`todayIso > dueDate`)
+ * - `end_of_month` / `net_15` / `net_30` / `net_45` / `net_60` / `specific_date`: strictly after the due date (`todayIso > dueDate`)
  * - `installments`: when at least one unpaid, non-snoozed installment has `todayIso > due_date`
  */
 export function isUnpaidOverdueEvent(

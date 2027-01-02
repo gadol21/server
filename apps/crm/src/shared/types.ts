@@ -104,6 +104,7 @@ export type PaymentSource = (typeof PAYMENT_SOURCES)[number];
 export const RELATIVE_PAYMENT_TERMS = [
   "same_day",
   "end_of_month",
+  "net_15",
   "net_30",
   "net_45",
   "net_60",
@@ -113,6 +114,7 @@ export type RelativePaymentTerms = (typeof RELATIVE_PAYMENT_TERMS)[number];
 export const PAYMENT_TERMS = [
   "same_day",
   "end_of_month",
+  "net_15",
   "net_30",
   "net_45",
   "net_60",

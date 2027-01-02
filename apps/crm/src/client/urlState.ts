@@ -1,3 +1,4 @@
+import type { BalancesDateMode } from "./customerBalances.js";
 import { isValidIsoDate } from "./dateUtils.js";
 import type { NextContactFilter, SortDir, SortKey, TableFilters } from "./filters.js";
 
@@ -23,6 +24,7 @@ export interface WorkspaceUrlState {
   month?: string;
   week?: string;
   perfView?: PerformanceViewMode;
+  balancesMode?: BalancesDateMode;
 }
 
 const VALID_TABS = new Set<WorkspaceTab>(["today", "all", "balances", "archive"]);
@@ -36,6 +38,7 @@ const VALID_SETTINGS_TABS = new Set<SettingsSection>([
   "statuses",
 ]);
 const VALID_PERF_VIEWS = new Set<PerformanceViewMode>(["calendar", "week", "list"]);
+const VALID_BALANCES_MODES = new Set<BalancesDateMode>(["due_date", "event_date"]);
 const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const VALID_NEXT_CONTACT = new Set<NextContactFilter>([
@@ -112,6 +115,13 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     ? (rawPerfView as PerformanceViewMode)
     : undefined;
 
+  const rawBalancesMode = params.get("bmode") ?? "";
+  const balancesMode: BalancesDateMode | undefined = VALID_BALANCES_MODES.has(
+    rawBalancesMode as BalancesDateMode,
+  )
+    ? (rawBalancesMode as BalancesDateMode)
+    : undefined;
+
   return {
     filters: {
       name: params.get("q") ?? "",
@@ -130,6 +140,7 @@ export function readWorkspaceUrlState(search: string): WorkspaceUrlState {
     ...(month ? { month } : {}),
     ...(week ? { week } : {}),
     ...(perfView ? { perfView } : {}),
+    ...(balancesMode ? { balancesMode } : {}),
   };
 }
 
@@ -154,10 +165,12 @@ export function buildWorkspaceUrlSearch(state: WorkspaceUrlState): string {
   if (
     state.section !== "performances" &&
     state.section !== "settings" &&
-    state.tab === "balances" &&
-    state.month
+    state.tab === "balances"
   ) {
-    params.set("month", state.month);
+    if (state.month) params.set("month", state.month);
+    if (state.balancesMode && state.balancesMode !== "due_date") {
+      params.set("bmode", state.balancesMode);
+    }
   }
   if (state.filters.name) params.set("q", state.filters.name);
   if (state.filters.nextContact) params.set("when", state.filters.nextContact);

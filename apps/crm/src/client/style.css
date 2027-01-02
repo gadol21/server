@@ -3542,6 +3542,34 @@ dialog.drawer-dialog::backdrop {
   border-color: var(--err-border);
   text-decoration: line-through;
 }
+
+/* Calendar Event Color Matrix (WCAG AA Light & Dark via CSS tokens) */
+.perf-event-chip.perf-cal-tone-completed-unpaid {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border-color: var(--err-border);
+}
+.perf-event-chip.perf-cal-tone-scheduled-unpaid {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: var(--warn-border);
+}
+.perf-event-chip.perf-cal-tone-scheduled-paid {
+  background: var(--mail-soft);
+  color: var(--mail-soft-ink);
+  border-color: var(--mail-border);
+}
+.perf-event-chip.perf-cal-tone-completed-paid {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+}
+.perf-event-chip.perf-cal-tone-canceled {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border-color: var(--line-soft);
+  text-decoration: line-through;
+}
 .perf-status-pill {
   display: inline-flex;
   align-items: center;
@@ -3633,6 +3661,11 @@ dialog.drawer-dialog::backdrop {
 .perf-mobile-dot.perf-tone-scheduled { background: var(--accent); }
 .perf-mobile-dot.perf-tone-completed { background: var(--ok-ink); }
 .perf-mobile-dot.perf-tone-canceled { background: var(--err-ink); }
+.perf-mobile-dot.perf-cal-tone-completed-unpaid { background: var(--danger); }
+.perf-mobile-dot.perf-cal-tone-scheduled-unpaid { background: var(--warn-accent); }
+.perf-mobile-dot.perf-cal-tone-scheduled-paid { background: var(--mail); }
+.perf-mobile-dot.perf-cal-tone-completed-paid { background: var(--ok-ink); }
+.perf-mobile-dot.perf-cal-tone-canceled { background: var(--muted); }
 .perf-mobile-day.is-selected .perf-mobile-dot { background: var(--accent-ink); }
 
 .perf-mobile-agenda {
@@ -6302,6 +6335,40 @@ dialog.drawer-dialog::backdrop {
 .perf-week-event.perf-tone-canceled .perf-week-ev-title {
   text-decoration: line-through;
 }
+.perf-week-event.perf-cal-tone-completed-unpaid {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border-color: var(--err-border);
+  border-inline-start-color: var(--danger);
+}
+.perf-week-event.perf-cal-tone-scheduled-unpaid {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-color: var(--warn-border);
+  border-inline-start-color: var(--warn-accent);
+}
+.perf-week-event.perf-cal-tone-scheduled-paid {
+  background: var(--mail-soft);
+  color: var(--mail-soft-ink);
+  border-color: var(--mail-border);
+  border-inline-start-color: var(--mail);
+}
+.perf-week-event.perf-cal-tone-completed-paid {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  border-color: var(--ok-border);
+  border-inline-start-color: var(--ok-ink);
+}
+.perf-week-event.perf-cal-tone-canceled {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  border-color: var(--line-soft);
+  border-inline-start-color: var(--muted);
+  opacity: 0.78;
+}
+.perf-week-event.perf-cal-tone-canceled .perf-week-ev-title {
+  text-decoration: line-through;
+}
 .perf-week-event.is-compact {
   padding: 2px 5px;
   justify-content: center;
@@ -8154,6 +8221,13 @@ input[type="checkbox"][switch].push-switch-input:focus-visible {
   margin-inline-start: 2px;
 }
 
+.balances-date-mode-seg {
+  flex-wrap: nowrap;
+}
+.balances-date-mode-seg .filter-chip {
+  white-space: nowrap;
+}
+
 .balances-workspace {
   display: flex;
   flex-direction: column;
@@ -9547,14 +9621,17 @@ button.focus-reason-pill {
     box-sizing: border-box;
   }
 
-  .focus-meta-controls .balances-audience-seg {
+  .focus-meta-controls .balances-audience-seg,
+  .focus-meta-controls .balances-date-mode-seg {
     flex: 1 1 auto;
     min-width: 0;
     justify-content: space-between;
   }
 
-  .focus-meta-controls .balances-audience-seg .audience-seg-btn {
+  .focus-meta-controls .balances-audience-seg .audience-seg-btn,
+  .focus-meta-controls .balances-date-mode-seg .filter-chip {
     flex: 1;
+    min-height: 36px;
     justify-content: center;
   }
 

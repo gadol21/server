@@ -210,6 +210,7 @@ describe("urlState helper", () => {
     const withoutMonth = buildWorkspaceUrlSearch({
       section: "customers",
       tab: "balances",
+      balancesMode: "due_date",
       filters: baseFilters,
       sortKey: "next_contact_date",
       sortDir: "asc",
@@ -219,6 +220,26 @@ describe("urlState helper", () => {
     expect(readWorkspaceUrlState(withoutMonth)).toMatchObject({
       tab: "balances",
     });
+
+    const eventDateMode = buildWorkspaceUrlSearch({
+      section: "customers",
+      tab: "balances",
+      month: "2027-04",
+      balancesMode: "event_date",
+      filters: baseFilters,
+      sortKey: "next_contact_date",
+      sortDir: "asc",
+      drawerCustomerId: null,
+    });
+    expect(eventDateMode).toBe("?view=balances&month=2027-04&bmode=event_date");
+    expect(readWorkspaceUrlState(eventDateMode)).toMatchObject({
+      tab: "balances",
+      month: "2027-04",
+      balancesMode: "event_date",
+    });
+
+    const invalidMode = readWorkspaceUrlState("?view=balances&bmode=bogus");
+    expect(invalidMode.balancesMode).toBeUndefined();
   });
 });
 

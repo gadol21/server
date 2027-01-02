@@ -416,7 +416,9 @@ export function PaymentWhatsappDialog({
                             )}
                           </span>
                           <span className="balance-wa-event-price tabular-nums">
-                            {p.price_ils !== null ? fmtCurrencyIls(p.price_ils) : "ללא מחיר"}
+                            {ev.totalInstallmentsCount > 0 || ev.remainingAmount !== null
+                              ? fmtCurrencyIls(ev.unpaidAmount)
+                              : "ללא מחיר"}
                           </span>
                         </label>
                       );
